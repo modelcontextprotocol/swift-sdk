@@ -45,7 +45,7 @@ The two eras behave as follows:
 | Client identity and capabilities | From `initialize`, for the whole connection | From the `_meta` of each request |
 | `initialize`, `ping`, `logging/setLevel`, `resources/subscribe`, `resources/unsubscribe` | Served | -32601 |
 | `server/discover`, `subscriptions/listen` | -32601 | Served by the SDK |
-| Methods of undeclared capabilities | The handler runs if one is registered | -32601 "capability not declared by the server" |
+| Methods of undeclared capabilities | The handler runs if one is registered | -32601 "capability not declared by the server". If a handler is registered, the server logs a warning once for each method. |
 | Server-to-client requests | Allowed | -32600. Return input requests instead. |
 | Results | As the handler returns them | The SDK adds `resultType`, `_meta.serverInfo` and cache hints |
 | `Configuration.isStrict` | Applies | Does not apply |

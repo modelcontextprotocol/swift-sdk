@@ -392,6 +392,9 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 - Request association (SEP-2260): a sampling or elicitation request sent on `Server` outside a
   handler context logs one warning for each method. At 2025-11-25 it is still sent. At 2026-07-28
   a request to the client throws -32600, also from code that handles no request.
+- A stateless request refused with -32601 because the server does not declare its capability logs
+  a warning once for each method when the application registered a handler or high-level
+  registration for it.
 - Tool names (SEP-986): `Tool.isValidName(_:)`; server and client log a warning once for each
   listed name that does not have the format of the specification.
 - Foundation Models, on macOS 26, iOS 26, visionOS 26 and watchOS 27 and later

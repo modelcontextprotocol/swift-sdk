@@ -497,6 +497,9 @@ public actor Server {
     /// The methods of requests sent while no client request was handled,
     /// each logged once per connection (SEP-2260).
     private var unassociatedRequestMethods: Set<String> = []
+    /// The methods of stateless requests refused because their capability is
+    /// not declared although they have a handler, each logged once per connection.
+    private var undeclaredCapabilityMethods: Set<String> = []
     /// Tool names logged as invalid or duplicate (SEP-986).
     private var toolNameWarnings = ToolNameWarnings()
 
@@ -1120,6 +1123,7 @@ public actor Server {
         task?.cancel()
         task = nil
         unassociatedRequestMethods = []
+        undeclaredCapabilityMethods = []
         clientLogLevel = nil
         toolNameWarnings = ToolNameWarnings()
 
@@ -3100,6 +3104,40 @@ public actor Server {
             + "logged once for each method."
     }
 
+    /// Whether the application registered handling for `method`, either via
+    /// `setHandler(for:_:)` or via a high-level `addTool`/`addPrompt`/
+    /// `addResource`/`addResourceTemplate`/`addCompletion` registration.
+    private func hasRegisteredHandling(for method: String) -> Bool {
+        let key = ExactString(method)
+        if methodHandlers[key] != nil, !defaultHandlerMethods.contains(key) {
+            return true
+        }
+        switch method {
+        case ListTools.name, CallTool.name:
+            return !toolRegistry.isEmpty
+        case ListPrompts.name, GetPrompt.name:
+            return !promptRegistry.isEmpty
+        case ListResources.name, ListResourceTemplates.name, ReadResource.name:
+            return resourceRegistry.hasResources || resourceRegistry.hasTemplates
+        case Complete.name:
+            return !completionRegistry.isEmpty
+        default:
+            return false
+        }
+    }
+
+    /// The warning for a stateless request refused because its capability is
+    /// not declared, when the application registered handling for `method`,
+    /// once per method; else `nil`.
+    private func undeclaredCapabilityWarning(_ method: String) -> String? {
+        guard hasRegisteredHandling(for: method),
+            undeclaredCapabilityMethods.insert(method).inserted
+        else { return nil }
+        return "\(method) has a handler, but the server does not declare the capability it belongs to, so "
+            + "stateless requests for it are refused with -32601. Omit capabilities: to derive capabilities "
+            + "automatically, or declare the capability explicitly. This warning is logged once for each method."
+    }
+
     private func addPendingResponse<T: Sendable & Decodable>(
         id: ID,
         continuation: CheckedContinuation<T, Swift.Error>,
@@ -3677,6 +3715,9 @@ public actor Server {
                         "\(request.method) is not available at protocol version \(info.protocolVersion)"))
             }
             if !StatelessRequests.isDeclared(request.method, in: capabilities) {
+                if generation == connectionGeneration, let warning = undeclaredCapabilityWarning(request.method) {
+                    logger?.warning("\(warning)", metadata: ["method": "\(request.method)"])
+                }
                 return try await reject(
                     .methodNotFound("\(request.method): capability not declared by the server"))
             }
