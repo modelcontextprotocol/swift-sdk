@@ -250,10 +250,16 @@ client:
 
 ## Testing
 
-`Tests/MCPTests/FoundationModelsTests.swift` (29 tests) and
+`Tests/MCPTests/FoundationModelsTests.swift` (38 tests) and
 `Examples/Tests/FoundationModelsSnippetTests.swift` (the guide snippets, in both eras), Swift
 Testing, under `#if canImport(FoundationModels) && !os(tvOS)`, with `@available` on each test, so
 a runner on macOS 15 skips them. No unit test runs a language model.
+
+The framework's JSON encoding of a `GenerationSchema` differs between OS releases for the same
+schema: macOS 26 writes a string enum as a `$ref` to a named `$defs` entry and a string `const` as a
+one-value enum, where macOS 27 writes both inline. The tool schemas the server sends are compared
+exactly. The converter's output only goes to a `LanguageModelSession`, so its tests compare the
+encoding after inlining string enums, which pins what the schema means on every OS release.
 
 ## Alternatives considered
 

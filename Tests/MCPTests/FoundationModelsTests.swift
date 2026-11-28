@@ -455,10 +455,95 @@ import Testing
 
         // MARK: - JSON Schema to GenerationSchema
 
-        /// `schema` converted to a generation schema, encoded back to JSON Schema.
+        /// `schema` converted to a generation schema, encoded back to JSON Schema and
+        /// ``normalized(_:)``.
         @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
         private func converted(_ schema: Value, name: String = "t") throws -> Value {
-            try Value.preservingStrings(GenerationSchema(jsonSchema: schema, name: name))
+            normalized(try Value.preservingStrings(GenerationSchema(jsonSchema: schema, name: name)))
+        }
+
+        /// The encoding of a generation schema without what changes between OS releases.
+        ///
+        /// A converted schema goes to a `LanguageModelSession`, not on the wire, and the
+        /// framework's encoding of it differs by OS release for the same schema: macOS 26
+        /// writes a string enum as a `$ref` to a named `$defs` entry and a string `const` as a
+        /// one-value enum, macOS 27 writes both inline. So these tests pin what a schema
+        /// means: string enums are inlined as `{"type": "string", "enum": [...]}`, and their
+        /// `$defs` entries removed. The tool schemas the server sends are compared exactly.
+        private func normalized(_ schema: Value) -> Value {
+            guard case .object(var root) = schema else { return schema }
+            var defs = root["$defs"]?.objectValue ?? [:]
+            var inlined: [String: Value] = [:]
+            for (name, def) in defs {
+                if let values = Self.stringEnumValues(def) {
+                    var enumSchema: [String: Value] = ["type": "string", "enum": .array(values.map(Value.string))]
+                    enumSchema["description"] = def.objectValue?["description"]
+                    inlined[name] = .object(enumSchema)
+                }
+            }
+            func walk(_ node: Value) -> Value {
+                switch node {
+                case .array(let items):
+                    return .array(items.map(walk))
+                case .object(var keywords):
+                    if let ref = keywords["$ref"]?.stringValue, ref.hasPrefix("#/$defs/"),
+                        case .object(var target)? = inlined[String(ref.dropFirst("#/$defs/".count))]
+                    {
+                        if let description = keywords["description"] { target["description"] = description }
+                        return .object(target)
+                    }
+                    if let values = Self.stringEnumValues(node) {
+                        var enumSchema: [String: Value] = ["type": "string", "enum": .array(values.map(Value.string))]
+                        enumSchema["description"] = keywords["description"]
+                        return .object(enumSchema)
+                    }
+                    for (key, value) in keywords { keywords[key] = walk(value) }
+                    return .object(keywords)
+                default:
+                    return node
+                }
+            }
+            for name in inlined.keys { defs[name] = nil }
+            root["$defs"] = nil
+            root = walk(.object(root)).objectValue ?? root
+            if !defs.isEmpty { root["$defs"] = walk(.object(defs)) }
+            return .object(root)
+        }
+
+        /// The values of a schema that accepts only some strings, in any of the forms the
+        /// framework writes: `enum`, `const`, or `anyOf` of those.
+        private static func stringEnumValues(_ schema: Value) -> [String]? {
+            guard let keywords = schema.objectValue else { return nil }
+            let other = Set(keywords.keys).subtracting(["type", "enum", "const", "anyOf", "title", "description"])
+            guard other.isEmpty, keywords["type"] == nil || keywords["type"] == "string" else { return nil }
+            if let values = keywords["enum"]?.arrayValue, keywords["anyOf"] == nil, keywords["const"] == nil {
+                let strings = values.compactMap(\.stringValue)
+                return strings.count == values.count && !strings.isEmpty ? strings : nil
+            }
+            if let value = keywords["const"]?.stringValue, keywords["enum"] == nil, keywords["anyOf"] == nil {
+                return [value]
+            }
+            if let choices = keywords["anyOf"]?.arrayValue, keywords["enum"] == nil, keywords["const"] == nil,
+                !choices.isEmpty
+            {
+                var strings: [String] = []
+                for choice in choices {
+                    guard let values = stringEnumValues(choice) else { return nil }
+                    strings += values
+                }
+                return strings
+            }
+            return nil
+        }
+
+        /// The description of property `name`: beside its `$ref`, or on the `$defs` entry it
+        /// refers to (macOS 26 drops a description beside a `$ref` to a choice).
+        private func description(ofProperty name: String, in schema: Value) -> String? {
+            guard let property = property(name, of: schema)?.objectValue else { return nil }
+            if let description = property["description"]?.stringValue { return description }
+            guard let ref = property["$ref"]?.stringValue, ref.hasPrefix("#/$defs/") else { return nil }
+            return schema.objectValue?["$defs"]?.objectValue?[String(ref.dropFirst("#/$defs/".count))]?
+                .objectValue?["description"]?.stringValue
         }
 
         /// The schema of property `name` of a converted object.
@@ -553,7 +638,7 @@ import Testing
             ])
             #expect(property("choice", of: schema) == ["type": "string", "enum": ["a", "b"]])
             #expect(property("untyped", of: schema) == ["type": "string", "enum": ["x"]])
-            #expect(property("fixed", of: schema) == ["const": "k"])
+            #expect(property("fixed", of: schema) == ["type": "string", "enum": ["k"]])
             #expect(property("word", of: schema) == ["type": "string"])
             #expect(property("broken", of: schema) == ["type": "string"])
             #expect(schema.objectValue?["required"] == ["broken", "choice", "fixed", "word"])
@@ -708,7 +793,8 @@ import Testing
                     ],
                 ],
             ])
-            #expect(property("either", of: schema) == ["$ref": "#/$defs/t.either", "description": "Either"])
+            #expect(property("either", of: schema)?.objectValue?["$ref"] == "#/$defs/t.either")
+            #expect(description(ofProperty: "either", in: schema) == "Either")
             #expect(property("one", of: schema) == ["$ref": "#/$defs/t.one"])
             #expect(property("maybe", of: schema) == ["type": "string"])
             #expect(property("listed", of: schema) == ["type": "integer"])
@@ -795,7 +881,7 @@ import Testing
             #expect(property("unit", of: schema) == ["type": "string", "enum": ["c", "f"]])
             #expect(property("aliasUnit", of: schema) == ["type": "string", "enum": ["c", "f"]])
             #expect(property("shape", of: schema) == ["$ref": "#/$defs/Shape"])
-            #expect(property("encoded", of: schema) == ["const": "special"])
+            #expect(property("encoded", of: schema) == ["type": "string", "enum": ["special"]])
             #expect(property("parent", of: schema) == ["$ref": "#"])
             #expect(property("wrapped", of: schema) == ["$ref": "#/$defs/Location"])
             // Both maybe1 and maybe2 inherit MaybeObj's nullability, and optLocation is optional.
@@ -1180,12 +1266,67 @@ import Testing
             #expect(error?.pointer == pointer)
         }
 
+        @Test("The macOS 26 and macOS 27 encodings of one schema normalize alike")
+        func normalizationOfEncodings() {
+            // macOS 27: string enums and consts inline.
+            let inline: Value = [
+                "type": "object",
+                "properties": [
+                    "choice": ["type": "string", "enum": ["a", "b"]],
+                    "fixed": ["const": "k"],
+                    "either": ["$ref": "#/$defs/t.either", "description": "Either"],
+                ],
+                "$defs": ["t.either": ["anyOf": [["type": "string"], ["type": "integer"]], "description": "Either"]],
+            ]
+            // macOS 26: a named string enum, a one-value enum, no description beside a $ref.
+            let named: Value = [
+                "type": "object",
+                "properties": [
+                    "choice": ["$ref": "#/$defs/t.choice"],
+                    "fixed": ["type": "string", "enum": ["k"]],
+                    "either": ["$ref": "#/$defs/t.either"],
+                ],
+                "$defs": [
+                    "t.choice": ["type": "string", "enum": ["a", "b"], "title": "t.choice"],
+                    "t.either": ["anyOf": [["type": "string"], ["type": "integer"]], "description": "Either"],
+                ],
+            ]
+            // A string enum written as a choice of constants.
+            let constants: Value = [
+                "type": "object",
+                "properties": ["choice": ["$ref": "#/$defs/t.choice"]],
+                "$defs": ["t.choice": ["anyOf": [["const": "a"], ["const": "b"]], "title": "t.choice"]],
+            ]
+            let expectedChoice: Value = ["type": "string", "enum": ["a", "b"]]
+            for schema in [inline, named, constants] {
+                let result = normalized(schema)
+                #expect(property("choice", of: result) == expectedChoice, "\(result)")
+                #expect(result.objectValue?["$defs"]?.objectValue?["t.choice"] == nil)
+            }
+            for schema in [inline, named] {
+                let result = normalized(schema)
+                #expect(property("fixed", of: result) == ["type": "string", "enum": ["k"]])
+                #expect(property("either", of: result)?.objectValue?["$ref"] == "#/$defs/t.either")
+                #expect(description(ofProperty: "either", in: result) == "Either")
+            }
+            // Integer enums, plain strings and other choices are left as they are.
+            let untouched: Value = [
+                "type": "object",
+                "properties": [
+                    "n": ["type": "integer", "enum": [1, 2]],
+                    "s": ["type": "string"],
+                    "c": ["anyOf": [["type": "string"], ["type": "integer"]]],
+                ],
+            ]
+            #expect(normalized(untouched) == untouched)
+        }
+
         @Test("A Generable schema converts back to itself", arguments: ["FMWeatherQuery", "FMNode"])
         @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
         func generableRoundTrip(name: String) throws {
             let original = name == "FMNode" ? FMNode.generationSchema : FMWeatherQuery.generationSchema
             let value = try Value.preservingStrings(original)
-            #expect(try converted(value, name: name) == value)
+            #expect(try converted(value, name: name) == normalized(value))
         }
 
         // MARK: - Client
