@@ -392,6 +392,11 @@ package enum JSONRPCMessageKind: Decodable {
     /// `null`, which answers a request whose `id` could not be read and
     /// names no request (JSON-RPC 2.0 §5).
     case response(id: String?)
+    /// An answer (a `result` or an `error`) whose `id` is a string or an
+    /// integer but whose `jsonrpc` is not `"2.0"`. It is answered with
+    /// -32600 and `"id": null`, and still given to the server, which fails
+    /// the request it names instead of leaving it waiting.
+    case invalidResponse(id: String)
     /// A message with a string `method` that is neither a valid request
     /// nor a valid notification: its `id` is not a string or an integer, or
     /// its `jsonrpc` is not `"2.0"`. It must be answered with -32600, using
@@ -452,8 +457,12 @@ package enum JSONRPCMessageKind: Decodable {
         {
             // JSON-RPC 2.0 §5 requires the version on responses too.
             guard (try? container.decode(String.self, forKey: .jsonrpc)) == "2.0" else {
-                throw DecodingError.dataCorruptedError(
-                    forKey: .jsonrpc, in: container, debugDescription: InvalidRequestReason.jsonrpc)
+                guard let id else {
+                    throw DecodingError.dataCorruptedError(
+                        forKey: .jsonrpc, in: container, debugDescription: InvalidRequestReason.jsonrpc)
+                }
+                self = .invalidResponse(id: id.description)
+                return
             }
             self = .response(id: id?.description)
         } else {

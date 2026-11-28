@@ -3118,6 +3118,8 @@ extension Server.Batch.Item: Decodable {
             } else {
                 self = .invalidResponse(answering: id, reason: format)
             }
+        case .invalidResponse:
+            self = .invalidResponse(answering: id, reason: InvalidRequestReason.jsonrpc)
         case nil:
             // A response's `id` names a request of this server, not one of
             // the peer: an unreadable one fails that request and is answered

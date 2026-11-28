@@ -232,6 +232,8 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
 
         case .invalid(let method, _, _):
             logger.warning("Invalid outgoing message dropped", metadata: ["method": "\(method)"])
+        case .invalidResponse:
+            logger.warning("Invalid outgoing response dropped")
         }
     }
 
@@ -306,7 +308,7 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
         switch messageKind {
         case .request: requestID = fields.id
         case .invalid(_, let id, _): requestID = id
-        case .notification, .response: break
+        case .notification, .response, .invalidResponse: break
         }
 
         // Validators see the versions the server serves, so a version it
@@ -327,6 +329,12 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
             // JSON-RPC 2.0 §5: a request whose `id` or `jsonrpc` is invalid is
             // answered with -32600 before the headers are checked, not 202.
             return .error(statusCode: 400, .invalidRequest(reason), id: requestID)
+
+        case .invalidResponse:
+            // Validated like any POST, then given to the server so that the
+            // request it names fails instead of waiting.
+            incomingContinuation.yield(body)
+            return .error(statusCode: 400, .invalidRequest(InvalidRequestReason.jsonrpc))
 
         case .notification(let method) where method == CancelledNotification.name:
             if let mismatch = Self.standardHeaderError(request, fields: fields) {

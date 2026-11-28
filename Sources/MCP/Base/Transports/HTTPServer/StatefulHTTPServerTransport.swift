@@ -225,6 +225,8 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
             }
         case .invalid(let method, _, _):
             logger.warning("Invalid outgoing message dropped", metadata: ["method": "\(method)"])
+        case .invalidResponse:
+            logger.warning("Invalid outgoing response dropped")
         }
     }
 
@@ -373,6 +375,13 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
             // Yield to server and return 202 Accepted
             incomingContinuation.yield(body)
             return .accepted(headers: sessionHeaders())
+
+        case .invalidResponse:
+            // Validated like any POST, then given to the server so that the
+            // request it names fails instead of waiting.
+            incomingContinuation.yield(body)
+            return .error(
+                statusCode: 400, .invalidRequest(InvalidRequestReason.jsonrpc), sessionID: sessionID)
 
         case .request(let id, _):
             return handleJSONRPCRequest(body, requestID: id, request: request)

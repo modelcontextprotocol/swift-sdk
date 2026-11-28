@@ -948,6 +948,77 @@ struct StatefulHTTPServerTransportTests {
         #expect(response.headers[HTTPHeaderName.sessionID] == sessionID)
     }
 
+    @Test("An answer without jsonrpc 2.0 gets 400 and reaches the server only once validated")
+    func testInvalidAnswerReachesServerOnceValidated() async throws {
+        let transport = StatefulHTTPServerTransport(
+            validationPipeline: StandardValidationPipeline(validators: [SessionValidator()]))
+        let sessionID = try await initializeSession(transport: transport)
+        let answer = Data(#"{"id":"r1","result":{}}"#.utf8)
+
+        let refused = await transport.handleRequest(makeStatefulPOSTRequest(body: answer, sessionID: "other"))
+        let response = await transport.handleRequest(makeStatefulPOSTRequest(body: answer, sessionID: sessionID))
+        await transport.disconnect()
+
+        #expect(refused.statusCode == 404)
+        #expect(response.statusCode == 400)
+        #expect(response.headers[HTTPHeaderName.sessionID] == sessionID)
+        let json = try JSONDecoder().decode(Value.self, from: try #require(response.bodyData))
+        expectWire(json, matches: ["jsonrpc": "2.0", "id": .null, "error": ["code": -32600]])
+        // Only the validated POST is given to the server.
+        var received: [Data] = []
+        do {
+            for try await data in await transport.receive() { received.append(data) }
+        } catch {}
+        #expect(received == [answer])
+    }
+
+    @Test("A server request answered without jsonrpc 2.0 fails instead of waiting")
+    @available(*, deprecated, message: "listRoots is deprecated by SEP-2577")
+    func testInvalidAnswerFailsServerRequest() async throws {
+        let transport = makeStatefulTransport()
+        let server = Server(name: "s", version: "1")
+        try await server.start(transport: transport)
+
+        let initialize =
+            #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"roots":{}},"clientInfo":{"name":"c","version":"1"}}}"#
+        let initResponse = await transport.handleRequest(makeStatefulPOSTRequest(body: Data(initialize.utf8)))
+        let sessionID = try #require(initResponse.headers[HTTPHeaderName.sessionID])
+        _ = try await firstMessage(of: initResponse) { $0.objectValue?["result"] != nil }
+        _ = await transport.handleRequest(
+            makeStatefulPOSTRequest(
+                body: Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8), sessionID: sessionID))
+
+        let get = await transport.handleRequest(makeGETRequest(sessionID: sessionID))
+        let roots = Task { try await server.listRoots() }
+        let request = try await firstMessage(of: get) { $0.objectValue?["method"] == .string(ListRoots.name) }
+        let id = try #require(request.objectValue?["id"])
+
+        let answer = try JSONEncoder().encode(Value.object(["id": id, "result": ["roots": []]]))
+        let response = await transport.handleRequest(makeStatefulPOSTRequest(body: answer, sessionID: sessionID))
+        #expect(response.statusCode == 400)
+
+        let result = await outcome(within: .seconds(5)) { try await roots.value }
+        #expect(!result.didTimeOut, "listRoots never completed")
+        #expect(result.mcpError == .internalError("The client sent an invalid response"))
+        await server.stop()
+    }
+
+    /// The first JSON-RPC message of an SSE response that matches `predicate`.
+    private func firstMessage(of response: HTTPResponse, where predicate: (Value) -> Bool) async throws -> Value {
+        guard case .stream(let stream, _) = response else { throw MCPError.internalError("Not an SSE response") }
+        for try await chunk in stream {
+            for line in String(decoding: chunk, as: UTF8.self).split(separator: "\n")
+            where line.hasPrefix("data: ") {
+                if let message = try? JSONDecoder().decode(Value.self, from: Data(line.dropFirst(6).utf8)),
+                    predicate(message)
+                {
+                    return message
+                }
+            }
+        }
+        throw MCPError.internalError("The stream ended without the message")
+    }
+
     // MARK: - OAuth Bearer Validation
 
     @Test("Bearer auth validator returns 401 with challenge when authorization is missing")
@@ -1567,6 +1638,24 @@ struct StatelessHTTPServerTransportTests {
 
         #expect(response.statusCode == 202)
         #expect(response.bodyData == nil)
+    }
+
+    @Test("An answer without jsonrpc 2.0 gets 400 and is given to the server")
+    func testInvalidAnswerReachesServer() async throws {
+        let transport = makeStatelessTransport()
+        try await transport.connect()
+        let answer = Data(#"{"jsonrpc":"1.0","id":"r1","error":{"code":-32603,"message":"x"}}"#.utf8)
+        let response = await transport.handleRequest(makeStatelessPOSTRequest(body: answer))
+        await transport.disconnect()
+
+        #expect(response.statusCode == 400)
+        let json = try JSONDecoder().decode(Value.self, from: try #require(response.bodyData))
+        expectWire(json, matches: ["jsonrpc": "2.0", "id": .null, "error": ["code": -32600]])
+        var received: [Data] = []
+        do {
+            for try await data in await transport.receive() { received.append(data) }
+        } catch {}
+        #expect(received == [answer])
     }
 
     // MARK: - Terminated State
