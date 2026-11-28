@@ -34,6 +34,15 @@ import Testing
 
     @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
     @Generable
+    struct FMSkyReport {
+        @Guide(description: "The sky now")
+        var now: FMSky
+        var later: FMSky?
+        var week: [FMSky]
+    }
+
+    @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+    @Generable
     struct FMNode {
         var name: String
         var children: [FMNode]
@@ -260,6 +269,58 @@ import Testing
 
             // A String output has no output schema.
             #expect(try MCP.Tool(FMEchoTool()).outputSchema == nil)
+        }
+
+        @Test("A Generable enum property is a self-contained string enum in the input schema")
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func toolWithEnumProperties() throws {
+            let tool = try MCP.Tool(name: "sky_report", description: nil, arguments: FMSkyReport.self)
+            let schema = tool.inputSchema
+
+            // macOS 27 writes the enum inline; macOS 26 may refer to it in `$defs`. Either
+            // way, a client must be able to resolve every reference within the schema.
+            let defs = schema.objectValue?["$defs"]?.objectValue ?? [:]
+            func references(in node: Value) -> [String] {
+                switch node {
+                case .array(let items): return items.flatMap(references)
+                case .object(let keywords):
+                    return (keywords["$ref"]?.stringValue.map { [$0] } ?? [])
+                        + keywords.values.flatMap(references)
+                default: return []
+                }
+            }
+            for ref in references(in: schema) {
+                #expect(ref.hasPrefix("#/$defs/") && defs[String(ref.dropFirst("#/$defs/".count))] != nil, "\(ref)")
+            }
+
+            let sky: Value = ["type": "string", "enum": ["sunny", "rainy"]]
+            #expect(
+                normalized(schema) == [
+                    "type": "object",
+                    "title": "FMSkyReport",
+                    "additionalProperties": false,
+                    "properties": [
+                        "now": ["type": "string", "enum": ["sunny", "rainy"], "description": "The sky now"],
+                        "later": sky,
+                        "week": ["type": "array", "items": sky],
+                    ],
+                    "required": ["now", "week"],
+                    "x-order": ["now", "later", "week"],
+                ], "\(schema)")
+
+            // A client converts the schema back, and the server decodes conforming arguments.
+            #expect(try converted(schema, name: "FMSkyReport") == normalized(schema))
+            let report = try CallTool.Parameters(
+                name: tool.name, arguments: ["now": "sunny", "week": ["rainy", "sunny"]]
+            ).arguments(as: FMSkyReport.self)
+            #expect(report.now == .sunny)
+            #expect(report.later == nil)
+            #expect(report.week == [.rainy, .sunny])
+            let error = #expect(throws: MCPError.self) {
+                try CallTool.Parameters(name: tool.name, arguments: ["now": "cloudy", "week": []])
+                    .arguments(as: FMSkyReport.self)
+            }
+            #expect(error?.code == -32602)
         }
 
         @Test("Arguments decode into a Generable type")

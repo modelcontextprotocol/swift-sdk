@@ -250,7 +250,7 @@ client:
 
 ## Testing
 
-`Tests/MCPTests/FoundationModelsTests.swift` (38 tests) and
+`Tests/MCPTests/FoundationModelsTests.swift` (39 tests) and
 `Examples/Tests/FoundationModelsSnippetTests.swift` (the guide snippets, in both eras), Swift
 Testing, under `#if canImport(FoundationModels) && !os(tvOS)`, with `@available` on each test, so
 a runner on macOS 15 skips them. No unit test runs a language model.
