@@ -168,6 +168,10 @@ private let validResponseBodies = [
     #"{"jsonrpc":"2.0","id":"r","error":{"code":-32603,"message":"failed"}}"#,
     // The answer to a request whose id could not be read (JSON-RPC 2.0 §5).
     #"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#,
+    // The transports read the shape of a message, not its content: `Server`
+    // fails the request an error without its `code` names. Over HTTP its
+    // -32600 has nowhere to go, so the POST gets 202 as for any answer.
+    #"{"jsonrpc":"2.0","id":"r","error":{"message":"failed"}}"#,
 ]
 
 /// Drains an SSE stream, collecting raw SSE chunks.

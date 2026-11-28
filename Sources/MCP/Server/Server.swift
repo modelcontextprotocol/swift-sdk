@@ -568,32 +568,28 @@ public actor Server {
                             try await handleMessage(message)
                         } else {
                             // JSON-RPC 2.0 §5.1: -32700 for invalid JSON, -32600
-                            // for valid JSON that is not a message, with its `id`
-                            // when it is a string or an integer. A response's `id`
-                            // names a request of this server, not one of the peer,
-                            // so it is answered with `"id": null`, and fails that
-                            // request, which would otherwise never complete.
-                            let object = try? decoder.decode([String: Value].self, from: data)
-                            var id: ID?
-                            if let idValue = object?["id"] {
-                                if let strValue = idValue.stringValue {
-                                    id = .string(strValue)
-                                } else if let intValue = idValue.intValue {
-                                    id = .number(intValue)
-                                }
+                            // for valid JSON that is not a message. Classified as
+                            // a batch item is: with its `id` when it is a string
+                            // or an integer, except for a response, whose `id`
+                            // names a request of this server, not one of the
+                            // peer, so it is answered with `"id": null` and fails
+                            // that request, which would otherwise never complete.
+                            guard let item = try? decoder.decode(Server.Batch.Item.self, from: data) else {
+                                let error = JSONRPCMessageKind.classificationError(for: data)
+                                await logger?.warning("Invalid message", metadata: ["error": "\(error)"])
+                                await sendUnattributedError(error)
+                                continue
                             }
-                            let isResponse = object?["result"] != nil || object?["error"] != nil
-                            let error: MCPError =
-                                object != nil
-                                ? .invalidRequest("Invalid JSON-RPC message")
-                                : JSONRPCMessageKind.classificationError(for: data)
+                            let error = MCPError.invalidRequest("Invalid JSON-RPC message")
                             await logger?.warning("Invalid message", metadata: ["error": "\(error)"])
-                            if isResponse, let id {
-                                failPendingRequest(answeredBy: id)
-                            }
-                            if let id, !isResponse {
+                            switch item {
+                            case .invalid(let id?, _):
                                 try? await send(AnyMethod.response(id: id, error: error))
-                            } else {
+                            case .invalidResponse(let id, _):
+                                if let id { failPendingRequest(answeredBy: id) }
+                                await sendUnattributedError(error)
+                            case .invalid(nil, _), .request, .notification, .response:
+                                // A message read here was not read above.
                                 await sendUnattributedError(error)
                             }
                         }
@@ -3079,7 +3075,7 @@ extension Server.Batch: Decodable {
 
 extension Server.Batch.Item: Decodable {
     private enum CodingKeys: String, CodingKey {
-        case id, result, error
+        case id
     }
 
     /// Classifies an item as ``JSONRPCMessageKind`` does for a single
@@ -3121,14 +3117,11 @@ extension Server.Batch.Item: Decodable {
         case .invalidResponse:
             self = .invalidResponse(answering: id, reason: InvalidRequestReason.jsonrpc)
         case nil:
-            // A response's `id` names a request of this server, not one of
-            // the peer: an unreadable one fails that request and is answered
-            // with `"id": null`.
-            if container.contains(.result) || container.contains(.error) {
-                self = .invalidResponse(answering: id, reason: format)
-            } else {
-                self = .invalid(id: id, reason: format)
-            }
+            // Neither a request, a notification nor a response, such as
+            // `{"jsonrpc": "2.0", "id": 7}`. One with a `result` or an `error`
+            // is classified as a response whenever its `id` can be read, so
+            // its `id` here is `nil`.
+            self = .invalid(id: id, reason: format)
         }
     }
 }

@@ -216,9 +216,16 @@ struct StreamRequestIDTests {
 
     @Test(
         "An unreadable answer fails the server's pending request and gets -32600 with a null id",
-        arguments: [false, true])
+        arguments: [
+            // No `jsonrpc`.
+            #"{"id":ID,"result":{"roots":[]}}"#,
+            // An error without its `code`.
+            #"{"jsonrpc":"2.0","id":ID,"error":{"message":"x"}}"#,
+            // A number no `Value` holds.
+            #"{"jsonrpc":"2.0","id":ID,"result":{"roots":[],"x":1e400}}"#,
+        ], [false, true])
     @available(*, deprecated, message: "listRoots is deprecated by SEP-2577")
-    func unreadableAnswerFailsRequest(batched: Bool) async throws {
+    func unreadableAnswerFailsRequest(_ template: String, batched: Bool) async throws {
         let server = await makeServer()
         let (peer, serverEnd) = await InMemoryTransport.createConnectedPair()
         try await server.start(transport: serverEnd)
@@ -233,10 +240,9 @@ struct StreamRequestIDTests {
 
         let roots = Task { try await server.listRoots() }
         let request = try decode(try await messages.next())
-        let id = try #require(request.objectValue?["id"])
-        // No `jsonrpc`: it names the request but cannot be read.
-        let answer: Value = ["id": id, "result": ["roots": []]]
-        try await peer.send(try JSONEncoder().encode(batched ? .array([answer]) : answer))
+        let id = String(decoding: try JSONEncoder().encode(try #require(request.objectValue?["id"])), as: UTF8.self)
+        let answer = template.replacingOccurrences(of: "ID", with: id)
+        try await peer.send(Data((batched ? "[\(answer)]" : answer).utf8))
 
         let reply = try decode(try await messages.next())
         expectWire(
