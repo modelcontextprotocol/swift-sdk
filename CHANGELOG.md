@@ -162,6 +162,9 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   gets no reply in a batch.
 - `HTTPClientTransport` ends a POST stream on the answer to its request even when the answer's
   `jsonrpc` is not `"2.0"`, instead of resuming the stream for a request `Client` already failed.
+- A server-to-client request answered with a message `Server` cannot read fails with -32603 instead
+  of waiting forever, alone or in a batch. `Client` likewise fails its request on an answer whose
+  `method` is not a string.
 - A server that serves no handshake revision answers a request that names no `_meta` protocol
   version with -32602 (HTTP 400) and `data.supported`, not -32022 or -32601: the field is required,
   not unsupported. A `progressToken` that is not a string or an integer gets -32602 in every

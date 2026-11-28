@@ -517,6 +517,9 @@ public actor Server {
                             for case .response(let response) in batch.items {
                                 await handleResponse(response)
                             }
+                            for case .invalidResponse(let id?, _) in batch.items {
+                                failPendingRequest(answeredBy: id)
+                            }
                             // Off the receive loop: a batched request may wait
                             // for the client's answer to a bridged input request.
                             Task {
@@ -568,25 +571,28 @@ public actor Server {
                             // for valid JSON that is not a message, with its `id`
                             // when it is a string or an integer. A response's `id`
                             // names a request of this server, not one of the peer,
-                            // so it is answered with `"id": null`.
-                            var requestID: ID?
+                            // so it is answered with `"id": null`, and fails that
+                            // request, which would otherwise never complete.
                             let object = try? decoder.decode([String: Value].self, from: data)
-                            if let object, object["result"] == nil, object["error"] == nil,
-                                let idValue = object["id"]
-                            {
+                            var id: ID?
+                            if let idValue = object?["id"] {
                                 if let strValue = idValue.stringValue {
-                                    requestID = .string(strValue)
+                                    id = .string(strValue)
                                 } else if let intValue = idValue.intValue {
-                                    requestID = .number(intValue)
+                                    id = .number(intValue)
                                 }
                             }
+                            let isResponse = object?["result"] != nil || object?["error"] != nil
                             let error: MCPError =
                                 object != nil
                                 ? .invalidRequest("Invalid JSON-RPC message")
                                 : JSONRPCMessageKind.classificationError(for: data)
                             await logger?.warning("Invalid message", metadata: ["error": "\(error)"])
-                            if let requestID {
-                                try? await send(AnyMethod.response(id: requestID, error: error))
+                            if isResponse, let id {
+                                failPendingRequest(answeredBy: id)
+                            }
+                            if let id, !isResponse {
+                                try? await send(AnyMethod.response(id: id, error: error))
                             } else {
                                 await sendUnattributedError(error)
                             }
@@ -1809,6 +1815,13 @@ public actor Server {
         return pendingRequests.removeValue(forKey: id)
     }
 
+    /// Fails the request `id` names, answered by a message that cannot be
+    /// read; it would otherwise never complete.
+    private func failPendingRequest(answeredBy id: ID) {
+        removePendingResponse(id: id)?.resume(
+            throwing: MCPError.internalError("The client sent an invalid response"))
+    }
+
     // MARK: - Sampling
 
     /// Request sampling from the connected client
@@ -2090,6 +2103,10 @@ public actor Server {
             case notification(Message<AnyNotification>)
             /// An answer to a request this server sent; it gets no reply.
             case response(Response<AnyMethod>)
+            /// An answer to a request this server sent that cannot be read:
+            /// it fails the request its `id` names, and is answered with
+            /// -32600 and `"id": null`.
+            case invalidResponse(answering: ID?, reason: String)
             case invalid(id: ID?, reason: String)
         }
 
@@ -2155,6 +2172,10 @@ public actor Server {
                 case .response:
                     // Handled by the receive loop.
                     continue
+
+                case .invalidResponse(_, let reason):
+                    // The request it answers was failed by the receive loop.
+                    replies.append(.unattributedError(.invalidRequest(reason)))
 
                 case .invalid(let id, let reason):
                     let error = MCPError.invalidRequest(reason)
@@ -3064,8 +3085,8 @@ extension Server.Batch.Item: Decodable {
     /// Classifies an item as ``JSONRPCMessageKind`` does for a single
     /// message. An item that is not a request, a notification or a response
     /// is invalid: its -32600 carries its `id` when it is a string or an
-    /// integer, except for an unreadable response, whose `id` names a request
-    /// of this server, not one of the peer.
+    /// integer. An unreadable response is an ``invalidResponse(answering:reason:)``,
+    /// because its `id` names a request of this server, not one of the peer.
     init(from decoder: Decoder) throws {
         let format = "Invalid batch item format"
         guard let container = try? decoder.container(keyedBy: CodingKeys.self) else {
@@ -3095,13 +3116,17 @@ extension Server.Batch.Item: Decodable {
             if let response = try? Response<AnyMethod>(from: decoder) {
                 self = .response(response)
             } else {
-                self = .invalid(id: nil, reason: format)
+                self = .invalidResponse(answering: id, reason: format)
             }
         case nil:
             // A response's `id` names a request of this server, not one of
-            // the peer: an unreadable one is answered with `"id": null`.
-            let isResponse = container.contains(.result) || container.contains(.error)
-            self = .invalid(id: isResponse ? nil : id, reason: format)
+            // the peer: an unreadable one fails that request and is answered
+            // with `"id": null`.
+            if container.contains(.result) || container.contains(.error) {
+                self = .invalidResponse(answering: id, reason: format)
+            } else {
+                self = .invalid(id: id, reason: format)
+            }
         }
     }
 }

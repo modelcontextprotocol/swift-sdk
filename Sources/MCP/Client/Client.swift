@@ -1758,22 +1758,27 @@ public actor Client {
         return (try? JSONDecoder().decode(Probe.self, from: data))?.params?._meta?.progressToken
     }
 
-    /// The `id` of a message without a `method` (a response, maybe one that
-    /// does not decode), when it is a string or an integer.
+    /// The `id` of an answer (a response, maybe one that does not decode),
+    /// when it is a string or an integer: a message without a `method`, or
+    /// with a `result` or an `error` and no string `method`, as
+    /// `HTTPClientTransport` reads answers to end their stream.
     private static func responseID(of data: Data) -> ID? {
         struct Probe: Decodable {
             let id: ID?
-            let hasMethod: Bool
-            private enum Keys: String, CodingKey { case id, method }
+            let isAnswer: Bool
+            private enum Keys: String, CodingKey { case id, method, result, error }
             init(from decoder: Decoder) throws {
                 let container = try decoder.container(keyedBy: Keys.self)
                 // `ID` reads `null` as `""`.
                 let isNull = (try? container.decodeNil(forKey: .id)) == true
                 id = isNull ? nil : try? container.decode(ID.self, forKey: .id)
-                hasMethod = container.contains(.method)
+                let hasStringMethod = (try? container.decode(String.self, forKey: .method)) != nil
+                isAnswer =
+                    !container.contains(.method)
+                    || (!hasStringMethod && (container.contains(.result) || container.contains(.error)))
             }
         }
-        guard let probe = try? JSONDecoder().decode(Probe.self, from: data), !probe.hasMethod else { return nil }
+        guard let probe = try? JSONDecoder().decode(Probe.self, from: data), probe.isAnswer else { return nil }
         return probe.id
     }
 

@@ -213,6 +213,41 @@ struct StreamRequestIDTests {
         await server.stop()
         _ = await roots.result
     }
+
+    @Test(
+        "An unreadable answer fails the server's pending request and gets -32600 with a null id",
+        arguments: [false, true])
+    @available(*, deprecated, message: "listRoots is deprecated by SEP-2577")
+    func unreadableAnswerFailsRequest(batched: Bool) async throws {
+        let server = await makeServer()
+        let (peer, serverEnd) = await InMemoryTransport.createConnectedPair()
+        try await server.start(transport: serverEnd)
+        try await peer.connect()
+        var messages = await peer.receive().makeAsyncIterator()
+        try await peer.send(
+            Data(
+                #"{"jsonrpc":"2.0","id":"init","method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"roots":{}},"clientInfo":{"name":"c","version":"1"}}}"#
+                    .utf8))
+        #expect(try decode(try await messages.next()).objectValue?["id"] == "init")
+        try await peer.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+
+        let roots = Task { try await server.listRoots() }
+        let request = try decode(try await messages.next())
+        let id = try #require(request.objectValue?["id"])
+        // No `jsonrpc`: it names the request but cannot be read.
+        let answer: Value = ["id": id, "result": ["roots": []]]
+        try await peer.send(try JSONEncoder().encode(batched ? .array([answer]) : answer))
+
+        let reply = try decode(try await messages.next())
+        expectWire(
+            try #require(batched ? reply.arrayValue?.first : reply),
+            matches: ["jsonrpc": "2.0", "id": .null, "error": ["code": -32600]])
+        let result = await outcome(within: .seconds(5)) { try await roots.value }
+        #expect(!result.didTimeOut, "listRoots never completed")
+        #expect(result.mcpError == .internalError("The client sent an invalid response"))
+        await peer.disconnect()
+        await server.stop()
+    }
 }
 
 @Suite("Request ids over the stateless HTTP transport", .timeLimit(.minutes(1)))
