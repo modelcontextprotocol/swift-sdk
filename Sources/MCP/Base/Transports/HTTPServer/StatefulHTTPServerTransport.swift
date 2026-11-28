@@ -204,7 +204,9 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
         }
 
         switch kind {
-        case .response(let id):
+        case .response(nil):
+            logger.warning("Outgoing response without an id dropped")
+        case .response(let id?):
             routeResponse(data, requestID: id)
             if id == initializeRequestID {
                 initializeRequestID = nil

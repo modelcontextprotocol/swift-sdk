@@ -321,6 +321,30 @@ import Testing
             await transport.disconnect()
         }
 
+        @Test(
+            "An answer without jsonrpc 2.0 ends the stream without resuming",
+            arguments: [
+                #"{"id":"r1","result":{"content":[]}}"#,
+                #"{"jsonrpc":"1.0","id":"r1","error":{"code":-32603,"message":"failed"}}"#,
+            ])
+        func malformedAnswerIsNotResumed(_ answer: String) async throws {
+            let (transport, key) = makeTransport()
+            let requests = Requests()
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                await requests.append(request)
+                if request.httpMethod == "POST" { return sse("id: e1\nretry: 10\ndata: \(answer)\n\n") }
+                return sse("id: e2\nretry: 10\ndata: \n\n")
+            }
+            try await transport.connect()
+            try await transport.send(request)
+            #expect(await requests.gets.isEmpty)
+            await transport.disconnect()
+            // `Client` fails the request with the answer: no second error follows.
+            var delivered: [String] = []
+            for try await data in await transport.receive() { delivered.append(String(decoding: data, as: UTF8.self)) }
+            #expect(delivered == [answer])
+        }
+
         @Test("A request cancelled during its last resumption does not fail", .timeLimit(.minutes(1)))
         func cancelledDuringLastResumption() async throws {
             let key = UUID().uuidString

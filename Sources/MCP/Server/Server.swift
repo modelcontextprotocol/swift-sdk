@@ -564,11 +564,15 @@ public actor Server {
                         } else if let message = try? decoder.decode(AnyMessage.self, from: data) {
                             try await handleMessage(message)
                         } else {
-                            // Try to extract request ID from raw JSON if possible
+                            // JSON-RPC 2.0 §5.1: -32700 for invalid JSON, -32600
+                            // for valid JSON that is not a message, with its `id`
+                            // when it is a string or an integer. A response's `id`
+                            // names a request of this server, not one of the peer,
+                            // so it is answered with `"id": null`.
                             var requestID: ID?
-                            if let json = try? decoder.decode(
-                                [String: Value].self, from: data),
-                                let idValue = json["id"]
+                            let object = try? decoder.decode([String: Value].self, from: data)
+                            if let object, object["result"] == nil, object["error"] == nil,
+                                let idValue = object["id"]
                             {
                                 if let strValue = idValue.stringValue {
                                     requestID = .string(strValue)
@@ -576,7 +580,11 @@ public actor Server {
                                     requestID = .number(intValue)
                                 }
                             }
-                            let error = JSONRPCMessageKind.classificationError(for: data)
+                            let error: MCPError =
+                                object != nil
+                                ? .invalidRequest("Invalid JSON-RPC message")
+                                : JSONRPCMessageKind.classificationError(for: data)
+                            await logger?.warning("Invalid message", metadata: ["error": "\(error)"])
                             if let requestID {
                                 try? await send(AnyMethod.response(id: requestID, error: error))
                             } else {
@@ -588,15 +596,10 @@ public actor Server {
                         try? await Task.sleep(for: .milliseconds(10))
                         continue
                     } catch {
+                        // Unreadable messages are answered above; errors from
+                        // notification handling are only logged.
                         await logger?.error(
                             "Error processing message", metadata: ["error": "\(error)"])
-                        let mcpError =
-                            error as? MCPError ?? MCPError.internalError(error.localizedDescription)
-                        if case .parseError = mcpError {
-                            // A message that could not be read: `"id": null`.
-                            await sendUnattributedError(mcpError)
-                        }
-                        // Notifications are never answered.
                     }
                 }
             } catch {
@@ -3095,8 +3098,8 @@ extension Server.Batch.Item: Decodable {
                 self = .invalid(id: nil, reason: format)
             }
         case nil:
-            // An unreadable response still names this server's request,
-            // even when its version prevents classification as a response.
+            // A response's `id` names a request of this server, not one of
+            // the peer: an unreadable one is answered with `"id": null`.
             let isResponse = container.contains(.result) || container.contains(.error)
             self = .invalid(id: isResponse ? nil : id, reason: format)
         }

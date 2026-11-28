@@ -147,7 +147,9 @@ struct StreamRequestIDTests {
 
     @Test("A batch of responses gets no reply")
     func batchOfResponses() async throws {
-        let batch = #"[{"jsonrpc":"2.0","id":5,"result":{}},{"jsonrpc":"2.0","id":"x","result":{}}]"#
+        let batch =
+            #"[{"jsonrpc":"2.0","id":5,"result":{}},{"jsonrpc":"2.0","id":"x","result":{}},"#
+            + #"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}]"#
         #expect(try await replies(to: batch, expected: 0).isEmpty)
     }
 

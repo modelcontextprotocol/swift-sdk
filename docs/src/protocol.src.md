@@ -35,7 +35,7 @@ The hook runs only for `initialize`. Stateless requests do not reach it; pass a 
 
 With `Server.Configuration.strict` set (`.strict`), the server rejects requests other than `initialize` and `ping` that arrive before `initialize`, with -32600 "Server is not initialized", and ignores notifications other than `notifications/initialized`. The default is lenient. A second `initialize` on one connection fails with -32600 "Server is already initialized". Behind a `StatelessHTTPServerTransport`, which has no connection or session, every `initialize` is answered, the server keeps no client state, and `strict` does not apply to handshake requests. No session ties a later request to the `initialize` that passed the hook, so there the `statelessRequestHook` runs before every other handshake request, with no client info and empty capabilities; with an initialize hook and no stateless hook, those requests are refused with -32600.
 
-A server never answers a notification. A message it cannot read gets a parse error (-32700) with `"id": null`, and an empty batch gets -32600 with `"id": null`. In a batch, each invalid item gets its own -32600, and a response answers the server's request it names and gets no reply. A request whose id is already in progress, from an earlier message or an earlier item of the same batch, gets -32600 and runs no handler; the request that has the id is not affected. An id is free again once its response is sent; a listen stream the server closes keeps its id until the `notifications/cancelled` that follows its result.
+A server never answers a notification. A message that is not valid JSON gets a parse error (-32700) with `"id": null`. Valid JSON that is not a JSON-RPC message gets -32600: on the stream transports it carries the message's `id` when that is a string or an integer and the message is not a response, and `"id": null` otherwise; over HTTP the `id` is always `null`. An empty batch gets -32600 with `"id": null`. An error response with `"id": null`, a client's answer to a request it could not read, is accepted and answers no request. In a batch, each invalid item gets its own -32600, and a response answers the server's request it names and gets no reply. A request whose id is already in progress, from an earlier message or an earlier item of the same batch, gets -32600 and runs no handler; the request that has the id is not affected. An id is free again once its response is sent; a listen stream the server closes keeps its id until the `notifications/cancelled` that follows its result.
 
 ### Discovery and protocol modes
 
@@ -664,8 +664,8 @@ Every JSON-RPC error the SDK sends or receives is an `MCPError`. `code` is the J
 
 | Case | Code | `data` | Typical cause |
 |---|---|---|---|
-| `parseError(_:)` | -32700 | `{"detail"}` | Body is not JSON or not a JSON-RPC message. |
-| `invalidRequest(_:)` | -32600 | `{"detail"}` | Request before `initialize` (strict); second `initialize`; a request whose id is already in progress; server-to-client request at 2026-07-28; HTTP validation failures. |
+| `parseError(_:)` | -32700 | `{"detail"}` | Body is not valid JSON. |
+| `invalidRequest(_:)` | -32600 | `{"detail"}` | Valid JSON that is not a JSON-RPC message; request before `initialize` (strict); second `initialize`; a request whose id is already in progress; server-to-client request at 2026-07-28; HTTP validation failures. |
 | `methodNotFound(_:)` | -32601 | `{"detail"}` | No handler; method removed at 2026-07-28; stateless-only method on a handshake connection; undeclared capability at 2026-07-28. |
 | `invalidParams(_:)` | -32602 | `{"detail"}` | Parameters do not decode; invalid stateless `_meta`; invalid or expired `requestState`; unknown, expired or foreign task id; cancelling a finished 2025-11-25 task. |
 | `internalError(_:)` | -32603 | `{"detail"}` | Handler threw a non-`MCPError`; local transport and HTTP failures; client disconnected. |

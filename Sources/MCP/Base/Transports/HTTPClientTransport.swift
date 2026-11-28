@@ -1351,6 +1351,18 @@ public actor HTTPClientTransport: Transport {
         return detail == sseLineTooLong || detail == sseEventTooLong
     }
 
+    /// The ID of the request a server message answers, rendered like
+    /// ``JSONRPCMessageKind`` IDs: a message with a `result` or an `error`
+    /// and no string `method`. Unlike ``JSONRPCMessageKind``, `jsonrpc` is
+    /// not checked: `Client` fails the request an answer it cannot read
+    /// names, so the stream that carried it is done either way.
+    static func answeredRequestID(in data: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            !(json["method"] is String), json["result"] != nil || json["error"] != nil
+        else { return nil }
+        return JSONRPCMessageKind.extractID(from: json)
+    }
+
     /// Reads SSE events and yields their messages. `onEventID` and
     /// `onRetry` see each event's `id` (empty when the event resets it) and
     /// `retry`, `onMessage` each message, `onResponse` the ID of each
@@ -1405,7 +1417,7 @@ public actor HTTPClientTransport: Transport {
                     onMessage()
                     var delivered: String?
                     if responseID != nil || onResponse != nil,
-                        case .response(let id) = JSONRPCMessageKind(data: data)
+                        let id = Self.answeredRequestID(in: data)
                     {
                         onResponse?(id)
                         delivered = id

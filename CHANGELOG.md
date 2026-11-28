@@ -154,6 +154,14 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   decodes a `null` id as `""`. In a JSON-RPC batch each invalid item gets its own -32600 and the
   other requests are still answered; a response in a batch answers the server's request it names
   instead of failing the batch.
+- The HTTP server transports and `Server` answer JSON that is not a JSON-RPC message (a scalar,
+  an array over HTTP, an object with no `method`, `result` or `error`) with -32600 instead of
+  -32700, which is kept for a body that is not JSON. A response whose `jsonrpc` is not `"2.0"`
+  gets -32600 (HTTP 400) instead of 202, and is answered with `"id": null`, alone or in a batch.
+  An error response with `"id": null` (JSON-RPC 2.0 §5) is accepted with 202 instead of 400, and
+  gets no reply in a batch.
+- `HTTPClientTransport` ends a POST stream on the answer to its request even when the answer's
+  `jsonrpc` is not `"2.0"`, instead of resuming the stream for a request `Client` already failed.
 - A server that serves no handshake revision answers a request that names no `_meta` protocol
   version with -32602 (HTTP 400) and `data.supported`, not -32022 or -32601: the field is required,
   not unsupported. A `progressToken` that is not a string or an integer gets -32602 in every

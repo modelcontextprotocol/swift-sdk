@@ -143,6 +143,9 @@ private let invalidMessageBodies: [(String, Int)] = [
     (#"{"jsonrpc":2.0,"id":1,"result":{}}"#, -32600),
     (#"{"id":"r","error":{"code":-32603,"message":"failed"}}"#, -32600),
     (#"{"jsonrpc":"1.0","id":"r","error":{"code":-32603,"message":"failed"}}"#, -32600),
+    // Only an error may answer with `"id": null` (JSON-RPC 2.0 §5).
+    (#"{"jsonrpc":"2.0","id":null,"result":{}}"#, -32600),
+    (#"{"jsonrpc":"1.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#, -32600),
     ("{}", -32600),
     ("[]", -32600),
     ("[1,2,3]", -32600),
@@ -163,6 +166,8 @@ private let invalidMessageBodies: [(String, Int)] = [
 private let validResponseBodies = [
     #"{"jsonrpc":"2.0","id":1,"result":{}}"#,
     #"{"jsonrpc":"2.0","id":"r","error":{"code":-32603,"message":"failed"}}"#,
+    // The answer to a request whose id could not be read (JSON-RPC 2.0 §5).
+    #"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#,
 ]
 
 /// Drains an SSE stream, collecting raw SSE chunks.
@@ -912,9 +917,8 @@ struct StatefulHTTPServerTransportTests {
         await transport.disconnect()
     }
 
-    @Test("Invalid bodies return the appropriate JSON-RPC error", arguments: invalidMessageBodies.indices)
-    func testInvalidBodyErrorCode(_ index: Int) async throws {
-        let (body, expectedCode) = invalidMessageBodies[index]
+    @Test("Invalid bodies return the appropriate JSON-RPC error", arguments: invalidMessageBodies)
+    func testInvalidBodyErrorCode(_ body: String, _ expectedCode: Int) async throws {
         let transport = makeStatefulTransport()
         let sessionID = try await initializeSession(transport: transport)
 
@@ -1526,10 +1530,10 @@ struct StatelessHTTPServerTransportTests {
 
     @Test(
         "Invalid bodies return the appropriate JSON-RPC error in both protocol eras",
-        arguments: invalidMessageBodies.indices, [Version.v2025_11_25, Version.v2026_07_28]
+        arguments: invalidMessageBodies, [Version.v2025_11_25, Version.v2026_07_28]
     )
-    func testInvalidBodyErrorCode(_ index: Int, protocolVersion: String) async throws {
-        let (body, expectedCode) = invalidMessageBodies[index]
+    func testInvalidBodyErrorCode(_ invalid: (String, Int), protocolVersion: String) async throws {
+        let (body, expectedCode) = invalid
         let transport = makeStatelessTransport()
         try await transport.connect()
 

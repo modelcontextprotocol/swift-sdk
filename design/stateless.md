@@ -101,7 +101,8 @@ Per-request behavior inside a stateless handler:
 
 POST handling, in order:
 
-1. Empty body or unclassifiable JSON-RPC: 400 -32700.
+1. Empty body or invalid JSON: 400 -32700. Valid JSON that is not a single JSON-RPC message
+   (an array, a scalar, a response whose `jsonrpc` is not `"2.0"`): 400 -32600.
 2. Validation pipeline. Defaults: `OriginValidator.localhost()`,
    `AcceptHeaderValidator(mode: .jsonOnly)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`
    (accepts `Version.stateless + Version.handshake`; unknown → 400 -32022).

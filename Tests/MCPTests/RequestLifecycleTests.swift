@@ -655,8 +655,9 @@ private let invalidStreamMessages: [(String, Int, Value)] = [
     (#"{"jsonrpc":"2.0","bogus":true}"#, -32600, .null),
     (#"{"not_a_valid_request":true}"#, -32600, .null),
     (#"{"jsonrpc":"2.0","id":7}"#, -32600, 7),
-    (#"{"id":5,"result":{}}"#, -32600, 5),
-    (#"{"jsonrpc":"1.0","id":5,"error":{"code":-32603,"message":"failed"}}"#, -32600, 5),
+    // A response's `id` names a request of the server, not one of the peer.
+    (#"{"id":5,"result":{}}"#, -32600, .null),
+    (#"{"jsonrpc":"1.0","id":5,"error":{"code":-32603,"message":"failed"}}"#, -32600, .null),
     ("{}", -32600, .null),
     ("null", -32600, .null),
     ("true", -32600, .null),
@@ -744,10 +745,9 @@ struct ServerReplyTests {
         await server.stop()
     }
 
-    @Test("Invalid stream messages distinguish syntax from message errors", arguments: invalidStreamMessages.indices)
+    @Test("Invalid stream messages distinguish syntax from message errors", arguments: invalidStreamMessages)
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
-    func unreadableMessage(_ index: Int) async throws {
-        let (body, expectedCode, expectedID) = invalidStreamMessages[index]
+    func unreadableMessage(_ body: String, _ expectedCode: Int, _ expectedID: Value) async throws {
         let server = await makeServer()
         let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
         let peer = RawPeer(clientEnd)
@@ -757,6 +757,7 @@ struct ServerReplyTests {
         // Valid notifications and responses must still get no reply.
         try await peer.send(#"{"jsonrpc":"2.0","method":"notifications/vendor"}"#)
         try await peer.send(#"{"jsonrpc":"2.0","id":"response","result":{}}"#)
+        try await peer.send(#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#)
         try await peer.sync("sentinel")
         let replies = await peer.received.filter { $0.objectValue?["id"] != "sentinel" }
         await peer.stop()
