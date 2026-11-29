@@ -394,7 +394,12 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
             // notification.
             //
             // A request that also has a `result` or an `error` gets -32600
-            // with its `id`, and no stream is opened for it.
+            // with its `id`, and no stream is opened for it. One the server
+            // reads as a response is still given to it, so that a server
+            // request it answers does not wait forever.
+            if messageKind.readsAsAnswer(body) {
+                incomingContinuation.yield(body)
+            }
             return .error(
                 statusCode: 400, .invalidRequest(reason), id: id, sessionID: sessionID)
         }

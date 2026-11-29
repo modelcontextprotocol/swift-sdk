@@ -332,7 +332,12 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
             // answered with -32600 before the headers are checked, not 202.
             //
             // A request that also has a `result` or an `error` gets -32600
-            // too, instead of an exchange that `Server` never answers.
+            // too, instead of an exchange that `Server` never answers. One the
+            // server reads as a response is still given to it, so that a
+            // server request it answers does not wait forever.
+            if messageKind.readsAsAnswer(body) {
+                incomingContinuation.yield(body)
+            }
             return .error(statusCode: 400, .invalidRequest(reason), id: requestID)
 
         case .invalidResponse:

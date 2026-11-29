@@ -371,6 +371,33 @@ struct StatelessHTTPRequestIDTests {
             decoded.objectValue?["error"]?.objectValue?["message"]
                 == "Invalid Request: result and error must not appear in a request")
     }
+
+    @Test("A request with a result or an error reaches the server only when the server reads it as a response")
+    func answerMemberReachesServer() async throws {
+        let transport = StatelessHTTPServerTransport()
+        try await transport.connect()
+        let headers = [
+            "Content-Type": "application/json", "Accept": "application/json",
+            HTTPHeaderName.protocolVersion: "2025-11-25",
+        ]
+        // The server reads the first as a response and the second as a
+        // request, which the transport has already refused. The third, a
+        // request whose `id` cannot be read, is refused for its `id` and
+        // is not given to the server either.
+        let answer = Data(#"{"jsonrpc":"2.0","id":"r1","method":"m","result":{}}"#.utf8)
+        let request = Data(#"{"jsonrpc":"2.0","id":"r2","method":"m","error":5}"#.utf8)
+        let nullID = Data(#"{"jsonrpc":"2.0","id":null,"method":"m","result":{}}"#.utf8)
+        for body in [answer, request, nullID] {
+            let response = await transport.handleRequest(HTTPRequest(method: "POST", headers: headers, body: body))
+            #expect(response.statusCode == 400)
+        }
+        await transport.disconnect()
+        var received: [Data] = []
+        do {
+            for try await data in await transport.receive() { received.append(data) }
+        } catch {}
+        #expect(received == [answer])
+    }
 }
 
 @Suite("Request ids over the stateful HTTP transport")

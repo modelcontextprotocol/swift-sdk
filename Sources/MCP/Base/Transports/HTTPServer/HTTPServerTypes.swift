@@ -495,6 +495,16 @@ package enum JSONRPCMessageKind: Decodable {
         return false
     }
 
+    /// Whether `data`, classified as this message, is a request with a
+    /// `result` or an `error` that `Server` reads as a response. The HTTP
+    /// transports answer it with -32600 and still give it to the server, so
+    /// that it can answer one of the server's own requests; one `Server`
+    /// would read as a request is not given to it, since it was refused.
+    func readsAsAnswer(_ data: Data) -> Bool {
+        guard case .invalid(_, _, InvalidRequestReason.resultOrError) = self else { return false }
+        return (try? JSONDecoder().decode(AnyResponse.self, from: data)) != nil
+    }
+
     /// A message's `id`, rendered as a string; `nil` when absent or not a
     /// string or an integer that fits `Int`.
     package static func extractID(from json: [String: Any]) -> String? {
