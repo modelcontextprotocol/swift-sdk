@@ -161,10 +161,11 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   with its `id` (HTTP 400) instead of an SSE stream or an exchange that nothing answered; the
   stateful HTTP transport kept that request's state until the session ended, and an `initialize`
   with a `result` opened a session. An answer to a server request that also carries a `method`
-  gets the same 400 over HTTP, and `Server` takes it as the answer; before, the stateful transport
-  gave it to `Server` but never answered the POST, and the stateless one did neither. On stdio,
-  Network and in-memory transports such an item in a JSON-RPC batch gets its own -32600 instead of
-  being served as a request, while a single one is handled by `Server` as before.
+  gets the same 400 over HTTP, and `Server` takes it as the answer; before, neither transport
+  answered the POST, and the stateless one gave the answer to `Server` under another `id`, so its
+  request was never completed. On stdio, Network and in-memory transports such an item in a
+  JSON-RPC batch gets its own -32600 instead of being served as a request, while a single one is
+  handled by `Server` as before.
 - A request whose `id` is not a string or an integer (`null`, `1.5`, `[]`, `true`, `1e20`), or
   whose `jsonrpc` is not `"2.0"`, gets -32600 (HTTP 400) instead of being taken for a notification
   and left unanswered. `""` is a valid id: the HTTP transports serve it, and `Request` no longer
