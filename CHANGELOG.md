@@ -157,6 +157,13 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   `Process` on iOS, tvOS, watchOS or visionOS. CI builds every target for the iOS device SDK and
   runs the tests on an iOS simulator; `scripts/ci/apple-platform.sh` also takes tvOS, watchOS,
   visionOS and Mac Catalyst, which CI does not check.
+- A request with a string or integer `id` that also has a `result` or an `error` gets -32600
+  with its `id` (HTTP 400) instead of an SSE stream or an exchange that nothing answered; the
+  stateful HTTP transport kept that request's state until the session ended, and an `initialize`
+  with a `result` opened a session. An answer to a server request that also carries a `method` is
+  refused the same way over HTTP; before, `Server` took it as the answer while its POST was never
+  answered. On stdio, Network and in-memory transports such an item in a JSON-RPC batch gets its
+  own -32600 instead of being served as a request, while a single one is still read as a response.
 - A request whose `id` is not a string or an integer (`null`, `1.5`, `[]`, `true`, `1e20`), or
   whose `jsonrpc` is not `"2.0"`, gets -32600 (HTTP 400) instead of being taken for a notification
   and left unanswered. `""` is a valid id: the HTTP transports serve it, and `Request` no longer
