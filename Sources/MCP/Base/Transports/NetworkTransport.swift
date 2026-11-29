@@ -89,14 +89,14 @@ import Logging
             /// - Returns: A heartbeat if the raw value is valid, nil otherwise.
             public init?(rawValue: [UInt8]) {
                 // Check if the data has the correct format (magic bytes + timestamp)
-                guard rawValue.count >= 12,
-                    rawValue.prefix(4).elementsEqual(Self.magicBytes)
+                guard rawValue.count >= Self.encodedLength,
+                    rawValue.prefix(Self.magicBytes.count).elementsEqual(Self.magicBytes)
                 else {
                     return nil
                 }
 
                 // Extract the timestamp
-                let timestampData = Data(rawValue[4..<12])
+                let timestampData = Data(rawValue[Self.magicBytes.count..<Self.encodedLength])
                 let timestamp = timestampData.withUnsafeBytes {
                     $0.load(as: UInt64.self)
                 }
@@ -128,11 +128,11 @@ import Logging
             /// - Parameter data: The data to check.
             /// - Returns: true if the data is a heartbeat message, false otherwise.
             public static func isHeartbeat(_ data: Data) -> Bool {
-                guard data.count >= 4 else {
+                guard data.count >= Self.magicBytes.count else {
                     return false
                 }
 
-                return data.prefix(4).elementsEqual(Self.magicBytes)
+                return data.prefix(Self.magicBytes.count).elementsEqual(Self.magicBytes)
             }
 
             /// Attempts to parse a heartbeat from the given data.
@@ -140,11 +140,36 @@ import Logging
             /// - Parameter data: The data to parse.
             /// - Returns: A heartbeat if the data is valid, nil otherwise.
             public static func from(data: Data) -> Heartbeat? {
-                guard data.count >= 12 else {
+                guard data.count >= Self.encodedLength else {
                     return nil
                 }
 
                 return Heartbeat(rawValue: Array(data))
+            }
+
+            /// The size of a heartbeat on the wire: the magic bytes and the timestamp.
+            static let encodedLength = magicBytes.count + MemoryLayout<UInt64>.size
+
+            /// Whether `data` starts with the magic bytes, or with as many of them as it holds.
+            static func mayStart(_ data: Data) -> Bool {
+                data.prefix(magicBytes.count).elementsEqual(magicBytes.prefix(data.count))
+            }
+
+            /// Whether `data` starts with a whole heartbeat: the magic bytes and a timestamp
+            /// whose two high bytes are zero, as for every date before the year 10000.
+            ///
+            /// The timestamp check keeps a line that starts with the magic bytes and is shorter
+            /// than a heartbeat from swallowing the start of the message after it, because JSON
+            /// text has no zero bytes. Such a line comes only from a peer that sends something
+            /// other than JSON-RPC messages, and if a heartbeat follows it instead of a message,
+            /// the check can still pass.
+            static func isAtStart(of data: Data) -> Bool {
+                guard data.count >= encodedLength, data.starts(with: magicBytes) else {
+                    return false
+                }
+                let milliseconds = data.dropFirst(magicBytes.count)
+                    .withUnsafeBytes { $0.loadUnaligned(as: UInt64.self) }
+                return milliseconds >> 48 == 0
             }
         }
 
@@ -585,7 +610,9 @@ import Logging
         ///
         /// This method runs continuously while the connection is active,
         /// receiving data and yielding complete messages to the message stream.
-        /// Messages are delimited by newline characters.
+        /// Messages are delimited by newline characters. A heartbeat from the peer is
+        /// 12 bytes with no newline after it, and its timestamp can contain a newline
+        /// byte, so it is consumed by length where a message would start.
         private func receiveLoop() async {
             var buffer = Data()
             var consecutiveEmptyReads = 0
@@ -625,26 +652,35 @@ import Logging
                         continue
                     }
 
-                    // Check if this is a heartbeat message
-                    if Heartbeat.isHeartbeat(newData) {
-                        logger.trace("Received heartbeat from peer")
-
-                        // Extract timestamp if available
-                        if let heartbeat = Heartbeat.from(data: newData) {
-                            logger.trace("Heartbeat timestamp: \(heartbeat.timestamp)")
-                        }
-
-                        // Reset the counter since we got valid data
-                        consecutiveEmptyReads = 0
-                        continue  // Skip regular message processing for heartbeats
-                    }
-
                     // Reset counter on successful data read
                     consecutiveEmptyReads = 0
                     buffer.append(newData)
 
-                    // Process complete messages
-                    while let newlineIndex = buffer.firstIndex(of: UInt8(ascii: "\n")) {
+                    // Process complete messages and heartbeats. A read can start or end anywhere
+                    // in the byte stream, so a heartbeat is recognized only where a message would
+                    // start: at the start of the stream, after a message, or after a heartbeat.
+                    // A message never starts with the magic bytes: JSON text starts with `{`, `[`
+                    // or whitespace. A line that does is framed by its newline like a message,
+                    // unless it passes for a heartbeat (see `Heartbeat.isAtStart(of:)`).
+                    while !buffer.isEmpty {
+                        if Heartbeat.mayStart(buffer) {
+                            // Wait for the rest of the heartbeat.
+                            guard buffer.count >= Heartbeat.encodedLength else { break }
+                            if Heartbeat.isAtStart(of: buffer) {
+                                let heartbeatData = Data(buffer.prefix(Heartbeat.encodedLength))
+                                buffer = buffer.dropFirst(Heartbeat.encodedLength)
+
+                                logger.trace("Received heartbeat from peer")
+                                if let heartbeat = Heartbeat.from(data: heartbeatData) {
+                                    logger.trace("Heartbeat timestamp: \(heartbeat.timestamp)")
+                                }
+                                continue
+                            }
+                        }
+
+                        guard let newlineIndex = buffer.firstIndex(of: UInt8(ascii: "\n")) else {
+                            break
+                        }
                         let messageData = buffer[..<newlineIndex]
                         buffer = buffer[(newlineIndex + 1)...]
 
