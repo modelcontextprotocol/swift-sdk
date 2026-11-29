@@ -219,6 +219,11 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 - Concurrent `StdioTransport.send(_:)` calls write their messages one at a time, in the order
   they were called. A send that waited for room in a full pipe let another send write into the
   middle of its message (#263).
+- A `StdioTransport.send(_:)` cancelled after writing part of its message finishes the message.
+  Before, it stopped mid-line, the next message continued that line, and the peer lost both. If
+  the peer stops reading but keeps the pipe open, only `disconnect()` ends such a send. A send
+  cancelled while it waits for an earlier send or for room in the pipe, before it writes
+  anything, throws `CancellationError`, also when it was handed its turn as it was cancelled.
 - `NetworkTransport` finds the peer's heartbeats in the received byte stream, where a message
   would start, instead of in the first bytes of each read. Before, a message that arrived in the
   same read after a heartbeat was dropped, a heartbeat at the end of a read or split across two

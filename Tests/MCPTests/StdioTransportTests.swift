@@ -184,6 +184,138 @@ struct StdioTransportTests {
         await transport.disconnect()
     }
 
+    @Test("A send cancelled mid-frame finishes it before the next send writes")
+    func testSendCancelledMidFrame() async throws {
+        let (input, writer) = try FileDescriptor.pipe()
+        let (reader, output) = try FileDescriptor.pipe()
+        defer {
+            try? input.close()
+            try? writer.close()
+            try? reader.close()
+        }
+        let transport = StdioTransport(input: input, output: output, logger: nil)
+        try await transport.connect()
+
+        // The count is only visible once the first send suspends. Nothing reads yet, so by
+        // then it has filled the pipe with part of its frame and waits for room.
+        let first = Task { try await transport.send(Self.largeFrame(0)) }
+        #expect(await eventually { await transport.activeSends == 1 })
+        let last = Data(#"{"index":2}"#.utf8)
+        let second = Task { try await transport.send(last) }
+        #expect(await eventually { await transport.activeSends == 2 })
+        first.cancel()
+
+        let received = Task { try await Self.read(reader) }
+        let firstResult = await outcome(within: .seconds(30)) { try await first.value }
+        let secondResult = await outcome(within: .seconds(30)) { try await second.value }
+        #expect(!firstResult.didTimeOut)
+        #expect(firstResult.error == nil, "The cancelled send wrote its whole frame")
+        #expect(!secondResult.didTimeOut)
+        #expect(secondResult.error == nil)
+        await transport.disconnect()
+        // The reader returns at end of file.
+        try output.close()
+
+        let read = await outcome(within: .seconds(30)) { try await received.value }
+        guard case .returned(let data) = read else {
+            Issue.record("Expected the reader to reach end of file, got \(read)")
+            return
+        }
+        let lines = data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
+        // Before the fix the cancelled send stopped mid-frame, and the next frame was
+        // written straight after it on the same line.
+        #expect(lines == [Self.largeFrame(0), last, Data()])
+    }
+
+    /// A line of exactly 512 bytes, newline included. A pipe takes a write of at most
+    /// `PIPE_BUF` bytes (512 on macOS, 4096 on Linux) whole, or fails it with `EAGAIN`.
+    private static func atomicLine(_ key: String) -> Data {
+        let prefix = #"{"\#(key)":""#
+        let suffix = "\"}\n"
+        let padding = String(
+            repeating: "x", count: 512 - prefix.utf8.count - suffix.utf8.count)
+        return Data((prefix + padding + suffix).utf8)
+    }
+
+    @Test("A send cancelled before it writes anything leaves the output to the next send")
+    func testSendCancelledBeforeWriting() async throws {
+        let (input, writer) = try FileDescriptor.pipe()
+        let (reader, output) = try FileDescriptor.pipe()
+        defer {
+            try? input.close()
+            try? writer.close()
+            try? reader.close()
+        }
+        let transport = StdioTransport(input: input, output: output, logger: nil)
+        try await transport.connect()
+
+        // `connect()` made `output` nonblocking. Fill the pipe with lines of the size the
+        // cancelled send writes, so that send gets `EAGAIN` before its first byte.
+        let filler = Self.atomicLine("filler")
+        var filled = Data()
+        while true {
+            do {
+                let written = try filler.withUnsafeBytes { try output.write($0) }
+                #expect(written == filler.count)
+                filled += filler
+            } catch let error where MCPError.isResourceTemporarilyUnavailable(error) {
+                break
+            }
+        }
+
+        let cancelled = Task { try await transport.send(Self.atomicLine("cancelled").dropLast()) }
+        #expect(await eventually { await transport.activeSends == 1 })
+        cancelled.cancel()
+        let result = await outcome(within: .seconds(30)) { try await cancelled.value }
+        #expect(result.error is CancellationError)
+
+        let last = Data(#"{"index":2}"#.utf8)
+        let next = Task { try await transport.send(last) }
+        let received = Task { try await Self.read(reader) }
+        let sent = await outcome(within: .seconds(30)) { try await next.value }
+        #expect(!sent.didTimeOut)
+        #expect(sent.error == nil)
+        await transport.disconnect()
+        // The reader returns at end of file.
+        try output.close()
+
+        let read = await outcome(within: .seconds(30)) { try await received.value }
+        guard case .returned(let data) = read else {
+            Issue.record("Expected the reader to reach end of file, got \(read)")
+            return
+        }
+        #expect(data == filled + last + Data("\n".utf8))
+    }
+
+    @Test("Disconnect ends a cancelled send that is finishing its message")
+    func testDisconnectEndsCancelledSendMidFrame() async throws {
+        let (input, writer) = try FileDescriptor.pipe()
+        let (reader, output) = try FileDescriptor.pipe()
+        defer {
+            try? input.close()
+            try? writer.close()
+            try? reader.close()
+            try? output.close()
+        }
+        let transport = StdioTransport(input: input, output: output, logger: nil)
+        try await transport.connect()
+
+        // Nothing reads, so the cancelled send can't finish its frame.
+        let send = Task { try await transport.send(Self.largeFrame(0)) }
+        #expect(await eventually { await transport.activeSends == 1 })
+        send.cancel()
+
+        let disconnected = await outcome(within: .seconds(30)) { await transport.disconnect() }
+        #expect(!disconnected.didTimeOut)
+        let result = await outcome(within: .seconds(30)) { try await send.value }
+        guard case .transportError(let underlying) = result.mcpError else {
+            Issue.record("Expected the send to fail with a transport error, got \(result)")
+            return
+        }
+        #expect(underlying as? Errno == Errno(rawValue: ENOTCONN))
+        #expect(await transport.activeSends == 0)
+    }
+
     @Test("Disconnect releases sends waiting for their turn")
     func testDisconnectReleasesWaitingSends() async throws {
         let (input, writer) = try FileDescriptor.pipe()
