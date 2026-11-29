@@ -205,7 +205,9 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
 
         switch kind {
         case .response(nil):
-            logger.warning("Outgoing response without an id dropped")
+            // The server's -32600 for an answer it could not read, whose POST
+            // was already answered.
+            logger.debug("Outgoing response without an id dropped")
         case .response(let id?):
             routeResponse(data, requestID: id)
             if id == initializeRequestID {

@@ -203,7 +203,9 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
 
         switch kind {
         case .response(nil):
-            logger.warning("Outgoing response without an id dropped")
+            // The server's -32600 for an answer it could not read, whose POST
+            // was already answered.
+            logger.debug("Outgoing response without an id dropped")
         case .response(let id?):
             guard let exchange = exchanges.removeValue(forKey: id) else {
                 logger.debug("No waiter for response", metadata: ["requestID": "\(id)"])

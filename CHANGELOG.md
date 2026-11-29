@@ -164,6 +164,9 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   of waiting forever, on every transport, alone or in a batch. Over HTTP the answer still gets
   400 when its `jsonrpc` is not `"2.0"`. `Client` likewise fails its request on an answer whose
   `method` is not a string.
+- A request whose `id` can be read but whose `params` cannot, such as one holding a number out of
+  range (`1e400`), gets -32600 with its `id` instead of -32700 with `"id": null`. Over the
+  stateful HTTP transport its POST got no answer.
 - A server that serves no handshake revision answers a request that names no `_meta` protocol
   version with -32602 (HTTP 400) and `data.supported`, not -32022 or -32601: the field is required,
   not unsupported. A `progressToken` that is not a string or an integer gets -32602 in every

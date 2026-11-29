@@ -293,7 +293,7 @@ struct StatelessHTTPRequestIDTests {
         #expect(try decode(response.bodyData).objectValue?["id"] == "")
     }
 
-    @Test("An invalid id gets 400 and -32600 with a null id", arguments: invalidIDs)
+    @Test("An invalid id gets 400 and -32600 with a null id", arguments: invalidIDs + ["1e400"])
     func invalidID(_ json: String) async throws {
         let response = try await post(#"{"jsonrpc":"2.0","id":\#(json),"method":"tools/list"}"#)
         #expect(response.statusCode == 400)
@@ -321,7 +321,7 @@ struct StatelessHTTPRequestIDTests {
 
 @Suite("Request ids over the stateful HTTP transport")
 struct StatefulHTTPRequestIDTests {
-    @Test("An invalid id gets 400 and -32600 with a null id", arguments: invalidIDs)
+    @Test("An invalid id gets 400 and -32600 with a null id", arguments: invalidIDs + ["1e400"])
     func invalidID(_ json: String) async throws {
         let transport = StatefulHTTPServerTransport(validationPipeline: StandardValidationPipeline(validators: []))
         try await transport.connect()

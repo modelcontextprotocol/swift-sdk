@@ -420,8 +420,11 @@ package enum JSONRPCMessageKind: Decodable {
     static func classificationError(for data: Data) -> MCPError {
         // JSON-RPC 2.0 §5.1 reserves -32700 for invalid JSON. Scalars and arrays
         // are valid JSON, but are not single messages on the HTTP transport.
+        // JSONDecoder, unlike JSONSerialization, reads a number out of range
+        // such as `1e400` as valid JSON.
+        struct AnyJSON: Decodable { init(from decoder: Decoder) {} }
         do {
-            _ = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+            _ = try JSONDecoder().decode(AnyJSON.self, from: data)
             return .invalidRequest("Invalid JSON-RPC message")
         } catch {
             return .parseError("Invalid JSON-RPC message")

@@ -168,11 +168,12 @@ private let validResponseBodies = [
     #"{"jsonrpc":"2.0","id":"r","error":{"code":-32603,"message":"failed"}}"#,
     // The answer to a request whose id could not be read (JSON-RPC 2.0 §5).
     #"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#,
-    // The transports read the shape of a message, not its content: `Server`
-    // fails the request an error without its `code` names. Over HTTP its
-    // -32600 has nowhere to go, so the POST gets 202 as for any answer.
-    #"{"jsonrpc":"2.0","id":"r","error":{"message":"failed"}}"#,
 ]
+
+/// An answer with a valid shape whose content `Server` cannot read: an error
+/// without its `code`. The transports read the shape of a message only, so
+/// its POST gets 202; `Server` then fails the request it names.
+private let unreadableAnswerBody = #"{"jsonrpc":"2.0","id":"r","error":{"message":"failed"}}"#
 
 /// Drains an SSE stream, collecting raw SSE chunks.
 private actor ChunkCollector {
@@ -952,6 +953,22 @@ struct StatefulHTTPServerTransportTests {
         #expect(response.headers[HTTPHeaderName.sessionID] == sessionID)
     }
 
+    @Test("An answer whose content the server cannot read gets 202 and reaches the server")
+    func testUnreadableAnswerAccepted() async throws {
+        let transport = makeStatefulTransport()
+        let sessionID = try await initializeSession(transport: transport)
+        let answer = Data(unreadableAnswerBody.utf8)
+        let response = await transport.handleRequest(makeStatefulPOSTRequest(body: answer, sessionID: sessionID))
+        await transport.disconnect()
+
+        #expect(response.statusCode == 202)
+        var received: [Data] = []
+        do {
+            for try await data in await transport.receive() { received.append(data) }
+        } catch {}
+        #expect(received == [answer])
+    }
+
     @Test("An answer without jsonrpc 2.0 gets 400 and reaches the server only once validated")
     func testInvalidAnswerReachesServerOnceValidated() async throws {
         let transport = StatefulHTTPServerTransport(
@@ -1642,6 +1659,22 @@ struct StatelessHTTPServerTransportTests {
 
         #expect(response.statusCode == 202)
         #expect(response.bodyData == nil)
+    }
+
+    @Test("An answer whose content the server cannot read gets 202 and reaches the server")
+    func testUnreadableAnswerAccepted() async throws {
+        let transport = makeStatelessTransport()
+        try await transport.connect()
+        let answer = Data(unreadableAnswerBody.utf8)
+        let response = await transport.handleRequest(makeStatelessPOSTRequest(body: answer))
+        await transport.disconnect()
+
+        #expect(response.statusCode == 202)
+        var received: [Data] = []
+        do {
+            for try await data in await transport.receive() { received.append(data) }
+        } catch {}
+        #expect(received == [answer])
     }
 
     @Test("An answer without jsonrpc 2.0 gets 400 and is given to the server")
