@@ -79,8 +79,10 @@ public enum CreateElicitation: Method {
         case url(URLParameters)
         /// A mode the SDK does not know, from a later revision: the mode and the
         /// whole `params` as received.
-        /// It encodes back to the same JSON value, though not always the same
-        /// bytes: key order and number formatting may change.
+        /// It encodes back to the same JSON value, except that a number is read
+        /// as an `Int` or a `Double`, so one outside their range or precision is
+        /// rounded. The bytes can differ: key order, whitespace, string escapes
+        /// and number formatting may change.
         case unknown(mode: Elicitation.Mode, Value)
 
         /// Parameters for form-based elicitation

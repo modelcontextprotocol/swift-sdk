@@ -18,7 +18,7 @@ private func value(_ json: String) throws -> Value {
 struct UnknownKindTests {
     private let block = #"{"type":"hologram","uri":"holo://1","frames":[1,2],"_meta":{"k":"v"}}"#
 
-    @Test("A tool content block of an unknown type is kept and re-encoded as received")
+    @Test("A tool content block of an unknown type is kept and encodes back to the same value")
     func toolContent() throws {
         let (content, encoded) = try roundTrip(Tool.Content.self, block)
         guard case .unknown(let type, let body) = content else {
@@ -84,6 +84,15 @@ struct UnknownKindTests {
         #expect(request.method == "tasks/approve")
         #expect(encoded == (try value(json)))
         #expect(request.isSupported(by: .init()))
+    }
+
+    @Test("An input request of an unknown method is written back with its method and params only")
+    func inputRequestWithoutParams() throws {
+        for json in [#"{"method":"tasks/approve"}"#, #"{"method":"tasks/approve","params":null,"extra":1}"#] {
+            let (request, encoded) = try roundTrip(InputRequest.self, json)
+            #expect(request == .unknown(method: "tasks/approve", params: [:]))
+            #expect(encoded == ["method": "tasks/approve", "params": [:]])
+        }
     }
 
     @Test("An input response of an unknown shape is kept")
