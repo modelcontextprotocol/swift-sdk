@@ -242,8 +242,13 @@ failing it:
 | `InputResponse` | `.unknown(_:)`: a result of another shape | decoded as a sampling result, and failed |
 | `CreateElicitation.Parameters` | `.unknown(mode:_:)` | the request failed to decode |
 
-A block or request is encoded as it was received. An exhaustive `switch` needs
-the new case or a `default`; these enums gain no other case in 1.x.
+An unknown block or elicitation `params` encodes back to the same JSON value as
+received, except that a number is read as an `Int` or a `Double`, so one
+outside their range or precision is rounded. The bytes can differ: key order,
+whitespace, string escapes and number formatting may change. An unknown
+`InputRequest` is written back with only its `method` and `params`, and with
+`"params": {}` when it had none. An exhaustive `switch` needs the new case or a
+`default`; these enums gain no other case in 1.x.
 
 ### Client convenience methods
 

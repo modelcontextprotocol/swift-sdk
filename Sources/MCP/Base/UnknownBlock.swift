@@ -5,8 +5,10 @@ import Foundation
 enum UnknownBlock {
     /// The object `decoder` holds, with strings as written: a `data:` URL
     /// stays a string, so the block encodes back to the same JSON value,
-    /// though not always the same bytes: key order and number formatting
-    /// may change (`1.0` is written `1`).
+    /// except that a number is read as an `Int` or a `Double`, so one outside
+    /// their range or precision is rounded. The bytes can differ: key order,
+    /// whitespace, string escapes and number formatting may change (`1.0` is
+    /// written `1`).
     static func decode(from decoder: any Decoder) throws -> Value {
         try Value.Preserved(from: decoder).value
     }

@@ -147,7 +147,11 @@ public struct Tool: Hashable, Codable, Sendable {
             annotations: Resource.Annotations? = nil
         )
         /// A block of a type the SDK does not know, from a later revision: its
-        /// `type` and the whole block as received. It is encoded as received.
+        /// `type` and the whole block as received.
+        /// It encodes back to the same JSON value, except that a number is read
+        /// as an `Int` or a `Double`, so one outside their range or precision is
+        /// rounded. The bytes can differ: key order, whitespace, string escapes
+        /// and number formatting may change.
         case unknown(type: String, Value)
 
         private enum CodingKeys: String, CodingKey {
