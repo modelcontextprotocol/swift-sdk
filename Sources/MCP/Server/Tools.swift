@@ -147,7 +147,11 @@ public struct Tool: Hashable, Codable, Sendable {
             annotations: Resource.Annotations? = nil
         )
         /// A block of a type the SDK does not know, from a later revision: its
-        /// `type` and the whole block as received. It is encoded as received.
+        /// `type` and the whole block as received.
+        /// It encodes back to the same JSON value, except that a number is read
+        /// as an `Int` or a `Double`, so one outside their range or precision is
+        /// rounded. The bytes can differ: key order, whitespace, string escapes
+        /// and number formatting may change.
         case unknown(type: String, Value)
 
         private enum CodingKeys: String, CodingKey {
@@ -742,7 +746,7 @@ extension CallTool.Result: InputRequiringResult {
 }
 
 /// When the list of available tools changes, servers that declared the listChanged capability SHOULD send a notification:
-/// - SeeAlso: https://spec.modelcontextprotocol.io/specification/2025-06-18/server/tools/#list-changed-notification
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools#list-changed-notification
 public struct ToolListChangedNotification: Notification {
     public static let name: String = "notifications/tools/list_changed"
 }

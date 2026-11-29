@@ -9,7 +9,7 @@ import Logging
 
 /// An implementation of the MCP Streamable HTTP transport protocol for clients.
 ///
-/// This transport implements the [Streamable HTTP transport](https://spec.modelcontextprotocol.io/specification/2025-11-25/basic/transports#streamable-http)
+/// This transport implements the [Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#streamable-http)
 /// of the Model Context Protocol. On stateless (2026-07-28) connections it
 /// also sends the `Mcp-Method`, `Mcp-Name` and `Mcp-Param-*` request headers.
 ///
