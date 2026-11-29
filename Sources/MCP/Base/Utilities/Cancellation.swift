@@ -1,13 +1,19 @@
 import Foundation
 
 /// The Model Context Protocol supports cancellation of requests through
-/// notification messages. Either side can send a cancellation notification
-/// to indicate that a previously-issued request should be cancelled.
+/// notification messages.
+///
+/// In the handshake revisions either side sends it to cancel a request it
+/// sent. At 2026-07-28 a client sends it on every transport except Streamable
+/// HTTP, where closing the request's response stream cancels the request, and
+/// a server sends it only to tear down a `subscriptions/listen` stream the
+/// client opened.
 ///
 /// Cancellation is advisory: the receiver should make a best-effort attempt
 /// to cancel the operation, but may not always be able to do so.
 ///
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/cancellation
 public struct CancelledNotification: Notification {
     public static let name: String = "notifications/cancelled"
 

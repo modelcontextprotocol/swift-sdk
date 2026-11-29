@@ -1679,7 +1679,7 @@ public actor Server {
     /// response is the teardown, so nothing is sent there; nor after a
     /// stream the client cancelled.
     ///
-    /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/utilities/cancellation
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/cancellation
     private func sendListenTeardown(_ id: ID) async {
         guard !isSessionless, let connection else { return }
         let cancelled = CancelledNotification.message(.init(requestId: id, reason: "Subscription closed"))

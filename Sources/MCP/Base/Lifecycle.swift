@@ -4,7 +4,15 @@
 /// - Exchange and negotiate capabilities
 /// - Share implementation details
 ///
-/// - SeeAlso: https://spec.modelcontextprotocol.io/specification/2024-11-05/basic/lifecycle/#initialization
+/// `initialize` exists only in the handshake revisions (``Version/handshake``). 2026-07-28 removes
+/// it ([SEP-2575](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2575)): each
+/// request carries its protocol version and client capabilities in `_meta`, and `server/discover`
+/// advertises what the server supports. A server that serves stateless requests answers a stateless
+/// `initialize` with -32601 (method not found). A client in ``Client/ProtocolMode/automatic`` mode
+/// sends `server/discover` first and falls back to `initialize` on the signals that mode lists.
+///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#initialization
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/changelog
 public enum Initialize: Method {
     public static let name: String = "initialize"
 
@@ -101,7 +109,14 @@ public enum Initialize: Method {
 }
 
 /// After successful initialization, the client MUST send an initialized notification to indicate it is ready to begin normal operations.
-/// - SeeAlso: https://spec.modelcontextprotocol.io/specification/2024-11-05/basic/lifecycle/#initialization
+///
+/// Like ``Initialize``, `notifications/initialized` exists only in the handshake revisions;
+/// 2026-07-28 removes it
+/// ([SEP-2575](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2575)). A client
+/// sends it only after an `initialize` exchange.
+///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#initialization
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/changelog
 public struct InitializedNotification: Notification {
     public static let name: String = "notifications/initialized"
 }

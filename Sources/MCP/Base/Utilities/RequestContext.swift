@@ -1,12 +1,15 @@
 import Foundation
 
-/// A context object that wraps a pending request, providing both the request ID
-/// and a Task handle for the asynchronous operation.
+/// A request the client sent: its ID and the task that awaits its response.
 ///
-/// This allows you to track and cancel in-flight requests by sending
-/// a CancelledNotification to the receiver (client or server).
+/// Cancel the request with `Client.cancelRequest(_:reason:)` or by cancelling
+/// the task that awaits ``value``. How the cancellation reaches the server
+/// depends on the revision and transport: at 2026-07-28 over Streamable HTTP
+/// the client closes the request's response stream; otherwise it sends
+/// `notifications/cancelled`.
 ///
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/cancellation#transport-specific-cancellation
 public struct RequestContext<Output: Sendable & Decodable>: Sendable {
     /// The unique identifier for this request.
     public let requestID: ID
