@@ -651,6 +651,26 @@ struct BatchTests {
     }
 }
 
+private let invalidStreamMessages: [(String, Int, Value)] = [
+    (#"{"jsonrpc":"2.0","bogus":true}"#, -32600, .null),
+    (#"{"not_a_valid_request":true}"#, -32600, .null),
+    (#"{"jsonrpc":"2.0","id":7}"#, -32600, 7),
+    // A request whose `params` hold a number no `Value` holds keeps its `id`.
+    (#"{"jsonrpc":"2.0","id":7,"method":"ping","params":{"x":1e400}}"#, -32600, 7),
+    // A response's `id` names a request of the server, not one of the peer.
+    (#"{"id":5,"result":{}}"#, -32600, .null),
+    (#"{"jsonrpc":"1.0","id":5,"error":{"code":-32603,"message":"failed"}}"#, -32600, .null),
+    ("{}", -32600, .null),
+    ("null", -32600, .null),
+    ("true", -32600, .null),
+    ("42", -32600, .null),
+    (#""text""#, -32600, .null),
+    ("not valid json{", -32700, .null),
+    (#"{"jsonrpc":"2.0","id":7"#, -32700, .null),
+    ("[1,", -32700, .null),
+    ("true false", -32700, .null),
+]
+
 @Suite("Server replies", .timeLimit(.minutes(1)))
 struct ServerReplyTests {
     private actor Inbox {
@@ -727,14 +747,36 @@ struct ServerReplyTests {
         await server.stop()
     }
 
-    @Test("A message that cannot be read is answered with a null id")
+    @Test("Invalid stream messages distinguish syntax from message errors", arguments: invalidStreamMessages)
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
-    func unreadableMessage() async throws {
+    func unreadableMessage(_ body: String, _ expectedCode: Int, _ expectedID: Value) async throws {
         let server = await makeServer()
-        let replies = try await exchange(server, [#"{"jsonrpc":"2.0","bogus":true}"#])
+        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let peer = RawPeer(clientEnd)
+        try await server.start(transport: serverEnd)
+        try await peer.start()
+        try await peer.send(body)
+        // Valid notifications and responses must still get no reply.
+        try await peer.send(#"{"jsonrpc":"2.0","method":"notifications/vendor"}"#)
+        try await peer.send(#"{"jsonrpc":"2.0","id":"response","result":{}}"#)
+        try await peer.send(#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#)
+        try await peer.sync("sentinel")
+        let replies = await peer.received.filter { $0.objectValue?["id"] != "sentinel" }
+        await peer.stop()
+        await server.stop()
+
         #expect(replies.count == 1)
-        #expect(replies.first?.objectValue?["id"] == .null)
-        #expect(replies.first?.objectValue?["error"]?.objectValue?["code"] == -32700)
+        expectWire(
+            try #require(replies.first),
+            matches: ["jsonrpc": "2.0", "id": expectedID, "error": ["code": .int(expectedCode)]])
+    }
+
+    @Test("A result with a null id gets -32600, as over HTTP and in a batch")
+    @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
+    func nullIDResult() async {
+        await withKnownIssue("`Response` decodes a null id as \"\", so the message is read as a response") {
+            try await unreadableMessage(#"{"jsonrpc":"2.0","id":null,"result":{}}"#, -32600, .null)
+        }
     }
 
     @Test("An empty batch is answered with a null id")

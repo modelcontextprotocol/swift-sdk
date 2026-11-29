@@ -1351,6 +1351,16 @@ public actor HTTPClientTransport: Transport {
         return detail == sseLineTooLong || detail == sseEventTooLong
     }
 
+    /// The ID of the request a server message answers: a response, or one
+    /// whose `jsonrpc` is not `"2.0"`. `Client` fails the request an answer
+    /// it cannot read names, so the stream that carried it is done either way.
+    static func answeredRequestID(in data: Data) -> String? {
+        switch JSONRPCMessageKind(data: data) {
+        case .response(let id?), .invalidResponse(let id): id
+        default: nil
+        }
+    }
+
     /// Reads SSE events and yields their messages. `onEventID` and
     /// `onRetry` see each event's `id` (empty when the event resets it) and
     /// `retry`, `onMessage` each message, `onResponse` the ID of each
@@ -1405,7 +1415,7 @@ public actor HTTPClientTransport: Transport {
                     onMessage()
                     var delivered: String?
                     if responseID != nil || onResponse != nil,
-                        case .response(let id) = JSONRPCMessageKind(data: data)
+                        let id = Self.answeredRequestID(in: data)
                     {
                         onResponse?(id)
                         delivered = id

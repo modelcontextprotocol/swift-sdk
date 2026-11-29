@@ -101,7 +101,8 @@ Per-request behavior inside a stateless handler:
 
 POST handling, in order:
 
-1. Empty body or unclassifiable JSON-RPC: 400 -32700.
+1. Empty body or invalid JSON: 400 -32700. Valid JSON that is not a single JSON-RPC message
+   (an array, a scalar, an object with no `method`, `result` or `error`): 400 -32600.
 2. Validation pipeline. Defaults: `OriginValidator.localhost()`,
    `AcceptHeaderValidator(mode: .jsonOnly)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`
    (accepts `Version.stateless + Version.handshake`; unknown → 400 -32022).
@@ -112,7 +113,9 @@ POST handling, in order:
    honored only when it names, by id value, exactly one request in flight with the same
    `Authorization` header: it is rewritten to that request's internal id, and the exchange is
    forgotten and ends without a JSON-RPC response (202 when no reply was sent yet, otherwise the
-   SSE stream ends). Otherwise it is dropped.
+   SSE stream ends). Otherwise it is dropped. A response whose `jsonrpc` is not `"2.0"`, with a
+   string or integer `id`: yielded to the server, which fails the request it names, and 400
+   -32600 with `"id": null`.
 5. Requests: `MCP-Protocol-Version` against `_meta`. Stateless header without `_meta` version:
    -32602. Different versions, or a stateless `_meta` version without a matching header: -32020.
 6. The request id is replaced with `mcp-http-<uuid>` and the request is yielded to the server.

@@ -202,7 +202,11 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
         }
 
         switch kind {
-        case .response(let id):
+        case .response(nil):
+            // The server's -32600 for an answer it could not read, whose POST
+            // was already answered.
+            logger.debug("Outgoing response without an id dropped")
+        case .response(let id?):
             guard let exchange = exchanges.removeValue(forKey: id) else {
                 logger.debug("No waiter for response", metadata: ["requestID": "\(id)"])
                 return
@@ -230,6 +234,8 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
 
         case .invalid(let method, _, _):
             logger.warning("Invalid outgoing message dropped", metadata: ["method": "\(method)"])
+        case .invalidResponse:
+            logger.warning("Invalid outgoing response dropped")
         }
     }
 
@@ -295,7 +301,7 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
             let normalized = try? JSONSerialization.data(withJSONObject: json, options: [.withoutEscapingSlashes]),
             let messageKind = JSONRPCMessageKind(data: normalized)
         else {
-            return .error(statusCode: 400, .parseError("Invalid JSON-RPC message"))
+            return .error(statusCode: 400, JSONRPCMessageKind.classificationError(for: body))
         }
 
         // One probe for the id and the `_meta` version.
@@ -304,7 +310,7 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
         switch messageKind {
         case .request: requestID = fields.id
         case .invalid(_, let id, _): requestID = id
-        case .notification, .response: break
+        case .notification, .response, .invalidResponse: break
         }
 
         // Validators see the versions the server serves, so a version it
@@ -325,6 +331,12 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
             // JSON-RPC 2.0 §5: a request whose `id` or `jsonrpc` is invalid is
             // answered with -32600 before the headers are checked, not 202.
             return .error(statusCode: 400, .invalidRequest(reason), id: requestID)
+
+        case .invalidResponse:
+            // Validated like any POST, then given to the server so that the
+            // request it names fails instead of waiting.
+            incomingContinuation.yield(body)
+            return .error(statusCode: 400, .invalidRequest(InvalidRequestReason.jsonrpc))
 
         case .notification(let method) where method == CancelledNotification.name:
             if let mismatch = Self.standardHeaderError(request, fields: fields) {

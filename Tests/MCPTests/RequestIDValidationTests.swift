@@ -147,8 +147,28 @@ struct StreamRequestIDTests {
 
     @Test("A batch of responses gets no reply")
     func batchOfResponses() async throws {
-        let batch = #"[{"jsonrpc":"2.0","id":5,"result":{}},{"jsonrpc":"2.0","id":"x","result":{}}]"#
+        let batch =
+            #"[{"jsonrpc":"2.0","id":5,"result":{}},{"jsonrpc":"2.0","id":"x","result":{}},"#
+            + #"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}]"#
         #expect(try await replies(to: batch, expected: 0).isEmpty)
+    }
+
+    @Test(
+        "An invalid response version in a batch is not attributed to the peer's request",
+        arguments: [
+            #"{"id":5,"result":{}}"#,
+            #"{"jsonrpc":"1.0","id":"r","error":{"code":-32603,"message":"failed"}}"#,
+        ])
+    func batchInvalidResponseVersion(_ response: String) async throws {
+        let batch = "[\(response)," + #"{"jsonrpc":"2.0","id":2,"method":"tools/list"}]"#
+        let replies = try await replies(to: batch)
+        let items = try #require(replies.first?.arrayValue)
+        #expect(items.count == 2)
+        expectWire(
+            try #require(items.first),
+            matches: ["jsonrpc": "2.0", "id": .null, "error": ["code": -32600]])
+        #expect(items.last?.objectValue?["id"] == 2)
+        #expect(items.last?.objectValue?["result"] != nil)
     }
 
     @Test("A response in a batch answers the server's pending request")
@@ -193,6 +213,47 @@ struct StreamRequestIDTests {
         await server.stop()
         _ = await roots.result
     }
+
+    @Test(
+        "An unreadable answer fails the server's pending request and gets -32600 with a null id",
+        arguments: [
+            // No `jsonrpc`.
+            #"{"id":ID,"result":{"roots":[]}}"#,
+            // An error without its `code`.
+            #"{"jsonrpc":"2.0","id":ID,"error":{"message":"x"}}"#,
+            // A number no `Value` holds.
+            #"{"jsonrpc":"2.0","id":ID,"result":{"roots":[],"x":1e400}}"#,
+        ], [false, true])
+    @available(*, deprecated, message: "listRoots is deprecated by SEP-2577")
+    func unreadableAnswerFailsRequest(_ template: String, batched: Bool) async throws {
+        let server = await makeServer()
+        let (peer, serverEnd) = await InMemoryTransport.createConnectedPair()
+        try await server.start(transport: serverEnd)
+        try await peer.connect()
+        var messages = await peer.receive().makeAsyncIterator()
+        try await peer.send(
+            Data(
+                #"{"jsonrpc":"2.0","id":"init","method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"roots":{}},"clientInfo":{"name":"c","version":"1"}}}"#
+                    .utf8))
+        #expect(try decode(try await messages.next()).objectValue?["id"] == "init")
+        try await peer.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+
+        let roots = Task { try await server.listRoots() }
+        let request = try decode(try await messages.next())
+        let id = String(decoding: try JSONEncoder().encode(try #require(request.objectValue?["id"])), as: UTF8.self)
+        let answer = template.replacingOccurrences(of: "ID", with: id)
+        try await peer.send(Data((batched ? "[\(answer)]" : answer).utf8))
+
+        let reply = try decode(try await messages.next())
+        expectWire(
+            try #require(batched ? reply.arrayValue?.first : reply),
+            matches: ["jsonrpc": "2.0", "id": .null, "error": ["code": -32600]])
+        let result = await outcome(within: .seconds(5)) { try await roots.value }
+        #expect(!result.didTimeOut, "listRoots never completed")
+        #expect(result.mcpError == .internalError("The client sent an invalid response"))
+        await peer.disconnect()
+        await server.stop()
+    }
 }
 
 @Suite("Request ids over the stateless HTTP transport", .timeLimit(.minutes(1)))
@@ -232,7 +293,7 @@ struct StatelessHTTPRequestIDTests {
         #expect(try decode(response.bodyData).objectValue?["id"] == "")
     }
 
-    @Test("An invalid id gets 400 and -32600 with a null id", arguments: invalidIDs)
+    @Test("An invalid id gets 400 and -32600 with a null id", arguments: invalidIDs + ["1e400"])
     func invalidID(_ json: String) async throws {
         let response = try await post(#"{"jsonrpc":"2.0","id":\#(json),"method":"tools/list"}"#)
         #expect(response.statusCode == 400)
@@ -260,7 +321,7 @@ struct StatelessHTTPRequestIDTests {
 
 @Suite("Request ids over the stateful HTTP transport")
 struct StatefulHTTPRequestIDTests {
-    @Test("An invalid id gets 400 and -32600 with a null id", arguments: invalidIDs)
+    @Test("An invalid id gets 400 and -32600 with a null id", arguments: invalidIDs + ["1e400"])
     func invalidID(_ json: String) async throws {
         let transport = StatefulHTTPServerTransport(validationPipeline: StandardValidationPipeline(validators: []))
         try await transport.connect()

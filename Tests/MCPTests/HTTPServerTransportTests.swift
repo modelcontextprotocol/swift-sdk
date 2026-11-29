@@ -132,6 +132,49 @@ private func makeStatelessTransport() -> StatelessHTTPServerTransport {
     )
 }
 
+private let invalidMessageBodies: [(String, Int)] = [
+    (#"{"not_a_valid_request":true}"#, -32600),
+    (#"{"jsonrpc":"2.0","id":7}"#, -32600),
+    (#"{"jsonrpc":"2.0","id":"request"}"#, -32600),
+    (#"{"jsonrpc":"2.0","method":42}"#, -32600),
+    (#"{"id":1,"result":{}}"#, -32600),
+    (#"{"jsonrpc":"1.0","id":1,"result":{}}"#, -32600),
+    (#"{"jsonrpc":null,"id":1,"result":{}}"#, -32600),
+    (#"{"jsonrpc":2.0,"id":1,"result":{}}"#, -32600),
+    (#"{"id":"r","error":{"code":-32603,"message":"failed"}}"#, -32600),
+    (#"{"jsonrpc":"1.0","id":"r","error":{"code":-32603,"message":"failed"}}"#, -32600),
+    // Only an error may answer with `"id": null` (JSON-RPC 2.0 §5).
+    (#"{"jsonrpc":"2.0","id":null,"result":{}}"#, -32600),
+    (#"{"jsonrpc":"1.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#, -32600),
+    ("{}", -32600),
+    ("[]", -32600),
+    ("[1,2,3]", -32600),
+    (#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#, -32600),
+    ("null", -32600),
+    ("true", -32600),
+    ("false", -32600),
+    ("42", -32600),
+    ("1.5", -32600),
+    (#""text""#, -32600),
+    ("not valid json{", -32700),
+    (#"{"jsonrpc":"2.0","id":7"#, -32700),
+    ("[1,", -32700),
+    ("true false", -32700),
+    (" \n\t", -32700),
+]
+
+private let validResponseBodies = [
+    #"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+    #"{"jsonrpc":"2.0","id":"r","error":{"code":-32603,"message":"failed"}}"#,
+    // The answer to a request whose id could not be read (JSON-RPC 2.0 §5).
+    #"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#,
+]
+
+/// An answer with a valid shape whose content `Server` cannot read: an error
+/// without its `code`. The transports read the shape of a message only, so
+/// its POST gets 202; `Server` then fails the request it names.
+private let unreadableAnswerBody = #"{"jsonrpc":"2.0","id":"r","error":{"message":"failed"}}"#
+
 /// Drains an SSE stream, collecting raw SSE chunks.
 private actor ChunkCollector {
     var chunks: [Data] = []
@@ -879,17 +922,122 @@ struct StatefulHTTPServerTransportTests {
         await transport.disconnect()
     }
 
-    @Test("Invalid JSON body returns 400")
-    func testInvalidJSONReturns400() async throws {
+    @Test("Invalid bodies return the appropriate JSON-RPC error", arguments: invalidMessageBodies)
+    func testInvalidBodyErrorCode(_ body: String, _ expectedCode: Int) async throws {
         let transport = makeStatefulTransport()
         let sessionID = try await initializeSession(transport: transport)
 
         let response = await transport.handleRequest(
-            makeStatefulPOSTRequest(body: Data("not json".utf8), sessionID: sessionID)
+            makeStatefulPOSTRequest(body: Data(body.utf8), sessionID: sessionID)
         )
+        await transport.disconnect()
 
         #expect(response.statusCode == 400)
+        #expect(response.headers[HTTPHeaderName.sessionID] == sessionID)
+        #expect(response.headers[HTTPHeaderName.contentType] == "application/json")
+        let data = try #require(response.bodyData)
+        let json = try JSONDecoder().decode(Value.self, from: data)
+        expectWire(json, matches: ["jsonrpc": "2.0", "id": .null, "error": ["code": .int(expectedCode)]])
+    }
+
+    @Test("Valid JSON-RPC responses are still accepted", arguments: validResponseBodies)
+    func testValidResponseAccepted(_ body: String) async throws {
+        let transport = makeStatefulTransport()
+        let sessionID = try await initializeSession(transport: transport)
+        let response = await transport.handleRequest(
+            makeStatefulPOSTRequest(body: Data(body.utf8), sessionID: sessionID))
         await transport.disconnect()
+
+        #expect(response.statusCode == 202)
+        #expect(response.bodyData == nil)
+        #expect(response.headers[HTTPHeaderName.sessionID] == sessionID)
+    }
+
+    @Test("An answer whose content the server cannot read gets 202 and reaches the server")
+    func testUnreadableAnswerAccepted() async throws {
+        let transport = makeStatefulTransport()
+        let sessionID = try await initializeSession(transport: transport)
+        let answer = Data(unreadableAnswerBody.utf8)
+        let response = await transport.handleRequest(makeStatefulPOSTRequest(body: answer, sessionID: sessionID))
+        await transport.disconnect()
+
+        #expect(response.statusCode == 202)
+        var received: [Data] = []
+        do {
+            for try await data in await transport.receive() { received.append(data) }
+        } catch {}
+        #expect(received == [answer])
+    }
+
+    @Test("An answer without jsonrpc 2.0 gets 400 and reaches the server only once validated")
+    func testInvalidAnswerReachesServerOnceValidated() async throws {
+        let transport = StatefulHTTPServerTransport(
+            validationPipeline: StandardValidationPipeline(validators: [SessionValidator()]))
+        let sessionID = try await initializeSession(transport: transport)
+        let answer = Data(#"{"id":"r1","result":{}}"#.utf8)
+
+        let refused = await transport.handleRequest(makeStatefulPOSTRequest(body: answer, sessionID: "other"))
+        let response = await transport.handleRequest(makeStatefulPOSTRequest(body: answer, sessionID: sessionID))
+        await transport.disconnect()
+
+        #expect(refused.statusCode == 404)
+        #expect(response.statusCode == 400)
+        #expect(response.headers[HTTPHeaderName.sessionID] == sessionID)
+        let json = try JSONDecoder().decode(Value.self, from: try #require(response.bodyData))
+        expectWire(json, matches: ["jsonrpc": "2.0", "id": .null, "error": ["code": -32600]])
+        // Only the validated POST is given to the server.
+        var received: [Data] = []
+        do {
+            for try await data in await transport.receive() { received.append(data) }
+        } catch {}
+        #expect(received == [answer])
+    }
+
+    @Test("A server request answered without jsonrpc 2.0 fails instead of waiting")
+    @available(*, deprecated, message: "listRoots is deprecated by SEP-2577")
+    func testInvalidAnswerFailsServerRequest() async throws {
+        let transport = makeStatefulTransport()
+        let server = Server(name: "s", version: "1")
+        try await server.start(transport: transport)
+
+        let initialize =
+            #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"roots":{}},"clientInfo":{"name":"c","version":"1"}}}"#
+        let initResponse = await transport.handleRequest(makeStatefulPOSTRequest(body: Data(initialize.utf8)))
+        let sessionID = try #require(initResponse.headers[HTTPHeaderName.sessionID])
+        _ = try await firstMessage(of: initResponse) { $0.objectValue?["result"] != nil }
+        _ = await transport.handleRequest(
+            makeStatefulPOSTRequest(
+                body: Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8), sessionID: sessionID))
+
+        let get = await transport.handleRequest(makeGETRequest(sessionID: sessionID))
+        let roots = Task { try await server.listRoots() }
+        let request = try await firstMessage(of: get) { $0.objectValue?["method"] == .string(ListRoots.name) }
+        let id = try #require(request.objectValue?["id"])
+
+        let answer = try JSONEncoder().encode(Value.object(["id": id, "result": ["roots": []]]))
+        let response = await transport.handleRequest(makeStatefulPOSTRequest(body: answer, sessionID: sessionID))
+        #expect(response.statusCode == 400)
+
+        let result = await outcome(within: .seconds(5)) { try await roots.value }
+        #expect(!result.didTimeOut, "listRoots never completed")
+        #expect(result.mcpError == .internalError("The client sent an invalid response"))
+        await server.stop()
+    }
+
+    /// The first JSON-RPC message of an SSE response that matches `predicate`.
+    private func firstMessage(of response: HTTPResponse, where predicate: (Value) -> Bool) async throws -> Value {
+        guard case .stream(let stream, _) = response else { throw MCPError.internalError("Not an SSE response") }
+        for try await chunk in stream {
+            for line in String(decoding: chunk, as: UTF8.self).split(separator: "\n")
+            where line.hasPrefix("data: ") {
+                if let message = try? JSONDecoder().decode(Value.self, from: Data(line.dropFirst(6).utf8)),
+                    predicate(message)
+                {
+                    return message
+                }
+            }
+        }
+        throw MCPError.internalError("The stream ended without the message")
     }
 
     // MARK: - OAuth Bearer Validation
@@ -1472,17 +1620,79 @@ struct StatelessHTTPServerTransportTests {
         await transport.disconnect()
     }
 
-    @Test("Invalid JSON body returns 400")
-    func testInvalidJSONReturns400() async throws {
+    @Test(
+        "Invalid bodies return the appropriate JSON-RPC error in both protocol eras",
+        arguments: invalidMessageBodies, [Version.v2025_11_25, Version.v2026_07_28]
+    )
+    func testInvalidBodyErrorCode(_ invalid: (String, Int), protocolVersion: String) async throws {
+        let (body, expectedCode) = invalid
         let transport = makeStatelessTransport()
         try await transport.connect()
 
         let response = await transport.handleRequest(
-            makeStatelessPOSTRequest(body: Data("not json".utf8))
+            HTTPRequest(
+                method: "POST",
+                headers: [
+                    HTTPHeaderName.contentType: "application/json",
+                    HTTPHeaderName.accept: "application/json",
+                    HTTPHeaderName.protocolVersion: protocolVersion,
+                ],
+                body: Data(body.utf8))
         )
+        await transport.disconnect()
 
         #expect(response.statusCode == 400)
+        #expect(response.headers[HTTPHeaderName.sessionID] == nil)
+        #expect(response.headers[HTTPHeaderName.contentType] == "application/json")
+        let data = try #require(response.bodyData)
+        let json = try JSONDecoder().decode(Value.self, from: data)
+        expectWire(json, matches: ["jsonrpc": "2.0", "id": .null, "error": ["code": .int(expectedCode)]])
+    }
+
+    @Test("Valid JSON-RPC responses are still accepted", arguments: validResponseBodies)
+    func testValidResponseAccepted(_ body: String) async throws {
+        let transport = makeStatelessTransport()
+        try await transport.connect()
+        let response = await transport.handleRequest(
+            makeStatelessPOSTRequest(body: Data(body.utf8)))
         await transport.disconnect()
+
+        #expect(response.statusCode == 202)
+        #expect(response.bodyData == nil)
+    }
+
+    @Test("An answer whose content the server cannot read gets 202 and reaches the server")
+    func testUnreadableAnswerAccepted() async throws {
+        let transport = makeStatelessTransport()
+        try await transport.connect()
+        let answer = Data(unreadableAnswerBody.utf8)
+        let response = await transport.handleRequest(makeStatelessPOSTRequest(body: answer))
+        await transport.disconnect()
+
+        #expect(response.statusCode == 202)
+        var received: [Data] = []
+        do {
+            for try await data in await transport.receive() { received.append(data) }
+        } catch {}
+        #expect(received == [answer])
+    }
+
+    @Test("An answer without jsonrpc 2.0 gets 400 and is given to the server")
+    func testInvalidAnswerReachesServer() async throws {
+        let transport = makeStatelessTransport()
+        try await transport.connect()
+        let answer = Data(#"{"jsonrpc":"1.0","id":"r1","error":{"code":-32603,"message":"x"}}"#.utf8)
+        let response = await transport.handleRequest(makeStatelessPOSTRequest(body: answer))
+        await transport.disconnect()
+
+        #expect(response.statusCode == 400)
+        let json = try JSONDecoder().decode(Value.self, from: try #require(response.bodyData))
+        expectWire(json, matches: ["jsonrpc": "2.0", "id": .null, "error": ["code": -32600]])
+        var received: [Data] = []
+        do {
+            for try await data in await transport.receive() { received.append(data) }
+        } catch {}
+        #expect(received == [answer])
     }
 
     // MARK: - Terminated State

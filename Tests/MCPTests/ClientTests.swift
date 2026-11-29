@@ -828,6 +828,9 @@ struct ClientUndecodableResponseTests {
             #"{"jsonrpc":"2.0","id":"ID","error":{"code":"bad","message":"x"}}"#,
             #"{"jsonrpc":"2.0","id":"ID","error":{"message":"x"}}"#,
             #"{"id":"ID","result":{}}"#,
+            // HTTPClientTransport ends the stream on these too.
+            #"{"id":"ID","method":7,"result":{}}"#,
+            #"{"id":"ID","method":null,"error":{"code":-32603,"message":"x"}}"#,
         ])
     func undecodableAnswer(_ template: String) async throws {
         let transport = MockTransport()

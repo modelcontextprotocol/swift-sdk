@@ -388,7 +388,15 @@ public protocol HTTPContextProviding: Sendable {
 package enum JSONRPCMessageKind: Decodable {
     case request(id: String, method: String)
     case notification(method: String)
-    case response(id: String)
+    /// A response; `id` is `nil` for an error response whose `id` is
+    /// `null`, which answers a request whose `id` could not be read and
+    /// names no request (JSON-RPC 2.0 §5).
+    case response(id: String?)
+    /// An answer (a `result` or an `error`) whose `id` is a string or an
+    /// integer but whose `jsonrpc` is not `"2.0"`. It is answered with
+    /// -32600 and `"id": null`, and still given to the server, which fails
+    /// the request it names instead of leaving it waiting.
+    case invalidResponse(id: String)
     /// A message with a string `method` that is neither a valid request
     /// nor a valid notification: its `id` is not a string or an integer, or
     /// its `jsonrpc` is not `"2.0"`. It must be answered with -32600, using
@@ -406,6 +414,21 @@ package enum JSONRPCMessageKind: Decodable {
             return nil
         }
         self = decoded
+    }
+
+    /// The error for data that could not be classified as a JSON-RPC message.
+    static func classificationError(for data: Data) -> MCPError {
+        // JSON-RPC 2.0 §5.1 reserves -32700 for invalid JSON. Scalars and arrays
+        // are valid JSON, but are not single messages on the HTTP transport.
+        // JSONDecoder, unlike JSONSerialization, reads a number out of range
+        // such as `1e400` as valid JSON.
+        struct AnyJSON: Decodable { init(from decoder: Decoder) {} }
+        do {
+            _ = try JSONDecoder().decode(AnyJSON.self, from: data)
+            return .invalidRequest("Invalid JSON-RPC message")
+        } catch {
+            return .parseError("Invalid JSON-RPC message")
+        }
     }
 
     /// Classifies a JSON-RPC object.
@@ -432,8 +455,19 @@ package enum JSONRPCMessageKind: Decodable {
                 let reason = InvalidRequestReason.id(try? container.decode(Value.self, forKey: .id))
                 self = .invalid(method: method, id: nil, reason: reason)
             }
-        } else if container.contains(.result) || container.contains(.error), let id {
-            self = .response(id: id.description)
+        } else if container.contains(.result) || container.contains(.error),
+            id != nil || (isNull && container.contains(.error))
+        {
+            // JSON-RPC 2.0 §5 requires the version on responses too.
+            guard (try? container.decode(String.self, forKey: .jsonrpc)) == "2.0" else {
+                guard let id else {
+                    throw DecodingError.dataCorruptedError(
+                        forKey: .jsonrpc, in: container, debugDescription: InvalidRequestReason.jsonrpc)
+                }
+                self = .invalidResponse(id: id.description)
+                return
+            }
+            self = .response(id: id?.description)
         } else {
             throw DecodingError.dataCorrupted(
                 DecodingError.Context(

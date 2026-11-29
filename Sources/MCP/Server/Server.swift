@@ -505,7 +505,6 @@ public actor Server {
                 for try await data in stream {
                     if Task.isCancelled { break }  // Check cancellation inside loop
 
-                    var requestID: ID?
                     do {
                         // Attempt to decode as batch first, then as individual response, request, or notification
                         if let batch = try? decoder.decode(Server.Batch.self, from: data) {
@@ -517,6 +516,9 @@ public actor Server {
                             // batch's requests are handled.
                             for case .response(let response) in batch.items {
                                 await handleResponse(response)
+                            }
+                            for case .invalidResponse(let id?, _) in batch.items {
+                                failPendingRequest(answeredBy: id)
                             }
                             // Off the receive loop: a batched request may wait
                             // for the client's answer to a bridged input request.
@@ -565,35 +567,41 @@ public actor Server {
                         } else if let message = try? decoder.decode(AnyMessage.self, from: data) {
                             try await handleMessage(message)
                         } else {
-                            // Try to extract request ID from raw JSON if possible
-                            if let json = try? decoder.decode(
-                                [String: Value].self, from: data),
-                                let idValue = json["id"]
-                            {
-                                if let strValue = idValue.stringValue {
-                                    requestID = .string(strValue)
-                                } else if let intValue = idValue.intValue {
-                                    requestID = .number(intValue)
-                                }
+                            // JSON-RPC 2.0 §5.1: -32700 for invalid JSON, -32600
+                            // for valid JSON that is not a message. Classified as
+                            // a batch item is: with its `id` when it is a string
+                            // or an integer, except for a response, whose `id`
+                            // names a request of this server, not one of the
+                            // peer, so it is answered with `"id": null` and fails
+                            // that request, which would otherwise never complete.
+                            guard let item = try? decoder.decode(Server.Batch.Item.self, from: data) else {
+                                let error = JSONRPCMessageKind.classificationError(for: data)
+                                await logger?.warning("Invalid message", metadata: ["error": "\(error)"])
+                                await sendUnattributedError(error)
+                                continue
                             }
-                            throw MCPError.parseError("Invalid message format")
+                            let error = MCPError.invalidRequest("Invalid JSON-RPC message")
+                            await logger?.warning("Invalid message", metadata: ["error": "\(error)"])
+                            switch item {
+                            case .invalid(let id?, _):
+                                try? await send(AnyMethod.response(id: id, error: error))
+                            case .invalidResponse(let id, _):
+                                if let id { failPendingRequest(answeredBy: id) }
+                                await sendUnattributedError(error)
+                            case .invalid(nil, _), .request, .notification, .response:
+                                // A message read here was not read above.
+                                await sendUnattributedError(error)
+                            }
                         }
                     } catch let error where MCPError.isResourceTemporarilyUnavailable(error) {
                         // Resource temporarily unavailable, retry after a short delay
                         try? await Task.sleep(for: .milliseconds(10))
                         continue
                     } catch {
+                        // Unreadable messages are answered above; errors from
+                        // notification handling are only logged.
                         await logger?.error(
                             "Error processing message", metadata: ["error": "\(error)"])
-                        let mcpError =
-                            error as? MCPError ?? MCPError.internalError(error.localizedDescription)
-                        if let requestID {
-                            try? await send(AnyMethod.response(id: requestID, error: mcpError))
-                        } else if case .parseError = mcpError {
-                            // A message that could not be read: `"id": null`.
-                            await sendUnattributedError(mcpError)
-                        }
-                        // Notifications are never answered.
                     }
                 }
             } catch {
@@ -1803,6 +1811,13 @@ public actor Server {
         return pendingRequests.removeValue(forKey: id)
     }
 
+    /// Fails the request `id` names, answered by a message that cannot be
+    /// read; it would otherwise never complete.
+    private func failPendingRequest(answeredBy id: ID) {
+        removePendingResponse(id: id)?.resume(
+            throwing: MCPError.internalError("The client sent an invalid response"))
+    }
+
     // MARK: - Sampling
 
     /// Request sampling from the connected client
@@ -2084,6 +2099,10 @@ public actor Server {
             case notification(Message<AnyNotification>)
             /// An answer to a request this server sent; it gets no reply.
             case response(Response<AnyMethod>)
+            /// An answer to a request this server sent that cannot be read:
+            /// it fails the request its `id` names, and is answered with
+            /// -32600 and `"id": null`.
+            case invalidResponse(answering: ID?, reason: String)
             case invalid(id: ID?, reason: String)
         }
 
@@ -2149,6 +2168,10 @@ public actor Server {
                 case .response:
                     // Handled by the receive loop.
                     continue
+
+                case .invalidResponse(_, let reason):
+                    // The request it answers was failed by the receive loop.
+                    replies.append(.unattributedError(.invalidRequest(reason)))
 
                 case .invalid(let id, let reason):
                     let error = MCPError.invalidRequest(reason)
@@ -3058,8 +3081,8 @@ extension Server.Batch.Item: Decodable {
     /// Classifies an item as ``JSONRPCMessageKind`` does for a single
     /// message. An item that is not a request, a notification or a response
     /// is invalid: its -32600 carries its `id` when it is a string or an
-    /// integer, except for an unreadable response, whose `id` names a request
-    /// of this server, not one of the peer.
+    /// integer. An unreadable response is an ``invalidResponse(answering:reason:)``,
+    /// because its `id` names a request of this server, not one of the peer.
     init(from decoder: Decoder) throws {
         let format = "Invalid batch item format"
         guard let container = try? decoder.container(keyedBy: CodingKeys.self) else {
@@ -3089,11 +3112,15 @@ extension Server.Batch.Item: Decodable {
             if let response = try? Response<AnyMethod>(from: decoder) {
                 self = .response(response)
             } else {
-                self = .invalid(id: nil, reason: format)
+                self = .invalidResponse(answering: id, reason: format)
             }
+        case .invalidResponse:
+            self = .invalidResponse(answering: id, reason: InvalidRequestReason.jsonrpc)
         case nil:
-            // No string `method`, and no `result` or `error` with a valid
-            // `id`, such as `{"jsonrpc": "2.0", "id": 7}`.
+            // Neither a request, a notification nor a response, such as
+            // `{"jsonrpc": "2.0", "id": 7}`. One with a `result` or an `error`
+            // is classified as a response whenever its `id` can be read, so
+            // its `id` here is `nil`.
             self = .invalid(id: id, reason: format)
         }
     }
