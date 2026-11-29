@@ -242,8 +242,9 @@ failing it:
 | `InputResponse` | `.unknown(_:)`: a result of another shape | decoded as a sampling result, and failed |
 | `CreateElicitation.Parameters` | `.unknown(mode:_:)` | the request failed to decode |
 
-A block or request is encoded as it was received. An exhaustive `switch` needs
-the new case or a `default`; these enums gain no other case in 1.x.
+A block or request encodes back to the same JSON value as received, though key
+order and number formatting may change. An exhaustive `switch` needs the new
+case or a `default`; these enums gain no other case in 1.x.
 
 ### Client convenience methods
 

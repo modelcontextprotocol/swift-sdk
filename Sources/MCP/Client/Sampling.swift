@@ -80,7 +80,9 @@ public enum Sampling {
                 /// Tool result content
                 case toolResult(Sampling.ToolResultContent)
                 /// A block of a type the SDK does not know, from a later revision: its
-                /// `type` and the whole block as received. It is encoded as received.
+                /// `type` and the whole block as received.
+                /// It encodes back to the same JSON value, though not always the same
+                /// bytes: key order and number formatting may change.
                 case unknown(type: String, Value)
             }
 
@@ -240,7 +242,9 @@ public enum Sampling {
             /// Resource link
             case resourceLink(uri: String, name: String, title: String?, description: String?, mimeType: String?, annotations: Resource.Annotations?)
             /// A block of a type the SDK does not know, from a later revision: its
-            /// `type` and the whole block as received. It is encoded as received.
+            /// `type` and the whole block as received.
+            /// It encodes back to the same JSON value, though not always the same
+            /// bytes: key order and number formatting may change.
             case unknown(type: String, Value)
         }
 
