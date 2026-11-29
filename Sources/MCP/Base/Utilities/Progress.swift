@@ -5,9 +5,12 @@ import Foundation
 /// The sender (either client or server) that issued the original request may
 /// include a progress token in the request's `_meta` field. If the receiver
 /// supports progress reporting, it can send progress notifications
-/// containing that token to indicate how the operation is proceeding.
+/// containing that token to indicate how the operation is proceeding. At
+/// 2026-07-28, which has no server-to-client requests, only the server sends
+/// them, for requests the client issued.
 ///
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/progress
 public struct ProgressNotification: Notification {
     public static let name: String = "notifications/progress"
 
@@ -97,6 +100,7 @@ public enum ProgressToken: Hashable, Codable, Sendable {
 /// which can contain a progress token for receiving progress notifications.
 ///
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/progress
 public struct Metadata: Hashable, Codable, Sendable {
     /// The field for `key`, or `nil` when it is absent.
     public subscript(_ key: String) -> Value? {

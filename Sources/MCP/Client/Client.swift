@@ -1113,8 +1113,8 @@ public actor Client {
 
     /// Send a request and return a RequestContext that wraps both the request ID and the Task.
     ///
-    /// This allows you to track and cancel the request by sending a CancelledNotification
-    /// to the server using the requestID.
+    /// Cancel the request with ``cancelRequest(_:reason:)``, passing the
+    /// context's `requestID`, or by cancelling the task that awaits its `value`.
     ///
     /// Example:
     /// ```swift
@@ -1129,6 +1129,7 @@ public actor Client {
     /// - Returns: A RequestContext containing the request ID and Task
     /// - Throws: MCPError if the client is not connected
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/cancellation#transport-specific-cancellation
     public func send<M: Method>(_ request: Request<M>) throws -> RequestContext<M.Result> {
         let first = try dispatch(request)
         return RequestContext(requestID: request.id, requestTask: withRoundTrips(request, first: first))
@@ -1631,7 +1632,12 @@ public actor Client {
         listenAcknowledgements[id]?.yield(.success(notifications))
     }
 
-    /// Cancel a request by sending a CancelledNotification to the server.
+    /// Cancels a request the client sent.
+    ///
+    /// At 2026-07-28 over Streamable HTTP, this closes the request's response
+    /// stream, which is the cancellation signal there, and `reason` is not
+    /// sent. Otherwise it sends `notifications/cancelled` carrying `reason`.
+    /// A request not yet sent is never sent, and the server is told nothing.
     ///
     /// According to the MCP specification, cancellation is advisory:
     /// - The server SHOULD stop processing and free resources
@@ -1647,6 +1653,7 @@ public actor Client {
     ///   - reason: An optional human-readable reason for the cancellation
     /// - Throws: MCPError if the notification cannot be sent
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/cancellation#transport-specific-cancellation
     public func cancelRequest(_ requestID: ID, reason: String? = nil) async throws {
         // A request in a multi round-trip exchange: stop its rounds, which
         // cancels running input handlers, and cancel its current round.
