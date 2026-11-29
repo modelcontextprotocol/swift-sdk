@@ -29,6 +29,11 @@ import Logging
     /// This transport allows MCP clients and servers to communicate over TCP/UDP connections
     /// using Apple's Network framework.
     ///
+    /// A received message longer than 16 MiB, or than
+    /// ``BufferConfiguration/maxReceiveBufferSize`` when that is larger, ends the receive stream
+    /// with `internalError` and cancels the connection. With ``BufferConfiguration/unlimited``
+    /// a message has no limit.
+    ///
     /// - Important: This transport is available exclusively on Apple platforms
     ///   (macOS, iOS, watchOS, tvOS, visionOS) as it depends on the Network framework.
     ///
@@ -48,7 +53,7 @@ import Logging
     /// // Initialize the transport with the connection
     /// let transport = NetworkTransport(connection: connection)
     ///
-    /// // For large messages (e.g., images), configure unlimited buffer size
+    /// // For messages longer than 16 MiB (e.g., images), configure unlimited buffer size
     /// let largeBufferTransport = NetworkTransport(
     ///     connection: connection,
     ///     bufferConfig: .unlimited
@@ -241,12 +246,15 @@ import Logging
         /// Configuration for buffer behavior.
         public struct BufferConfiguration: Hashable, Sendable {
             /// Maximum buffer size for receiving data chunks.
-            /// Set to nil for unlimited (uses system default).
+            /// Set to nil for unlimited (uses system default). A received message may be as long
+            /// as 16 MiB or this size, whichever is larger; a longer one ends the receive stream.
+            /// With nil, a message has no limit.
             public let maxReceiveBufferSize: Int?
 
             /// Creates a new buffer configuration.
             ///
-            /// - Parameter maxReceiveBufferSize: Maximum buffer size in bytes (default: 10MB, nil for unlimited)
+            /// - Parameter maxReceiveBufferSize: Maximum buffer size in bytes (default: 10MB, nil for unlimited).
+            ///   A received message may be as long as 16 MiB or this size, whichever is larger.
             public init(maxReceiveBufferSize: Int? = 10 * 1024 * 1024) {
                 self.maxReceiveBufferSize = maxReceiveBufferSize
             }
@@ -254,7 +262,8 @@ import Logging
             /// Default buffer configuration with 10MB limit.
             public static let `default` = BufferConfiguration()
 
-            /// Configuration with no buffer size limit.
+            /// Configuration with no buffer size limit, and no limit on the length of a
+            /// received message.
             public static let unlimited = BufferConfiguration(maxReceiveBufferSize: nil)
         }
 
@@ -269,6 +278,20 @@ import Logging
         /// The bytes the receive buffer's storage spans after the last read was parsed: the
         /// unparsed remainder, plus any consumed prefix still held. Tests check it stays bounded.
         private(set) var receiveBufferSpan = 0
+        /// The bytes the receive loop has searched for a newline. Tests check that a message
+        /// received in many pieces is searched once, not again with each read.
+        private(set) var searchedByteCount = 0
+
+        /// The most bytes a received message may hold, unless the buffer configuration allows
+        /// more: the limit of one SSE line in `HTTPClientTransport`. A longer message ends the
+        /// receive stream.
+        static let maxMessageLength = ServerSentEventParser.maxLineLength
+
+        /// The error of a received message longer than `limit` bytes.
+        static func messageTooLong(limit: Int) -> String {
+            limit == maxMessageLength
+                ? "Message longer than 16 MiB" : "Message longer than \(limit) bytes"
+        }
 
         // Connection is marked nonisolated(unsafe) to allow access from closures
         private nonisolated(unsafe) var connection: NetworkConnectionProtocol
@@ -612,9 +635,16 @@ import Logging
         /// receiving data and yielding complete messages to the message stream.
         /// Messages are delimited by newline characters. A heartbeat from the peer is
         /// 12 bytes with no newline after it, and its timestamp can contain a newline
-        /// byte, so it is consumed by length where a message would start.
+        /// byte, so it is consumed by length where a message would start. A message longer
+        /// than `maxMessageLength`, or than a larger `maxReceiveBufferSize`, ends the stream;
+        /// without a buffer size limit a message has no limit.
         private func receiveLoop() async {
             var buffer = Data()
+            // The bytes at the start of `buffer` already searched for a newline, so each read
+            // searches only the bytes it added.
+            var searched = 0
+            let maxLength =
+                bufferConfig.maxReceiveBufferSize.map { max($0, Self.maxMessageLength) } ?? Int.max
             var consecutiveEmptyReads = 0
             let maxConsecutiveEmptyReads = 5
 
@@ -662,6 +692,7 @@ import Logging
                     // A message never starts with the magic bytes: JSON text starts with `{`, `[`
                     // or whitespace. A line that does is framed by its newline like a message,
                     // unless it passes for a heartbeat (see `Heartbeat.isAtStart(of:)`).
+                    var tooLong = false
                     while !buffer.isEmpty {
                         if Heartbeat.mayStart(buffer) {
                             // Wait for the rest of the heartbeat.
@@ -669,6 +700,7 @@ import Logging
                             if Heartbeat.isAtStart(of: buffer) {
                                 let heartbeatData = Data(buffer.prefix(Heartbeat.encodedLength))
                                 buffer = buffer.dropFirst(Heartbeat.encodedLength)
+                                searched = 0
 
                                 logger.trace("Received heartbeat from peer")
                                 if let heartbeat = Heartbeat.from(data: heartbeatData) {
@@ -678,17 +710,43 @@ import Logging
                             }
                         }
 
-                        guard let newlineIndex = buffer.firstIndex(of: UInt8(ascii: "\n")) else {
+                        let unsearched = buffer[(buffer.startIndex + searched)...]
+                        guard let newlineIndex = unsearched.firstIndex(of: UInt8(ascii: "\n")) else {
+                            searchedByteCount += unsearched.count
+                            searched = buffer.count
                             break
                         }
+                        searchedByteCount += newlineIndex + 1 - unsearched.startIndex
                         let messageData = buffer[..<newlineIndex]
                         buffer = buffer[(newlineIndex + 1)...]
+                        searched = 0
 
+                        guard messageData.count <= maxLength else {
+                            tooLong = true
+                            break
+                        }
                         if !messageData.isEmpty {
                             logger.debug(
                                 "Message received", metadata: ["size": "\(messageData.count)"])
                             messageContinuation.yield(Data(messageData))
                         }
+                    }
+                    // A message over the limit, or the unterminated start of one, ends the stream
+                    // and releases the connection instead of growing the buffer without bound or
+                    // skipping to the next line.
+                    if tooLong || buffer.count > maxLength {
+                        if !isStopping {
+                            logger.error(
+                                "Received a message longer than the limit",
+                                metadata: ["limit": "\(maxLength)"])
+                            isConnected = false
+                            heartbeatTask?.cancel()
+                            heartbeatTask = nil
+                            connection.cancel()
+                            messageContinuation.finish(
+                                throwing: MCPError.internalError(Self.messageTooLong(limit: maxLength)))
+                        }
+                        break
                     }
                     // Slicing only moves startIndex, and the next append grows the same
                     // storage, so drop the consumed prefix.

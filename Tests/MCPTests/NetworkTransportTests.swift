@@ -1053,5 +1053,178 @@ import Testing
             // Verify connection is cleaned up
             #expect(weakConnection == nil, "Connection was not properly cleaned up")
         }
+
+        @Test("A message received in many pieces is searched for its newline once")
+        func testLongMessageIsSearchedOnce() async throws {
+            let mockConnection = MockNetworkConnection()
+            let transport = NetworkTransport(
+                mockConnection,
+                heartbeatConfig: .disabled
+            )
+
+            // A heartbeat, then a message of 1 MiB of text in pieces of 1000 bytes.
+            let message = Data(
+                (#"{"jsonrpc":"2.0","method":"note","params":{"text":""#
+                    + String(repeating: "a", count: 1 << 20) + #""}}"#).utf8)
+            let bytes = message + Data("\n".utf8)
+            mockConnection.queueHeartbeat()
+            for start in stride(from: 0, to: bytes.count, by: 1000) {
+                mockConnection.queueDataForReceiving(
+                    Data(bytes[start..<min(start + 1000, bytes.count)]))
+            }
+
+            try await transport.connect()
+            let stream = await transport.receive()
+            var iterator = stream.makeAsyncIterator()
+            let received = try await iterator.next()
+            let searched = await transport.searchedByteCount
+
+            #expect(received == message)
+            // Each byte of the message once, the newline included, and the heartbeat not at
+            // all. Before the fix each read searched the whole buffer again, more than 500 MiB.
+            #expect(searched == message.count + 1)
+            await transport.disconnect()
+        }
+
+        @Test("A message longer than 16 MiB ends the receive stream and cancels the connection")
+        func testMessageOverLimitEndsStream() async throws {
+            let mockConnection = MockNetworkConnection()
+            let transport = NetworkTransport(
+                mockConnection,
+                heartbeatConfig: .disabled
+            )
+
+            // One byte over the limit and no newline: the limit holds before a message ends.
+            let piece = Data(repeating: UInt8(ascii: "a"), count: 1 << 20)
+            for _ in 0..<(NetworkTransport.maxMessageLength / piece.count) {
+                mockConnection.queueDataForReceiving(piece)
+            }
+            mockConnection.queueDataForReceiving(Data("a".utf8))
+
+            try await transport.connect()
+            let stream = await transport.receive()
+            // Before the fix the transport kept reading into its buffer and the stream stayed open.
+            let result = await outcome(within: .seconds(30)) {
+                for try await _ in stream {}
+            }
+
+            #expect(
+                result.mcpError
+                    == .internalError(NetworkTransport.messageTooLong(limit: NetworkTransport.maxMessageLength)))
+            #expect(mockConnection.state == .cancelled)
+            await transport.disconnect()
+        }
+
+        @Test("A message that ends past 16 MiB in the read that completes it ends the receive stream")
+        func testCompletedMessageOverLimitEndsStream() async throws {
+            let mockConnection = MockNetworkConnection()
+            let transport = NetworkTransport(
+                mockConnection,
+                heartbeatConfig: .disabled
+            )
+
+            // The first read stays under the limit; the second ends the message one byte past
+            // it and carries the next message, which must not be delivered.
+            let limit = NetworkTransport.maxMessageLength
+            mockConnection.queueDataForReceiving(Data(repeating: UInt8(ascii: "a"), count: limit - 1))
+            mockConnection.queueDataForReceiving(
+                Data(("aa\n" + #"{"jsonrpc":"2.0","method":"ping","id":1}"# + "\n").utf8))
+
+            try await transport.connect()
+            let stream = await transport.receive()
+            let delivered = Counter()
+            let result = await outcome(within: .seconds(30)) {
+                for try await _ in stream { await delivered.increment() }
+            }
+            let deliveredCount = await delivered.value
+
+            #expect(
+                result.mcpError
+                    == .internalError(NetworkTransport.messageTooLong(limit: NetworkTransport.maxMessageLength)))
+            #expect(deliveredCount == 0)
+            #expect(mockConnection.state == .cancelled)
+            await transport.disconnect()
+        }
+
+        @Test("A message of exactly 16 MiB is delivered")
+        func testMessageAtLimitIsDelivered() async throws {
+            let mockConnection = MockNetworkConnection()
+            let transport = NetworkTransport(
+                mockConnection,
+                heartbeatConfig: .disabled
+            )
+
+            let limit = NetworkTransport.maxMessageLength
+            mockConnection.queueDataForReceiving(Data(repeating: UInt8(ascii: "a"), count: limit))
+            mockConnection.queueDataForReceiving(Data("\n".utf8))
+
+            try await transport.connect()
+            let stream = await transport.receive()
+            var iterator = stream.makeAsyncIterator()
+            let received = try await iterator.next()
+
+            #expect(received?.count == limit)
+            await transport.disconnect()
+        }
+
+        @Test("With unlimited buffers a message longer than 16 MiB is delivered")
+        func testUnlimitedBuffersDeliverLongerMessage() async throws {
+            let mockConnection = MockNetworkConnection()
+            let transport = NetworkTransport(
+                mockConnection,
+                heartbeatConfig: .disabled,
+                bufferConfig: .unlimited
+            )
+
+            let limit = NetworkTransport.maxMessageLength
+            mockConnection.queueDataForReceiving(Data(repeating: UInt8(ascii: "a"), count: limit + 1))
+            mockConnection.queueDataForReceiving(Data("\n".utf8))
+
+            try await transport.connect()
+            let stream = await transport.receive()
+            var iterator = stream.makeAsyncIterator()
+            let received = try await iterator.next()
+
+            #expect(received?.count == limit + 1)
+            #expect(mockConnection.state != .cancelled)
+            await transport.disconnect()
+        }
+
+        @Test("A buffer size larger than 16 MiB raises the message limit to that size")
+        func testLargerBufferRaisesMessageLimit() async throws {
+            let bufferSize = 20 << 20
+            let mockConnection = MockNetworkConnection()
+            let transport = NetworkTransport(
+                mockConnection,
+                heartbeatConfig: .disabled,
+                bufferConfig: .init(maxReceiveBufferSize: bufferSize)
+            )
+
+            // A message longer than 16 MiB but within the buffer size arrives; one longer than
+            // the buffer size ends the stream.
+            let delivered = NetworkTransport.maxMessageLength + 1
+            mockConnection.queueDataForReceiving(Data(repeating: UInt8(ascii: "a"), count: delivered))
+            mockConnection.queueDataForReceiving(Data("\n".utf8))
+            mockConnection.queueDataForReceiving(Data(repeating: UInt8(ascii: "b"), count: bufferSize + 1))
+
+            try await transport.connect()
+            let stream = await transport.receive()
+            let sizes = Messages()
+            let result = await outcome(within: .seconds(30)) {
+                for try await message in stream { await sizes.append(message.count) }
+            }
+            let receivedSizes = await sizes.values
+
+            #expect(receivedSizes == [delivered])
+            #expect(result.mcpError == .internalError(NetworkTransport.messageTooLong(limit: bufferSize)))
+            #expect(mockConnection.state == .cancelled)
+            await transport.disconnect()
+        }
+
+        /// The sizes of the messages a test received.
+        private actor Messages {
+            private(set) var values: [Int] = []
+            func append(_ value: Int) { values.append(value) }
+        }
     }
 #endif
