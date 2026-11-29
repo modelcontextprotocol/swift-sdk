@@ -760,9 +760,9 @@ session ended.
   Apple platforms. The previous release read each response only once the
   server ended it, dropped SSE bodies and opened no GET stream, so streamed
   results, server-to-client requests and notifications did not arrive.
-- An SSE line, or the data of one event, longer than 16 MiB fails the request
-  with `internalError`. An event that the body ends before its closing blank
-  line is discarded.
+- An SSE line, the data of one event, or an `application/json` response body
+  longer than 16 MiB fails the request with `internalError`. An event that the
+  body ends before its closing blank line is discarded.
 - A 404 to the GET stream of a session stops the stream, which is not
   reopened; the previous release kept reopening it with the expired session
   ID. The session ID is kept, so the next request carries it, receives the

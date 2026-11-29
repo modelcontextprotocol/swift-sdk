@@ -2571,6 +2571,111 @@ import Testing
         override func stopLoading() {}
     }
 
+    /// Answers each request with an `application/json` body in chunks of at
+    /// most 1 MiB, as the script of its session says, and records the bytes
+    /// delivered.
+    private final class LongJSONBodyURLProtocol: URLProtocol {
+        struct Script: Sendable {
+            var length: Int
+            var contentLength: Int? = nil
+            /// Once more bytes than this went out (-1: before the first
+            /// chunk), the body waits up to 30 s for the loading to stop
+            /// before it sends the rest or ends.
+            var pauseAfter: Int? = nil
+        }
+
+        /// `@unchecked Sendable`: `lock` guards its state.
+        final class Log: @unchecked Sendable {
+            private let lock = NSLock()
+            private var bytes = 0
+            private var stopped = false
+
+            func delivered(_ count: Int) { lock.withLock { bytes += count } }
+            func stop() { lock.withLock { stopped = true } }
+
+            /// The bytes delivered, once the loading stopped or all chunks went out.
+            func deliveredWhenStopped() async throws -> Int {
+                let deadline = ContinuousClock.now + .seconds(30)
+                while !lock.withLock({ stopped }) && ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                return lock.withLock { bytes }
+            }
+        }
+
+        static let chunk = 1 << 20
+        private static let keyHeader = "X-Long-Body-Key"
+        private static let lock = NSLock()
+        /// `nonisolated(unsafe)`: `lock` guards it.
+        nonisolated(unsafe) private static var scripts: [String: (Script, Log)] = [:]
+
+        /// A configuration whose requests get `script`, and the log of their bodies.
+        static func configuration(_ script: Script) -> (URLSessionConfiguration, Log) {
+            let key = UUID().uuidString
+            let log = Log()
+            lock.withLock { scripts[key] = (script, log) }
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [LongJSONBodyURLProtocol.self]
+            configuration.httpAdditionalHeaders = [keyHeader: key]
+            return (configuration, log)
+        }
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        /// swift-corelibs-foundation traps on a callback after `stopLoading()`.
+        private let stateLock = NSLock()
+        private var stopped = false
+        private var log: Log?
+        private var isStopped: Bool { stateLock.withLock { stopped } }
+
+        override func startLoading() {
+            let key = request.value(forHTTPHeaderField: Self.keyHeader) ?? ""
+            guard let url = request.url, let (script, log) = Self.lock.withLock({ Self.scripts[key] }) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+                return
+            }
+            stateLock.withLock { self.log = log }
+            var headers = ["Content-Type": "application/json"]
+            if let contentLength = script.contentLength { headers["Content-Length"] = String(contentLength) }
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            let loader = SendableURLProtocol(self)
+            DispatchQueue.global().async { loader.value.stream(script) }
+        }
+
+        private func stream(_ script: Script) {
+            var sent = 0
+            var paused = false
+            while true {
+                guard !isStopped else { return }
+                if let pauseAfter = script.pauseAfter, sent > pauseAfter, !paused {
+                    paused = true
+                    let deadline = Date().addingTimeInterval(30)
+                    while !isStopped && Date() < deadline { Thread.sleep(forTimeInterval: 0.005) }
+                    guard !isStopped else { return }
+                }
+                guard sent < script.length else { break }
+                let count = min(Self.chunk, script.length - sent)
+                // Counted first, so the count is in place once the client has the bytes.
+                stateLock.withLock { log }?.delivered(count)
+                sent += count
+                client?.urlProtocol(self, didLoad: Data(repeating: 0x20, count: count))
+            }
+            guard !isStopped else { return }
+            stateLock.withLock { log }?.stop()
+            client?.urlProtocolDidFinishLoading(self)
+        }
+
+        override func stopLoading() {
+            let log = stateLock.withLock { () -> Log? in
+                stopped = true
+                return self.log
+            }
+            log?.stop()
+        }
+    }
+
     @Suite("HTTP client transport sessions")
     struct HTTPClientTransportSessionTests {
         let endpoint = URL(string: "http://127.0.0.1:9/mcp")!
@@ -2693,6 +2798,82 @@ import Testing
             var delivered: [String] = []
             for try await data in await transport.receive() { delivered.append(String(decoding: data, as: UTF8.self)) }
             #expect(delivered.isEmpty)
+        }
+
+        @Test("A JSON response body over 16 MiB fails the request and is not read further", .timeLimit(.minutes(1)))
+        func oversizedJSONBody() async throws {
+            let limit = ServerSentEventParser.maxEventLength
+            let chunk = LongJSONBodyURLProtocol.chunk
+            // The body pauses past the limit until the client stops it, so the
+            // bytes delivered show where the client stopped reading.
+            let (configuration, log) = LongJSONBodyURLProtocol.configuration(.init(length: 40 * chunk, pauseAfter: limit))
+            let transport = HTTPClientTransport(endpoint: endpoint, configuration: configuration, streaming: false)
+            try await transport.connect()
+            await #expect {
+                try await transport.send(request)
+            } throws: { error in
+                (error as? MCPError) == .internalError("JSON response body longer than 16 MiB")
+            }
+            let delivered = try await log.deliveredWhenStopped()
+            #expect(delivered == limit + chunk, "\(delivered) bytes were delivered")
+            await transport.disconnect()
+            var messages = 0
+            for try await _ in await transport.receive() { messages += 1 }
+            #expect(messages == 0)
+        }
+
+        @Test("A JSON response with a Content-Length over 16 MiB fails before its body is read", .timeLimit(.minutes(1)))
+        func oversizedJSONContentLength() async throws {
+            let chunk = LongJSONBodyURLProtocol.chunk
+            // The body waits before its first chunk until the client stops it.
+            let (configuration, log) = LongJSONBodyURLProtocol.configuration(
+                .init(length: 40 * chunk, contentLength: 40 * chunk, pauseAfter: -1))
+            let transport = HTTPClientTransport(endpoint: endpoint, configuration: configuration, streaming: false)
+            try await transport.connect()
+            await #expect {
+                try await transport.send(request)
+            } throws: { error in
+                (error as? MCPError) == .internalError("JSON response body longer than 16 MiB")
+            }
+            let delivered = try await log.deliveredWhenStopped()
+            #expect(delivered == 0, "\(delivered) bytes were delivered")
+            await transport.disconnect()
+        }
+
+        @Test("A JSON response body one byte over 16 MiB fails the request", .timeLimit(.minutes(1)))
+        func jsonBodyOneByteOverLimit() async throws {
+            let limit = ServerSentEventParser.maxEventLength
+            // The body stays open after its last byte until the client stops it.
+            let (configuration, log) = LongJSONBodyURLProtocol.configuration(.init(length: limit + 1, pauseAfter: limit))
+            let transport = HTTPClientTransport(endpoint: endpoint, configuration: configuration, streaming: false)
+            try await transport.connect()
+            await #expect {
+                try await transport.send(request)
+            } throws: { error in
+                (error as? MCPError) == .internalError("JSON response body longer than 16 MiB")
+            }
+            let delivered = try await log.deliveredWhenStopped()
+            #expect(delivered == limit + 1, "\(delivered) bytes were delivered")
+            await transport.disconnect()
+            var messages = 0
+            for try await _ in await transport.receive() { messages += 1 }
+            #expect(messages == 0)
+        }
+
+        @Test("A JSON response body of 16 MiB is delivered whole", .timeLimit(.minutes(1)))
+        func jsonBodyAtLimit() async throws {
+            let limit = ServerSentEventParser.maxEventLength
+            let (configuration, _) = LongJSONBodyURLProtocol.configuration(.init(length: limit, contentLength: limit))
+            let transport = HTTPClientTransport(endpoint: endpoint, configuration: configuration, streaming: false)
+            try await transport.connect()
+            try await transport.send(request)
+            var delivered: [Data] = []
+            for try await data in await transport.receive() {
+                delivered.append(data)
+                break
+            }
+            #expect(delivered == [Data(repeating: 0x20, count: limit)])
+            await transport.disconnect()
         }
 
         #if canImport(FoundationNetworking)
