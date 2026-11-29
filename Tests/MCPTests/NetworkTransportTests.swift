@@ -478,6 +478,208 @@ import Testing
             await transport.disconnect()
         }
 
+        @Test("Heartbeats read together with messages do not drop or corrupt them")
+        func testHeartbeatCoalescedWithMessages() async throws {
+            let messages = [
+                #"{"jsonrpc":"2.0","method":"notifications/one"}"#,
+                #"{"jsonrpc":"2.0","method":"notifications/two"}"#,
+                #"{"jsonrpc":"2.0","method":"notifications/three"}"#,
+            ]
+            let mockConnection = MockNetworkConnection()
+
+            // A heartbeat, then a message, in one read
+            var first = NetworkTransport.Heartbeat().data
+            first.append(Data((messages[0] + "\n").utf8))
+            mockConnection.queueDataForReceiving(first)
+
+            // A message, then a heartbeat, in one read
+            var second = Data((messages[1] + "\n").utf8)
+            second.append(NetworkTransport.Heartbeat().data)
+            mockConnection.queueDataForReceiving(second)
+
+            mockConnection.queueDataForReceiving(Data((messages[2] + "\n").utf8))
+
+            let transport = NetworkTransport(
+                mockConnection,
+                heartbeatConfig: .disabled,
+                reconnectionConfig: .disabled
+            )
+            try await transport.connect()
+
+            let received = try await receiveMessages(messages.count, from: transport)
+            #expect(received == messages)
+
+            await transport.disconnect()
+        }
+
+        @Test("Messages interleaved with heartbeats arrive intact when a read ends at any byte")
+        func testHeartbeatsInterleavedWithMessagesAtEveryOffset() async throws {
+            let messages = [
+                #"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+                // U+1F493 encodes to the same four bytes as the heartbeat's magic prefix.
+                #"{"jsonrpc":"2.0","id":2,"method":"echo","params":{"text":"\#u{1F493}"}}"#,
+                #"{"jsonrpc":"2.0","method":"notifications/three"}"#,
+            ]
+
+            // 656 seconds is 656,000 ms (0x0A0280), so this timestamp contains a newline byte.
+            let heartbeatWithNewline = NetworkTransport.Heartbeat(
+                timestamp: Date(timeIntervalSinceReferenceDate: 656)
+            ).data
+            try #require(heartbeatWithNewline.contains(UInt8(ascii: "\n")))
+
+            var bytes = NetworkTransport.Heartbeat().data
+            bytes.append(Data((messages[0] + "\n").utf8))
+            bytes.append(heartbeatWithNewline)
+            bytes.append(NetworkTransport.Heartbeat().data)
+            bytes.append(Data((messages[1] + "\n").utf8))
+            bytes.append(Data((messages[2] + "\n").utf8))
+            bytes.append(NetworkTransport.Heartbeat().data)
+
+            var splits = (1..<bytes.count).map { offset in
+                [Data(bytes[..<offset]), Data(bytes[offset...])]
+            }
+            splits.append(bytes.map { Data([$0]) })
+
+            for chunks in splits {
+                let mockConnection = MockNetworkConnection()
+                for chunk in chunks {
+                    mockConnection.queueDataForReceiving(chunk)
+                }
+                let transport = NetworkTransport(
+                    mockConnection,
+                    heartbeatConfig: .disabled,
+                    reconnectionConfig: .disabled
+                )
+                try await transport.connect()
+                let received = try await receiveMessages(
+                    messages.count, from: transport, timeout: .seconds(2))
+                await transport.disconnect()
+
+                #expect(received == messages, "reads of \(chunks.map(\.count)) bytes")
+                if received != messages { break }
+            }
+        }
+
+        @Test("Bytes that only start like a heartbeat do not hold back the next message")
+        func testPartialHeartbeatPrefixDoesNotStall() async throws {
+            let message = #"{"jsonrpc":"2.0","method":"notifications/one"}"#
+            let mockConnection = MockNetworkConnection()
+            // The first two magic bytes, then a newline instead of the rest of a heartbeat
+            mockConnection.queueDataForReceiving(Data([0xF0, 0x9F]))
+            mockConnection.queueDataForReceiving(Data([0x0A]) + Data((message + "\n").utf8))
+
+            let transport = NetworkTransport(
+                mockConnection,
+                heartbeatConfig: .disabled,
+                reconnectionConfig: .disabled
+            )
+            try await transport.connect()
+
+            let received = try await receiveMessages(2, from: transport)
+            #expect(received.count == 2)
+            #expect(received.last == message)
+
+            await transport.disconnect()
+        }
+
+        @Test("A short line that starts with the magic bytes does not swallow the next message")
+        func testShortLineWithMagicPrefixKeepsNextMessage() async throws {
+            let message = #"{"jsonrpc":"2.0","method":"notifications/one"}"#
+            // U+1F493 alone or with one more byte on a line: 5 or 6 bytes instead of 12
+            for line in ["\u{1F493}", "\u{1F493}x"] {
+                var bytes = Data((line + "\n").utf8)
+                bytes.append(Data((message + "\n").utf8))
+
+                var splits = [[bytes]]
+                splits += (1..<bytes.count).map { offset in
+                    [Data(bytes[..<offset]), Data(bytes[offset...])]
+                }
+
+                for chunks in splits {
+                    let mockConnection = MockNetworkConnection()
+                    for chunk in chunks {
+                        mockConnection.queueDataForReceiving(chunk)
+                    }
+                    let transport = NetworkTransport(
+                        mockConnection,
+                        heartbeatConfig: .disabled,
+                        reconnectionConfig: .disabled
+                    )
+                    try await transport.connect()
+                    let received = try await receiveMessages(
+                        2, from: transport, timeout: .seconds(2))
+                    await transport.disconnect()
+
+                    #expect(received == [line, message], "reads of \(chunks.map(\.count)) bytes")
+                    if received != [line, message] { break }
+                }
+            }
+        }
+
+        @Test("A heartbeat is recognized only as a whole frame at the start of the data")
+        func testHeartbeatFrameRecognition() {
+            let heartbeat = NetworkTransport.Heartbeat().data
+            #expect(heartbeat.count == NetworkTransport.Heartbeat.encodedLength)
+
+            // Part of the magic bytes may still become a heartbeat; other bytes may not.
+            for length in 1...4 {
+                #expect(NetworkTransport.Heartbeat.mayStart(heartbeat.prefix(length)))
+            }
+            #expect(!NetworkTransport.Heartbeat.mayStart(Data([0xF0, 0x9F, 0x0A])))
+            #expect(!NetworkTransport.Heartbeat.mayStart(Data("{".utf8)))
+
+            #expect(NetworkTransport.Heartbeat.isAtStart(of: heartbeat))
+            #expect(!NetworkTransport.Heartbeat.isAtStart(of: heartbeat.prefix(11)))
+            // The magic bytes, a newline and the start of a message
+            #expect(!NetworkTransport.Heartbeat.isAtStart(of: Data("\u{1F493}\n{\"jsonrpc\"".utf8)))
+
+            // The two high bytes of the little-endian milliseconds must be zero.
+            let magic = Array(heartbeat.prefix(4))
+            let isAtStart = NetworkTransport.Heartbeat.isAtStart(of:)
+            #expect(isAtStart(Data(magic + [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0])))
+            #expect(!isAtStart(Data(magic + [0, 0, 0, 0, 0, 0, 1, 0])))
+            #expect(!isAtStart(Data(magic + [0, 0, 0, 0, 0, 0, 0, 1])))
+            #expect(isAtStart(NetworkTransport.Heartbeat(timestamp: .distantFuture).data))
+
+            // A slice whose indices do not start at zero
+            var bytes = Data("{}\n".utf8)
+            bytes.append(heartbeat)
+            let slice = bytes.dropFirst(3)
+            #expect(slice.startIndex == 3)
+            #expect(NetworkTransport.Heartbeat.mayStart(slice))
+            #expect(NetworkTransport.Heartbeat.isAtStart(of: slice))
+        }
+
+        /// Returns the messages `transport` delivers until `count` arrive or `timeout` passes.
+        private func receiveMessages(
+            _ count: Int,
+            from transport: NetworkTransport,
+            timeout: Duration = .seconds(5)
+        ) async throws -> [String] {
+            let stream = await transport.receive()
+            return try await withThrowingTaskGroup(of: [String]?.self) { group in
+                group.addTask {
+                    // Cancelling the group ends the stream, so this returns what has arrived.
+                    var received: [String] = []
+                    for try await data in stream {
+                        received.append(String(decoding: data, as: UTF8.self))
+                        if received.count == count { break }
+                    }
+                    return received
+                }
+                group.addTask {
+                    try? await Task.sleep(for: timeout)
+                    return nil
+                }
+                var received: [String] = []
+                for try await result in group {
+                    if let result { received = result }
+                    group.cancelAll()
+                }
+                return received
+            }
+        }
+
         @Test("Reconnection")
         func testNetworkTransportReconnection() async throws {
             let mockConnection = MockNetworkConnection()
