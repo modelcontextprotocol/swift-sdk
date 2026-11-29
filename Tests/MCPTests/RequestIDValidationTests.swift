@@ -6,7 +6,9 @@ import Testing
 // A request's id must be a string or an integer and not null; `""` is a
 // valid id. A message with a `method` and an invalid `id` or `jsonrpc` is
 // an invalid request, answered with -32600, never a notification
-// (JSON-RPC 2.0 §5; basic/index.mdx "Requests").
+// (JSON-RPC 2.0 §5; basic/index.mdx "Requests"). So is a message with a
+// `method` and an `id` that also has a `result` or an `error`; its -32600
+// carries the `id`.
 
 /// Ids a request may have, as JSON, with the id the answer echoes.
 private let validIDs: [(json: String, echo: Value)] = [
@@ -145,6 +147,24 @@ struct StreamRequestIDTests {
         #expect(items[2].objectValue?["result"] != nil)
     }
 
+    @Test("A batch item with a method and a result or an error gets -32600 with its id")
+    func batchRequestWithAnswerMember() async throws {
+        let batch =
+            #"[{"jsonrpc":"2.0","id":3,"method":"tools/list","result":{}},{"jsonrpc":"2.0","id":4,"method":"tools/list","error":{"code":-32603,"message":"x"}},{"jsonrpc":"2.0","id":2,"method":"tools/list"}]"#
+        let replies = try await replies(to: batch)
+        let items = try #require(replies.first?.arrayValue)
+        #expect(items.count == 3)
+        #expect(items[0].objectValue?["id"] == 3)
+        #expect(items[0].objectValue?["error"]?.objectValue?["code"] == -32600)
+        #expect(
+            items[0].objectValue?["error"]?.objectValue?["message"]
+                == "Invalid Request: result and error must not appear in a request")
+        #expect(items[1].objectValue?["id"] == 4)
+        #expect(items[1].objectValue?["error"]?.objectValue?["code"] == -32600)
+        #expect(items[2].objectValue?["id"] == 2)
+        #expect(items[2].objectValue?["result"] != nil)
+    }
+
     @Test("A batch of responses gets no reply")
     func batchOfResponses() async throws {
         let batch =
@@ -259,6 +279,15 @@ struct StreamRequestIDTests {
 @Suite("Request ids over the stateless HTTP transport", .timeLimit(.minutes(1)))
 struct StatelessHTTPRequestIDTests {
     private func post(_ body: String, headers extra: [String: String] = [:]) async throws -> HTTPResponse {
+        try #require(try await post(body, headers: extra, within: .seconds(30)), "No answer within 30 seconds")
+    }
+
+    /// Like `post`, but returns `nil` when `handleRequest` has not returned
+    /// within `limit`: a request nothing answers waits until the transport
+    /// stops.
+    private func post(
+        _ body: String, headers extra: [String: String] = [:], within limit: Duration
+    ) async throws -> HTTPResponse? {
         let server = await makeServer()
         let transport = StatelessHTTPServerTransport()
         try await server.start(transport: transport)
@@ -267,9 +296,12 @@ struct StatelessHTTPRequestIDTests {
             HTTPHeaderName.protocolVersion: "2025-11-25",
         ]
         headers.merge(extra) { $1 }
-        let response = await transport.handleRequest(
-            HTTPRequest(method: "POST", headers: headers, body: Data(body.utf8)))
+        let request = HTTPRequest(method: "POST", headers: headers, body: Data(body.utf8))
+        let result = await outcome(within: limit) { await transport.handleRequest(request) }
         await server.stop()
+        // Ends an exchange still waiting, so a timed-out `handleRequest` returns.
+        await transport.disconnect()
+        guard case .returned(let response) = result else { return nil }
         return response
     }
 
@@ -316,6 +348,28 @@ struct StatelessHTTPRequestIDTests {
         let response = try await post(#"{"id":null,"method":"tools/list"}"#)
         #expect(response.statusCode == 400)
         #expect(try decode(response.bodyData).objectValue?["error"]?.objectValue?["code"] == -32600)
+    }
+
+    @Test(
+        "A request that also has a result or an error gets 400 and -32600 with its id",
+        arguments: [#""result":{}"#, #""result":null"#, #""error":{"code":-32603,"message":"x"}"#], [false, true])
+    func answerMember(_ member: String, stateless: Bool) async throws {
+        let params =
+            stateless
+            ? #","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}"#
+            : ""
+        let body = #"{"jsonrpc":"2.0","id":"x1","method":"tools/list"\#(params),\#(member)}"#
+        let headers =
+            stateless ? [HTTPHeaderName.protocolVersion: "2026-07-28", MCPRequestHeaders.method: "tools/list"] : [:]
+        let response = try #require(
+            try await post(body, headers: headers, within: .seconds(5)), "No answer within 5 seconds")
+        #expect(response.statusCode == 400)
+        let decoded = try decode(response.bodyData)
+        #expect(decoded.objectValue?["id"] == "x1")
+        #expect(decoded.objectValue?["error"]?.objectValue?["code"] == -32600)
+        #expect(
+            decoded.objectValue?["error"]?.objectValue?["message"]
+                == "Invalid Request: result and error must not appear in a request")
     }
 }
 
@@ -380,5 +434,89 @@ struct StatefulHTTPRequestIDTests {
             if case .invalid? = kind(#"{"jsonrpc":"2.0","id":\#(id),"method":"m"}"#) {} else { Issue.record("\(id)") }
         }
         if case .invalid? = kind(#"{"id":1,"method":"m"}"#) {} else { Issue.record("no jsonrpc") }
+    }
+
+    @Test(
+        "A request that also has a result or an error gets 400 and -32600 with its id, and no stream",
+        arguments: [#""result":{}"#, #""result":null"#, #""error":{"code":-32603,"message":"x"}"#])
+    func answerMember(_ member: String) async throws {
+        let transport = StatefulHTTPServerTransport(validationPipeline: StandardValidationPipeline(validators: []))
+        try await transport.connect()
+        let response = await transport.handleRequest(
+            HTTPRequest(
+                method: "POST",
+                headers: ["Content-Type": "application/json", "Accept": "application/json, text/event-stream"],
+                body: Data(#"{"jsonrpc":"2.0","id":"x1","method":"tools/list",\#(member)}"#.utf8)))
+        // Read before disconnecting, which drops every request's context.
+        let context = await transport.httpRequestContext(for: .string("x1"))
+        await transport.disconnect()
+        #expect(response.statusCode == 400)
+        #expect(context == nil)
+        let body = try decode(response.bodyData)
+        #expect(body.objectValue?["id"] == "x1")
+        #expect(body.objectValue?["error"]?.objectValue?["code"] == -32600)
+    }
+
+    @Test("An initialize that also has a result opens no session", arguments: [false, true])
+    func initializeWithAnswerMember(defaultValidators: Bool) async throws {
+        let transport =
+            defaultValidators
+            ? StatefulHTTPServerTransport()
+            : StatefulHTTPServerTransport(validationPipeline: StandardValidationPipeline(validators: []))
+        try await transport.connect()
+        func post(_ body: String) async -> HTTPResponse {
+            await transport.handleRequest(
+                HTTPRequest(
+                    method: "POST",
+                    headers: ["Content-Type": "application/json", "Accept": "application/json, text/event-stream"],
+                    body: Data(body.utf8)))
+        }
+        let mixed = await post(#"{"jsonrpc":"2.0","id":1,"method":"initialize","result":{}}"#)
+        // With the default validators the session validator answers first,
+        // so only the status and the missing session are the same for both.
+        #expect(mixed.statusCode == 400)
+        #expect(mixed.headers[HTTPHeaderName.sessionID] == nil)
+        let initialize = await post(
+            #"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
+        )
+        #expect(initialize.statusCode == 200)
+        #expect(initialize.headers[HTTPHeaderName.sessionID] != nil)
+        await transport.disconnect()
+    }
+
+    @Test("A method with an id and a result or an error is invalid, not a request")
+    func classificationOfAnswerMembers() {
+        func kind(_ json: String) -> JSONRPCMessageKind? { JSONRPCMessageKind(data: Data(json.utf8)) }
+        let members = [
+            #""result":{}"#, #""result":null"#, #""error":{"code":-32603,"message":"x"}"#, #""error":5"#,
+            #""result":{},"error":{"code":-32603,"message":"x"}"#,
+        ]
+        for member in members {
+            for (json, id) in [(#""x1""#, ID.string("x1")), ("7", ID.number(7))] {
+                if case .invalid(let method, let read, let reason)? = kind(
+                    #"{"jsonrpc":"2.0","id":\#(json),"method":"m",\#(member)}"#)
+                {
+                    #expect(method == "m")
+                    #expect(read == id)
+                    #expect(reason == InvalidRequestReason.resultOrError)
+                } else {
+                    Issue.record("id \(json) with \(member)")
+                }
+            }
+            // An id that cannot be read keeps its own reason.
+            for (json, value) in [("null", Value.null), ("true", Value.bool(true))] {
+                if case .invalid(_, .none, let reason)? = kind(
+                    #"{"jsonrpc":"2.0","id":\#(json),"method":"m",\#(member)}"#)
+                {
+                    #expect(reason == InvalidRequestReason.id(value))
+                } else {
+                    Issue.record("id \(json) with \(member)")
+                }
+            }
+            // Without an id the message stays a notification.
+            if case .notification? = kind(#"{"jsonrpc":"2.0","method":"m",\#(member)}"#) {} else {
+                Issue.record("no id with \(member)")
+            }
+        }
     }
 }

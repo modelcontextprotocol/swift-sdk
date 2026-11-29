@@ -330,6 +330,9 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
         case .invalid(_, _, let reason):
             // JSON-RPC 2.0 §5: a request whose `id` or `jsonrpc` is invalid is
             // answered with -32600 before the headers are checked, not 202.
+            //
+            // A request that also has a `result` or an `error` gets -32600
+            // too, instead of an exchange that `Server` never answers.
             return .error(statusCode: 400, .invalidRequest(reason), id: requestID)
 
         case .invalidResponse:
