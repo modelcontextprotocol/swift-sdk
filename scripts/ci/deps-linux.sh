@@ -9,9 +9,10 @@
 # Tools already on PATH at a usable version are left alone. Supports dnf
 # (swift:*-rhel-ubi9 and other RHEL-based images) and apt
 # (swift:*-noble and other Debian/Ubuntu images). On dnf everything comes
-# from the image's package mirrors; on apt Node, Go and uv come from their
-# upstream download sites (the Node and Go tarballs checked against their
-# published SHA-256). Runs as root, or through sudo.
+# from the image's package mirrors, except Node when they have no Node 22; on
+# apt Node, Go and uv come from their upstream download sites (the Node and Go
+# tarballs checked against their published SHA-256). Runs as root, or through
+# sudo.
 set -euo pipefail
 
 TOOLS=("$@")
@@ -38,12 +39,26 @@ else
 fi
 
 APT_UPDATED=0
+# The Ubuntu mirrors drop connections at times. `apt-get update` then only
+# warns and keeps no package lists, and the install finds no package: both are
+# tried again, after 15, 30, 45 and 60 seconds.
 apt_install() {
-    if [[ $APT_UPDATED -eq 0 ]]; then
-        $SUDO apt-get update -q
-        APT_UPDATED=1
-    fi
-    DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -yq --no-install-recommends "$@"
+    local attempt
+    for attempt in 1 2 3 4 5; do
+        if [[ $APT_UPDATED -eq 0 ]]; then
+            $SUDO apt-get update -q || true
+            APT_UPDATED=1
+        fi
+        if DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -yq --no-install-recommends "$@"; then
+            return
+        fi
+        [[ $attempt -eq 5 ]] && break
+        info "apt-get install $* failed; retrying in $((attempt * 15))s"
+        sleep $((attempt * 15))
+        APT_UPDATED=0
+    done
+    echo "deps-linux.sh: apt-get install $* failed after 5 attempts" >&2
+    exit 1
 }
 
 # The major version of `node`, or 0.
@@ -73,18 +88,34 @@ install_node() {
     if [[ "$(node_major)" -ge 22 ]]; then return; fi
     info "installing Node 22"
     if [[ $PM == dnf ]]; then
-        # DEPS_NODE_DNF_PACKAGE names a Node 22 package from the image's own
-        # repositories, tried first.
-        if [[ -z "${DEPS_NODE_DNF_PACKAGE:-}" ]] || ! $SUDO dnf install -yq "$DEPS_NODE_DNF_PACKAGE"; then
-            $SUDO dnf module enable -yq nodejs:22
-            $SUDO dnf install -yq nodejs npm
+        if ! dnf_install_node; then
+            # The UBI 9 mirrors have listed the nodejs:22 module for x86_64
+            # without its packages, while arm64 had them.
+            info "dnf has no Node 22; installing it from nodejs.org"
+            command -v xz >/dev/null || $SUDO dnf install -yq xz
+            install_node_tarball
         fi
     else
         apt_install ca-certificates curl xz-utils
-        local base=https://nodejs.org/dist/latest-v22.x line
-        line="$(curl -fsSL "$base/SHASUMS256.txt" | awk -v a="linux-$NODE_ARCH.tar.xz" '$2 ~ a"$" { print $1, $2; exit }')"
-        install_tarball "$base/${line#* }" "${line%% *}" -xJ --strip-components=1
+        install_node_tarball
     fi
+    [[ "$(node_major)" -ge 22 ]] || { echo "deps-linux.sh: Node 22 or later is required" >&2; exit 1; }
+}
+
+# Node 22 from the image's repositories. DEPS_NODE_DNF_PACKAGE names a Node 22
+# package of its own repositories, tried first.
+dnf_install_node() {
+    if [[ -n "${DEPS_NODE_DNF_PACKAGE:-}" ]] && $SUDO dnf install -yq "$DEPS_NODE_DNF_PACKAGE"; then
+        return
+    fi
+    $SUDO dnf module enable -yq nodejs:22 && $SUDO dnf install -yq nodejs npm
+}
+
+# The newest Node 22 from nodejs.org, checked against its published SHA-256.
+install_node_tarball() {
+    local base=https://nodejs.org/dist/latest-v22.x line
+    line="$(curl -fsSL "$base/SHASUMS256.txt" | awk -v a="linux-$NODE_ARCH.tar.xz" '$2 ~ a"$" { print $1, $2; exit }')"
+    install_tarball "$base/${line#* }" "${line%% *}" -xJ --strip-components=1
 }
 
 install_go() {
