@@ -315,10 +315,14 @@ import struct Foundation.Data
         /// according to the JSON-RPC 2.0 specification.
         ///
         /// Concurrent sends write their messages one at a time, in the order they were called.
+        /// Once a send has written part of its message, it finishes the message even if its
+        /// task is cancelled, so the next message doesn't continue a partial line. If the peer
+        /// stops reading but keeps the pipe open, only ``disconnect()`` ends such a send.
         ///
         /// - Parameter message: The message data to send (without a trailing newline)
         /// - Throws: Error if the message cannot be sent, or `CancellationError` if the task is
-        ///   cancelled while the message waits for an earlier one
+        ///   cancelled while the message waits for an earlier one or for room in the output,
+        ///   before any of it is written
         public func send(_ message: Data) async throws {
             guard isConnected else {
                 throw MCPError.transportError(Errno(rawValue: ENOTCONN))
@@ -351,12 +355,26 @@ import struct Foundation.Data
                         remaining = remaining.dropFirst(written)
                     }
                 } catch let error where MCPError.isResourceTemporarilyUnavailable(error) {
-                    try await Task.sleep(for: .milliseconds(10))
+                    if remaining.count == messageWithNewline.count {
+                        // Nothing is written yet, so a cancelled send passes the output on.
+                        try await Task.sleep(for: .milliseconds(10))
+                    } else {
+                        // Part of the line is out: finish it even if cancelled, or the next
+                        // send's message would continue that line.
+                        await Self.sleepIgnoringCancellation(for: .milliseconds(10))
+                    }
                     continue
                 } catch {
                     throw MCPError.transportError(error)
                 }
             }
+        }
+
+        /// Sleeps for `duration` even if the current task is cancelled.
+        private static func sleepIgnoringCancellation(for duration: Duration) async {
+            // An unstructured task isn't cancelled with the task that awaits it, and nothing
+            // else cancels it, so it always sleeps the full duration.
+            _ = await Task { try await Task.sleep(for: duration) }.result
         }
 
         /// Waits until no other send holds the output, then takes it.
@@ -376,6 +394,11 @@ import struct Foundation.Data
             } onCancel: {
                 Task { await self.cancelSendWaiter(id) }
             }
+            // Handed the output before `cancelSendWaiter` ran: pass it on unwritten.
+            if Task.isCancelled {
+                releaseOutput()
+                throw CancellationError()
+            }
         }
 
         /// Hands the output to the oldest waiting send, or frees it.
@@ -388,7 +411,7 @@ import struct Foundation.Data
         }
 
         private func cancelSendWaiter(_ id: UInt64) {
-            // Not found: the send already has the output and writes its frame.
+            // Not found: the send was already handed the output, and passes it on unwritten.
             guard let index = sendWaiters.firstIndex(where: { $0.id == id }) else { return }
             sendWaiters.remove(at: index).continuation.resume(throwing: CancellationError())
         }
