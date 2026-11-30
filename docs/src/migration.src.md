@@ -778,6 +778,20 @@ These commits on `main` (`a0ae212..234e412`) are part of 1.0.0:
   actor's executor when a connection attempt ends. The previous release also
   cleared it from the state stream's termination callback, on any thread, a
   data race (#301).
+- `NetworkTransport.connect()` retries by dialing a fresh connection to the
+  same endpoint instead of restarting the cancelled `NWConnection`, which the
+  platform does not allow, so a retry now completes. `connect()` no longer
+  blocks indefinitely on an unreachable peer: a `.waiting` connection counts as
+  a failed attempt, so the configured `maxAttempts` and backoff apply and
+  `connect()` throws once they are exhausted. Code that connected while offline
+  and relied on `NWConnection` waiting for connectivity fails instead.
+  `disconnect()` stops a `connect()` in progress. A second `connect()` while
+  one is in progress throws instead of replacing the first one's connection,
+  and that includes a `connect()` stopped by `disconnect()` until it has
+  returned, which can take the rest of its backoff. A `connect()` after that
+  dials a fresh connection. A retry dials `connection.endpoint`, so it is for
+  outbound (client) connections; a connection accepted from an `NWListener`
+  cannot be rebuilt this way.
 - `StdioTransport.disconnect()` waits for the read loop and the sends in
   progress, then turns `O_NONBLOCK` off again on each descriptor that was
   blocking at `connect()` and still refers to the same file, and then

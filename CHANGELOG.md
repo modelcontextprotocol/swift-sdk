@@ -225,6 +225,14 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   reads left its bytes at the start of the next message, and a read that started at U+1F493
   inside a message was discarded. A receiver on an earlier release still mishandles heartbeats;
   set `HeartbeatConfiguration.disabled` on the peer that sends to it.
+- `NetworkTransport.connect()` retries on a fresh connection to the same endpoint instead of
+  restarting the cancelled `NWConnection`, which reported no further state, so a retry never
+  completed. `connect()` to an unreachable peer now fails within the retry budget rather than
+  blocking forever: a `.waiting` connection counts as a failed attempt, so `maxAttempts` and
+  backoff apply. `disconnect()` stops a `connect()` in progress and releases its connection. A
+  second `connect()` while one is in progress throws instead of replacing the first one's
+  connection, and that includes a `connect()` stopped by `disconnect()` until it has returned,
+  which can take the rest of its backoff. A `connect()` after that dials a fresh connection.
 - From `main` after 0.12.1: `Data.parseDataURL(_:)` reads `;base64` from the header only and
   decodes any percent-escaped byte (#309, #310); `client_secret_basic` percent-encodes the client
   credentials (RFC 6749 §2.3.1, #300); PKCE verifier characters are uniformly distributed (#303);
