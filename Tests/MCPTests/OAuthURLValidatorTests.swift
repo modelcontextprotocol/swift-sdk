@@ -375,4 +375,25 @@ struct OAuthURLValidatorTests {
             from: URL(string: "https://auth.example.com/token")!,
             to: URL(string: "https://auth.example.com/token2")!))
     }
+
+    #if canImport(FoundationNetworking)
+        // With a URL cache, swift-corelibs-foundation can fail a task
+        // cancelled during its cache lookup after it has left the session's
+        // registry, which traps.
+        @Test("A guarded OAuth request runs in a session with no URL cache")
+        func testGuardedSessionHasNoURLCache() async throws {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [URLCacheProbe.self]
+            #expect(configuration.urlCache != nil)
+            let session = URLSession(configuration: configuration)
+            defer { session.finishTasksAndInvalidate() }
+            let path = "/token/\(UUID().uuidString)"
+            let (data, response) = try await session.oauthData(
+                for: URLRequest(url: URL(string: "https://auth.example.com\(path)")!),
+                redirects: .none, validator: OAuthURLValidator())
+            #expect((response as? HTTPURLResponse)?.statusCode == 200)
+            #expect(data == Data("{}".utf8))
+            #expect(URLCacheProbe.hadURLCache(path: path) == false)
+        }
+    #endif
 }

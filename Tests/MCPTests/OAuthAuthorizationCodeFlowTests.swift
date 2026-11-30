@@ -175,4 +175,33 @@ struct OAuthAuthorizationCodeFlowTests {
         )
         #expect(code == "auth-code-123")
     }
+
+    #if canImport(FoundationNetworking)
+        // With a URL cache, swift-corelibs-foundation can fail a task
+        // cancelled during its cache lookup after it has left the session's
+        // registry, which traps.
+        @Test("Without a delegate, the authorization request runs in a session with no URL cache")
+        func performSessionHasNoURLCache() async throws {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [URLCacheProbe.self]
+            #expect(configuration.urlCache != nil)
+            let session = URLSession(configuration: configuration)
+            defer { session.finishTasksAndInvalidate() }
+            let path = "/authorize/\(UUID().uuidString)"
+            var components = URLComponents(string: "https://auth.example.com\(path)")!
+            components.queryItems = [
+                URLQueryItem(name: "redirect_uri", value: redirectURI.absoluteString),
+                URLQueryItem(name: "state", value: "my-state"),
+            ]
+            let code = try await flow.perform(
+                authorizationURL: components.url!,
+                redirectURI: redirectURI,
+                state: "my-state",
+                delegate: nil,
+                session: session
+            )
+            #expect(code == "probe")
+            #expect(URLCacheProbe.hadURLCache(path: path) == false)
+        }
+    #endif
 }

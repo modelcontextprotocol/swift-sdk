@@ -2683,6 +2683,22 @@ import Testing
             (HTTPURLResponse(url: endpoint, statusCode: status, httpVersion: "HTTP/1.1", headerFields: [:])!, Data())
         }
 
+        #if canImport(FoundationNetworking)
+            // With a URL cache, swift-corelibs-foundation can fail a task
+            // cancelled during its cache lookup after it has left the session's
+            // registry, which traps.
+            @Test("The streaming session has no URL cache, and the configuration it was given keeps its own")
+            func streamingSessionHasNoURLCache() {
+                let configuration = URLSessionConfiguration.ephemeral
+                let cache = configuration.urlCache
+                #expect(cache != nil)
+                let streaming = StreamingSession(configuration: configuration)
+                defer { streaming.invalidate() }
+                #expect(streaming.session.configuration.urlCache == nil)
+                #expect(configuration.urlCache === cache)
+            }
+        #endif
+
         @Test(
             "A request whose authorizer is awaited across disconnect() fails instead of trapping",
             arguments: [SuspendingAuthorizer.Stage.prepare, .challenge])

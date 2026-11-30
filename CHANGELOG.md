@@ -257,6 +257,17 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   second `connect()` while one is in progress throws instead of replacing the first one's
   connection, and that includes a `connect()` stopped by `disconnect()` until it has returned,
   which can take the rest of its backoff. A `connect()` after that dials a fresh connection.
+- On Linux, an OAuth authorization code flow without an `OAuthAuthorizationDelegate` no longer
+  crashes the process with `SWIFT TASK CONTINUATION MISUSE` after the authorization request.
+  `OAuthAuthorizationCodeFlow` cancelled its session's request once the request had returned, and
+  on swift-corelibs-foundation a request cancelled as it finishes completes a second time.
+- On Linux, cancelling an `HTTPClientTransport` request no longer crashes the process with
+  `Trying to access a behaviour for a task that in not in the registry`. The session that streams
+  responses had the configuration's `URLCache`, and swift-corelibs-foundation could fail a task
+  cancelled during its cache lookup after the session had let it go; that session now has no
+  cache, nor do the sessions the OAuth requests run in. `ServerCard.fetch(from:session:)` on
+  Linux therefore no longer answers from the session's cache; `fetch(from:ifNoneMatch:session:)`
+  revalidates a card the caller kept.
 - From `main` after 0.12.1: `Data.parseDataURL(_:)` reads `;base64` from the header only and
   decodes any percent-escaped byte (#309, #310); `client_secret_basic` percent-encodes the client
   credentials (RFC 6749 §2.3.1, #300); PKCE verifier characters are uniformly distributed (#303);
