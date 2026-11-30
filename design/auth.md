@@ -142,7 +142,7 @@ gate, so concurrent requests refresh once.
 PRM candidates, first 2xx response with non-empty `authorization_servers` wins:
 
 1. `resource_metadata` from the `WWW-Authenticate` challenge (must be HTTPS or loopback, not a
-   private IP);
+   private IP, and on a loopback host only when the endpoint is);
 2. `endpointOverrides.protectedResourceMetadataURL`;
 3. `/.well-known/oauth-protected-resource<endpoint path>`;
 4. `/.well-known/oauth-protected-resource`.
@@ -157,7 +157,8 @@ AS metadata.
 
 AS candidates: `endpointOverrides.authorizationServerURL`, else the selected AS, else the PRM's
 `authorization_servers` in order. Candidates that fail validation or are private IPs are skipped
-without a request. When every candidate is skipped, discovery throws the first refusal
+without a request, and so are loopback candidates unless the endpoint is on loopback or the
+candidate is the override. When every candidate is skipped, discovery throws the first refusal
 (`insecureAuthorizationServerEndpoint` or `privateIPAddressBlocked`), not
 `authorizationServerMetadataDiscoveryFailed`, except for the origin of the
 [2025-03-26 fallback](#2025-03-26-fallback).
@@ -248,7 +249,8 @@ only there.
 `https` (or allowed loopback) and no private IP literal; no redirects. The response must carry
 `issued_token_type` equal to the requested type (`issuedTokenTypeMismatch`); `token_type` is
 not checked (`N_A` for an ID-JAG). `OAuthTokenExchange.tokenEndpoint(issuer:)` reads the token
-endpoint from the issuer's metadata, with the same issuer check as AS discovery.
+endpoint from the issuer's metadata, with the same issuer check as AS discovery, and checks it as
+`exchange` does; it also refuses a loopback host while the issuer is not on loopback.
 
 Comparison: the Python SDK implements leg 2 (`IdentityAssertionOAuthProvider`, configured issuer,
 no PRM) and leaves leg 1 to the application; the Go SDK has both legs (`EnterpriseHandler`,
@@ -327,10 +329,21 @@ validated when it is used, so a refused origin still works with a `tokenEndpoint
 
 ### URL safety
 
-The MCP endpoint, discovery URLs and AS endpoints must be HTTPS or loopback HTTP. A challenge's
-PRM URL, AS candidates, the authorization endpoint and the token endpoint are rejected when the
-host is a private or link-local IP literal (`isPrivateIPHost`). Host names are not resolved, so
-DNS rebinding is not covered. The redirect URI is validated before the flow starts.
+The MCP endpoint, discovery URLs, AS endpoints and an identity provider's token endpoint must be
+HTTPS or loopback HTTP. A challenge's PRM URL, AS candidates, the authorization, token and
+registration endpoints, and the token endpoint an identity provider's metadata names are rejected
+when the host is a private or link-local IP literal (`isPrivateIPHost`). A URL a server names is
+also rejected when its host is loopback (`localhost`, a name under `.localhost`, `127.0.0.0/8`,
+`::1`, `OAuthURLValidator.isLoopbackHost`) and the server that named it is not: the challenge's
+PRM URL and the PRM's `authorization_servers` follow the MCP endpoint, and the authorization,
+token and registration endpoints follow the selected AS. This is the rule `OAuthRedirectGuard`
+applies to redirect hops (RFC 9728 §7.7). URLs in `endpointOverrides` are not checked for
+loopback, but the servers a configured `protectedResourceMetadataURL` lists still follow the MCP
+endpoint. The token endpoint an identity provider's metadata names
+(`OAuthTokenExchange.tokenEndpoint(issuer:)`, used by `enterpriseManaged` with `.issuer`) follows
+the provider's issuer. `AccessTokenProviderContext` passes the AS-named endpoints to the
+application unchecked. Host names are not resolved, so DNS rebinding is not covered. The redirect
+URI is validated before the flow starts.
 
 ## Alternatives considered
 

@@ -332,6 +332,56 @@ struct OAuthURLValidatorTests {
         #expect(!OAuthLoopbackHost.isLoopback("[::2]"))
     }
 
+    // MARK: - Loopback hosts a server names
+
+    @Test(
+        "Every spelling of this machine is a loopback host",
+        arguments: [
+            "localhost", "LOCALHOST", "localhost.", "a.b.localhost", "127.0.0.1", "127.255.255.254", "::1",
+            "[::1]", "[::ffff:127.0.0.1]", "[::127.0.0.1]", "[64:ff9b::7f00:1]",
+        ])
+    func testIsLoopbackHost(host: String) {
+        #expect(OAuthURLValidator.isLoopbackHost(host))
+    }
+
+    @Test(
+        "Hosts that only look like this machine are not loopback hosts",
+        arguments: [
+            "localhost.example.com", "notlocalhost", "evil-localhost", "localhostx", "example.com", "[::2]",
+            "128.0.0.1", "10.0.0.1", "[::ffff:10.0.0.1]", "[localhost]", "",
+        ])
+    func testIsNotLoopbackHost(host: String) {
+        #expect(!OAuthURLValidator.isLoopbackHost(host))
+    }
+
+    @Test("A URL is on loopback only when its host is")
+    func testIsLoopbackURL() {
+        #expect(OAuthURLValidator.isLoopback(URL(string: "https://localhost:8443/token")))
+        #expect(OAuthURLValidator.isLoopback(URL(string: "http://[::1]:8080/mcp")))
+        #expect(!OAuthURLValidator.isLoopback(URL(string: "https://mcp.example.com/mcp")))
+        #expect(!OAuthURLValidator.isLoopback(URL(string: "file:///tmp/x")))
+        #expect(!OAuthURLValidator.isLoopback(nil))
+    }
+
+    @Test("A loopback URL is refused unless loopback is allowed; a private one always is")
+    func testRejectPrivateIPAllowingLoopback() throws {
+        let v = OAuthURLValidator()
+        let isBlocked: (any Error) -> Bool = { ($0 as? OAuthAuthorizationError)?.code == .privateIPAddressBlocked }
+        let loopback = URL(string: "https://127.0.0.1:9443/token")!
+        #expect { try v.rejectPrivateIP(loopback, context: "Token endpoint", allowingLoopback: false) } throws: {
+            isBlocked($0)
+        }
+        try v.rejectPrivateIP(loopback, context: "Token endpoint", allowingLoopback: true)
+        for allowingLoopback in [false, true] {
+            #expect {
+                try v.rejectPrivateIP(
+                    URL(string: "https://10.0.0.1/token")!, context: "Token endpoint", allowingLoopback: allowingLoopback)
+            } throws: { isBlocked($0) }
+        }
+        try v.rejectPrivateIP(
+            URL(string: "https://auth.example.com/token")!, context: "Token endpoint", allowingLoopback: false)
+    }
+
     // MARK: - Redirects
 
     @Test("Discovery redirects must stay https and public")
