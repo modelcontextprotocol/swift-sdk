@@ -32,6 +32,11 @@ import struct Foundation.Data
     /// This transport is the recommended option for most MCP applications due to its
     /// simplicity and broad platform support.
     ///
+    /// A received message longer than 16 MiB ends the receive stream with `internalError`,
+    /// so a peer that never ends its line cannot grow the read buffer without bound.
+    /// The limit is fixed, as it is for an SSE line on `HTTPClientTransport`: no setting
+    /// raises or removes it.
+    ///
     /// - Important: This transport is available on Apple platforms and Linux distributions with glibc
     ///   (Ubuntu, Debian, Fedora, CentOS, RHEL).
     ///
@@ -76,6 +81,16 @@ import struct Foundation.Data
         /// The bytes the read buffer's storage spans after the last read was parsed: the
         /// unparsed remainder, plus any consumed prefix still held. Tests check it stays bounded.
         private(set) var receiveBufferSpan = 0
+        /// The bytes the read loop has searched for a newline. Tests check that a message read
+        /// in many pieces is searched once, not again with each read.
+        private(set) var searchedByteCount = 0
+
+        /// The most bytes a received message may hold: the limit of one SSE line in
+        /// `HTTPClientTransport`. A longer message ends the receive stream.
+        static let maxMessageLength = ServerSentEventParser.maxLineLength
+
+        /// The error of a received message longer than `maxMessageLength`.
+        static let messageTooLong = "Message longer than 16 MiB"
 
         /// Creates a new stdio transport with the specified file descriptors
         ///
@@ -180,11 +195,16 @@ import struct Foundation.Data
         ///
         /// This method runs in the background while the transport is connected,
         /// parsing complete messages delimited by newlines and yielding them
-        /// to the message stream.
+        /// to the message stream. A message longer than `maxMessageLength`
+        /// ends the stream with `internalError`.
         private func readLoop() async {
             let bufferSize = 4096
             var buffer = [UInt8](repeating: 0, count: bufferSize)
             var pendingData = Data()
+            // The bytes at the start of `pendingData` already searched for a newline, so each
+            // read searches only the bytes it added.
+            var searched = 0
+            var failure: MCPError?
 
             while isConnected && !Task.isCancelled {
                 do {
@@ -200,15 +220,37 @@ import struct Foundation.Data
                     pendingData.append(Data(buffer[..<bytesRead]))
 
                     // Process complete messages
-                    while let newlineIndex = pendingData.firstIndex(of: UInt8(ascii: "\n")) {
+                    var tooLong = false
+                    while true {
+                        let unsearched = pendingData[(pendingData.startIndex + searched)...]
+                        guard let newlineIndex = unsearched.firstIndex(of: UInt8(ascii: "\n")) else {
+                            searchedByteCount &+= unsearched.count
+                            searched = pendingData.count
+                            break
+                        }
+                        searchedByteCount &+= newlineIndex + 1 - unsearched.startIndex
                         let messageData = pendingData[..<newlineIndex]
                         pendingData = pendingData[(newlineIndex + 1)...]
+                        searched = 0
 
+                        guard messageData.count <= Self.maxMessageLength else {
+                            tooLong = true
+                            break
+                        }
                         if !messageData.isEmpty {
                             logger.trace(
                                 "Message received", metadata: ["size": "\(messageData.count)"])
                             messageContinuation.yield(Data(messageData))
                         }
+                    }
+                    // A message over the limit, or the start of one, ends the stream instead of
+                    // growing the buffer without bound.
+                    if tooLong || pendingData.count > Self.maxMessageLength {
+                        logger.error(
+                            "Received a message longer than the limit",
+                            metadata: ["limit": "\(Self.maxMessageLength)"])
+                        failure = .internalError(Self.messageTooLong)
+                        break
                     }
                     // Slicing only moves startIndex, and the next append grows the same
                     // storage, so drop the consumed prefix.
@@ -227,7 +269,11 @@ import struct Foundation.Data
                 }
             }
 
-            messageContinuation.finish()
+            if let failure {
+                messageContinuation.finish(throwing: failure)
+            } else {
+                messageContinuation.finish()
+            }
         }
 
         /// Disconnects from the transport

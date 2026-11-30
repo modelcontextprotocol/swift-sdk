@@ -53,6 +53,7 @@ each change that breaks source code.
 | `data:` URL strings | Arrive as sent instead of rewritten as base64 `data:` URLs; prose such as `data: 3 rows, 2 columns` is no longer a `data:` URL | Nothing |
 | HTTP transports | New error bodies, status codes and streaming | See below |
 | `HTTPClientTransport` | Default per-host connection limit 64; POST streams resume per stream; SSE on Linux | Raise `httpMaximumConnectionsPerHost` in custom configurations |
+| `StdioTransport`, `NetworkTransport` | A received message longer than 16 MiB ends the receive stream with `internalError` | Make sure the peer sends no message longer than 16 MiB; `StdioTransport` has no setting that raises the limit. For `NetworkTransport`, raise `maxReceiveBufferSize` or use `BufferConfiguration.unlimited` |
 | Package | Requires Swift 6.1 tools; depends on swift-crypto and Yams, no longer on eventsource; swift-docc-plugin `from: "1.4.0"` instead of its `main` branch | Use Xcode 16.3 or later; resolve packages again |
 | Platforms | Minimums raised to macOS 15, Mac Catalyst 18, iOS 18, tvOS 18, watchOS 11, visionOS 2 | Raise your deployment targets, or stay on 0.12 to keep older ones |
 
@@ -774,6 +775,20 @@ session ended.
   transport to reconnect. The previous release raised an exception at the
   next send on Apple platforms. `disconnect()` also ends a notification's
   POST still waiting for its response.
+
+### Stdio and network transports
+
+- A received message longer than 16 MiB, the limit of an SSE line on the HTTP
+  client transport, ends the receive stream of `StdioTransport` and
+  `NetworkTransport` with `internalError`. That closes the connection: a
+  `Client` fails its pending requests with the error, and `NetworkTransport`
+  cancels its `NWConnection`. The previous release buffered the message however
+  long it grew. A `NetworkTransport` whose
+  `BufferConfiguration.maxReceiveBufferSize` is larger than 16 MiB accepts
+  messages up to that size, and one with `BufferConfiguration.unlimited` keeps
+  no limit. `StdioTransport` has no setting that raises or removes the limit,
+  so a peer that sends a longer message over stdio, such as a large resource or
+  image as base64, ends the connection.
 
 ### Authorization
 
