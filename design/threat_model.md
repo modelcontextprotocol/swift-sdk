@@ -13,6 +13,11 @@ vulnerabilities as described in [SECURITY.md](../SECURITY.md).
 | OAuth client | the MCP server, its metadata, and every URL it names | the configured authorization server, endpoints and credentials |
 | stdio, in-memory, `NetworkTransport` | none: the peer owns the connection | |
 
+Even so, one message is bounded: stdio and `NetworkTransport` end the receive stream once a message
+passes 16 MiB, or a larger `BufferConfiguration.maxReceiveBufferSize`, plus at most one read (unless
+`NetworkTransport` uses `BufferConfiguration.unlimited`), so a peer whose line never ends cannot grow
+memory without bound. Complete messages are still queued for the reader without a limit.
+
 The SDK assumes that the host's HTTP framework terminates TLS, and that a server's adapter
 cancels the request task when its client disconnects (`docs/server.md`).
 
@@ -82,9 +87,10 @@ are queued; the rest, a duplicate in-flight id, and any such request at 2026-07-
 **Multi round-trip.** At most `maxRounds` (10) rounds and `maxInputRequests` (16) input requests per
 round. Cancelling the call cancels the round in progress.
 
-**HTTP responses.** An SSE line longer than 16 MiB fails the stream. A server's `retry:` is clamped
-to 10 ms ... 60 s and reconnects back off to 60 s. A handshake POST stream is resumed at most 10
-times. A non-2xx reply is delivered as a JSON-RPC error only when its id matches the request; a
+**HTTP responses.** An SSE line longer than 16 MiB fails the stream, and an `application/json`
+response body longer than 16 MiB fails its request. A server's `retry:` is clamped to 10 ms ... 60 s
+and reconnects back off to 60 s. A handshake POST stream is resumed at most 10 times. A non-2xx
+reply is delivered as a JSON-RPC error only when its id matches the request; a
 `result` in a non-2xx reply is never delivered. `discoveryTimeout` (10 s) bounds `server/discover`.
 Other requests have no default timeout; cancel the awaiting task.
 

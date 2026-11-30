@@ -37,7 +37,8 @@ import Logging
 /// stream with `internalError`. On a POST's stream the request fails and the
 /// stream is not resumed; the GET stream reconnects after its backoff,
 /// without `Last-Event-ID`, since a replay would repeat the event, which is
-/// lost.
+/// lost. An `application/json` response body longer than 16 MiB fails its
+/// request with `internalError`, and is not read further.
 ///
 /// ## Example Usage
 ///
@@ -706,7 +707,18 @@ public actor HTTPClientTransport: Transport {
                     after: lastEventID, retry: retry, awaiting: awaited, request: message)
             }
         } else if contentType.contains(ContentType.json) {
-            let buffer = try await body.collect()
+            // As on the SSE path, a body over the limit is not read whole:
+            // the read stops past the limit, the request fails, and its
+            // download is cancelled.
+            guard httpResponse.expectedContentLength <= Int64(Self.maxJSONBodyLength) else {
+                body.cancel()
+                throw MCPError.internalError(Self.jsonBodyTooLong)
+            }
+            let buffer = try await body.collect(limit: Self.maxJSONBodyLength + 1)
+            guard buffer.count <= Self.maxJSONBodyLength else {
+                body.cancel()
+                throw MCPError.internalError(Self.jsonBodyTooLong)
+            }
             logger.trace("Received JSON response", metadata: ["size": "\(buffer.count)"])
             messageContinuation.yield(buffer)
         } else if httpResponse.statusCode != 202 || message.requestID != nil {
@@ -1343,6 +1355,14 @@ public actor HTTPClientTransport: Transport {
     /// The errors of an SSE line or event over the parser's limits.
     static let sseLineTooLong = "SSE line longer than 16 MiB"
     static let sseEventTooLong = "SSE event data longer than 16 MiB"
+
+    /// The most bytes an `application/json` response body may hold: the
+    /// limit of the data of one SSE event.
+    static let maxJSONBodyLength = ServerSentEventParser.maxEventLength
+
+    /// The error of an `application/json` response body over
+    /// ``maxJSONBodyLength``.
+    static let jsonBodyTooLong = "JSON response body longer than 16 MiB"
 
     /// Whether `error` is an SSE line or event over the parser's limits: a
     /// resumed stream would replay it and fail the same way.

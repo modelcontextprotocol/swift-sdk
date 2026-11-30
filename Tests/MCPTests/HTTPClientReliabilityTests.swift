@@ -38,6 +38,15 @@ struct HTTPClientRetryBoundsTests {
         #expect(id(#"{"jsonrpc":"2.0","method":"notifications/progress","params":{"requestId":"r1"}}"#) == nil)
         #expect(id(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{}}"#) == nil)
     }
+
+    @Test("An answer with a method beside its result names the request it answers, as Client reads it")
+    func answeredRequestIDWithMethod() {
+        func id(_ json: String) -> String? { HTTPClientTransport.answeredRequestID(in: Data(json.utf8)) }
+        #expect(id(#"{"jsonrpc":"2.0","id":"r1","method":"tools/list","result":{}}"#) == "r1")
+        #expect(id(#"{"jsonrpc":"2.0","id":7,"method":"m","error":{"code":-32603,"message":"x"}}"#) == "7")
+        // It does not read as a response.
+        #expect(id(#"{"jsonrpc":"2.0","id":"r1","method":"m","error":5}"#) == nil)
+    }
 }
 
 /// Collects log messages at `minimumLevel` (default: warning) and above.

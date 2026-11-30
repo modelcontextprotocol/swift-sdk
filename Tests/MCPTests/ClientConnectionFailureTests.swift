@@ -640,7 +640,10 @@ struct OutgoingMessageTests {
         private var challengeCount = 0
         private var endedCount = 0
         private var released = false
-        private var pendingRelease: CheckedContinuation<Void, Never>?
+        /// Every sign-in waiting for ``release()``. Cancelling `connect` can
+        /// send `notifications/cancelled`, which is challenged too, so more
+        /// than one can wait.
+        private var pendingReleases: [CheckedContinuation<Void, Never>] = []
 
         init(signIn: Duration = .zero, succeeds: Bool = true, untilReleased: Bool = false) {
             self.signIn = signIn
@@ -653,14 +656,14 @@ struct OutgoingMessageTests {
         var signInsEnded: Int { lock.withLock { endedCount } }
         var maxAuthorizationAttempts: Int { 2 }
 
-        /// Ends a sign-in of `untilReleased`.
+        /// Ends every sign-in of `untilReleased`.
         func release() {
             let pending = lock.withLock {
                 released = true
-                defer { pendingRelease = nil }
-                return pendingRelease
+                defer { pendingReleases = [] }
+                return pendingReleases
             }
-            pending?.resume()
+            for continuation in pending { continuation.resume() }
         }
 
         func validateEndpointSecurity(for endpoint: URL) throws {}
@@ -678,7 +681,7 @@ struct OutgoingMessageTests {
             if untilReleased {
                 await withCheckedContinuation { continuation in
                     let now = lock.withLock {
-                        if !released { pendingRelease = continuation }
+                        if !released { pendingReleases.append(continuation) }
                         return released
                     }
                     if now { continuation.resume() }

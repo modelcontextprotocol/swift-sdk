@@ -6,7 +6,10 @@ import Testing
 // A request's id must be a string or an integer and not null; `""` is a
 // valid id. A message with a `method` and an invalid `id` or `jsonrpc` is
 // an invalid request, answered with -32600, never a notification
-// (JSON-RPC 2.0 §5; basic/index.mdx "Requests").
+// (JSON-RPC 2.0 §5; basic/index.mdx "Requests"). A message with a `method`
+// and an `id` that also has a `result` or an `error` is a response when it
+// reads as one, the `method` ignored, and otherwise an invalid request whose
+// -32600 carries the `id`.
 
 /// Ids a request may have, as JSON, with the id the answer echoes.
 private let validIDs: [(json: String, echo: Value)] = [
@@ -145,6 +148,23 @@ struct StreamRequestIDTests {
         #expect(items[2].objectValue?["result"] != nil)
     }
 
+    @Test("A batch item with a method and a result or an error is a response when it reads as one, else -32600")
+    func batchRequestWithAnswerMember() async throws {
+        let batch =
+            #"[{"jsonrpc":"2.0","id":3,"method":"tools/list","result":{}},{"jsonrpc":"2.0","id":4,"method":"tools/list","error":{"code":-32603,"message":"x"}},{"jsonrpc":"2.0","id":5,"method":"tools/list","error":5},{"jsonrpc":"2.0","id":2,"method":"tools/list"}]"#
+        let replies = try await replies(to: batch)
+        let items = try #require(replies.first?.arrayValue)
+        // The first two are responses, which get nothing.
+        #expect(items.count == 2)
+        #expect(items[0].objectValue?["id"] == 5)
+        #expect(items[0].objectValue?["error"]?.objectValue?["code"] == -32600)
+        #expect(
+            items[0].objectValue?["error"]?.objectValue?["message"]
+                == "Invalid Request: result and error must not appear in a request")
+        #expect(items[1].objectValue?["id"] == 2)
+        #expect(items[1].objectValue?["result"] != nil)
+    }
+
     @Test("A batch of responses gets no reply")
     func batchOfResponses() async throws {
         let batch =
@@ -171,9 +191,9 @@ struct StreamRequestIDTests {
         #expect(items.last?.objectValue?["result"] != nil)
     }
 
-    @Test("A response in a batch answers the server's pending request")
+    @Test("A response in a batch answers the server's pending request, with or without a method", arguments: [false, true])
     @available(*, deprecated, message: "listRoots is deprecated by SEP-2577")
-    func batchedResponseResumesRequest() async throws {
+    func batchedResponseResumesRequest(withMethod: Bool) async throws {
         let server = await makeServer()
         let (peer, serverEnd) = await InMemoryTransport.createConnectedPair()
         try await server.start(transport: serverEnd)
@@ -193,8 +213,13 @@ struct StreamRequestIDTests {
         let request = try decode(try await messages.next())
         #expect(request.objectValue?["method"] == .string(ListRoots.name))
         let id = try #require(request.objectValue?["id"])
+        var response: [String: Value] = [
+            "jsonrpc": "2.0", "id": id, "result": ["roots": [["uri": "file:///work", "name": "work"]]],
+        ]
+        // A `method` beside the result is ignored, as for a single message.
+        if withMethod { response["method"] = .string(ListRoots.name) }
         let answer = Value.array([
-            ["jsonrpc": "2.0", "id": id, "result": ["roots": [["uri": "file:///work", "name": "work"]]]],
+            .object(response),
             ["jsonrpc": "2.0", "id": "sentinel", "method": "ping"],
         ])
         try await peer.send(try JSONEncoder().encode(answer))
@@ -259,6 +284,15 @@ struct StreamRequestIDTests {
 @Suite("Request ids over the stateless HTTP transport", .timeLimit(.minutes(1)))
 struct StatelessHTTPRequestIDTests {
     private func post(_ body: String, headers extra: [String: String] = [:]) async throws -> HTTPResponse {
+        try #require(try await post(body, headers: extra, within: .seconds(30)), "No answer within 30 seconds")
+    }
+
+    /// Like `post`, but returns `nil` when `handleRequest` has not returned
+    /// within `limit`: a request nothing answers waits until the transport
+    /// stops.
+    private func post(
+        _ body: String, headers extra: [String: String] = [:], within limit: Duration
+    ) async throws -> HTTPResponse? {
         let server = await makeServer()
         let transport = StatelessHTTPServerTransport()
         try await server.start(transport: transport)
@@ -267,9 +301,12 @@ struct StatelessHTTPRequestIDTests {
             HTTPHeaderName.protocolVersion: "2025-11-25",
         ]
         headers.merge(extra) { $1 }
-        let response = await transport.handleRequest(
-            HTTPRequest(method: "POST", headers: headers, body: Data(body.utf8)))
+        let request = HTTPRequest(method: "POST", headers: headers, body: Data(body.utf8))
+        let result = await outcome(within: limit) { await transport.handleRequest(request) }
         await server.stop()
+        // Ends an exchange still waiting, so a timed-out `handleRequest` returns.
+        await transport.disconnect()
+        guard case .returned(let response) = result else { return nil }
         return response
     }
 
@@ -316,6 +353,75 @@ struct StatelessHTTPRequestIDTests {
         let response = try await post(#"{"id":null,"method":"tools/list"}"#)
         #expect(response.statusCode == 400)
         #expect(try decode(response.bodyData).objectValue?["error"]?.objectValue?["code"] == -32600)
+    }
+
+    @Test(
+        "A request that also has a result or an error that do not read as a response gets 400 and -32600 with its id",
+        arguments: [#""error":5"#, #""error":{}"#, #""error":{"message":"x"}"#], [false, true])
+    func answerMember(_ member: String, stateless: Bool) async throws {
+        let response = try await postAnswerMember(member, stateless: stateless)
+        #expect(response.statusCode == 400)
+        let decoded = try decode(response.bodyData)
+        #expect(decoded.objectValue?["id"] == "x1")
+        #expect(decoded.objectValue?["error"]?.objectValue?["code"] == -32600)
+        #expect(
+            decoded.objectValue?["error"]?.objectValue?["message"]
+                == "Invalid Request: result and error must not appear in a request")
+    }
+
+    @Test(
+        "A request that also has a result or an error that read as a response is accepted as one",
+        arguments: [
+            #""result":{}"#, #""result":null"#, #""error":{"code":-32603,"message":"x"}"#,
+            #""result":{},"error":5"#,
+        ], [false, true])
+    func responseMember(_ member: String, stateless: Bool) async throws {
+        let response = try await postAnswerMember(member, stateless: stateless)
+        #expect(response.statusCode == 202)
+        #expect(response.bodyData == nil)
+    }
+
+    /// POSTs a `tools/list` with `member` beside its `id`, at 2026-07-28
+    /// when `stateless` and 2025-11-25 otherwise.
+    private func postAnswerMember(_ member: String, stateless: Bool) async throws -> HTTPResponse {
+        let params =
+            stateless
+            ? #","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}"#
+            : ""
+        let body = #"{"jsonrpc":"2.0","id":"x1","method":"tools/list"\#(params),\#(member)}"#
+        let headers =
+            stateless ? [HTTPHeaderName.protocolVersion: "2026-07-28", MCPRequestHeaders.method: "tools/list"] : [:]
+        return try #require(
+            try await post(body, headers: headers, within: .seconds(5)), "No answer within 5 seconds")
+    }
+
+    @Test("A request with a result or an error is accepted and reaches the server only when it reads as a response")
+    func answerMemberReachesServer() async throws {
+        let transport = StatelessHTTPServerTransport()
+        try await transport.connect()
+        let headers = [
+            "Content-Type": "application/json", "Accept": "application/json",
+            HTTPHeaderName.protocolVersion: "2025-11-25",
+        ]
+        // The first reads as a response, so it is accepted and given to the
+        // server. The second does not, and is refused. The third, a request
+        // whose `id` cannot be read, is refused for its `id`. Neither of
+        // those is given to the server.
+        let answer = Data(#"{"jsonrpc":"2.0","id":"r1","method":"m","result":{}}"#.utf8)
+        let request = Data(#"{"jsonrpc":"2.0","id":"r2","method":"m","error":5}"#.utf8)
+        let nullID = Data(#"{"jsonrpc":"2.0","id":null,"method":"m","result":{}}"#.utf8)
+        var statuses: [Int] = []
+        for body in [answer, request, nullID] {
+            statuses.append(
+                await transport.handleRequest(HTTPRequest(method: "POST", headers: headers, body: body)).statusCode)
+        }
+        await transport.disconnect()
+        #expect(statuses == [202, 400, 400])
+        var received: [Data] = []
+        do {
+            for try await data in await transport.receive() { received.append(data) }
+        } catch {}
+        #expect(received == [answer])
     }
 }
 
@@ -380,5 +486,112 @@ struct StatefulHTTPRequestIDTests {
             if case .invalid? = kind(#"{"jsonrpc":"2.0","id":\#(id),"method":"m"}"#) {} else { Issue.record("\(id)") }
         }
         if case .invalid? = kind(#"{"id":1,"method":"m"}"#) {} else { Issue.record("no jsonrpc") }
+    }
+
+    @Test(
+        "A request that also has a result or an error that do not read as a response gets 400 and -32600 with its id, and no stream",
+        arguments: [#""error":5"#, #""error":{}"#, #""error":{"message":"x"}"#])
+    func answerMember(_ member: String) async throws {
+        let (response, context) = try await postAnswerMember(member)
+        #expect(response.statusCode == 400)
+        #expect(context == nil)
+        let body = try decode(response.bodyData)
+        #expect(body.objectValue?["id"] == "x1")
+        #expect(body.objectValue?["error"]?.objectValue?["code"] == -32600)
+    }
+
+    @Test(
+        "A request that also has a result or an error that read as a response is accepted as one, with no stream",
+        arguments: [
+            #""result":{}"#, #""result":null"#, #""error":{"code":-32603,"message":"x"}"#,
+            #""result":{},"error":5"#,
+        ])
+    func responseMember(_ member: String) async throws {
+        let (response, context) = try await postAnswerMember(member)
+        #expect(response.statusCode == 202)
+        #expect(response.bodyData == nil)
+        #expect(context == nil)
+    }
+
+    /// POSTs a `tools/list` with `member` beside its `id`, and returns the
+    /// answer and the request context the transport kept for that `id`.
+    private func postAnswerMember(_ member: String) async throws -> (HTTPResponse, HTTPRequest?) {
+        let transport = StatefulHTTPServerTransport(validationPipeline: StandardValidationPipeline(validators: []))
+        try await transport.connect()
+        let response = await transport.handleRequest(
+            HTTPRequest(
+                method: "POST",
+                headers: ["Content-Type": "application/json", "Accept": "application/json, text/event-stream"],
+                body: Data(#"{"jsonrpc":"2.0","id":"x1","method":"tools/list",\#(member)}"#.utf8)))
+        // Read before disconnecting, which drops every request's context.
+        let context = await transport.httpRequestContext(for: .string("x1"))
+        await transport.disconnect()
+        return (response, context)
+    }
+
+    @Test("An initialize that also has a result opens no session", arguments: [false, true])
+    func initializeWithAnswerMember(defaultValidators: Bool) async throws {
+        let transport =
+            defaultValidators
+            ? StatefulHTTPServerTransport()
+            : StatefulHTTPServerTransport(validationPipeline: StandardValidationPipeline(validators: []))
+        try await transport.connect()
+        func post(_ body: String) async -> HTTPResponse {
+            await transport.handleRequest(
+                HTTPRequest(
+                    method: "POST",
+                    headers: ["Content-Type": "application/json", "Accept": "application/json, text/event-stream"],
+                    body: Data(body.utf8)))
+        }
+        let mixed = await post(#"{"jsonrpc":"2.0","id":1,"method":"initialize","result":{}}"#)
+        // It reads as a response, which is accepted without a session. With
+        // the default validators the session validator refuses it first.
+        #expect(mixed.statusCode == (defaultValidators ? 400 : 202))
+        #expect(mixed.headers[HTTPHeaderName.sessionID] == nil)
+        let initialize = await post(
+            #"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
+        )
+        #expect(initialize.statusCode == 200)
+        #expect(initialize.headers[HTTPHeaderName.sessionID] != nil)
+        await transport.disconnect()
+    }
+
+    @Test("A method with an id and a result or an error is a response when it reads as one, else invalid")
+    func classificationOfAnswerMembers() {
+        func kind(_ json: String) -> JSONRPCMessageKind? { JSONRPCMessageKind(data: Data(json.utf8)) }
+        let responses = [
+            #""result":{}"#, #""result":null"#, #""error":{"code":-32603,"message":"x"}"#,
+            #""result":{},"error":{"code":-32603,"message":"x"}"#, #""result":{},"error":5"#,
+        ]
+        let invalid = [#""error":5"#, #""error":{}"#, #""error":{"message":"x"}"#]
+        for member in responses + invalid {
+            for (json, id) in [(#""x1""#, ID.string("x1")), ("7", ID.number(7))] {
+                let message = #"{"jsonrpc":"2.0","id":\#(json),"method":"m",\#(member)}"#
+                switch kind(message) {
+                case .response(let read)? where responses.contains(member):
+                    #expect(read == id.description)
+                case .invalid(let method, let read, let reason)? where invalid.contains(member):
+                    #expect(method == "m")
+                    #expect(read == id)
+                    #expect(reason == InvalidRequestReason.resultOrError)
+                default:
+                    Issue.record("id \(json) with \(member)")
+                }
+            }
+            // An id that cannot be read keeps its own reason.
+            for (json, value) in [("null", Value.null), ("true", Value.bool(true))] {
+                if case .invalid(_, .none, let reason)? = kind(
+                    #"{"jsonrpc":"2.0","id":\#(json),"method":"m",\#(member)}"#)
+                {
+                    #expect(reason == InvalidRequestReason.id(value))
+                } else {
+                    Issue.record("id \(json) with \(member)")
+                }
+            }
+            // Without an id the message stays a notification.
+            if case .notification? = kind(#"{"jsonrpc":"2.0","method":"m",\#(member)}"#) {} else {
+                Issue.record("no id with \(member)")
+            }
+        }
     }
 }

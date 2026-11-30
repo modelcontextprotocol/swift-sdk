@@ -29,6 +29,11 @@ import Logging
     /// This transport allows MCP clients and servers to communicate over TCP/UDP connections
     /// using Apple's Network framework.
     ///
+    /// A received message longer than 16 MiB, or than
+    /// ``BufferConfiguration/maxReceiveBufferSize`` when that is larger, ends the receive stream
+    /// with `internalError` and cancels the connection. With ``BufferConfiguration/unlimited``
+    /// a message has no limit.
+    ///
     /// - Important: This transport is available exclusively on Apple platforms
     ///   (macOS, iOS, watchOS, tvOS, visionOS) as it depends on the Network framework.
     ///
@@ -48,7 +53,7 @@ import Logging
     /// // Initialize the transport with the connection
     /// let transport = NetworkTransport(connection: connection)
     ///
-    /// // For large messages (e.g., images), configure unlimited buffer size
+    /// // For messages longer than 16 MiB (e.g., images), configure unlimited buffer size
     /// let largeBufferTransport = NetworkTransport(
     ///     connection: connection,
     ///     bufferConfig: .unlimited
@@ -241,12 +246,15 @@ import Logging
         /// Configuration for buffer behavior.
         public struct BufferConfiguration: Hashable, Sendable {
             /// Maximum buffer size for receiving data chunks.
-            /// Set to nil for unlimited (uses system default).
+            /// Set to nil for unlimited (uses system default). A received message may be as long
+            /// as 16 MiB or this size, whichever is larger; a longer one ends the receive stream.
+            /// With nil, a message has no limit.
             public let maxReceiveBufferSize: Int?
 
             /// Creates a new buffer configuration.
             ///
-            /// - Parameter maxReceiveBufferSize: Maximum buffer size in bytes (default: 10MB, nil for unlimited)
+            /// - Parameter maxReceiveBufferSize: Maximum buffer size in bytes (default: 10MB, nil for unlimited).
+            ///   A received message may be as long as 16 MiB or this size, whichever is larger.
             public init(maxReceiveBufferSize: Int? = 10 * 1024 * 1024) {
                 self.maxReceiveBufferSize = maxReceiveBufferSize
             }
@@ -254,7 +262,8 @@ import Logging
             /// Default buffer configuration with 10MB limit.
             public static let `default` = BufferConfiguration()
 
-            /// Configuration with no buffer size limit.
+            /// Configuration with no buffer size limit, and no limit on the length of a
+            /// received message.
             public static let unlimited = BufferConfiguration(maxReceiveBufferSize: nil)
         }
 
@@ -269,9 +278,34 @@ import Logging
         /// The bytes the receive buffer's storage spans after the last read was parsed: the
         /// unparsed remainder, plus any consumed prefix still held. Tests check it stays bounded.
         private(set) var receiveBufferSpan = 0
+        /// The bytes the receive loop has searched for a newline. Tests check that a message
+        /// received in many pieces is searched once, not again with each read.
+        private(set) var searchedByteCount = 0
+
+        /// The most bytes a received message may hold, unless the buffer configuration allows
+        /// more: the limit of one SSE line in `HTTPClientTransport`. A longer message ends the
+        /// receive stream.
+        static let maxMessageLength = ServerSentEventParser.maxLineLength
+
+        /// The error of a received message longer than `limit` bytes.
+        static func messageTooLong(limit: Int) -> String {
+            limit == maxMessageLength
+                ? "Message longer than 16 MiB" : "Message longer than \(limit) bytes"
+        }
 
         // Connection is marked nonisolated(unsafe) to allow access from closures
         private nonisolated(unsafe) var connection: NetworkConnectionProtocol
+        // Whether `connection` has been started or cancelled. Such a connection is never reused,
+        // because a cancelled NWConnection cannot be restarted. Tracked here because
+        // `connection.state` reports `.cancelled` only once the platform delivers it on the
+        // connection's queue, not when `cancel()` returns.
+        private var connectionUsed = false
+        // Whether a connect() is running, so a second one cannot replace its connection.
+        private var isConnecting = false
+
+        // Builds a fresh connection for each connection attempt after the first. A cancelled
+        // NWConnection cannot be restarted, so a retry uses a new connection to the same endpoint.
+        private let makeConnection: () -> NetworkConnectionProtocol
 
         /// Logger instance for transport-related events
         public nonisolated let logger: Logger
@@ -282,6 +316,11 @@ import Logging
         private let bufferConfig: BufferConfiguration
 
         /// Creates a new NetworkTransport with the specified NWConnection
+        ///
+        /// `connect()` uses `connection` for its first attempt. Each later attempt dials a fresh
+        /// connection to `connection.endpoint` with the same parameters, so retries are meant for
+        /// outbound (client) connections; a connection accepted from an `NWListener` cannot be
+        /// rebuilt this way.
         ///
         /// - Parameters:
         ///   - connection: The NWConnection to use for communication
@@ -296,8 +335,13 @@ import Logging
             reconnectionConfig: ReconnectionConfiguration = .default,
             bufferConfig: BufferConfiguration = .default
         ) {
+            // Capture the endpoint and parameters so a retry can build a fresh connection rather
+            // than restart the cancelled one, which the platform does not allow.
+            let endpoint = connection.endpoint
+            let parameters = connection.parameters
             self.init(
-                connection,
+                first: connection,
+                makeConnection: { NWConnection(to: endpoint, using: parameters) },
                 logger: logger,
                 heartbeatConfig: heartbeatConfig,
                 reconnectionConfig: reconnectionConfig,
@@ -312,7 +356,28 @@ import Logging
             reconnectionConfig: ReconnectionConfiguration = .default,
             bufferConfig: BufferConfiguration = .default
         ) {
+            self.init(
+                first: connection,
+                makeConnection: { connection },
+                logger: logger,
+                heartbeatConfig: heartbeatConfig,
+                reconnectionConfig: reconnectionConfig,
+                bufferConfig: bufferConfig
+            )
+        }
+
+        /// Designated initializer. `makeConnection` builds a fresh connection for each
+        /// connection attempt after the first.
+        init(
+            first connection: NetworkConnectionProtocol,
+            makeConnection: @escaping () -> NetworkConnectionProtocol,
+            logger: Logger? = nil,
+            heartbeatConfig: HeartbeatConfiguration = .default,
+            reconnectionConfig: ReconnectionConfiguration = .default,
+            bufferConfig: BufferConfiguration = .default
+        ) {
             self.connection = connection
+            self.makeConnection = makeConnection
             self.logger =
                 logger
                 ?? Logger(
@@ -334,13 +399,29 @@ import Logging
         /// This initiates the NWConnection and waits for it to become ready.
         /// Once the connection is established, it starts the message receiving loop.
         ///
-        /// - Throws: Error if the connection fails to establish
+        /// - Throws: Error if the connection fails to establish, or if another `connect()` is
+        ///   still in progress
         public func connect() async throws {
             guard !isConnected else { return }
+            // A second connect() while one is dialing would cancel and replace the connection the
+            // first is waiting on, and the two would go on cancelling each other's attempts.
+            guard !isConnecting else {
+                throw MCPError.internalError("connect() already in progress")
+            }
+            isConnecting = true
+            defer { isConnecting = false }
 
             // Reset state for fresh connection
             isStopping = false
             reconnectAttempt = 0
+
+            // A connection that was started or cancelled cannot be started again, so dial a fresh
+            // one before the first attempt, otherwise attemptConnection() would wait on a stream
+            // that never yields. cancel() repeats harmlessly if it already ran.
+            if connectionUsed {
+                connection.cancel()
+                replaceConnection()
+            }
 
             // Retry loop with exponential backoff
             while !isConnected && reconnectAttempt <= reconnectionConfig.maxAttempts {
@@ -352,6 +433,8 @@ import Logging
                           reconnectionConfig.enabled,
                           reconnectAttempt < reconnectionConfig.maxAttempts
                     else {
+                        // Give up: release the current connection so the socket does not leak.
+                        connection.cancel()
                         throw error
                     }
 
@@ -362,12 +445,26 @@ import Logging
                         "Attempting reconnection (\(reconnectAttempt)/\(reconnectionConfig.maxAttempts))..."
                     )
 
-                    try await Task.sleep(for: .seconds(delay))
+                    // A cancelled connection cannot be restarted, so retry on a fresh one. Cancel
+                    // before the backoff, so a sleep cancelled by the task cannot leak the started
+                    // connection, and the failed connection does not keep dialing during the wait.
                     connection.cancel()
+                    try await Task.sleep(for: .seconds(delay))
+                    // disconnect() may have run during the backoff; do not dial after it, or the
+                    // fresh connection would outlive the disconnect with nothing able to release it.
+                    guard !isStopping else { throw MCPError.connectionClosed }
+                    replaceConnection()
                 }
             }
 
+            connection.cancel()
             throw MCPError.internalError("Failed to connect after \(reconnectAttempt) attempts")
+        }
+
+        /// Replaces `connection` with a fresh one that has not been started.
+        private func replaceConnection() {
+            connection = makeConnection()
+            connectionUsed = false
         }
 
         /// Attempts a single connection
@@ -389,6 +486,7 @@ import Logging
             }
 
             connection.start(queue: .main)
+            connectionUsed = true
 
             // Clear the handler on the actor's executor once the stream is exhausted,
             // regardless of whether the function returns normally or throws.
@@ -398,6 +496,13 @@ import Logging
             for await state in stateStream {
                 switch state {
                 case .ready:
+                    // A disconnect() can run while a .ready is already buffered in the stream (the
+                    // handler fires on .main), and the task can be cancelled; in either case do not
+                    // mark the transport connected.
+                    guard !isStopping, !Task.isCancelled else {
+                        connection.cancel()
+                        throw MCPError.connectionClosed
+                    }
                     await handleConnectionReady()
                     return  // Success - exits loop and stream
 
@@ -410,7 +515,12 @@ import Logging
                     throw MCPError.internalError("Connection cancelled")
 
                 case .waiting(let error):
+                    // A connection that cannot reach its endpoint stays in .waiting indefinitely,
+                    // so treat it as a failed attempt. The retry loop then dials a fresh
+                    // connection with backoff and honours maxAttempts, and connect() no longer
+                    // blocks forever on an unreachable peer.
                     logger.debug("Connection waiting: \(error)")
+                    throw error
 
                 case .preparing:
                     logger.debug("Connection preparing...")
@@ -422,6 +532,12 @@ import Logging
                     logger.warning("Unknown connection state")
                 }
             }
+
+            // The stream ended without a terminal state, which happens only when the task is
+            // cancelled while awaiting. Release the connection and throw rather than returning a
+            // false success with isConnected == false and no receive loop.
+            connection.cancel()
+            throw CancellationError()
         }
 
         /// Handles when the connection reaches the ready state
@@ -507,7 +623,9 @@ import Logging
         /// This cancels the NWConnection, finalizes the message stream,
         /// and releases associated resources.
         public func disconnect() async {
-            guard isConnected else { return }
+            // Guard on isStopping, not isConnected, so a disconnect while connect() is still
+            // dialing (when isConnected is false) stops it and releases the socket.
+            guard !isStopping else { return }
 
             // Mark as stopping to prevent reconnection attempts during disconnect
             isStopping = true
@@ -518,6 +636,9 @@ import Logging
             heartbeatTask = nil
 
             connection.cancel()
+            // The connection may never have been started, but once cancelled it cannot be, so the
+            // next connect() must dial a fresh one.
+            connectionUsed = true
             messageContinuation.finish()
             logger.debug("Network transport disconnected")
         }
@@ -589,8 +710,8 @@ import Logging
 
                 let currentIsStopping = await self.isStopping
                 if !currentIsStopping {
-                    // Cancel the connection, then attempt to reconnect fully.
-                    self.connection.cancel()
+                    // connect() cancels the lost connection and dials a fresh one. Cancelling it
+                    // here as well could cancel the one another loss's connect() just dialed.
                     try? await self.connect()
                 }
             }
@@ -612,9 +733,16 @@ import Logging
         /// receiving data and yielding complete messages to the message stream.
         /// Messages are delimited by newline characters. A heartbeat from the peer is
         /// 12 bytes with no newline after it, and its timestamp can contain a newline
-        /// byte, so it is consumed by length where a message would start.
+        /// byte, so it is consumed by length where a message would start. A message longer
+        /// than `maxMessageLength`, or than a larger `maxReceiveBufferSize`, ends the stream;
+        /// without a buffer size limit a message has no limit.
         private func receiveLoop() async {
             var buffer = Data()
+            // The bytes at the start of `buffer` already searched for a newline, so each read
+            // searches only the bytes it added.
+            var searched = 0
+            let maxLength =
+                bufferConfig.maxReceiveBufferSize.map { max($0, Self.maxMessageLength) } ?? Int.max
             var consecutiveEmptyReads = 0
             let maxConsecutiveEmptyReads = 5
 
@@ -662,6 +790,7 @@ import Logging
                     // A message never starts with the magic bytes: JSON text starts with `{`, `[`
                     // or whitespace. A line that does is framed by its newline like a message,
                     // unless it passes for a heartbeat (see `Heartbeat.isAtStart(of:)`).
+                    var tooLong = false
                     while !buffer.isEmpty {
                         if Heartbeat.mayStart(buffer) {
                             // Wait for the rest of the heartbeat.
@@ -669,6 +798,7 @@ import Logging
                             if Heartbeat.isAtStart(of: buffer) {
                                 let heartbeatData = Data(buffer.prefix(Heartbeat.encodedLength))
                                 buffer = buffer.dropFirst(Heartbeat.encodedLength)
+                                searched = 0
 
                                 logger.trace("Received heartbeat from peer")
                                 if let heartbeat = Heartbeat.from(data: heartbeatData) {
@@ -678,17 +808,43 @@ import Logging
                             }
                         }
 
-                        guard let newlineIndex = buffer.firstIndex(of: UInt8(ascii: "\n")) else {
+                        let unsearched = buffer[(buffer.startIndex + searched)...]
+                        guard let newlineIndex = unsearched.firstIndex(of: UInt8(ascii: "\n")) else {
+                            searchedByteCount &+= unsearched.count
+                            searched = buffer.count
                             break
                         }
+                        searchedByteCount &+= newlineIndex + 1 - unsearched.startIndex
                         let messageData = buffer[..<newlineIndex]
                         buffer = buffer[(newlineIndex + 1)...]
+                        searched = 0
 
+                        guard messageData.count <= maxLength else {
+                            tooLong = true
+                            break
+                        }
                         if !messageData.isEmpty {
                             logger.debug(
                                 "Message received", metadata: ["size": "\(messageData.count)"])
                             messageContinuation.yield(Data(messageData))
                         }
+                    }
+                    // A message over the limit, or the unterminated start of one, ends the stream
+                    // and releases the connection instead of growing the buffer without bound or
+                    // skipping to the next line.
+                    if tooLong || buffer.count > maxLength {
+                        if !isStopping {
+                            logger.error(
+                                "Received a message longer than the limit",
+                                metadata: ["limit": "\(maxLength)"])
+                            isConnected = false
+                            heartbeatTask?.cancel()
+                            heartbeatTask = nil
+                            connection.cancel()
+                            messageContinuation.finish(
+                                throwing: MCPError.internalError(Self.messageTooLong(limit: maxLength)))
+                        }
+                        break
                     }
                     // Slicing only moves startIndex, and the next append grows the same
                     // storage, so drop the consumed prefix.
@@ -721,8 +877,9 @@ import Logging
                                     try? await Task.sleep(for: .seconds(delay))
 
                                     if !isStopping {
-                                        // Cancel the connection, then attempt to reconnect fully.
-                                        self.connection.cancel()
+                                        // connect() cancels the lost connection and dials a fresh
+                                        // one. Cancelling it here as well could cancel the one
+                                        // another loss's connect() just dialed.
                                         try? await self.connect()
 
                                         // If connect succeeded, a new receive loop will be started
@@ -771,7 +928,7 @@ import Logging
                                 try? await Task.sleep(for: .seconds(delay))
 
                                 if !isStopping {
-                                    self.connection.cancel()
+                                    // connect() cancels the lost connection; see above.
                                     try? await connect()
                                 }
                             }

@@ -390,7 +390,8 @@ package enum JSONRPCMessageKind: Decodable {
     case notification(method: String)
     /// A response; `id` is `nil` for an error response whose `id` is
     /// `null`, which answers a request whose `id` could not be read and
-    /// names no request (JSON-RPC 2.0 §5).
+    /// names no request (JSON-RPC 2.0 §5). A response may also carry a
+    /// `method`, which is ignored.
     case response(id: String?)
     /// An answer (a `result` or an `error`) whose `id` is a string or an
     /// integer but whose `jsonrpc` is not `"2.0"`. It is answered with
@@ -398,9 +399,11 @@ package enum JSONRPCMessageKind: Decodable {
     /// the request it names instead of leaving it waiting.
     case invalidResponse(id: String)
     /// A message with a string `method` that is neither a valid request
-    /// nor a valid notification: its `id` is not a string or an integer, or
-    /// its `jsonrpc` is not `"2.0"`. It must be answered with -32600, using
-    /// `id` when it is a string or an integer and `null` otherwise.
+    /// nor a valid notification: its `id` is not a string or an integer,
+    /// its `jsonrpc` is not `"2.0"`, or it has an `id` and also a `result`
+    /// or an `error` that do not read as a response. It must be answered
+    /// with -32600, using `id` when it is a string or an integer and `null`
+    /// otherwise.
     case invalid(method: String, id: ID?, reason: String)
 
     private enum CodingKeys: String, CodingKey {
@@ -437,6 +440,11 @@ package enum JSONRPCMessageKind: Decodable {
     /// member and a notification when it has none, whatever the type of
     /// the `id`: an `id` that is not a string or an integer makes it
     /// ``invalid(method:id:reason:)``, not a notification (JSON-RPC 2.0 §5).
+    /// A `result` or an `error` beside a readable `id` makes it a response
+    /// when it reads as one, ignoring `method`, as `Server` and `Client`
+    /// read a single message; it answers a request of the receiver. One
+    /// that does not read as a response is invalid: it would be both a
+    /// request and a response.
     package init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         // `ID` reads `null` as `""`.
@@ -448,6 +456,13 @@ package enum JSONRPCMessageKind: Decodable {
                 self = .invalid(method: method, id: id, reason: InvalidRequestReason.jsonrpc)
             } else if !container.contains(.id) {
                 self = .notification(method: method)
+            } else if let id, container.contains(.result) || container.contains(.error) {
+                // Read as `Server` and `Client` read it: a response first.
+                if (try? Response<AnyMethod>(from: decoder)) != nil {
+                    self = .response(id: id.description)
+                } else {
+                    self = .invalid(method: method, id: id, reason: InvalidRequestReason.resultOrError)
+                }
             } else if let id {
                 self = .request(id: id.description, method: method)
             } else {
@@ -524,6 +539,9 @@ package enum JSONRPCMessageKind: Decodable {
 enum InvalidRequestReason {
     /// `jsonrpc` is missing or not `"2.0"`.
     static let jsonrpc = "jsonrpc must be \"2.0\""
+
+    /// A request with a readable `id` also has a `result` or an `error`.
+    static let resultOrError = "result and error must not appear in a request"
 
     /// The problem with an `id` that is not a string or an integer, as
     /// decoded into a ``Value``; `nil` is a number too large to decode.

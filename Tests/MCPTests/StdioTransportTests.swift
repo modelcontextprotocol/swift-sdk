@@ -529,6 +529,149 @@ struct StdioTransportTests {
         await transport.disconnect()
     }
 
+    /// Writes `bytes` to `writer` off the cooperative pool. The write end is made non-blocking, so
+    /// a reader that stops early makes this throw after `limit` instead of blocking forever.
+    private static func write(
+        _ bytes: Data, to writer: FileDescriptor, within limit: Duration = .seconds(30)
+    ) async throws {
+        try await offThreadPool {
+            let flags = fcntl(writer.rawValue, F_GETFL)
+            guard flags >= 0, fcntl(writer.rawValue, F_SETFL, flags | O_NONBLOCK) >= 0 else {
+                throw Errno(rawValue: errno)
+            }
+            let deadline = ContinuousClock.now + limit
+            var remaining = bytes[...]
+            while !remaining.isEmpty {
+                do {
+                    let written = try remaining.withUnsafeBytes { try writer.write($0) }
+                    remaining = remaining.dropFirst(written)
+                } catch let error as Errno where error == .resourceTemporarilyUnavailable {
+                    guard ContinuousClock.now < deadline else { throw Errno.timedOut }
+                    // Wait until the pipe has room, for at most 100 ms between deadline checks.
+                    var descriptor = pollfd(fd: writer.rawValue, events: Int16(POLLOUT), revents: 0)
+                    _ = poll(&descriptor, 1, 100)
+                }
+            }
+        }
+    }
+
+    @Test("A message read in many pieces is searched for its newline once")
+    func testLongMessageIsSearchedOnce() async throws {
+        let (input, writer) = try FileDescriptor.pipe()
+        let (reader, output) = try FileDescriptor.pipe()
+        defer {
+            try? input.close()
+            try? writer.close()
+            try? reader.close()
+            try? output.close()
+        }
+        let transport = StdioTransport(input: input, output: output, logger: nil)
+        try await transport.connect()
+        let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
+        var iterator = stream.makeAsyncIterator()
+
+        // 1 MiB of text takes at least 256 reads of 4096 bytes.
+        let message = Data(
+            (#"{"jsonrpc":"2.0","method":"note","params":{"text":""#
+                + String(repeating: "a", count: 1 << 20) + #""}}"#).utf8)
+        let writing = Task { try await Self.write(message + Data("\n".utf8), to: writer) }
+
+        let received = try await iterator.next()
+        try await writing.value
+        let searched = await transport.searchedByteCount
+        #expect(received == message)
+        // Each byte once, the newline included. Before the fix each read searched the whole
+        // buffer again, more than 100 MiB in all.
+        #expect(searched == message.count + 1)
+        await transport.disconnect()
+    }
+
+    @Test("A message longer than 16 MiB ends the receive stream")
+    func testMessageOverLimitEndsStream() async throws {
+        let (input, writer) = try FileDescriptor.pipe()
+        let (reader, output) = try FileDescriptor.pipe()
+        defer {
+            try? input.close()
+            try? writer.close()
+            try? reader.close()
+            try? output.close()
+        }
+        let transport = StdioTransport(input: input, output: output, logger: nil)
+        try await transport.connect()
+        let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
+
+        // One byte over the limit and no newline: the limit holds before a message ends.
+        let bytes = Data(repeating: UInt8(ascii: "a"), count: StdioTransport.maxMessageLength + 1)
+        let writing = Task { try await Self.write(bytes, to: writer) }
+
+        // Before the fix the transport kept reading into its buffer and the stream stayed open.
+        let result = await outcome(within: .seconds(30)) {
+            for try await _ in stream {}
+        }
+        #expect(result.mcpError == .internalError(StdioTransport.messageTooLong))
+        try await writing.value
+        await transport.disconnect()
+    }
+
+    @Test("A message that ends past 16 MiB in the read that completes it ends the receive stream")
+    func testCompletedMessageOverLimitEndsStream() async throws {
+        let (input, writer) = try FileDescriptor.pipe()
+        let (reader, output) = try FileDescriptor.pipe()
+        defer {
+            try? input.close()
+            try? writer.close()
+            try? reader.close()
+            try? output.close()
+        }
+        let transport = StdioTransport(input: input, output: output, logger: nil)
+        try await transport.connect()
+        let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
+        let delivered = Counter()
+        let receiving = Task {
+            await outcome(within: .seconds(30)) {
+                for try await _ in stream { await delivered.increment() }
+            }
+        }
+
+        // The transport has read one byte less than the limit; the next read ends the message
+        // one byte past it and carries the next message, which must not be delivered.
+        let limit = StdioTransport.maxMessageLength
+        try await Self.write(Data(repeating: UInt8(ascii: "a"), count: limit - 1), to: writer)
+        #expect(await eventually { await transport.receiveBufferSpan == limit - 1 })
+        try await Self.write(
+            Data(("aa\n" + #"{"jsonrpc":"2.0","method":"ping","id":1}"# + "\n").utf8), to: writer)
+
+        let result = await receiving.value
+        let deliveredCount = await delivered.value
+        #expect(result.mcpError == .internalError(StdioTransport.messageTooLong))
+        #expect(deliveredCount == 0)
+        await transport.disconnect()
+    }
+
+    @Test("A message of exactly 16 MiB is delivered")
+    func testMessageAtLimitIsDelivered() async throws {
+        let (input, writer) = try FileDescriptor.pipe()
+        let (reader, output) = try FileDescriptor.pipe()
+        defer {
+            try? input.close()
+            try? writer.close()
+            try? reader.close()
+            try? output.close()
+        }
+        let transport = StdioTransport(input: input, output: output, logger: nil)
+        try await transport.connect()
+        let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
+        var iterator = stream.makeAsyncIterator()
+
+        let message = Data(repeating: UInt8(ascii: "a"), count: StdioTransport.maxMessageLength)
+        let writing = Task { try await Self.write(message + Data("\n".utf8), to: writer) }
+
+        let received = try await iterator.next()
+        try await writing.value
+        #expect(received?.count == message.count)
+        await transport.disconnect()
+    }
+
     @Test("Invalid JSON")
     func testStdioTransportInvalidJSON() async throws {
         let (input, writer) = try FileDescriptor.pipe()

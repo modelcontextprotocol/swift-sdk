@@ -53,6 +53,7 @@ each change that breaks source code.
 | `data:` URL strings | Arrive as sent instead of rewritten as base64 `data:` URLs; prose such as `data: 3 rows, 2 columns` is no longer a `data:` URL | Nothing |
 | HTTP transports | New error bodies, status codes and streaming | See below |
 | `HTTPClientTransport` | Default per-host connection limit 64; POST streams resume per stream; SSE on Linux | Raise `httpMaximumConnectionsPerHost` in custom configurations |
+| `StdioTransport`, `NetworkTransport` | A received message longer than 16 MiB ends the receive stream with `internalError` | Make sure the peer sends no message longer than 16 MiB; `StdioTransport` has no setting that raises the limit. For `NetworkTransport`, raise `maxReceiveBufferSize` or use `BufferConfiguration.unlimited` |
 | Package | Requires Swift 6.1 tools; depends on swift-crypto and Yams, no longer on eventsource; swift-docc-plugin `from: "1.4.0"` instead of its `main` branch | Use Xcode 16.3 or later; resolve packages again |
 | Platforms | Minimums raised to macOS 15, Mac Catalyst 18, iOS 18, tvOS 18, watchOS 11, visionOS 2 | Raise your deployment targets, or stay on 0.12 to keep older ones |
 
@@ -760,9 +761,9 @@ session ended.
   Apple platforms. The previous release read each response only once the
   server ended it, dropped SSE bodies and opened no GET stream, so streamed
   results, server-to-client requests and notifications did not arrive.
-- An SSE line, or the data of one event, longer than 16 MiB fails the request
-  with `internalError`. An event that the body ends before its closing blank
-  line is discarded.
+- An SSE line, the data of one event, or an `application/json` response body
+  longer than 16 MiB fails the request with `internalError`. An event that the
+  body ends before its closing blank line is discarded.
 - A 404 to the GET stream of a session stops the stream, which is not
   reopened; the previous release kept reopening it with the expired session
   ID. The session ID is kept, so the next request carries it, receives the
@@ -774,6 +775,20 @@ session ended.
   transport to reconnect. The previous release raised an exception at the
   next send on Apple platforms. `disconnect()` also ends a notification's
   POST still waiting for its response.
+
+### Stdio and network transports
+
+- A received message longer than 16 MiB, the limit of an SSE line on the HTTP
+  client transport, ends the receive stream of `StdioTransport` and
+  `NetworkTransport` with `internalError`. That closes the connection: a
+  `Client` fails its pending requests with the error, and `NetworkTransport`
+  cancels its `NWConnection`. The previous release buffered the message however
+  long it grew. A `NetworkTransport` whose
+  `BufferConfiguration.maxReceiveBufferSize` is larger than 16 MiB accepts
+  messages up to that size, and one with `BufferConfiguration.unlimited` keeps
+  no limit. `StdioTransport` has no setting that raises or removes the limit,
+  so a peer that sends a longer message over stdio, such as a large resource or
+  image as base64, ends the connection.
 
 ### Authorization
 
@@ -892,6 +907,20 @@ These commits on `main` (`a0ae212..234e412`) are part of 1.0.0:
   actor's executor when a connection attempt ends. The previous release also
   cleared it from the state stream's termination callback, on any thread, a
   data race (#301).
+- `NetworkTransport.connect()` retries by dialing a fresh connection to the
+  same endpoint instead of restarting the cancelled `NWConnection`, which the
+  platform does not allow, so a retry now completes. `connect()` no longer
+  blocks indefinitely on an unreachable peer: a `.waiting` connection counts as
+  a failed attempt, so the configured `maxAttempts` and backoff apply and
+  `connect()` throws once they are exhausted. Code that connected while offline
+  and relied on `NWConnection` waiting for connectivity fails instead.
+  `disconnect()` stops a `connect()` in progress. A second `connect()` while
+  one is in progress throws instead of replacing the first one's connection,
+  and that includes a `connect()` stopped by `disconnect()` until it has
+  returned, which can take the rest of its backoff. A `connect()` after that
+  dials a fresh connection. A retry dials `connection.endpoint`, so it is for
+  outbound (client) connections; a connection accepted from an `NWListener`
+  cannot be rebuilt this way.
 - `StdioTransport.disconnect()` waits for the read loop and the sends in
   progress, then turns `O_NONBLOCK` off again on each descriptor that was
   blocking at `connect()` and still refers to the same file, and then

@@ -157,6 +157,16 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   `Process` on iOS, tvOS, watchOS or visionOS. CI builds every target for the iOS device SDK and
   runs the tests on an iOS simulator; `scripts/ci/apple-platform.sh` also takes tvOS, watchOS,
   visionOS and Mac Catalyst, which CI does not check.
+- A message with a `method` and a string or integer `id` that also has a `result` or an `error`
+  is a response when it reads as one, as `Server` and `Client` already read a single such
+  message: the HTTP server transports accept it (HTTP 202) and give it to `Server`, so an answer
+  to a server request that carries an extra `method` completes that request. A JSON-RPC batch
+  item reads the same way, instead of being served as a request. Before, neither HTTP transport
+  answered the POST, the stateful one kept the request's state until the session ended, an
+  `initialize` with a `result` opened a session, and the stateless one gave the answer to
+  `Server` under another `id`, so its request was never completed. One that does not read as a
+  response, such as `"error": 5`, gets -32600 with its `id` (HTTP 400) over HTTP and in a batch,
+  while a single one on stdio, Network and in-memory transports is served by `Server` as before.
 - A request whose `id` is not a string or an integer (`null`, `1.5`, `[]`, `true`, `1e20`), or
   whose `jsonrpc` is not `"2.0"`, gets -32600 (HTTP 400) instead of being taken for a notification
   and left unanswered. `""` is a valid id: the HTTP transports serve it, and `Request` no longer
@@ -216,6 +226,15 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   handler and the first could no longer be cancelled. The `id` is free again once its response is
   sent. A handler that catches the cancellation and returns sends no response, and adds no reply
   to its batch (#270).
+- `StdioTransport` and `NetworkTransport` search each received byte for a newline once. Before,
+  each read searched the whole unfinished message again, so an 8 MiB message read in 4 KiB pieces
+  was searched about 8 GiB in all. A received message longer than 16 MiB, the limit of an SSE line
+  on `HTTPClientTransport`, now ends the receive stream with `internalError` instead of being
+  buffered however long it grows. That closes the connection: a `Client` fails its pending
+  requests with the error, and `NetworkTransport` also cancels its `NWConnection`. A
+  `NetworkTransport` whose `BufferConfiguration.maxReceiveBufferSize` is larger than 16 MiB accepts
+  messages up to that size, and one with `BufferConfiguration.unlimited` keeps no limit.
+  `StdioTransport` has no setting that raises or removes the limit.
 - Concurrent `StdioTransport.send(_:)` calls write their messages one at a time, in the order
   they were called. A send that waited for room in a full pipe let another send write into the
   middle of its message (#263).
@@ -230,6 +249,14 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   reads left its bytes at the start of the next message, and a read that started at U+1F493
   inside a message was discarded. A receiver on an earlier release still mishandles heartbeats;
   set `HeartbeatConfiguration.disabled` on the peer that sends to it.
+- `NetworkTransport.connect()` retries on a fresh connection to the same endpoint instead of
+  restarting the cancelled `NWConnection`, which reported no further state, so a retry never
+  completed. `connect()` to an unreachable peer now fails within the retry budget rather than
+  blocking forever: a `.waiting` connection counts as a failed attempt, so `maxAttempts` and
+  backoff apply. `disconnect()` stops a `connect()` in progress and releases its connection. A
+  second `connect()` while one is in progress throws instead of replacing the first one's
+  connection, and that includes a `connect()` stopped by `disconnect()` until it has returned,
+  which can take the rest of its backoff. A `connect()` after that dials a fresh connection.
 - From `main` after 0.12.1: `Data.parseDataURL(_:)` reads `;base64` from the header only and
   decodes any percent-escaped byte (#309, #310); `client_secret_basic` percent-encodes the client
   credentials (RFC 6749 §2.3.1, #300); PKCE verifier characters are uniformly distributed (#303);
