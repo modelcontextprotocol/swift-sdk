@@ -406,9 +406,28 @@ these releases.
 
 `Server.Configuration` gained `protocolVersions`, `cacheHints` and
 `defaultCacheHint`; `Client.Configuration` gained `protocolMode`, `logLevel`,
-`discoveryTimeout` and `multiRoundTrip`. A missing key decodes to the default
+`discoveryTimeout`, `multiRoundTrip` and `maxContextInclusion`. A missing key decodes to the default
 of its initializer parameter, so JSON encoded by the previous release,
 `{"strict":true}`, still decodes.
+
+### Sampling handlers see `includeContext` capped at `none`
+
+`Client.Configuration.maxContextInclusion` defaults to `.none`. When a server
+asks for `includeContext: thisServer` or `allServers`, the client lowers it to
+the cap before the `withSamplingHandler` handler runs, so the handler sees
+`.none`. This holds at both eras, for requests and input requests alike. To
+keep the previous behavior, raise the cap:
+
+```swift
+let client = Client(
+    name: "App", version: "1.0",
+    configuration: .init(maxContextInclusion: .allServers)
+)
+```
+
+Both values are deprecated by the specification (SEP-2596), so the compiler
+warns about them. `Sampling.ContextInclusion` is `Comparable`:
+`none < thisServer < allServers`.
 
 ### Servers serve 2026-07-28
 

@@ -252,6 +252,8 @@ The client checks each sampling request before the handler runs. It answers with
 
 At 2026-07-28 the call that received the input request fails with that error. The client does not refuse an `includeContext` it did not declare `context` for: it can ignore the field.
 
+`Configuration.maxContextInclusion` caps `includeContext`. When a server asks for a higher level, the client lowers it to the cap before the handler runs, at both eras. The default is `.none`, so a handler never sees a request to share context from other MCP servers unless the app raises the cap. A request without `includeContext` is not changed.
+
 The two eras differ as for [Roots](#roots): `sampling/createMessage` from the server at 2025-11-25, a `sampling/createMessage` input request at 2026-07-28, the same handler for both. The errors are the same, with `sampling/createMessage` as the method.
 
 ## Elicitation

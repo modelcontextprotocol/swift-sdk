@@ -72,6 +72,22 @@ public actor Client {
         /// task it gets back to its result either way.
         public var tasks: Tasks?
 
+        /// The highest `includeContext` level the client passes to a
+        /// `sampling/createMessage` handler. When a server asks for more, such
+        /// as ``Sampling/ContextInclusion/allServers``, the client lowers the
+        /// request to this level before the handler runs; a request without
+        /// `includeContext` is left as it is. The default is
+        /// ``Sampling/ContextInclusion/none``, so a server cannot ask the
+        /// handler to share context from other MCP servers unless the app
+        /// raises the cap.
+        ///
+        /// The cap applies on every revision, to requests sent on the
+        /// connection and to input requests (2026-07-28) alike.
+        ///
+        /// > Important: `thisServer` and `allServers` are deprecated by the
+        ///   specification (SEP-2596).
+        public var maxContextInclusion: Sampling.ContextInclusion
+
         /// Creates a client configuration.
         public init(
             strict: Bool = false,
@@ -80,7 +96,8 @@ public actor Client {
             discoveryTimeout: Duration? = .seconds(10),
             multiRoundTrip: MultiRoundTrip = .init(),
             maxConcurrentServerRequests: Int = 4,
-            tasks: Tasks? = nil
+            tasks: Tasks? = nil,
+            maxContextInclusion: Sampling.ContextInclusion = .none
         ) {
             self.strict = strict
             self.protocolMode = protocolMode
@@ -89,11 +106,12 @@ public actor Client {
             self.multiRoundTrip = multiRoundTrip
             self.maxConcurrentServerRequests = maxConcurrentServerRequests
             self.tasks = tasks
+            self.maxContextInclusion = maxContextInclusion
         }
 
         private enum CodingKeys: String, CodingKey {
             case strict, protocolMode, logLevel, discoveryTimeout, multiRoundTrip, maxConcurrentServerRequests
-            case tasks
+            case tasks, maxContextInclusion
         }
 
         /// Decodes a configuration; keys added after `strict` are optional.
@@ -109,6 +127,8 @@ public actor Client {
             maxConcurrentServerRequests =
                 try container.decodeIfPresent(Int.self, forKey: .maxConcurrentServerRequests) ?? 4
             tasks = try container.decodeIfPresent(Tasks.self, forKey: .tasks)
+            maxContextInclusion =
+                try container.decodeIfPresent(Sampling.ContextInclusion.self, forKey: .maxContextInclusion) ?? .none
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -120,6 +140,7 @@ public actor Client {
             try container.encode(multiRoundTrip, forKey: .multiRoundTrip)
             try container.encode(maxConcurrentServerRequests, forKey: .maxConcurrentServerRequests)
             try container.encodeIfPresent(tasks, forKey: .tasks)
+            try container.encode(maxContextInclusion, forKey: .maxContextInclusion)
         }
 
         /// How the client uses tasks.
@@ -1065,17 +1086,22 @@ public actor Client {
     /// 2026-07-28. Before a `sampling/createMessage` handler runs, the client
     /// refuses the request with -32602 when it has `tools` or `toolChoice` and
     /// ``capabilities`` has no `sampling.tools`, or when its messages break the
-    /// rules for tool uses and tool results.
+    /// rules for tool uses and tool results. It lowers an `includeContext`
+    /// above ``Configuration/maxContextInclusion`` to that level.
     @discardableResult
     public func withMethodHandler<M: Method>(
         _ type: M.Type,
         handler: @escaping @Sendable (M.Parameters) async throws -> M.Result
     ) -> Self {
         methodHandlers[M.name] = TypedRequestHandler { [weak self] (request: Request<M>) -> Response<M> in
-            if let sampling = request.params as? CreateSamplingMessage.Parameters {
+            var params = request.params
+            if let sampling = params as? CreateSamplingMessage.Parameters {
                 try await self?.checkSamplingRequest(sampling)
+                if let capped = await self?.cappingContext(of: sampling) as? M.Parameters {
+                    params = capped
+                }
             }
-            let result = try await handler(request.params)
+            let result = try await handler(params)
             return Response(id: request.id, result: result)
         }
         return self
@@ -1090,6 +1116,12 @@ public actor Client {
         if let problem = params.toolMessageProblem() {
             throw MCPError.invalidParams(problem)
         }
+    }
+
+    /// The sampling request with `includeContext` lowered to
+    /// ``Configuration/maxContextInclusion``.
+    private func cappingContext(of params: CreateSamplingMessage.Parameters) -> CreateSamplingMessage.Parameters {
+        params.capping(includeContext: configuration.maxContextInclusion)
     }
 
     /// Send a notification to the server
