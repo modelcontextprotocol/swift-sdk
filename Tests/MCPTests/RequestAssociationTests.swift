@@ -104,7 +104,7 @@ private struct Connection {
     }
 }
 
-@Suite("Request association (SEP-2260)", .timeLimit(.minutes(1)))
+@Suite("Request association (SEP-2260)", .timeLimit(.minutes(2)))
 struct RequestAssociationTests {
     @Test("Requests sent from a handler or by the bridge, and roots/list: no warning")
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")

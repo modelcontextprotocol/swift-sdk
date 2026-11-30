@@ -840,7 +840,7 @@ struct MultiRoundTripTests {
 
     @Test(
         "A bridged call cancelled before it asks for input sends no input request",
-        .timeLimit(.minutes(1)))
+        .timeLimit(.minutes(2)))
     func testBridgeCancelledBeforeAsking() async throws {
         let (server, progress) = await makeLateAskingServer()
         let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
@@ -867,7 +867,7 @@ struct MultiRoundTripTests {
 
     @Test(
         "A bridged input request withdrawn while it is being sent is followed by notifications/cancelled",
-        .timeLimit(.minutes(1)))
+        .timeLimit(.minutes(2)))
     func testBridgeWithdrawWhileSending() async throws {
         let (server, progress) = await makeLateAskingServer()
         let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()

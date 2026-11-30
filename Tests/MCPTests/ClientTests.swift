@@ -3,7 +3,7 @@ import Testing
 
 @testable import MCP
 
-@Suite("Client Tests", .timeLimit(.minutes(1)))
+@Suite("Client Tests", .timeLimit(.minutes(2)))
 struct ClientTests {
     @Test("Client connect and disconnect")
     func testClientConnectAndDisconnect() async throws {
@@ -42,7 +42,7 @@ struct ClientTests {
 
     @Test(
         "Ping request",
-        .timeLimit(.minutes(1))
+        .timeLimit(.minutes(2))
     )
     func testClientPing() async throws {
         let transport = MockTransport()
@@ -717,7 +717,7 @@ struct ClientTests {
     }
 }
 
-@Suite("Client undecodable responses", .timeLimit(.minutes(1)))
+@Suite("Client undecodable responses", .timeLimit(.minutes(2)))
 struct ClientUndecodableResponseTests {
     private struct ServerResult: MCP.Method {
         static let name = "test/malformed-result"

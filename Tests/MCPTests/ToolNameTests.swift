@@ -92,7 +92,7 @@ struct ToolNameTests {
     }
 }
 
-@Suite("Tool names on the wire (SEP-986)", .timeLimit(.minutes(1)))
+@Suite("Tool names on the wire (SEP-986)", .timeLimit(.minutes(2)))
 struct ToolNameWarningTests {
     private let listed = ["getUser", "get user", "get user", "dup", "dup", "x/y"]
 

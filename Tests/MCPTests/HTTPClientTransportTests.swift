@@ -120,15 +120,8 @@ import Testing
             return request
         }
 
-        /// Set by `stopLoading()`. swift-corelibs-foundation traps when a
-        /// protocol calls its client for a task it already cancelled, so each
-        /// callback checks it first. The lock is not held during a callback:
-        /// corelibs can call `stopLoading()` from its work queue while a
-        /// callback waits for that queue.
-        private let stateLock = NSLock()
-        private var stopped = false
-
-        private var isStopped: Bool { stateLock.withLock { stopped } }
+        /// Ends the client calls at `stopLoading()`: see ``URLProtocolStop``.
+        private let stop = URLProtocolStop()
 
         override func startLoading() {
             let loader = SendableURLProtocol(self)
@@ -138,20 +131,16 @@ import Testing
         private func load() async {
             do {
                 let (response, data) = try await executeHandler(for: request)
-                guard !isStopped else { return }
-                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-                guard !isStopped else { return }
-                client?.urlProtocol(self, didLoad: data)
-                guard !isStopped else { return }
-                client?.urlProtocolDidFinishLoading(self)
+                stop.ifLoading(self) { [self] in client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed) }
+                stop.ifLoading(self) { [self] in client?.urlProtocol(self, didLoad: data) }
+                stop.ifLoading(self) { [self] in client?.urlProtocolDidFinishLoading(self) }
             } catch {
-                guard !isStopped else { return }
-                client?.urlProtocol(self, didFailWithError: error)
+                stop.ifLoading(self) { [self] in client?.urlProtocol(self, didFailWithError: error) }
             }
         }
 
         override func stopLoading() {
-            stateLock.withLock { stopped = true }
+            stop.stop()
         }
 
         static func verifyCallCounts(
@@ -1153,7 +1142,7 @@ import Testing
 
         @Test(
             "Client with HTTP Transport complete flow", .httpClientTransportSetup,
-            .timeLimit(.minutes(1)))
+            .timeLimit(.minutes(2)))
         func testClientFlow() async throws {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [MockURLProtocol.self]
@@ -2528,12 +2517,9 @@ import Testing
     /// Reports two responses for one request, each with half of a JSON-RPC
     /// response that is valid only when the halves are joined.
     private final class TwoResponsesURLProtocol: URLProtocol {
-        /// Set by `stopLoading()`, as in `IsolatedMockURLProtocol`: the
-        /// client cancels the task at the second response, and corelibs traps
-        /// on a call for a cancelled task.
-        private let stateLock = NSLock()
-        private var stopped = false
-        private var isStopped: Bool { stateLock.withLock { stopped } }
+        /// The client cancels the task at the second response, so the calls
+        /// after it end at `stopLoading()`: see ``URLProtocolStop``.
+        private let stop = URLProtocolStop()
 
         override class func canInit(with request: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -2541,15 +2527,13 @@ import Testing
             let response = HTTPURLResponse(
                 url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
                 headerFields: ["Content-Type": "application/json"])!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: Data(#"{"jsonrpc":"2.0","#.utf8))
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            guard !isStopped else { return }
-            client?.urlProtocol(self, didLoad: Data(#""id":"r1","result":{}}"#.utf8))
-            guard !isStopped else { return }
-            client?.urlProtocolDidFinishLoading(self)
+            stop.ifLoading(self) { [self] in client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed) }
+            stop.ifLoading(self) { [self] in client?.urlProtocol(self, didLoad: Data(#"{"jsonrpc":"2.0","#.utf8)) }
+            stop.ifLoading(self) { [self] in client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed) }
+            stop.ifLoading(self) { [self] in client?.urlProtocol(self, didLoad: Data(#""id":"r1","result":{}}"#.utf8)) }
+            stop.ifLoading(self) { [self] in client?.urlProtocolDidFinishLoading(self) }
         }
-        override func stopLoading() { stateLock.withLock { stopped = true } }
+        override func stopLoading() { stop.stop() }
     }
 
     /// Answers a request with the first half of a JSON-RPC response and keeps
@@ -2623,11 +2607,10 @@ import Testing
         override class func canInit(with request: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
-        /// swift-corelibs-foundation traps on a callback after `stopLoading()`.
+        /// Ends the client calls at `stopLoading()`: see ``URLProtocolStop``.
+        private let stop = URLProtocolStop()
         private let stateLock = NSLock()
-        private var stopped = false
         private var log: Log?
-        private var isStopped: Bool { stateLock.withLock { stopped } }
 
         override func startLoading() {
             let key = request.value(forHTTPHeaderField: Self.keyHeader) ?? ""
@@ -2639,40 +2622,42 @@ import Testing
             var headers = ["Content-Type": "application/json"]
             if let contentLength = script.contentLength { headers["Content-Length"] = String(contentLength) }
             let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            stop.ifLoading(self) { [self] in client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed) }
             let loader = SendableURLProtocol(self)
-            DispatchQueue.global().async { loader.value.stream(script) }
+            // A thread of its own: the stream blocks while it waits, which on a
+            // Dispatch thread would hold one of Swift's pool on Linux.
+            Thread.detachNewThread { loader.value.stream(script) }
         }
 
         private func stream(_ script: Script) {
             var sent = 0
             var paused = false
             while true {
-                guard !isStopped else { return }
+                guard !stop.isStopped else { return }
                 if let pauseAfter = script.pauseAfter, sent > pauseAfter, !paused {
                     paused = true
                     let deadline = Date().addingTimeInterval(30)
-                    while !isStopped && Date() < deadline { Thread.sleep(forTimeInterval: 0.005) }
-                    guard !isStopped else { return }
+                    while !stop.isStopped && Date() < deadline { Thread.sleep(forTimeInterval: 0.005) }
+                    guard !stop.isStopped else { return }
                 }
                 guard sent < script.length else { break }
                 let count = min(Self.chunk, script.length - sent)
-                // Counted first, so the count is in place once the client has the bytes.
-                stateLock.withLock { log }?.delivered(count)
                 sent += count
-                client?.urlProtocol(self, didLoad: Data(repeating: 0x20, count: count))
+                stop.ifLoading(self) { [self] in
+                    // Counted first, so the count is in place once the client has the bytes.
+                    stateLock.withLock { log }?.delivered(count)
+                    client?.urlProtocol(self, didLoad: Data(repeating: 0x20, count: count))
+                }
             }
-            guard !isStopped else { return }
-            stateLock.withLock { log }?.stop()
-            client?.urlProtocolDidFinishLoading(self)
+            stop.ifLoading(self) { [self] in
+                stateLock.withLock { log }?.stop()
+                client?.urlProtocolDidFinishLoading(self)
+            }
         }
 
         override func stopLoading() {
-            let log = stateLock.withLock { () -> Log? in
-                stopped = true
-                return self.log
-            }
-            log?.stop()
+            stop.stop()
+            stateLock.withLock { log }?.stop()
         }
     }
 
@@ -2756,7 +2741,7 @@ import Testing
                 _ = try await session.responseBody(for: URLRequest(url: endpoint), streaming: streaming)
             }
             let result = await outcome(within: .seconds(2)) { try await task.value }
-            #expect(result.error != nil)
+            #expect(result.error != nil, "\(result)")
         }
 
         @Test("A response body read from a task cancelled while it arrives throws instead of ending early")
@@ -2800,7 +2785,7 @@ import Testing
             #expect(delivered.isEmpty)
         }
 
-        @Test("A JSON response body over 16 MiB fails the request and is not read further", .timeLimit(.minutes(1)))
+        @Test("A JSON response body over 16 MiB fails the request and is not read further", .timeLimit(.minutes(2)))
         func oversizedJSONBody() async throws {
             let limit = ServerSentEventParser.maxEventLength
             let chunk = LongJSONBodyURLProtocol.chunk
@@ -2822,7 +2807,7 @@ import Testing
             #expect(messages == 0)
         }
 
-        @Test("A JSON response with a Content-Length over 16 MiB fails before its body is read", .timeLimit(.minutes(1)))
+        @Test("A JSON response with a Content-Length over 16 MiB fails before its body is read", .timeLimit(.minutes(2)))
         func oversizedJSONContentLength() async throws {
             let chunk = LongJSONBodyURLProtocol.chunk
             // The body waits before its first chunk until the client stops it.
@@ -2840,7 +2825,7 @@ import Testing
             await transport.disconnect()
         }
 
-        @Test("A JSON response body one byte over 16 MiB fails the request", .timeLimit(.minutes(1)))
+        @Test("A JSON response body one byte over 16 MiB fails the request", .timeLimit(.minutes(2)))
         func jsonBodyOneByteOverLimit() async throws {
             let limit = ServerSentEventParser.maxEventLength
             // The body stays open after its last byte until the client stops it.
@@ -2860,7 +2845,7 @@ import Testing
             #expect(messages == 0)
         }
 
-        @Test("A JSON response body of 16 MiB is delivered whole", .timeLimit(.minutes(1)))
+        @Test("A JSON response body of 16 MiB is delivered whole", .timeLimit(.minutes(2)))
         func jsonBodyAtLimit() async throws {
             let limit = ServerSentEventParser.maxEventLength
             let (configuration, _) = LongJSONBodyURLProtocol.configuration(.init(length: limit, contentLength: limit))
@@ -2884,8 +2869,8 @@ import Testing
                 let transport = HTTPClientTransport(
                     endpoint: endpoint, configuration: configuration, streaming: false)
                 try await transport.connect()
-                let result = await outcome(within: .seconds(5)) { [request] in try await transport.send(request) }
-                #expect(result.error != nil)
+                let result = await outcome(within: .seconds(30)) { [request] in try await transport.send(request) }
+                #expect(result.error != nil, "\(result)")
                 await transport.disconnect()
             }
 
@@ -3013,14 +2998,10 @@ import Testing
         override class func canInit(with request: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
-        /// Set by `stopLoading()`: swift-corelibs-foundation traps when a
-        /// protocol calls its client for a task it already cancelled. The lock
-        /// is not held during a callback.
+        /// Ends the client calls at `stopLoading()`: see ``URLProtocolStop``.
+        private let stop = URLProtocolStop()
         private let stateLock = NSLock()
-        private var stopped = false
         private var server: ReleaseTestServer?
-
-        private var isStopped: Bool { stateLock.withLock { stopped } }
 
         override func startLoading() {
             let key = request.value(forHTTPHeaderField: Self.keyHeader) ?? ""
@@ -3033,27 +3014,22 @@ import Testing
         }
 
         override func stopLoading() {
-            let server = stateLock.withLock { () -> ReleaseTestServer? in
-                stopped = true
-                return self.server
-            }
-            server?.stopped(self)
+            stop.stop()
+            stateLock.withLock { server }?.stopped(self)
         }
 
         func reply(status: Int, contentType: String, body: Data?, finish: Bool = true) {
             let response = HTTPURLResponse(
                 url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
                 headerFields: ["Content-Type": contentType])!
-            guard !isStopped else { return }
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            stop.ifLoading(self) { [self] in client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed) }
             if let body { write(body) }
-            guard finish, !isStopped else { return }
-            client?.urlProtocolDidFinishLoading(self)
+            guard finish else { return }
+            stop.ifLoading(self) { [self] in client?.urlProtocolDidFinishLoading(self) }
         }
 
         func write(_ data: Data) {
-            guard !isStopped else { return }
-            client?.urlProtocol(self, didLoad: data)
+            stop.ifLoading(self) { [self] in client?.urlProtocol(self, didLoad: data) }
         }
     }
 

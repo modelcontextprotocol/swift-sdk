@@ -144,7 +144,7 @@ import Testing
             await transport.disconnect()
         }
 
-        @Test("The request fails after the most resumptions", .timeLimit(.minutes(1)))
+        @Test("The request fails after the most resumptions", .timeLimit(.minutes(2)))
         func failsAfterMaxResumptions() async throws {
             let (transport, key) = makeTransport()
             let requests = Requests()
@@ -165,7 +165,7 @@ import Testing
             await transport.disconnect()
         }
 
-        @Test("Resumptions that deliver messages do not use up the most resumptions", .timeLimit(.minutes(1)))
+        @Test("Resumptions that deliver messages do not use up the most resumptions", .timeLimit(.minutes(2)))
         func resumesPastMaxWhileMessagesArrive() async throws {
             let (transport, key) = makeTransport()
             let requests = Requests()
@@ -186,7 +186,7 @@ import Testing
             await transport.disconnect()
         }
 
-        @Test("Resumptions that replay the same message use up the most resumptions", .timeLimit(.minutes(1)))
+        @Test("Resumptions that replay the same message use up the most resumptions", .timeLimit(.minutes(2)))
         func replayedMessageIsNoProgress() async throws {
             let (transport, key) = makeTransport()
             let requests = Requests()
@@ -264,7 +264,7 @@ import Testing
             await transport.disconnect()
         }
 
-        @Test("A line over the limit fails the request without resuming", .timeLimit(.minutes(1)))
+        @Test("A line over the limit fails the request without resuming", .timeLimit(.minutes(2)))
         func oversizedLineIsNotResumed() async throws {
             let (transport, key) = makeTransport()
             let requests = Requests()
@@ -345,7 +345,7 @@ import Testing
             #expect(delivered == [answer])
         }
 
-        @Test("A request cancelled during its last resumption does not fail", .timeLimit(.minutes(1)))
+        @Test("A request cancelled during its last resumption does not fail", .timeLimit(.minutes(2)))
         func cancelledDuringLastResumption() async throws {
             let key = UUID().uuidString
             let configuration = URLSessionConfiguration.ephemeral

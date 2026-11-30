@@ -503,7 +503,7 @@ struct OutgoingMessageTests {
         }
     }
 
-    @Suite("Discovery timeout over HTTP", .timeLimit(.minutes(1)))
+    @Suite("Discovery timeout over HTTP", .timeLimit(.minutes(2)))
     struct DiscoveryTimeoutHTTPTests {
         @Test("A timed-out server/discover closes its POST")
         func closesTimedOutDiscover() async throws {
@@ -527,117 +527,211 @@ struct OutgoingMessageTests {
             await client.disconnect()
         }
 
+        /// The discovery timeouts of the tests below, shortest first. Each test
+        /// needs the sign-in of `server/discover` to start before the timeout
+        /// runs out, and a loaded runner can delay the request by seconds: an
+        /// attempt where the sign-in started later does not test the timer, so
+        /// it is run again with the next timeout.
+        static let discoveryTimeouts: [Duration] = [.seconds(1), .seconds(4), .seconds(12)]
+
         // A user who takes longer than `discoveryTimeout` to sign in must not
         // be asked to sign in again, nor be moved to the handshake.
         @Test("Signing in does not count against the discovery timeout")
         func signInOutlastsDiscoveryTimeout() async throws {
-            let host = "\(UUID().uuidString).answering.test"
-            let authorizer = SlowSignInAuthorizer(signIn: .seconds(2))
-            let client = Client(
-                name: "probe", version: "1.0",
-                configuration: .init(protocolMode: .automatic, discoveryTimeout: .seconds(1)))
-
-            let result = try await client.connect(
-                transport: ChallengedDiscoverProtocol.transport(host: host, authorizer: authorizer))
-            #expect(result.protocolVersion == Version.v2026_07_28)
-            #expect(authorizer.challenges == 1)
-            #expect(ChallengedDiscoverProtocol.state.methods(of: host) == [ServerDiscover.name])
-            await client.disconnect()
+            for timeout in Self.discoveryTimeouts {
+                let attempt = SignInAttempt(timeout: timeout)
+                let connecting = Task { try await attempt.connect() }
+                guard try await attempt.timerWaitsForSignIn() else {
+                    await attempt.abandon(connecting)
+                    continue
+                }
+                attempt.authorizer.release()
+                guard case .returned(let result) = await attempt.outcome(of: connecting) else {
+                    Issue.record("connect did not return a result")
+                    await attempt.client.disconnect()
+                    return
+                }
+                #expect(result.protocolVersion == Version.v2026_07_28)
+                #expect(attempt.authorizer.challenges == 1)
+                #expect(ChallengedDiscoverProtocol.state.methods(of: attempt.host) == [ServerDiscover.name])
+                await attempt.client.disconnect()
+                return
+            }
+            Issue.record("The sign-in of server/discover started after every discovery timeout")
         }
 
         @Test("The discovery timeout starts again after signing in")
         func timeoutAfterSignIn() async throws {
-            let host = "\(UUID().uuidString).silent.test"
-            let authorizer = SlowSignInAuthorizer(signIn: .seconds(2))
-            let client = Client(
-                name: "probe", version: "1.0",
-                configuration: .init(protocolMode: .automatic, discoveryTimeout: .seconds(1)))
-
-            // The server never answers the authorized server/discover.
-            let result = try await client.connect(
-                transport: ChallengedDiscoverProtocol.transport(host: host, authorizer: authorizer))
-            #expect(result.protocolVersion == Version.v2025_11_25)
-            #expect(authorizer.challenges == 1)
-            await client.disconnect()
+            for timeout in Self.discoveryTimeouts {
+                // The server never answers the authorized server/discover.
+                let attempt = SignInAttempt(timeout: timeout, host: "silent.test")
+                let connecting = Task { try await attempt.connect() }
+                guard try await attempt.timerWaitsForSignIn() else {
+                    await attempt.abandon(connecting)
+                    continue
+                }
+                attempt.authorizer.release()
+                guard case .returned(let result) = await attempt.outcome(of: connecting) else {
+                    Issue.record("connect did not return a result")
+                    await attempt.client.disconnect()
+                    return
+                }
+                #expect(result.protocolVersion == Version.v2025_11_25)
+                #expect(attempt.authorizer.challenges == 1)
+                await attempt.client.disconnect()
+                return
+            }
+            Issue.record("The sign-in of server/discover started after every discovery timeout")
         }
 
         @Test("A sign-in that fails after the deadline fails connect without falling back to initialize")
         func failedSignInAfterDeadlineThrows() async throws {
-            let host = "\(UUID().uuidString).answering.test"
-            let authorizer = SlowSignInAuthorizer(signIn: .seconds(2), succeeds: false)
-            let client = Client(
-                name: "probe", version: "1.0",
-                configuration: .init(protocolMode: .automatic, discoveryTimeout: .seconds(1)))
-
-            await #expect(throws: (any Swift.Error).self) {
-                try await client.connect(
-                    transport: ChallengedDiscoverProtocol.transport(host: host, authorizer: authorizer))
+            for timeout in Self.discoveryTimeouts {
+                let attempt = SignInAttempt(timeout: timeout, succeeds: false)
+                let connecting = Task { try await attempt.connect() }
+                guard try await attempt.timerWaitsForSignIn() else {
+                    await attempt.abandon(connecting)
+                    continue
+                }
+                attempt.authorizer.release()
+                let outcome = await attempt.outcome(of: connecting)
+                #expect(outcome.error != nil, "\(outcome)")
+                #expect(attempt.authorizer.challenges == 1)
+                #expect(ChallengedDiscoverProtocol.state.methods(of: attempt.host).isEmpty)
+                await attempt.client.disconnect()
+                return
             }
-            #expect(authorizer.challenges == 1)
-            #expect(ChallengedDiscoverProtocol.state.methods(of: host).isEmpty)
-            await client.disconnect()
+            Issue.record("The sign-in of server/discover started after every discovery timeout")
         }
 
         // The sign-in ignores cancellation, so only the discovery timer's
         // cancellation handler can end its wait.
         @Test("Cancelling connect during sign-in stops waiting promptly")
         func cancellingConnectDuringSignIn() async throws {
-            let host = "\(UUID().uuidString).answering.test"
-            let authorizer = SlowSignInAuthorizer(untilReleased: true)
-            let transport = ChallengedDiscoverProtocol.transport(host: host, authorizer: authorizer)
-            let client = Client(
-                name: "probe", version: "1.0",
-                configuration: .init(protocolMode: .automatic, discoveryTimeout: .seconds(1)))
+            for timeout in Self.discoveryTimeouts {
+                let attempt = SignInAttempt(timeout: timeout)
+                let connecting = Task { try await attempt.connect() }
+                guard try await attempt.timerWaitsForSignIn() else {
+                    await attempt.abandon(connecting)
+                    continue
+                }
+                connecting.cancel()
 
-            let connecting = Task { try await client.connect(transport: transport) }
-            // The discovery timer passes its deadline and waits for the sign-in.
-            var deadline = ContinuousClock.now + .seconds(10)
-            while await transport.authorizationWaiterCount == 0, ContinuousClock.now < deadline {
+                let finished = await withTaskGroup(of: Bool.self) { group in
+                    group.addTask {
+                        _ = try? await connecting.value
+                        return true
+                    }
+                    group.addTask {
+                        try? await Task.sleep(for: .seconds(5))
+                        return false
+                    }
+                    let first = await group.next() ?? false
+                    group.cancelAll()
+                    return first
+                }
+                #expect(finished)
+                let deadline = ContinuousClock.now + .seconds(5)
+                while await attempt.transport.authorizationWaiterCount > 0, ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                #expect(await attempt.transport.authorizationWaiterCount == 0)
+                #expect(attempt.authorizer.signInsEnded == 0)
+                attempt.authorizer.release()
+                await attempt.client.disconnect()
+                return
+            }
+            Issue.record("The sign-in of server/discover started after every discovery timeout")
+        }
+    }
+
+    /// One attempt of a discovery timeout test: a client in automatic mode,
+    /// with `timeout` as its discovery timeout, connecting to `host` through
+    /// a sign-in that lasts until ``SlowSignInAuthorizer/release()``.
+    private struct SignInAttempt: Sendable {
+        let host: String
+        let authorizer: SlowSignInAuthorizer
+        let transport: HTTPClientTransport
+        let client: Client
+        let timeout: Duration
+        /// Before `connect`, so before the discovery timer starts.
+        let start = ContinuousClock.now
+
+        init(timeout: Duration, host suffix: String = "answering.test", succeeds: Bool = true) {
+            host = "\(UUID().uuidString).\(suffix)"
+            authorizer = SlowSignInAuthorizer(succeeds: succeeds)
+            transport = ChallengedDiscoverProtocol.transport(host: host, authorizer: authorizer)
+            client = Client(
+                name: "probe", version: "1.0",
+                configuration: .init(protocolMode: .automatic, discoveryTimeout: timeout))
+            self.timeout = timeout
+        }
+
+        func connect() async throws -> Client.ConnectionInfo {
+            try await client.connect(transport: transport)
+        }
+
+        /// Waits until the discovery timer has passed its deadline and waits
+        /// for the sign-in of `server/discover`. `false` when the sign-in
+        /// started after that deadline: the probe then timed out first and
+        /// `connect` moved on to `initialize`, so the attempt does not test
+        /// the timer. A sign-in that starts before the deadline is that of
+        /// `server/discover`, because `initialize` is sent only after it.
+        func timerWaitsForSignIn() async throws -> Bool {
+            let deadline = start + timeout
+            while authorizer.firstSignInStart == nil, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            guard let started = authorizer.firstSignInStart, started < deadline else { return false }
+            let limit = deadline + .seconds(10)
+            while await transport.authorizationWaiterCount == 0, ContinuousClock.now < limit {
                 try await Task.sleep(for: .milliseconds(10))
             }
             #expect(await transport.authorizationWaiterCount == 1)
-            connecting.cancel()
+            return true
+        }
 
-            let finished = await withTaskGroup(of: Bool.self) { group in
-                group.addTask {
-                    _ = try? await connecting.value
-                    return true
-                }
-                group.addTask {
-                    try? await Task.sleep(for: .seconds(5))
-                    return false
-                }
-                let first = await group.next() ?? false
-                group.cancelAll()
-                return first
+        /// The outcome of `connecting`. One still running after 30 seconds is
+        /// recorded as an issue, with the attempt's state, and cancelled, so a
+        /// stuck `connect` does not stall the suite.
+        func outcome<T: Sendable>(
+            of connecting: Task<T, any Swift.Error>, sourceLocation: SourceLocation = #_sourceLocation
+        ) async -> Outcome<T> {
+            let result = await MCPTests.outcome(within: .seconds(30)) { try await connecting.value }
+            if result.didTimeOut {
+                Issue.record(
+                    """
+                    connect did not return: discovery timeout \(timeout), \(authorizer.challenges) sign-ins, \
+                    \(authorizer.signInsEnded) ended, \(await transport.authorizationWaiterCount) waiting, \
+                    authorized \(ChallengedDiscoverProtocol.state.methods(of: host))
+                    """, sourceLocation: sourceLocation)
+                connecting.cancel()
+                authorizer.release()
             }
-            #expect(finished)
-            deadline = ContinuousClock.now + .seconds(5)
-            while await transport.authorizationWaiterCount > 0, ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            #expect(await transport.authorizationWaiterCount == 0)
-            #expect(authorizer.signInsEnded == 0)
+            return result
+        }
+
+        /// Ends an attempt that did not test the timer.
+        func abandon<T: Sendable>(_ connecting: Task<T, any Swift.Error>) async {
             authorizer.release()
+            _ = await outcome(of: connecting)
             await client.disconnect()
         }
     }
 
-    /// Signs in on a 401 after `signIn`, like a user at a browser, then
-    /// authorizes every request when `succeeds` is `true`. With
-    /// `untilReleased`, the sign-in ignores cancellation and lasts until
-    /// ``release()``.
+    /// Signs in on a 401 like a user at a browser, then authorizes every
+    /// request when `succeeds` is `true`. The sign-in ignores cancellation
+    /// and lasts until ``release()``.
     private final class SlowSignInAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
         private struct SignInDenied: LocalizedError {
             var errorDescription: String? { "User cancelled sign-in" }
         }
 
         private let lock = NSLock()
-        private let signIn: Duration
         private let succeeds: Bool
-        private let untilReleased: Bool
         private var signedIn = false
         private var challengeCount = 0
+        private var firstChallenge: ContinuousClock.Instant?
         private var endedCount = 0
         private var released = false
         /// Every sign-in waiting for ``release()``. Cancelling `connect` can
@@ -645,18 +739,18 @@ struct OutgoingMessageTests {
         /// than one can wait.
         private var pendingReleases: [CheckedContinuation<Void, Never>] = []
 
-        init(signIn: Duration = .zero, succeeds: Bool = true, untilReleased: Bool = false) {
-            self.signIn = signIn
+        init(succeeds: Bool = true) {
             self.succeeds = succeeds
-            self.untilReleased = untilReleased
         }
 
         var challenges: Int { lock.withLock { challengeCount } }
+        /// When the first sign-in started, if one has.
+        var firstSignInStart: ContinuousClock.Instant? { lock.withLock { firstChallenge } }
         /// Sign-ins that returned or threw.
         var signInsEnded: Int { lock.withLock { endedCount } }
         var maxAuthorizationAttempts: Int { 2 }
 
-        /// Ends every sign-in of `untilReleased`.
+        /// Ends every sign-in, and lets later ones end at once.
         func release() {
             let pending = lock.withLock {
                 released = true
@@ -676,18 +770,17 @@ struct OutgoingMessageTests {
             statusCode: Int, headers: [String: String], endpoint: URL, operationKey: String?,
             session: URLSession
         ) async throws -> Bool {
-            lock.withLock { challengeCount += 1 }
+            lock.withLock {
+                challengeCount += 1
+                if firstChallenge == nil { firstChallenge = ContinuousClock.now }
+            }
             defer { lock.withLock { endedCount += 1 } }
-            if untilReleased {
-                await withCheckedContinuation { continuation in
-                    let now = lock.withLock {
-                        if !released { pendingReleases.append(continuation) }
-                        return released
-                    }
-                    if now { continuation.resume() }
+            await withCheckedContinuation { continuation in
+                let now = lock.withLock {
+                    if !released { pendingReleases.append(continuation) }
+                    return released
                 }
-            } else {
-                try await Task.sleep(for: signIn)
+                if now { continuation.resume() }
             }
             guard succeeds else { throw SignInDenied() }
             lock.withLock { signedIn = true }

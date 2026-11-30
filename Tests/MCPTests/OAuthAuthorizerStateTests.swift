@@ -314,7 +314,7 @@ struct OAuthAuthorizerStateTests {
         #expect(tokens.calls.map(\.grantType) == ["client_credentials", "refresh_token"])
     }
 
-    @Test("Challenges waiting for an authorization that fails fail with its error", .timeLimit(.minutes(1)))
+    @Test("Challenges waiting for an authorization that fails fail with its error", .timeLimit(.minutes(2)))
     func waitersShareFailedAuthorization() async throws {
         let flow = GatedAuthCodeFlow()
         flow.error = UserCancelledAuthorization()
@@ -343,7 +343,7 @@ struct OAuthAuthorizerStateTests {
 
     @Test(
         "Concurrent 403 step-ups for a token whose step-up the user cancelled ask once and fail",
-        .timeLimit(.minutes(1)))
+        .timeLimit(.minutes(2)))
     func waitersShareCancelledStepUp() async throws {
         let storage = InMemoryTokenStorage()
         storage.save(
@@ -375,7 +375,7 @@ struct OAuthAuthorizerStateTests {
         #expect(storage.load()?.value == "narrow")
     }
 
-    @Test("Concurrent 403 step-ups for the same scopes run one token request", .timeLimit(.minutes(1)))
+    @Test("Concurrent 403 step-ups for the same scopes run one token request", .timeLimit(.minutes(2)))
     func concurrentStepUps() async throws {
         let tokens = RecordingTokenClient()
         let authorizer = makeAuthorizer(discovery: discovery(listing: serverA), tokens: tokens)
@@ -409,7 +409,7 @@ struct OAuthAuthorizerStateTests {
         #expect(tokens.calls.count == 1)
     }
 
-    @Test("A challenge waiting for another one stops waiting when cancelled", .timeLimit(.minutes(1)))
+    @Test("A challenge waiting for another one stops waiting when cancelled", .timeLimit(.minutes(2)))
     func waitingChallengeIsCancellable() async throws {
         let flow = GatedAuthCodeFlow()
         let validator = CountingURLValidator()
@@ -683,7 +683,7 @@ struct OAuthAuthorizerStateTests {
         #expect(storage.load()?.value != renewed.value)
     }
 
-    @Test("A cancelled proactive refresh is tried again by the next request", .timeLimit(.minutes(1)))
+    @Test("A cancelled proactive refresh is tried again by the next request", .timeLimit(.minutes(2)))
     func cancelledRefreshTriedAgain() async throws {
         let storage = InMemoryTokenStorage()
         let tokens = RecordingTokenClient()

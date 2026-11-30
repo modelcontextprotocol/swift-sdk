@@ -1464,7 +1464,7 @@ struct StatefulHTTPServerTransportTests {
         await transport.disconnect()
     }
 
-    @Test("Resuming a request's stream finishes the stream it replaces", .timeLimit(.minutes(1)))
+    @Test("Resuming a request's stream finishes the stream it replaces", .timeLimit(.minutes(2)))
     func testResumeFinishesReplacedStream() async throws {
         let transport = makeStatefulTransport()
         let sessionID = try await initializeSession(transport: transport)

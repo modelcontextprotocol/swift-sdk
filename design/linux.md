@@ -64,10 +64,14 @@ Checked on ubi9 and noble:
   (`URLRequest.addingAdditionalHeaders(of:)`, for the transport's requests and the OAuth
   requests), so a `URLProtocol` sees the same headers as on Apple platforms.
 - A `URLProtocol` that calls its client after the task was cancelled traps
-  (`TaskRegistry.swift: Trying to access a behaviour for a task that in not in the registry`).
-  The test mocks (`MockURLProtocol`, `IsolatedMockURLProtocol`) check `stopLoading()` before
-  each callback and do not hold a lock during one: corelibs can call `stopLoading()` from its
-  work queue while a callback waits for that queue.
+  (`TaskRegistry.swift: Trying to access a behaviour for a task that in not in the registry`),
+  and so can one that calls it from a thread other than the task's work queue: every client
+  method reads the session's task registry, which the work queue changes without a lock. The
+  test mocks make each call through `URLProtocolStop.ifLoading(_:_:)`, which runs it on the
+  task's work queue (found with `Mirror`, as it is internal), where corelibs makes its own
+  protocols' calls and runs `stopLoading()`, unless `stop()` has been called. A recursive lock
+  is held across the check and the call, and `stop()`, called from `stopLoading()`, waits for it
+  at most a second.
 
 ## Differences by design
 

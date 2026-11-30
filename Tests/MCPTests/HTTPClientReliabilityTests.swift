@@ -318,7 +318,7 @@ struct HTTPClientConnectionLimitTests {
             return nil
         }
 
-        @Test("Disconnect ends a response stream waiting a server-chosen delay to resume", .timeLimit(.minutes(1)))
+        @Test("Disconnect ends a response stream waiting a server-chosen delay to resume", .timeLimit(.minutes(2)))
         func disconnectEndsResumptionWait() async throws {
             let (transport, key, logs) = makeLoggingTransport()
             let requests = RecordedRequests()
@@ -335,7 +335,7 @@ struct HTTPClientConnectionLimitTests {
             #expect(await requests.gets.isEmpty)
         }
 
-        @Test("notifications/cancelled stops reading and resuming the cancelled request's stream", .timeLimit(.minutes(1)))
+        @Test("notifications/cancelled stops reading and resuming the cancelled request's stream", .timeLimit(.minutes(2)))
         func cancelledNotificationStopsPost() async throws {
             let (transport, key, logs) = makeLoggingTransport()
             let requests = RecordedRequests()
@@ -390,7 +390,7 @@ struct HTTPClientConnectionLimitTests {
             #expect(count <= 15)
         }
 
-        @Test("A GET resume refused with 400 is followed by a fresh GET", .timeLimit(.minutes(1)))
+        @Test("A GET resume refused with 400 is followed by a fresh GET", .timeLimit(.minutes(2)))
         func clearsLastEventIDAfter400() async throws {
             let (transport, key) = makeTransport(streaming: true)
             let requests = RecordedRequests()
@@ -410,7 +410,7 @@ struct HTTPClientConnectionLimitTests {
 
         @Test(
             "A GET stream that fails on a line over the limit reconnects without its Last-Event-ID",
-            .timeLimit(.minutes(1)))
+            .timeLimit(.minutes(2)))
         func getStreamDropsEventIDAfterOversizedLine() async throws {
             let (transport, key) = makeTransport(streaming: true)
             let requests = RecordedRequests()
@@ -429,7 +429,7 @@ struct HTTPClientConnectionLimitTests {
             #expect(ids.prefix(2) == [nil, nil])
         }
 
-        @Test("A 401 on the GET stream goes to the authorizer and the GET is retried", .timeLimit(.minutes(1)))
+        @Test("A 401 on the GET stream goes to the authorizer and the GET is retried", .timeLimit(.minutes(2)))
         func getStreamHandlesChallenge() async throws {
             let authorizer = ChallengeCountingAuthorizer()
             let (transport, key) = makeTransport(streaming: true, authorizer: authorizer)
@@ -475,7 +475,7 @@ struct HTTPClientConnectionLimitTests {
             await transport.disconnect()
         }
 
-        @Test("A 401 on a POST gives the authorizer the Authorization the POST carried", .timeLimit(.minutes(1)))
+        @Test("A 401 on a POST gives the authorizer the Authorization the POST carried", .timeLimit(.minutes(2)))
         func postChallengePassesSentAuthorization() async throws {
             let authorizer = ChallengeCountingAuthorizer()
             let (transport, key) = makeTransport(authorizer: authorizer)
@@ -492,7 +492,7 @@ struct HTTPClientConnectionLimitTests {
             await transport.disconnect()
         }
 
-        @Test("A 405 to a POST does not stop the GET stream of the session that follows", .timeLimit(.minutes(1)))
+        @Test("A 405 to a POST does not stop the GET stream of the session that follows", .timeLimit(.minutes(2)))
         func postMethodNotAllowedKeepsGetStream() async throws {
             let (transport, key) = makeTransport(streaming: true, sseInitializationTimeout: 30)
             let requests = RecordedRequests()
@@ -526,7 +526,7 @@ struct HTTPClientConnectionLimitTests {
 
         @Test(
             "A 404 on the GET stream stops the stream, and the next request reports the expiry",
-            .timeLimit(.minutes(1)))
+            .timeLimit(.minutes(2)))
         func getNotFoundExpiresSession() async throws {
             let (messages, sink) = AsyncStream<String>.makeStream()
             let logger = Logger(label: "mcp.test.reliability") { _ in StreamingLogHandler(sink: sink) }
@@ -575,7 +575,7 @@ struct HTTPClientConnectionLimitTests {
 
         @Test(
             "Concurrent POSTs on an expired session all report the expiry, and the GET stream stops",
-            .timeLimit(.minutes(1)), arguments: [false, true])
+            .timeLimit(.minutes(2)), arguments: [false, true])
         func concurrentPostsOnExpiredSession(withErrorBody: Bool) async throws {
             let (messages, sink) = AsyncStream<String>.makeStream()
             let logger = Logger(label: "mcp.test.reliability") { _ in StreamingLogHandler(sink: sink) }
@@ -636,7 +636,7 @@ struct HTTPClientConnectionLimitTests {
         }
 
         @Test(
-            "A 404 to a GET without the session ID does not end the session", .timeLimit(.minutes(1)))
+            "A 404 to a GET without the session ID does not end the session", .timeLimit(.minutes(2)))
         func getNotFoundWithoutSessionHeader() async throws {
             // A proxy-like modifier strips the session ID from GETs.
             let (transport, key) = makeTransport(
@@ -662,7 +662,7 @@ struct HTTPClientConnectionLimitTests {
 
         @Test(
             "A CancellationError from the authorizer is thrown as is",
-            .timeLimit(.minutes(1)),
+            .timeLimit(.minutes(2)),
             arguments: [
                 ("validate", "POST"), ("headers", "POST"), ("challenge", "POST"),
                 ("challenge", "stateless POST"), ("challenge", "resumption GET"),

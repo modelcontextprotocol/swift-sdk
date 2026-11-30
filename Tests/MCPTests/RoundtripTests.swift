@@ -13,7 +13,7 @@ import Testing
 @Suite("Roundtrip Tests")
 struct RoundtripTests {
     @Test(
-        .timeLimit(.minutes(1))
+        .timeLimit(.minutes(2))
     )
     func testRoundtrip() async throws {
         let (clientToServerRead, clientToServerWrite) = try FileDescriptor.pipe()
@@ -100,110 +100,37 @@ struct RoundtripTests {
 
         try await server.start(transport: serverTransport)
 
-        let initTask = Task {
-            let result = try await client.connect(transport: clientTransport)
+        // The test's time limit is the only one: a step that hangs is cancelled
+        // with the test instead of racing a sleep of its own.
+        let result = try await client.connect(transport: clientTransport)
+        #expect(result.serverInfo?.name == "TestServer")
+        #expect(result.serverInfo?.version == "1.0.0")
+        #expect(result.capabilities.prompts != nil)
+        #expect(result.capabilities.tools != nil)
+        #expect(result.protocolVersion == Version.latestHandshake)
 
-            #expect(result.serverInfo?.name == "TestServer")
-            #expect(result.serverInfo?.version == "1.0.0")
-            #expect(result.capabilities.prompts != nil)
-            #expect(result.capabilities.tools != nil)
-            #expect(result.protocolVersion == Version.latestHandshake)
-        }
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask {
-                try await Task.sleep(for: .seconds(10))
-                initTask.cancel()
-                throw CancellationError()
-            }
-            group.addTask {
-                try await initTask.value
-            }
-            try await group.next()
-            group.cancelAll()
-        }
+        // Ping doesn't return anything, so not throwing is success.
+        try await client.ping()
 
-        // Test ping
-        let pingTask = Task {
-            try await client.ping()
-            // Ping doesn't return anything, so just getting here without throwing is success
-            #expect(Bool(true))
-        }
+        async let listedTools = client.listTools()
+        async let calledTool = client.callTool(name: "add", arguments: ["a": 1, "b": 2])
+        let tools = try await listedTools.tools
+        #expect(tools.count == 1)
+        #expect(tools.first?.name == "add")
+        let call = try await calledTool
+        #expect(call.isError == nil)
+        #expect(call.content == [.text(text: "3")])
 
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask {
-                try await Task.sleep(for: .seconds(10))
-                pingTask.cancel()
-                throw CancellationError()
-            }
-            group.addTask {
-                try await pingTask.value
-            }
-            try await group.next()
-            group.cancelAll()
-        }
-
-        let listToolsTask = Task {
-            let tools = try await client.listTools().tools
-            #expect(tools.count == 1)
-            #expect(tools[0].name == "add")
-        }
-
-        let callToolTask = Task {
-            let result = try await client.callTool(name: "add", arguments: ["a": 1, "b": 2])
-            #expect(result.isError == nil)
-            #expect(result.content == [.text(text: "3")])
-        }
-
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask {
-                try await Task.sleep(for: .seconds(10))
-                listToolsTask.cancel()
-                callToolTask.cancel()
-                throw CancellationError()
-            }
-            group.addTask {
-                try await listToolsTask.value
-            }
-            group.addTask {
-                try await callToolTask.value
-            }
-            try await group.next()
-            group.cancelAll()
-        }
-
-        // Test listing resources
-        let listResourcesTask = Task {
-            let result = try await client.listResources()
-            #expect(result.resources.count == 2)
-            #expect(result.resources[0].uri == "test://example.txt")
-            #expect(result.resources[0].name == "Example Text")
-            #expect(result.resources[1].uri == "test://data.json")
-            #expect(result.resources[1].name == "Test Data")
-        }
-
-        // Test reading a resource
-        let readResourceTask = Task {
-            let result = try await client.readResource(uri: "test://example.txt").contents
-            #expect(result.count == 1)
-            #expect(result[0] == .text("Hello, World!", uri: "test://example.txt"))
-        }
-
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask {
-                try await Task.sleep(for: .seconds(10))
-                listResourcesTask.cancel()
-                readResourceTask.cancel()
-                throw CancellationError()
-            }
-            group.addTask {
-                try await listResourcesTask.value
-            }
-            group.addTask {
-                try await readResourceTask.value
-            }
-            try await group.next()
-            group.cancelAll()
-        }
+        async let listedResources = client.listResources()
+        async let readResource = client.readResource(uri: "test://example.txt")
+        let resources = try await listedResources.resources
+        #expect(resources.count == 2)
+        #expect(resources.first?.uri == "test://example.txt")
+        #expect(resources.first?.name == "Example Text")
+        #expect(resources.last?.uri == "test://data.json")
+        #expect(resources.last?.name == "Test Data")
+        let contents = try await readResource.contents
+        #expect(contents == [.text("Hello, World!", uri: "test://example.txt")])
 
         await server.stop()
         await client.disconnect()

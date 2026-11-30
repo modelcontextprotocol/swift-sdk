@@ -402,7 +402,7 @@ struct SamplingToolWireTests {
 
 // MARK: - Capabilities and refusals
 
-@Suite("Sampling with tools: capabilities", .timeLimit(.minutes(1)))
+@Suite("Sampling with tools: capabilities", .timeLimit(.minutes(2)))
 struct SamplingToolCapabilityTests {
     @Test("The tool loop runs end to end", arguments: [Client.ProtocolMode.handshake, .automatic])
     @available(*, deprecated, message: "Uses the deprecated sampling API (SEP-2577)")
@@ -576,7 +576,7 @@ private struct ScriptedServer {
     }
 }
 
-@Suite("Sampling with tools: client", .timeLimit(.minutes(1)))
+@Suite("Sampling with tools: client", .timeLimit(.minutes(2)))
 struct SamplingToolClientTests {
     @Test("The client refuses tools it did not declare, before the handler runs")
     @available(*, deprecated, message: "Uses the deprecated sampling API (SEP-2577)")

@@ -9,7 +9,7 @@ import Testing
     @preconcurrency import SystemPackage
 #endif
 
-@Suite("Client receive loop termination", .timeLimit(.minutes(1)))
+@Suite("Client receive loop termination", .timeLimit(.minutes(2)))
 struct ClientReceiveLoopTerminationTests {
     /// How long a test waits for something it expects to finish. The limit is
     /// generous because the whole test run shares the cooperative thread pool,
