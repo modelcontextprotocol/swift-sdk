@@ -712,11 +712,11 @@ import Logging
 
                         let unsearched = buffer[(buffer.startIndex + searched)...]
                         guard let newlineIndex = unsearched.firstIndex(of: UInt8(ascii: "\n")) else {
-                            searchedByteCount += unsearched.count
+                            searchedByteCount &+= unsearched.count
                             searched = buffer.count
                             break
                         }
-                        searchedByteCount += newlineIndex + 1 - unsearched.startIndex
+                        searchedByteCount &+= newlineIndex + 1 - unsearched.startIndex
                         let messageData = buffer[..<newlineIndex]
                         buffer = buffer[(newlineIndex + 1)...]
                         searched = 0

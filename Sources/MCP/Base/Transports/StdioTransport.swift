@@ -224,11 +224,11 @@ import struct Foundation.Data
                     while true {
                         let unsearched = pendingData[(pendingData.startIndex + searched)...]
                         guard let newlineIndex = unsearched.firstIndex(of: UInt8(ascii: "\n")) else {
-                            searchedByteCount += unsearched.count
+                            searchedByteCount &+= unsearched.count
                             searched = pendingData.count
                             break
                         }
-                        searchedByteCount += newlineIndex + 1 - unsearched.startIndex
+                        searchedByteCount &+= newlineIndex + 1 - unsearched.startIndex
                         let messageData = pendingData[..<newlineIndex]
                         pendingData = pendingData[(newlineIndex + 1)...]
                         searched = 0
