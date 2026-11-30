@@ -52,6 +52,9 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   `resourceNotFound`, and the standard cases without `data.detail` drop their own message text
   ([details](docs/migration.md#mcperror-decoding)).
 - A request whose parameters do not decode fails with -32602 instead of -32603.
+- A `sampling/createMessage` handler sees `includeContext` capped at `Client.Configuration.maxContextInclusion`,
+  which defaults to `.none`. Set `maxContextInclusion: .allServers` for the previous behavior
+  ([details](docs/migration.md#sampling-handlers-see-includecontext-capped-at-none)).
 - `StatefulHTTPServerTransport` answers an unsupported `MCP-Protocol-Version` with -32022 instead
   of -32600.
 - Behind `StatelessHTTPServerTransport`, a server with an `initializeHook` and no
@@ -75,6 +78,8 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 - Tasks for `tools/call` at 2025-11-25 (SEP-1686) and the 2026-07-28 tasks extension
   (SEP-2663): `Server.withTasks(_:)`, `runAsTask`, `TaskManager` and `TaskStore` on the server;
   `Client.Configuration.tasks`, `callTool` that drives a task, and `TaskHandle` on the client.
+- `Client.Configuration.maxContextInclusion` caps the `includeContext` a sampling handler sees, and
+  `Sampling.ContextInclusion` is `Comparable`.
   A `tools/call` cancelled after the server created its task, also while the answer is on its
   way, sends `tasks/cancel` for that task. Over `HTTPClientTransport` at 2026-07-28 the
   cancellation closes the response stream, and an answer the client has not read by then is

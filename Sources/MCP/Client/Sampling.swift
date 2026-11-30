@@ -164,7 +164,7 @@ public enum Sampling {
     /// `thisServer` and `allServers` are deprecated by the specification
     /// (SEP-2596). They are removed no later than sampling. Omit
     /// `includeContext`, or use ``none``. They still decode and encode.
-    public enum ContextInclusion: String, Hashable, Codable, Sendable {
+    public enum ContextInclusion: String, Hashable, Codable, Sendable, Comparable {
         /// No additional context
         case none
         /// Include context from the requesting server
@@ -173,6 +173,23 @@ public enum Sampling {
         /// Include context from all connected MCP servers
         @available(*, deprecated, message: "Deprecated by the specification (SEP-2596): omit includeContext, or use .none")
         case allServers
+
+        /// The position in the order `none`, `thisServer`, `allServers`.
+        ///
+        /// Reads the raw value, so the SDK does not name the deprecated cases.
+        private var level: Int {
+            switch rawValue {
+            case "none": return 0
+            case "thisServer": return 1
+            default: return 2
+            }
+        }
+
+        /// Orders the levels by how much context they share: `none` is below
+        /// `thisServer`, which is below `allServers`.
+        public static func < (lhs: ContextInclusion, rhs: ContextInclusion) -> Bool {
+            lhs.level < rhs.level
+        }
     }
 
     /// Stop reason for sampling completion.
@@ -698,6 +715,25 @@ extension CreateSamplingMessage.Parameters {
     var usesContext: Bool {
         guard let includeContext else { return false }
         return includeContext != Sampling.ContextInclusion.none
+    }
+
+    /// The request with `includeContext` lowered to `maximum`. A request with
+    /// no `includeContext`, or one at or below `maximum`, is returned as it is.
+    func capping(includeContext maximum: Sampling.ContextInclusion) -> CreateSamplingMessage.Parameters {
+        guard let requested = includeContext, requested > maximum else { return self }
+        return CreateSamplingMessage.Parameters(
+            messages: messages,
+            modelPreferences: modelPreferences,
+            systemPrompt: systemPrompt,
+            includeContext: maximum,
+            temperature: temperature,
+            maxTokens: maxTokens,
+            stopSequences: stopSequences,
+            _meta: _meta,
+            tools: tools,
+            toolChoice: toolChoice,
+            metadata: metadata
+        )
     }
 
     /// The first violation of the message rules for tools, or `nil`.

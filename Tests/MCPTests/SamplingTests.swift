@@ -3,6 +3,8 @@ import Testing
 
 import class Foundation.JSONDecoder
 import class Foundation.JSONEncoder
+import class Foundation.JSONSerialization
+import struct Foundation.Data
 
 @testable import MCP
 
@@ -549,7 +551,7 @@ struct SamplingIntegrationTests {
         let client = Client(
             name: "SamplingTestClient",
             version: "1.0",
-            configuration: .handshake
+            configuration: .init(protocolMode: .handshake, maxContextInclusion: allServers)
         )
 
         // Register sampling handler on client to respond to server's request
@@ -994,6 +996,142 @@ struct SamplingIntegrationTests {
 
         #expect(decodedAnalysis == dataAnalysisParams)
         #expect(decodedCreative == creativeParams)
+    }
+}
+
+@Suite("Sampling context inclusion cap", .timeLimit(.minutes(1)))
+struct SamplingContextInclusionCapTests {
+    private actor Seen {
+        private(set) var values: [Sampling.ContextInclusion?] = []
+        func record(_ value: Sampling.ContextInclusion?) { values.append(value) }
+    }
+
+    /// Connects a client to a server whose tool asks it for sampling with
+    /// `requested`: a `sampling/createMessage` request at 2025-11-25, an input
+    /// request at 2026-07-28. Returns what the handler saw, one value for each call.
+    @available(*, deprecated, message: "Uses the deprecated sampling API (SEP-2577)")
+    private func seenByHandler(
+        configuration: Client.Configuration, requested: Sampling.ContextInclusion?
+    ) async throws -> [Sampling.ContextInclusion?] {
+        let handshake = configuration.protocolMode == .handshake
+        let server = Server(name: "CapTestServer", version: "1.0", capabilities: .init(tools: .init()))
+        await server.withMethodHandler(CallTool.self) { [weak server] params in
+            if handshake {
+                guard let server else { throw MCPError.internalError("gone") }
+                _ = try await server.requestSampling(
+                    messages: [.user("hi")], includeContext: requested, maxTokens: 10)
+            } else if params.inputResponses?["model"] == nil {
+                return .inputRequired(
+                    ["model": .sampling(.init(messages: [.user("hi")], includeContext: requested, maxTokens: 10))])
+            }
+            return .init(content: [.text(text: "done")])
+        }
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        try await server.start(transport: serverTransport)
+
+        let client = Client(
+            name: "CapTestClient", version: "1.0",
+            capabilities: .init(sampling: .init(context: .init())), configuration: configuration)
+        let seen = Seen()
+        await client.withSamplingHandler { parameters in
+            await seen.record(parameters.includeContext)
+            return CreateSamplingMessage.Result(
+                model: "test-model", stopReason: .endTurn, role: .assistant, content: .text("ok"))
+        }
+        try await client.connect(transport: clientTransport)
+        _ = try await client.callTool(name: "sample")
+        await client.disconnect()
+        await server.stop()
+        return await seen.values
+    }
+
+    @Test("ContextInclusion is ordered none < thisServer < allServers")
+    func ordering() {
+        let none = Sampling.ContextInclusion.none
+        #expect(none < thisServer)
+        #expect(thisServer < allServers)
+        #expect(none < allServers)
+        #expect(!(allServers < thisServer))
+        #expect(!(none < none))
+        #expect([allServers, none, thisServer].sorted() == [none, thisServer, allServers])
+    }
+
+    @Test("The default cap is none")
+    func defaultCap() {
+        #expect(Client.Configuration().maxContextInclusion == Sampling.ContextInclusion.none)
+        #expect(Client.Configuration.default.maxContextInclusion == Sampling.ContextInclusion.none)
+        #expect(Client.Configuration.strict.maxContextInclusion == Sampling.ContextInclusion.none)
+    }
+
+    @Test("The cap is saved with the configuration, and a missing key is none")
+    func configurationCoding() throws {
+        let configuration = Client.Configuration(maxContextInclusion: thisServer)
+        let json = try #require(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(configuration)) as? [String: Any])
+        #expect(json["maxContextInclusion"] as? String == "thisServer")
+        #expect(try JSONDecoder().decode(Client.Configuration.self, from: JSONEncoder().encode(configuration)) == configuration)
+
+        let saved = try JSONDecoder().decode(Client.Configuration.self, from: Data(#"{"strict":true}"#.utf8))
+        #expect(saved.maxContextInclusion == Sampling.ContextInclusion.none)
+    }
+
+    @Test(
+        "The client lowers a requested includeContext to the cap before the handler runs",
+        arguments: [Client.ProtocolMode.handshake, .automatic],
+        [
+            // (cap, requested, seen by the handler)
+            (nil, allServers, Sampling.ContextInclusion.none),
+            (nil, thisServer, Sampling.ContextInclusion.none),
+            (nil, Sampling.ContextInclusion.none, Sampling.ContextInclusion.none),
+            (thisServer, allServers, thisServer),
+            (thisServer, thisServer, thisServer),
+            (thisServer, Sampling.ContextInclusion.none, Sampling.ContextInclusion.none),
+            (allServers, allServers, allServers),
+            (allServers, thisServer, thisServer),
+        ] as [(Sampling.ContextInclusion?, Sampling.ContextInclusion, Sampling.ContextInclusion)]
+    )
+    @available(*, deprecated, message: "Uses the deprecated sampling API (SEP-2577)")
+    func cap(
+        mode: Client.ProtocolMode,
+        row: (cap: Sampling.ContextInclusion?, requested: Sampling.ContextInclusion, expected: Sampling.ContextInclusion)
+    ) async throws {
+        var configuration = Client.Configuration(protocolMode: mode)
+        if let cap = row.cap { configuration.maxContextInclusion = cap }
+        let seen = try await seenByHandler(configuration: configuration, requested: row.requested)
+        #expect(seen == [row.expected])
+    }
+
+    @Test("A request without includeContext stays without", arguments: [Client.ProtocolMode.handshake, .automatic])
+    @available(*, deprecated, message: "Uses the deprecated sampling API (SEP-2577)")
+    func absentStaysAbsent(mode: Client.ProtocolMode) async throws {
+        let configuration = Client.Configuration(protocolMode: mode)
+        let seen = try await seenByHandler(configuration: configuration, requested: nil)
+        #expect(seen.count == 1)
+        #expect(seen.first == .some(nil))
+    }
+
+    @Test("The cap keeps every other field of the request")
+    func cappingKeepsFields() {
+        let params = CreateSamplingMessage.Parameters(
+            messages: [.user("hi")],
+            modelPreferences: .init(hints: [.init(name: "claude")], intelligencePriority: 0.9),
+            systemPrompt: "system",
+            includeContext: allServers,
+            temperature: 0.5,
+            maxTokens: 10,
+            stopSequences: ["END"],
+            _meta: Metadata(additionalFields: ["vendor.example/key": .string("value")]),
+            metadata: ["k": .string("v")]
+        )
+        let capped = params.capping(includeContext: Sampling.ContextInclusion.none)
+        #expect(capped.includeContext == Sampling.ContextInclusion.none)
+        #expect(
+            CreateSamplingMessage.Parameters(
+                messages: params.messages, modelPreferences: params.modelPreferences,
+                systemPrompt: params.systemPrompt, includeContext: Sampling.ContextInclusion.none,
+                temperature: params.temperature, maxTokens: params.maxTokens,
+                stopSequences: params.stopSequences, _meta: params._meta, metadata: params.metadata) == capped)
+        #expect(params.capping(includeContext: allServers) == params)
     }
 }
 
