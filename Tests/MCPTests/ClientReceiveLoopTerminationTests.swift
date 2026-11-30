@@ -11,6 +11,12 @@ import Testing
 
 @Suite("Client receive loop termination", .timeLimit(.minutes(1)))
 struct ClientReceiveLoopTerminationTests {
+    /// How long a test waits for something it expects to finish. The limit is
+    /// generous because the whole test run shares the cooperative thread pool,
+    /// and a loaded CI runner has taken more than 2 seconds to schedule the
+    /// client's work. A passing test does not wait for it.
+    private static let completionLimit: Duration = .seconds(10)
+
     private func connectedClient(_ transport: EndableTransport) async throws -> Client {
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
         try await client.connect(transport: transport)
@@ -29,7 +35,7 @@ struct ClientReceiveLoopTerminationTests {
         try await transport.waitUntilSent(Ping.name)
         await transport.finishStream()
 
-        let result = await outcome(within: .seconds(2)) { try await context.value }
+        let result = await outcome(within: Self.completionLimit) { try await context.value }
         #expect(!result.didTimeOut, "the request never completed after the stream ended")
         #expect(result.mcpError == .connectionClosed)
 
@@ -48,7 +54,7 @@ struct ClientReceiveLoopTerminationTests {
         let context = try await client.send(Ping.request())
         try await transport.waitUntilSent(Ping.name)
         await transport.finishStream()
-        _ = await outcome(within: .seconds(2)) { try await context.value }
+        _ = await outcome(within: Self.completionLimit) { try await context.value }
         try await Task.sleep(for: .milliseconds(100))
 
         let count = await transport.receiveCallCount
@@ -65,9 +71,9 @@ struct ClientReceiveLoopTerminationTests {
         let first = try await client.send(Ping.request())
         try await transport.waitUntilSent(Ping.name)
         await transport.finishStream()
-        _ = await outcome(within: .seconds(2)) { try await first.value }
+        _ = await outcome(within: Self.completionLimit) { try await first.value }
 
-        let second = await outcome(within: .seconds(2)) { try await client.ping() }
+        let second = await outcome(within: Self.completionLimit) { try await client.ping() }
         #expect(!second.didTimeOut, "the request never completed on a closed connection")
         // The client is disconnected once the transport has closed the connection.
         #expect(second.mcpError == .internalError("Client connection not initialized"))
@@ -88,7 +94,7 @@ struct ClientReceiveLoopTerminationTests {
                 await added.append(try await batch.addRequest(Ping.request()))
                 await transport.finishStream()
                 // The request in flight fails once the client has handled the close.
-                _ = await outcome(within: .seconds(2)) { try await inFlight.value }
+                _ = await outcome(within: Self.completionLimit) { try await inFlight.value }
                 // Adding to a batch of a closed connection throws.
                 await added.append(try await batch.addRequest(Ping.request()))
             }
@@ -98,7 +104,7 @@ struct ClientReceiveLoopTerminationTests {
         let tasks = await added.tasks
         #expect(tasks.count == 1)
         let task = try #require(tasks.first)
-        let result = await outcome(within: .seconds(2)) { try await task.value }
+        let result = await outcome(within: Self.completionLimit) { try await task.value }
         #expect(!result.didTimeOut, "the batch request never completed on a closed connection")
         #expect(result.mcpError == .connectionClosed)
 
@@ -120,7 +126,7 @@ struct ClientReceiveLoopTerminationTests {
         #expect(early.didTimeOut, "closing the replaced connection failed a request on the current one")
 
         await second.finishStream()
-        let result = await outcome(within: .seconds(2)) { try await context.value }
+        let result = await outcome(within: Self.completionLimit) { try await context.value }
         #expect(result.mcpError == .connectionClosed)
 
         await client.disconnect()
@@ -136,7 +142,7 @@ struct ClientReceiveLoopTerminationTests {
         try await first.waitUntilSent(Ping.name)
         try await client.connect(transport: second)
 
-        let result = await outcome(within: .seconds(2)) { try await context.value }
+        let result = await outcome(within: Self.completionLimit) { try await context.value }
         #expect(!result.didTimeOut, "a request on the previous connection never completed")
         #expect(result.mcpError == .internalError("Client disconnected"))
         #expect(await first.disconnectCount == 1)
@@ -162,7 +168,7 @@ struct ClientReceiveLoopTerminationTests {
         let request = ListRoots.request()
         await first.deliverFromServer(try JSONEncoder().encode(request))
 
-        let result = await outcome(within: .seconds(2)) {
+        let result = await outcome(within: Self.completionLimit) {
             for await _ in reconnected { return true }
             return false
         }
@@ -187,7 +193,7 @@ struct ClientReceiveLoopTerminationTests {
         await client.disconnect()
         await first.releaseHeldDisconnect()
 
-        let result = await outcome(within: .seconds(2)) { try await connecting.value }
+        let result = await outcome(within: Self.completionLimit) { try await connecting.value }
         #expect(result.mcpError == .internalError("Client disconnected"))
         #expect(await !second.sentMethods.contains(Initialize.name))
         #expect(await first.disconnectCount == 1)
@@ -217,7 +223,7 @@ struct ClientReceiveLoopTerminationTests {
         let failure = MCPError.transportError(POSIXError(.ECONNRESET))
         await transport.finishStream(throwing: failure)
 
-        let result = await outcome(within: .seconds(2)) { try await context.value }
+        let result = await outcome(within: Self.completionLimit) { try await context.value }
         #expect(!result.didTimeOut, "the request never completed after the stream failed")
         #expect(result.mcpError == failure)
 
@@ -234,7 +240,7 @@ struct ClientReceiveLoopTerminationTests {
         try await transport.waitUntilSent(Ping.name)
         await transport.finishStream(throwing: StreamFailure())
 
-        let result = await outcome(within: .seconds(2)) { try await context.value }
+        let result = await outcome(within: Self.completionLimit) { try await context.value }
         #expect(!result.didTimeOut, "the request never completed after the stream failed")
         #expect(result.mcpError == .transportError(StreamFailure()))
 
@@ -250,7 +256,7 @@ struct ClientReceiveLoopTerminationTests {
         try await transport.waitUntilSent(Initialize.name)
         await transport.finishStream()
 
-        let result = await outcome(within: .seconds(2)) { try await connecting.value }
+        let result = await outcome(within: Self.completionLimit) { try await connecting.value }
         #expect(!result.didTimeOut, "connect() never returned after the stream ended")
         #expect(result.mcpError == .connectionClosed)
 
@@ -265,7 +271,7 @@ struct ClientReceiveLoopTerminationTests {
         await client.onNotification(ToolListChangedNotification.self) { _ in }
         try await client.connect(transport: transport)
         #expect(await client.isStateless)
-        let opened = await outcome(within: .seconds(2)) {
+        let opened = await outcome(within: Self.completionLimit) {
             while await client.notificationStream == nil {
                 try await Task.sleep(for: .milliseconds(5))
             }
@@ -276,7 +282,7 @@ struct ClientReceiveLoopTerminationTests {
         try await transport.waitUntilSent(ListTools.name)
         await transport.finishStream()
 
-        let result = await outcome(within: .seconds(2)) { try await context.value }
+        let result = await outcome(within: Self.completionLimit) { try await context.value }
         #expect(!result.didTimeOut, "the request never completed after the stream ended")
         #expect(result.mcpError == .connectionClosed)
         #expect(await client.notificationStream == nil)
@@ -296,7 +302,7 @@ struct ClientReceiveLoopTerminationTests {
         try await transport.waitUntilSent(ServerDiscover.name)
         await transport.finishStream()
 
-        let result = await outcome(within: .seconds(2)) { try await connecting.value }
+        let result = await outcome(within: Self.completionLimit) { try await connecting.value }
         #expect(!result.didTimeOut, "connect() never returned after the stream ended")
         #expect(result.mcpError == .connectionClosed)
         #expect(await !transport.sentMethods.contains(Initialize.name))
@@ -313,7 +319,7 @@ struct ClientReceiveLoopTerminationTests {
         try await transport.waitUntilSent(Ping.name)
         await client.disconnect()
 
-        let result = await outcome(within: .seconds(2)) { try await context.value }
+        let result = await outcome(within: Self.completionLimit) { try await context.value }
         #expect(result.mcpError == .internalError("Client disconnected"))
     }
 
@@ -345,11 +351,11 @@ struct ClientReceiveLoopTerminationTests {
 
         try await client.connect(transport: transport)
         let context = try await client.send(Ping.request())
-        let served = await outcome(within: .seconds(5)) { try await server.value }
+        let served = await outcome(within: Self.completionLimit) { try await server.value }
         #expect(!served.didTimeOut && served.error == nil, "the fake server didn't read the ping")
         try serverOutput.close()
 
-        let result = await outcome(within: .seconds(5)) { try await context.value }
+        let result = await outcome(within: Self.completionLimit) { try await context.value }
         #expect(!result.didTimeOut, "the request never completed after end of file")
         #expect(result.mcpError == .connectionClosed)
 
@@ -376,7 +382,7 @@ struct ClientReceiveLoopTerminationTests {
         try await client.connect(transport: clientTransport)
         let context = try await client.send(Ping.request())
 
-        let result = await outcome(within: .seconds(2)) { try await context.value }
+        let result = await outcome(within: Self.completionLimit) { try await context.value }
         #expect(!result.didTimeOut, "the request never completed after the peer disconnected")
         #expect(result.mcpError == .connectionClosed)
 
