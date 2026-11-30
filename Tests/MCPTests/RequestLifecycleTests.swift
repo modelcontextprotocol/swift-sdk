@@ -885,6 +885,52 @@ struct ServerReplyTests {
         #expect(content?.first?.objectValue?["text"] == "confirmed")
     }
 
+    @Test("Behind the stateless HTTP transport an answer with a method completes the server's request")
+    @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
+    func sessionlessAnswerWithMethod() async throws {
+        let server = await makeServer()
+        let transport = StatelessHTTPServerTransport()
+        try await server.start(transport: transport)
+        defer { Task { await server.stop() } }
+
+        let response = await sessionlessPost(
+            transport, #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"confirm"}}"#,
+            accept: "application/json, text/event-stream")
+        guard case .stream(let events, _) = response else {
+            Issue.record("expected an SSE stream, got \(response.statusCode)")
+            return
+        }
+        // Without the answer the tool call waits until the transport stops.
+        let exchange = await outcome(within: .seconds(10)) {
+            var iterator = events.makeAsyncIterator()
+            let elicitation = try message(try #require(await iterator.next()))
+            let id = try #require(elicitation.objectValue?["id"])
+            // The transport accepts the POST as a response, and the server
+            // takes it as the answer.
+            let answer: Value = [
+                "jsonrpc": "2.0", "id": id, "method": "elicitation/create",
+                "result": ["action": "accept", "content": [:]],
+            ]
+            let accepted = await sessionlessPost(
+                transport, String(decoding: try JSONEncoder().encode(answer), as: UTF8.self))
+            // Skips `: keep-alive` comments.
+            while let event = try await iterator.next() {
+                guard let result = try? message(event) else { continue }
+                return (accepted.statusCode, accepted.bodyData, result)
+            }
+            throw MCPError.internalError("The stream ended without the result")
+        }
+        guard case .returned(let (status, body, result)) = exchange else {
+            Issue.record("The tool call never completed: \(exchange)")
+            return
+        }
+        #expect(status == 202)
+        #expect(body == nil)
+        #expect(result.objectValue?["id"] == 1)
+        let content = result.objectValue?["result"]?.objectValue?["content"]?.arrayValue
+        #expect(content?.first?.objectValue?["text"] == "confirmed")
+    }
+
     @Test("Behind the stateless HTTP transport the hooks gate handshake requests")
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func sessionlessHooks() async throws {

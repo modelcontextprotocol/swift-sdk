@@ -1024,6 +1024,67 @@ struct StatefulHTTPServerTransportTests {
         await server.stop()
     }
 
+    @Test("A server request answered with a method beside the result is resolved, and the POST gets 202")
+    @available(*, deprecated, message: "listRoots is deprecated by SEP-2577")
+    func testAnswerWithMethodResolvesServerRequest() async throws {
+        let transport = makeStatefulTransport()
+        let server = Server(name: "s", version: "1")
+        try await server.start(transport: transport)
+
+        let initialize =
+            #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"roots":{}},"clientInfo":{"name":"c","version":"1"}}}"#
+        let initResponse = await transport.handleRequest(makeStatefulPOSTRequest(body: Data(initialize.utf8)))
+        let sessionID = try #require(initResponse.headers[HTTPHeaderName.sessionID])
+        _ = try await firstMessage(of: initResponse) { $0.objectValue?["result"] != nil }
+        _ = await transport.handleRequest(
+            makeStatefulPOSTRequest(
+                body: Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8), sessionID: sessionID))
+
+        let get = await transport.handleRequest(makeGETRequest(sessionID: sessionID))
+        let roots = Task { try await server.listRoots() }
+        let request = try await firstMessage(of: get) { $0.objectValue?["method"] == .string(ListRoots.name) }
+        let id = try #require(request.objectValue?["id"])
+
+        let answer = try JSONEncoder().encode(
+            Value.object([
+                "jsonrpc": "2.0", "id": id, "method": .string(ListRoots.name), "result": ["roots": []],
+            ]))
+        let response = await transport.handleRequest(makeStatefulPOSTRequest(body: answer, sessionID: sessionID))
+        #expect(response.statusCode == 202)
+        #expect(response.bodyData == nil)
+
+        let result = await outcome(within: .seconds(5)) { try await roots.value }
+        #expect(!result.didTimeOut, "listRoots never completed")
+        #expect(result.error == nil)
+        await server.stop()
+    }
+
+    @Test("A request with a result or an error is accepted and reaches the server only when it reads as a response")
+    func testRequestWithAnswerReachesServerAsResponseOnly() async throws {
+        let transport = makeStatefulTransport()
+        let sessionID = try await initializeSession(transport: transport)
+        // The first reads as a response, so it is accepted and given to the
+        // server. The second does not, and is refused. The third, a request
+        // whose `id` cannot be read, is refused for its `id`. Neither of
+        // those is given to the server.
+        let answer = Data(#"{"jsonrpc":"2.0","id":"r1","method":"m","result":{}}"#.utf8)
+        let request = Data(#"{"jsonrpc":"2.0","id":"r2","method":"m","error":5}"#.utf8)
+        let nullID = Data(#"{"jsonrpc":"2.0","id":null,"method":"m","result":{}}"#.utf8)
+        var statuses: [Int] = []
+        for body in [answer, request, nullID] {
+            statuses.append(
+                await transport.handleRequest(makeStatefulPOSTRequest(body: body, sessionID: sessionID)).statusCode)
+        }
+        await transport.disconnect()
+
+        #expect(statuses == [202, 400, 400])
+        var received: [Data] = []
+        do {
+            for try await data in await transport.receive() { received.append(data) }
+        } catch {}
+        #expect(received == [answer])
+    }
+
     /// The first JSON-RPC message of an SSE response that matches `predicate`.
     private func firstMessage(of response: HTTPResponse, where predicate: (Value) -> Bool) async throws -> Value {
         guard case .stream(let stream, _) = response else { throw MCPError.internalError("Not an SSE response") }

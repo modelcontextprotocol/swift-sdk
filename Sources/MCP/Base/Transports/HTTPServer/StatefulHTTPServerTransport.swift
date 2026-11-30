@@ -392,6 +392,10 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
             // JSON-RPC 2.0 §5: a request whose `id` cannot be read is
             // answered with -32600 and `"id": null`, not treated as a
             // notification.
+            //
+            // A request that also has a `result` or an `error` that do not
+            // read as a response gets -32600 with its `id`, and no stream is
+            // opened for it. One that reads as a response is a `.response`.
             return .error(
                 statusCode: 400, .invalidRequest(reason), id: id, sessionID: sessionID)
         }
