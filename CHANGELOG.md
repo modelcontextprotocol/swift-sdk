@@ -157,15 +157,16 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   `Process` on iOS, tvOS, watchOS or visionOS. CI builds every target for the iOS device SDK and
   runs the tests on an iOS simulator; `scripts/ci/apple-platform.sh` also takes tvOS, watchOS,
   visionOS and Mac Catalyst, which CI does not check.
-- A request with a string or integer `id` that also has a `result` or an `error` gets -32600
-  with its `id` (HTTP 400) instead of an SSE stream or an exchange that nothing answered; the
-  stateful HTTP transport kept that request's state until the session ended, and an `initialize`
-  with a `result` opened a session. An answer to a server request that also carries a `method`
-  gets the same 400 over HTTP, and `Server` takes it as the answer; before, neither transport
-  answered the POST, and the stateless one gave the answer to `Server` under another `id`, so its
-  request was never completed. On stdio, Network and in-memory transports such an item in a
-  JSON-RPC batch gets its own -32600 instead of being served as a request, while a single one is
-  handled by `Server` as before.
+- A message with a `method` and a string or integer `id` that also has a `result` or an `error`
+  is a response when it reads as one, as `Server` and `Client` already read a single such
+  message: the HTTP server transports accept it (HTTP 202) and give it to `Server`, so an answer
+  to a server request that carries an extra `method` completes that request. A JSON-RPC batch
+  item reads the same way, instead of being served as a request. Before, neither HTTP transport
+  answered the POST, the stateful one kept the request's state until the session ended, an
+  `initialize` with a `result` opened a session, and the stateless one gave the answer to
+  `Server` under another `id`, so its request was never completed. One that does not read as a
+  response, such as `"error": 5`, gets -32600 with its `id` (HTTP 400) over HTTP and in a batch,
+  while a single one on stdio, Network and in-memory transports is served by `Server` as before.
 - A request whose `id` is not a string or an integer (`null`, `1.5`, `[]`, `true`, `1e20`), or
   whose `jsonrpc` is not `"2.0"`, gets -32600 (HTTP 400) instead of being taken for a notification
   and left unanswered. `""` is a valid id: the HTTP transports serve it, and `Request` no longer

@@ -1024,7 +1024,7 @@ struct StatefulHTTPServerTransportTests {
         await server.stop()
     }
 
-    @Test("A server request answered with a method beside the result is resolved, and the POST gets 400")
+    @Test("A server request answered with a method beside the result is resolved, and the POST gets 202")
     @available(*, deprecated, message: "listRoots is deprecated by SEP-2577")
     func testAnswerWithMethodResolvesServerRequest() async throws {
         let transport = makeStatefulTransport()
@@ -1050,9 +1050,8 @@ struct StatefulHTTPServerTransportTests {
                 "jsonrpc": "2.0", "id": id, "method": .string(ListRoots.name), "result": ["roots": []],
             ]))
         let response = await transport.handleRequest(makeStatefulPOSTRequest(body: answer, sessionID: sessionID))
-        #expect(response.statusCode == 400)
-        let json = try JSONDecoder().decode(Value.self, from: try #require(response.bodyData))
-        expectWire(json, matches: ["jsonrpc": "2.0", "id": id, "error": ["code": -32600]])
+        #expect(response.statusCode == 202)
+        #expect(response.bodyData == nil)
 
         let result = await outcome(within: .seconds(5)) { try await roots.value }
         #expect(!result.didTimeOut, "listRoots never completed")
@@ -1060,14 +1059,14 @@ struct StatefulHTTPServerTransportTests {
         await server.stop()
     }
 
-    @Test("A request with a result or an error reaches the server only when the server reads it as a response")
+    @Test("A request with a result or an error is accepted and reaches the server only when it reads as a response")
     func testRequestWithAnswerReachesServerAsResponseOnly() async throws {
         let transport = makeStatefulTransport()
         let sessionID = try await initializeSession(transport: transport)
-        // The server reads the first as a response and the second as a
-        // request, which the transport has already refused. The third, a
-        // request whose `id` cannot be read, is refused for its `id` and
-        // is not given to the server either.
+        // The first reads as a response, so it is accepted and given to the
+        // server. The second does not, and is refused. The third, a request
+        // whose `id` cannot be read, is refused for its `id`. Neither of
+        // those is given to the server.
         let answer = Data(#"{"jsonrpc":"2.0","id":"r1","method":"m","result":{}}"#.utf8)
         let request = Data(#"{"jsonrpc":"2.0","id":"r2","method":"m","error":5}"#.utf8)
         let nullID = Data(#"{"jsonrpc":"2.0","id":null,"method":"m","result":{}}"#.utf8)
@@ -1078,7 +1077,7 @@ struct StatefulHTTPServerTransportTests {
         }
         await transport.disconnect()
 
-        #expect(statuses == [400, 400, 400])
+        #expect(statuses == [202, 400, 400])
         var received: [Data] = []
         do {
             for try await data in await transport.receive() { received.append(data) }

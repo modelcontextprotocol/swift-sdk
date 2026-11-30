@@ -905,27 +905,27 @@ struct ServerReplyTests {
             var iterator = events.makeAsyncIterator()
             let elicitation = try message(try #require(await iterator.next()))
             let id = try #require(elicitation.objectValue?["id"])
-            // The transport refuses the POST, and the server takes it as the answer.
+            // The transport accepts the POST as a response, and the server
+            // takes it as the answer.
             let answer: Value = [
                 "jsonrpc": "2.0", "id": id, "method": "elicitation/create",
                 "result": ["action": "accept", "content": [:]],
             ]
-            let refused = await sessionlessPost(
+            let accepted = await sessionlessPost(
                 transport, String(decoding: try JSONEncoder().encode(answer), as: UTF8.self))
             // Skips `: keep-alive` comments.
             while let event = try await iterator.next() {
                 guard let result = try? message(event) else { continue }
-                return (id, refused.statusCode, refused.bodyData, result)
+                return (accepted.statusCode, accepted.bodyData, result)
             }
             throw MCPError.internalError("The stream ended without the result")
         }
-        guard case .returned(let (id, status, body, result)) = exchange else {
+        guard case .returned(let (status, body, result)) = exchange else {
             Issue.record("The tool call never completed: \(exchange)")
             return
         }
-        #expect(status == 400)
-        let error = try JSONDecoder().decode(Value.self, from: try #require(body))
-        expectWire(error, matches: ["jsonrpc": "2.0", "id": id, "error": ["code": -32600]])
+        #expect(status == 202)
+        #expect(body == nil)
         #expect(result.objectValue?["id"] == 1)
         let content = result.objectValue?["result"]?.objectValue?["content"]?.arrayValue
         #expect(content?.first?.objectValue?["text"] == "confirmed")
