@@ -17,6 +17,9 @@ jobs:
   test:
     timeout-minutes: 20
     strategy:
+      # Each leg reports its own result: a flake on one platform does not
+      # cancel the others.
+      fail-fast: false
       matrix:
         include:
           # macOS uses the Swift toolchain bundled with Xcode: a standalone toolchain

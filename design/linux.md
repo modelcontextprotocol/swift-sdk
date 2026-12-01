@@ -26,12 +26,14 @@ arrives (`ResponseBody`) and parses `text/event-stream` with its own `ServerSent
 
 - Apple platforms: `URLSession.bytes(for:)`.
 - swift-corelibs-foundation has no `bytes(for:)` and no per-task delegates. The transport keeps
-  a second session with the same configuration and a `StreamingSessionDelegate`, which hands
-  each data task's response to the caller waiting for it and its chunks to that task's body.
-  A second response for one task fails it rather than join the two bodies. The body is an
-  `AsyncThrowingStream`, whose iterator returns `nil` when the reading task is cancelled; the
-  body throws `CancellationError` then, where `AsyncBytes` throws an error of its own, so a cut
-  JSON body is not delivered as a message.
+  a second session (`StreamingSession`) with the same configuration, less its `urlCache`, and a
+  `StreamingSessionDelegate`, which hands each data task's response to the caller waiting for it
+  and its chunks to that task's body. A second response for one task fails it rather than join
+  the two bodies. The body is an `AsyncThrowingStream`, whose iterator returns `nil` when the
+  reading task is cancelled; the body throws `CancellationError` then, where `AsyncBytes` throws
+  an error of its own, so a cut JSON body is not delivered as a message. `ServerCard.fetch`
+  streams through the same session, so on Linux it does not read
+  `session.configuration.urlCache`.
 
 A session traps (corelibs) or raises (Apple platforms) when a task is created after it was
 invalidated. `disconnect()` invalidates both sessions through `StreamingSession.Lifetime`: a task
@@ -64,16 +66,31 @@ Checked on ubi9 and noble:
   (`URLRequest.addingAdditionalHeaders(of:)`, for the transport's requests and the OAuth
   requests), so a `URLProtocol` sees the same headers as on Apple platforms.
 - A `URLProtocol` that calls its client after the task was cancelled traps
-  (`TaskRegistry.swift: Trying to access a behaviour for a task that in not in the registry`).
-  The test mocks (`MockURLProtocol`, `IsolatedMockURLProtocol`) check `stopLoading()` before
-  each callback and do not hold a lock during one: corelibs can call `stopLoading()` from its
-  work queue while a callback waits for that queue.
+  (`TaskRegistry.swift: Trying to access a behaviour for a task that in not in the registry`),
+  and so can one that calls it from a thread other than the task's work queue: every client
+  method reads the session's task registry, which the work queue changes without a lock. The
+  test mocks make each call through `URLProtocolStop.ifLoading(_:_:)`, which runs it on the
+  task's work queue (found with `Mirror`, as it is internal), where corelibs makes its own
+  protocols' calls and runs `stopLoading()`, unless `stop()` has been called. A recursive lock
+  is held across the check and the call, and `stop()`, called from `stopLoading()`, waits for it
+  at most a second.
+- With a `URLCache`, corelibs looks each request up in it before the request starts, and a task
+  cancelled during that lookup can be failed after it has left the session's registry, with the
+  same trap. The sessions the SDK makes on Linux (`StreamingSession`, and the OAuth sessions of
+  `URLSession.oauthData(for:redirects:validator:)` and `OAuthAuthorizationCodeFlow.perform`)
+  copy the caller's configuration without its `urlCache`.
+- Cancelling a task that has just finished completes it a second time: `data(for:)` then resumes
+  its continuation twice and traps. A session whose request has returned is invalidated with
+  `finishTasksAndInvalidate()`, not `invalidateAndCancel()`.
 
 ## Differences by design
 
 - `NetworkTransport` uses Network.framework and exists on Apple platforms only.
 - `StdioTransport` takes `FileDescriptor` from `System` on Apple platforms and from
   `SystemPackage` elsewhere.
+- On Linux, `ServerCard.fetch(from:session:)` and the OAuth requests are never answered from the
+  session's `URLCache` (see above). `fetch(from:ifNoneMatch:session:)` revalidates a card the
+  caller kept, on both platforms.
 
 ## Reproduce
 

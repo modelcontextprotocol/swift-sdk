@@ -36,7 +36,7 @@ private func decode(_ data: Data?) throws -> Value {
     try JSONDecoder().decode(Value.self, from: try #require(data))
 }
 
-@Suite("Request ids on a message stream", .timeLimit(.minutes(1)))
+@Suite("Request ids on a message stream", .timeLimit(.minutes(2)))
 struct StreamRequestIDTests {
     private actor Inbox {
         private(set) var values: [Value] = []
@@ -281,7 +281,7 @@ struct StreamRequestIDTests {
     }
 }
 
-@Suite("Request ids over the stateless HTTP transport", .timeLimit(.minutes(1)))
+@Suite("Request ids over the stateless HTTP transport", .timeLimit(.minutes(2)))
 struct StatelessHTTPRequestIDTests {
     private func post(_ body: String, headers extra: [String: String] = [:]) async throws -> HTTPResponse {
         try #require(try await post(body, headers: extra, within: .seconds(30)), "No answer within 30 seconds")

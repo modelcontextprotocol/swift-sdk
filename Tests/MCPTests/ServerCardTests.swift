@@ -549,11 +549,11 @@ struct ServerCardValidatorTests {
         override class func canInit(with request: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
-        /// swift-corelibs-foundation traps on a callback after `stopLoading()`.
+        /// Ends the client calls made after `startLoading()` returns, at
+        /// `stopLoading()`: see ``URLProtocolStop``.
+        private let stop = URLProtocolStop()
         private let stateLock = NSLock()
-        private var stopped = false
         private var log: Log?
-        private var isStopped: Bool { stateLock.withLock { stopped } }
 
         override func startLoading() {
             let key = request.value(forHTTPHeaderField: Self.keyHeader) ?? ""
@@ -586,17 +586,17 @@ struct ServerCardValidatorTests {
             case .stream(let chunk, let count, let contentLength, let pauseAfter):
                 respond(url, status: 200, headers: contentLength.map { ["Content-Length": String($0)] } ?? [:])
                 let loader = SendableURLProtocol(self)
-                DispatchQueue.global().async {
+                // A thread of its own: the stream blocks while it waits, which on
+                // a Dispatch thread would hold one of Swift's pool on Linux.
+                Thread.detachNewThread {
                     loader.value.stream(chunk: chunk, count: count, pauseAfter: pauseAfter)
                 }
             }
         }
 
         private func finish(with response: HTTPURLResponse) {
-            guard !isStopped else { return }
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            guard !isStopped else { return }
-            client?.urlProtocolDidFinishLoading(self)
+            stop.ifLoading(self) { [self] in client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed) }
+            stop.ifLoading(self) { [self] in client?.urlProtocolDidFinishLoading(self) }
         }
 
         /// Sends `count` chunks. Once more than `pauseAfter` bytes went out, it
@@ -605,21 +605,24 @@ struct ServerCardValidatorTests {
             var sent = 0
             var paused = false
             for _ in 0..<count {
-                guard !isStopped else { return }
+                guard !stop.isStopped else { return }
                 if let pauseAfter, sent > pauseAfter, !paused {
                     paused = true
                     let deadline = Date().addingTimeInterval(30)
-                    while !isStopped && Date() < deadline { Thread.sleep(forTimeInterval: 0.005) }
-                    guard !isStopped else { return }
+                    while !stop.isStopped && Date() < deadline { Thread.sleep(forTimeInterval: 0.005) }
+                    guard !stop.isStopped else { return }
                 }
-                client?.urlProtocol(self, didLoad: Data(repeating: 0x20, count: chunk))
-                stateLock.withLock { log }?.delivered(chunk)
+                stop.ifLoading(self) { [self] in
+                    client?.urlProtocol(self, didLoad: Data(repeating: 0x20, count: chunk))
+                    stateLock.withLock { log }?.delivered(chunk)
+                }
                 sent += chunk
                 Thread.sleep(forTimeInterval: 0.002)
             }
-            guard !isStopped else { return }
-            stateLock.withLock { log }?.stop()
-            client?.urlProtocolDidFinishLoading(self)
+            stop.ifLoading(self) { [self] in
+                stateLock.withLock { log }?.stop()
+                client?.urlProtocolDidFinishLoading(self)
+            }
         }
 
         private func respond(_ url: URL, status: Int, headers: [String: String]) {
@@ -628,11 +631,8 @@ struct ServerCardValidatorTests {
         }
 
         override func stopLoading() {
-            let log = stateLock.withLock { () -> Log? in
-                stopped = true
-                return self.log
-            }
-            log?.stop()
+            stop.stop()
+            stateLock.withLock { log }?.stop()
         }
     }
 

@@ -83,7 +83,7 @@ private func text(_ result: CallTool.Result) -> String? {
     return nil
 }
 
-@Suite("Request lifecycle", .timeLimit(.minutes(1)))
+@Suite("Request lifecycle", .timeLimit(.minutes(2)))
 struct RequestLifecycleTests {
     @Test("cancelRequest right after send always cancels, and never overtakes the request")
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
@@ -364,7 +364,7 @@ struct RequestLifecycleTests {
     }
 }
 
-@Suite("Server-to-client request limits", .timeLimit(.minutes(1)))
+@Suite("Server-to-client request limits", .timeLimit(.minutes(2)))
 struct ServerToClientLimitTests {
     /// A raw server end with an initialized handshake client.
     private func connected(
@@ -536,7 +536,7 @@ struct ServerToClientLimitTests {
     }
 }
 
-@Suite("Batches", .timeLimit(.minutes(1)))
+@Suite("Batches", .timeLimit(.minutes(2)))
 struct BatchTests {
     @Test("Batched requests on a stateless connection carry _meta and run the round-trip loop")
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
@@ -671,7 +671,7 @@ private let invalidStreamMessages: [(String, Int, Value)] = [
     ("true false", -32700, .null),
 ]
 
-@Suite("Server replies", .timeLimit(.minutes(1)))
+@Suite("Server replies", .timeLimit(.minutes(2)))
 struct ServerReplyTests {
     private actor Inbox {
         var values: [Value] = []

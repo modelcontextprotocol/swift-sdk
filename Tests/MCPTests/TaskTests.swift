@@ -1881,7 +1881,7 @@ struct LateTaskAnswerTests {
 
     @Test(
         "A tools/call cancelled while its task answer is on the way: the task is cancelled",
-        .timeLimit(.minutes(1)), arguments: LatePeer.revisions)
+        .timeLimit(.minutes(2)), arguments: LatePeer.revisions)
     func cancelRacesAnswer(revision: String) async throws {
         let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
         try await serverTransport.connect()

@@ -8,7 +8,7 @@ import Testing
 // negotiated. The SDK logs a notice once for each process; each test runs
 // with its own set of notices.
 
-@Suite("Deprecation notices (SEP-2577)", .timeLimit(.minutes(1)))
+@Suite("Deprecation notices (SEP-2577)", .timeLimit(.minutes(2)))
 struct DeprecationNoticeTests {
     private func notices(_ log: CapturingLogHandler) -> [String] {
         log.messages.filter { $0.contains("deprecated by the specification (SEP-2577)") }

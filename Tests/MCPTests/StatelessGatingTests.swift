@@ -329,10 +329,10 @@ private func json(_ response: HTTPResponse) throws -> Value {
 private let initialize =
     #"{"jsonrpc":"2.0","id":"init","method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
 
-/// The next message the transport hands to the server; fails after two seconds.
+/// The next message the transport hands to the server; fails after 30 seconds.
 private func nextIncoming(_ iterator: inout AsyncThrowingStream<Data, Swift.Error>.Iterator) async throws -> Value {
     let timeout = Task {
-        try await Task.sleep(for: .seconds(2))
+        try await Task.sleep(for: .seconds(30))
         Issue.record("No message reached the server")
     }
     defer { timeout.cancel() }

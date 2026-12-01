@@ -216,6 +216,21 @@ struct ResponseBody: AsyncSequence, Sendable {
             return request
         }
     }
+
+    extension URLSessionConfiguration {
+        /// A copy of the configuration with no URL cache.
+        ///
+        /// With a cache, swift-corelibs-foundation looks each request up in it
+        /// before the request starts, and a task cancelled during that lookup
+        /// can be failed after it has left the session's registry, which traps
+        /// ("a task that in not in the registry"). The sessions the SDK makes
+        /// on Linux use this copy.
+        func withoutURLCache() -> URLSessionConfiguration {
+            let configuration = copy() as! URLSessionConfiguration
+            configuration.urlCache = nil
+            return configuration
+        }
+    }
 #endif
 
 extension URLSession {
@@ -312,7 +327,10 @@ struct StreamingSession: Sendable {
         #if canImport(FoundationNetworking)
             let delegate = StreamingSessionDelegate(redirects: redirects)
             self.delegate = delegate
-            self.session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+            // The session carries MCP requests, which are not cached, and
+            // server card fetches, which revalidate with their own ETag.
+            self.session = URLSession(
+                configuration: configuration.withoutURLCache(), delegate: delegate, delegateQueue: nil)
         #else
             self.redirects = redirects
         #endif

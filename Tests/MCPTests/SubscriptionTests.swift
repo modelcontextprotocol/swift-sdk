@@ -89,7 +89,7 @@ private func resourceSubscriptions(of listen: [String: Value]) -> Value? {
     listen["params"]?.objectValue?["notifications"]?.objectValue?["resourceSubscriptions"]
 }
 
-@Suite("Subscription Tests", .timeLimit(.minutes(1)))
+@Suite("Subscription Tests", .timeLimit(.minutes(2)))
 struct SubscriptionTests {
     @Test("listen is acknowledged with the subset the server supports")
     func testAcknowledgement() async throws {

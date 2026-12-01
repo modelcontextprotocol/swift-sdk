@@ -63,15 +63,15 @@ extension URLSession {
     /// `data(for:)` with the redirect checks of ``OAuthRedirectGuard``.
     ///
     /// swift-corelibs-foundation has no per-task delegates: there the request
-    /// runs in a session with this session's configuration and the guard as
-    /// its delegate.
+    /// runs in a session with this session's configuration, without its URL
+    /// cache, and the guard as its delegate.
     func oauthData(
         for request: URLRequest, redirects policy: OAuthRedirectGuard.Policy,
         validator: OAuthURLValidator
     ) async throws -> (Data, URLResponse) {
         #if canImport(FoundationNetworking)
             let guarded = URLSession(
-                configuration: configuration,
+                configuration: configuration.withoutURLCache(),
                 delegate: OAuthRedirectGuard(policy: policy, validator: validator),
                 delegateQueue: nil)
             defer { guarded.finishTasksAndInvalidate() }

@@ -159,13 +159,22 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
         request.setValue(
             "text/html, \(ContentType.json)", forHTTPHeaderField: HTTPHeaderName.accept)
 
+        #if canImport(FoundationNetworking)
+            let configuration = session.configuration.withoutURLCache()
+        #else
+            let configuration = session.configuration
+        #endif
         let noRedirectDelegate = OAuthNoRedirectSessionDelegate()
         let noRedirectSession = URLSession(
-            configuration: session.configuration,
+            configuration: configuration,
             delegate: noRedirectDelegate,
             delegateQueue: nil
         )
-        defer { noRedirectSession.invalidateAndCancel() }
+        // Not `invalidateAndCancel()`: the request has ended when this runs,
+        // and on swift-corelibs-foundation cancelling a task that has just
+        // finished completes it again, so `data(for:)` resumes its
+        // continuation twice and traps.
+        defer { noRedirectSession.finishTasksAndInvalidate() }
 
         let (_, response) = try await noRedirectSession.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse else {

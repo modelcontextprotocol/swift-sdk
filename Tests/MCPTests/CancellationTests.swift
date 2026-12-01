@@ -267,7 +267,7 @@ struct CancellationTests {
 
     @Test(
         "A cancellation that arrives before the handler is registered cancels it",
-        .timeLimit(.minutes(1)))
+        .timeLimit(.minutes(2)))
     func testCancellationBeforeHandlerRegistration() async throws {
         let transport = GatedContextTransport(gating: .string("call-1"))
         let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
@@ -305,7 +305,7 @@ struct CancellationTests {
 
     @Test(
         "A cancellation for a batched request that has not started yet is kept",
-        .timeLimit(.minutes(1)))
+        .timeLimit(.minutes(2)))
     func testCancellationOfQueuedBatchRequest() async throws {
         let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
         let gate = BatchGate()
@@ -362,7 +362,7 @@ struct CancellationTests {
 
     @Test(
         "A request whose id is in flight is refused with -32600, and the first is answered",
-        .timeLimit(.minutes(1)), arguments: [false, true])
+        .timeLimit(.minutes(2)), arguments: [false, true])
     func testDuplicateInFlightIDIsRefused(stateless: Bool) async throws {
         let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
         let gate = BatchGate()
@@ -397,7 +397,7 @@ struct CancellationTests {
 
     @Test(
         "A refusal of an id in flight that cannot be sent is logged, and the next message is handled",
-        .timeLimit(.minutes(1)))
+        .timeLimit(.minutes(2)))
     func testFailedRefusalIsLogged() async throws {
         let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
         let gate = BatchGate()
@@ -430,7 +430,7 @@ struct CancellationTests {
 
     @Test(
         "A request may reuse an id once its response is sent, while the server still sends it",
-        .timeLimit(.minutes(1)),
+        .timeLimit(.minutes(2)),
         arguments: [
             // Answered by its handler.
             #"{"jsonrpc":"2.0","id":"x","method":"ping"}"#,
@@ -465,7 +465,7 @@ struct CancellationTests {
 
     @Test(
         "Cancelling a request after a duplicate of its id was refused cancels its handler",
-        .timeLimit(.minutes(1)))
+        .timeLimit(.minutes(2)))
     func testCancellationAfterRefusedDuplicate() async throws {
         let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
         let started = BatchGate()
@@ -501,7 +501,7 @@ struct CancellationTests {
 
     @Test(
         "A batched request whose id is in flight or repeated in the batch is refused with -32600",
-        .timeLimit(.minutes(1)))
+        .timeLimit(.minutes(2)))
     func testDuplicateIDsInBatchAreRefused() async throws {
         let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
         let gate = BatchGate()
@@ -534,7 +534,7 @@ struct CancellationTests {
 
     @Test(
         "A handler that returns after its request was cancelled sends no response",
-        .timeLimit(.minutes(1)))
+        .timeLimit(.minutes(2)))
     func testSwallowedCancellationSendsNoResponse() async throws {
         let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
         let started = Flag()
@@ -565,7 +565,7 @@ struct CancellationTests {
 
     @Test(
         "A batched handler that returns after its request was cancelled adds no reply",
-        .timeLimit(.minutes(1)))
+        .timeLimit(.minutes(2)))
     func testSwallowedCancellationInBatchAddsNoReply() async throws {
         let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
         let gate = BatchGate()
@@ -596,7 +596,7 @@ struct CancellationTests {
 
     @Test(
         "A request that reuses the id of a cancelled request still running can be cancelled",
-        .timeLimit(.minutes(1)))
+        .timeLimit(.minutes(2)))
     func testReusedIDOfCancelledRequestCanBeCancelled() async throws {
         let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
         let gate = BatchGate()

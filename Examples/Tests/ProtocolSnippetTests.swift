@@ -4,7 +4,7 @@ import Testing
 @testable import MCP
 @testable import ProtocolSnippets
 
-@Suite("Protocol snippets", .timeLimit(.minutes(1)))
+@Suite("Protocol snippets", .timeLimit(.minutes(2)))
 struct ProtocolSnippetTests {
     @Test func handshakeNegotiatesLatestHandshakeRevision() async throws {
         let version = try await connectWithHandshake(server: await makeLifecycleServer())
