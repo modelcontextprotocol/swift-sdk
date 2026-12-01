@@ -63,6 +63,12 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   dynamic client registration. Pass `""` to register.
 - Authorization server metadata whose `issuer` does not match fails discovery
   (`authorizationServerIssuerMismatch`) instead of being used.
+- An OAuth URL a server names (a challenge's `resource_metadata`, the listed authorization
+  servers, and the endpoints in authorization server or identity provider metadata, including the
+  one `OAuthTokenExchange.tokenEndpoint(issuer:)` returns) may be on a loopback host only when
+  that server is, and fails with `privateIPAddressBlocked` otherwise. Set `endpointOverrides` for
+  a local authorization server used with a remote MCP endpoint
+  ([details](docs/migration.md#authorization)).
 - `HTTPClientTransport.connect()` after `disconnect()` throws `internalError`: create a new
   transport to reconnect.
 - `Client.connect(transport:)` disconnects and throws `internalError` when the server answers

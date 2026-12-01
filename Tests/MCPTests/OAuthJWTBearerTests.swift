@@ -362,6 +362,161 @@ struct OAuthJWTBearerGrantTests {
                 issuer: URL(string: "https://idp.example.com")!, session: session)
             #expect(tokenEndpoint == URL(string: "https://idp.example.com/oauth/token")!)
         }
+
+        @Test("An endpoint the application passes may be on loopback")
+        func loopbackEndpoint() async throws {
+            let (session, key) = makeIsolatedSession()
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                try json(request.url!, 200, [
+                    "access_token": "id-jag",
+                    "issued_token_type": "urn:ietf:params:oauth:token-type:id-jag",
+                    "token_type": "N_A",
+                ])
+            }
+            let response = try await OAuthTokenExchange.exchange(
+                request, tokenEndpoint: URL(string: "https://localhost:9443/token")!,
+                authentication: .none(clientID: "c"), session: session)
+            #expect(response.accessToken == "id-jag")
+        }
+
+        @Test("An issuer the application passes may be on loopback")
+        func loopbackIssuer() async throws {
+            let (session, key) = makeIsolatedSession()
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                let url = request.url!
+                guard url.path.hasPrefix("/.well-known/") else { return try json(url, 404, [:]) }
+                return try json(url, 200, [
+                    "issuer": "https://localhost:8443", "token_endpoint": "https://localhost:8443/token",
+                ])
+            }
+            let tokenEndpoint = try await OAuthTokenExchange.tokenEndpoint(
+                issuer: URL(string: "https://localhost:8443")!, session: session)
+            #expect(tokenEndpoint == URL(string: "https://localhost:8443/token")!)
+        }
+
+        @Test(
+            "The token endpoint an issuer names is on loopback only when the issuer is, and never on a private IP literal",
+            arguments: [
+                ("https://idp.example.com", "https://localhost:8443/token", false),
+                ("https://idp.example.com", "https://127.0.0.2/token", false),
+                ("https://idp.example.com", "https://[::1]/token", false),
+                ("https://idp.example.com", "https://[::ffff:127.0.0.1]/token", false),
+                ("https://idp.example.com", "https://10.0.0.1/token", false),
+                ("https://localhost:8443", "https://10.0.0.1/token", false),
+                ("https://localhost:8443", "https://[fd00::1]/token", false),
+                ("https://localhost:8443", "https://169.254.169.254/token", false),
+                ("https://idp.example.com", "https://tokens.example.net/token", true),
+                ("https://127.0.0.1:8443", "https://localhost:8443/token", true),
+            ])
+        func tokenEndpointFollowsTheIssuer(issuer: String, endpoint: String, allowed: Bool) async throws {
+            let (session, key) = makeIsolatedSession()
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                let url = request.url!
+                guard url.path.hasPrefix("/.well-known/") else { return try json(url, 404, [:]) }
+                return try json(url, 200, ["issuer": issuer, "token_endpoint": endpoint])
+            }
+            let discover = {
+                try await OAuthTokenExchange.tokenEndpoint(issuer: URL(string: issuer)!, session: session)
+            }
+            if allowed {
+                #expect(try await discover() == URL(string: endpoint)!)
+            } else {
+                await #expect {
+                    _ = try await discover()
+                } throws: { error in
+                    (error as? OAuthAuthorizationError)?.errorDescription
+                        == OAuthAuthorizationError.privateIPAddressBlocked(
+                            context: "Token exchange endpoint", url: endpoint
+                        ).errorDescription
+                }
+            }
+        }
+
+        @Test(
+            "The token endpoint an issuer names must be https, or loopback http when allowed, without a fragment",
+            arguments: [
+                (
+                    "https://idp.example.com", "http://tokens.example.net/token", false,
+                    OAuthAuthorizationError.insecureAuthorizationServerEndpoint(
+                        context: "Token exchange endpoint", url: "http://tokens.example.net/token")
+                ),
+                (
+                    "https://localhost:8443", "http://localhost:8443/token", false,
+                    .insecureAuthorizationServerEndpoint(
+                        context: "Token exchange endpoint", url: "http://localhost:8443/token")
+                ),
+                (
+                    "https://idp.example.com", "https://idp.example.com/token#top", false,
+                    .invalidResourceURI("Invalid Token exchange endpoint: https://idp.example.com/token#top")
+                ),
+                (
+                    "https://idp.example.com", "http://10.0.0.1/token", false,
+                    .insecureAuthorizationServerEndpoint(
+                        context: "Token exchange endpoint", url: "http://10.0.0.1/token")
+                ),
+                (
+                    "https://idp.example.com", "http://localhost:8080/token", true,
+                    .privateIPAddressBlocked(context: "Token exchange endpoint", url: "http://localhost:8080/token")
+                ),
+                ("http://localhost:8080", "http://localhost:8080/token", true, nil),
+            ] as [(String, String, Bool, OAuthAuthorizationError?)])
+        func tokenEndpointIsValidated(
+            issuer: String, endpoint: String, allowsLoopbackHTTP: Bool, refusal: OAuthAuthorizationError?
+        ) async throws {
+            let (session, key) = makeIsolatedSession()
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                let url = request.url!
+                guard url.path.hasPrefix("/.well-known/") else { return try json(url, 404, [:]) }
+                return try json(url, 200, ["issuer": issuer, "token_endpoint": endpoint])
+            }
+            let validator = OAuthURLValidator(allowLoopbackHTTPForAuthorizationServer: allowsLoopbackHTTP)
+            let discover = {
+                try await OAuthTokenExchange.tokenEndpoint(
+                    issuer: URL(string: issuer)!, session: session, urlValidator: validator)
+            }
+            if let refusal {
+                await #expect {
+                    _ = try await discover()
+                } throws: { error in
+                    (error as? OAuthAuthorizationError)?.errorDescription == refusal.errorDescription
+                }
+            } else {
+                #expect(try await discover() == URL(string: endpoint)!)
+            }
+        }
+
+        @Test(
+            "A refused issuer fails before any request",
+            arguments: [
+                (
+                    "https://idp.example.com/#top",
+                    OAuthAuthorizationError.invalidResourceURI(
+                        "Invalid Authorization server issuer: https://idp.example.com/#top")
+                ),
+                (
+                    "http://idp.example.com",
+                    .insecureAuthorizationServerEndpoint(
+                        context: "Authorization server issuer", url: "http://idp.example.com")
+                ),
+                (
+                    "https://10.0.0.1",
+                    .privateIPAddressBlocked(context: "Authorization server issuer", url: "https://10.0.0.1")
+                ),
+            ])
+        func refusedIssuer(issuer: String, refusal: OAuthAuthorizationError) async throws {
+            let (session, key) = makeIsolatedSession()
+            let calls = Recorder<Int>()
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                await calls.append(1)
+                return try json(request.url!, 404, [:])
+            }
+            await #expect {
+                _ = try await OAuthTokenExchange.tokenEndpoint(issuer: URL(string: issuer)!, session: session)
+            } throws: { error in
+                (error as? OAuthAuthorizationError)?.errorDescription == refusal.errorDescription
+            }
+            #expect(await calls.values.isEmpty)
+        }
     }
 
     @Suite("Enterprise-managed authorization (SEP-990)", .serialized)
@@ -851,6 +1006,51 @@ struct OAuthJWTBearerDestinationTests {
         }
         #expect(try await authorizer.handleChallenge(statusCode: 401, headers: headers401, endpoint: endpoint, session: session))
         #expect(await discoveries.values.count == 1)
+    }
+
+    @Test(
+        "The token endpoint an identity provider names is on loopback only when the provider is",
+        arguments: zip(["https://login.example.com", "https://localhost:8443"], [false, true]))
+    func idpTokenEndpointFollowsTheProvider(issuer: String, allowed: Bool) async throws {
+        let (session, key) = makeIsolatedSession()
+        let requested = Recorder<URL>()
+        let loopbackTokenEndpoint = URL(string: "https://localhost:8443/token")!
+        await IsolatedMockURLProtocol.setHandler(key: key) { request in
+            let url = request.url!
+            await requested.append(url)
+            switch (url.host!, url.path) {
+            case ("mcp.example.com", _):
+                return try json(url, 200, ["authorization_servers": ["https://auth.example.com"]])
+            case ("auth.example.com", "/.well-known/oauth-authorization-server"):
+                return try json(url, 200, ["issuer": "https://auth.example.com", "token_endpoint": "https://auth.example.com/token"])
+            case (_, "/.well-known/oauth-authorization-server") where url.absoluteString.hasPrefix(issuer):
+                return try json(url, 200, ["issuer": issuer, "token_endpoint": loopbackTokenEndpoint.absoluteString])
+            case ("localhost", "/token"):
+                return try json(url, 200, [
+                    "access_token": "id-jag", "issued_token_type": "urn:ietf:params:oauth:token-type:id-jag",
+                    "token_type": "N_A",
+                ])
+            case ("auth.example.com", "/token"):
+                return try json(url, 200, ["access_token": "mcp-token", "token_type": "Bearer", "expires_in": 3600])
+            default:
+                return try json(url, 404, [:])
+            }
+        }
+        let authorizer = OAuthAuthorizer(
+            configuration: .enterpriseManaged(
+                authentication: .clientSecretBasic(clientID: "c", clientSecret: "s"),
+                authorizationServer: URL(string: "https://auth.example.com")!,
+                identityProvider: .init(endpoint: .issuer(URL(string: issuer)!), authentication: .none(clientID: "i")),
+                idToken: { _ in "id-token" }))
+
+        if allowed {
+            #expect(try await authorizer.handleChallenge(statusCode: 401, headers: headers401, endpoint: endpoint, session: session))
+        } else {
+            await #expect {
+                _ = try await authorizer.handleChallenge(statusCode: 401, headers: headers401, endpoint: endpoint, session: session)
+            } throws: { ($0 as? OAuthAuthorizationError)?.code == .privateIPAddressBlocked }
+        }
+        #expect(await requested.values.contains(loopbackTokenEndpoint) == allowed)
     }
 }
 

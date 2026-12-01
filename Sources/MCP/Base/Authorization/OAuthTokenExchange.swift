@@ -125,7 +125,9 @@ public enum OAuthTokenExchange {
         session: URLSession = .shared,
         urlValidator: OAuthURLValidator = OAuthURLValidator()
     ) async throws -> Response {
-        try urlValidator.validateAuthorizationServerAndHost(tokenEndpoint, context: "Token exchange endpoint")
+        // The application names this endpoint, so it may be on loopback.
+        try urlValidator.validateAuthorizationServerAndHost(
+            tokenEndpoint, context: "Token exchange endpoint", allowingLoopback: true)
 
         var parameters: [String: String] = [
             OAuthParameterName.grantType: OAuthGrantTypeValue.tokenExchange,
@@ -176,9 +178,14 @@ public enum OAuthTokenExchange {
 
     /// Discovers the token endpoint of `issuer` from its authorization server
     /// metadata (RFC 8414) or OpenID configuration. The metadata's `issuer`
-    /// must match.
+    /// must match. The endpoint it names must be `https` (or loopback `http`
+    /// when `urlValidator` allows it), may be on a loopback host only when
+    /// `issuer` is, and never on a private IP literal (host names are not
+    /// resolved).
     ///
-    /// - Throws: ``OAuthAuthorizationError/insecureAuthorizationServerEndpoint(context:url:)``
+    /// - Throws: ``OAuthAuthorizationError/invalidResourceURI(_:)`` when `issuer` is not an
+    ///   absolute URL with a host, or has a fragment, and
+    ///   ``OAuthAuthorizationError/insecureAuthorizationServerEndpoint(context:url:)``
     ///   or ``OAuthAuthorizationError/privateIPAddressBlocked(context:url:)`` when `issuer` is
     ///   refused, before any request;
     ///   ``OAuthAuthorizationError/authorizationServerIssuerMismatch(expected:actual:)``
@@ -186,9 +193,11 @@ public enum OAuthTokenExchange {
     ///   ``OAuthAuthorizationError/authorizationServerMetadataDiscoveryFailed`` when every
     ///   metadata URL answers 404 or 410; an error naming the URL and the reason when a
     ///   metadata request fails otherwise (a network error, another status, or a body that is
-    ///   not metadata); `CancellationError` when cancelled; and
+    ///   not metadata); `CancellationError` when cancelled;
     ///   ``OAuthAuthorizationError/tokenEndpointMissing`` when the metadata has no token
-    ///   endpoint.
+    ///   endpoint; and, for the token endpoint, the errors `issuer` is refused with, or
+    ///   ``OAuthAuthorizationError/privateIPAddressBlocked(context:url:)`` when its host is a
+    ///   loopback host while `issuer` is not.
     public static func tokenEndpoint(
         issuer: URL,
         session: URLSession = .shared,
@@ -196,11 +205,17 @@ public enum OAuthTokenExchange {
     ) async throws -> URL {
         let discovery = OAuthDiscoveryClient(
             metadataDiscovery: DefaultOAuthMetadataDiscovery(), urlValidator: urlValidator)
+        // The application names the issuer, so it may be on loopback.
         let (_, metadata) = try await discovery.fetchAuthorizationServerMetadata(
-            candidates: [issuer], session: session)
+            candidates: [issuer], trustedIssuer: nil, reportRefused: true, allowingLoopback: true, session: session)
         guard let tokenEndpoint = metadata.tokenEndpoint else {
             throw OAuthAuthorizationError.tokenEndpointMissing
         }
+        // The provider's metadata names this endpoint: it gets the checks
+        // `exchange` applies, and is on loopback only when the provider is.
+        try urlValidator.validateAuthorizationServerAndHost(
+            tokenEndpoint, context: "Token exchange endpoint",
+            allowingLoopback: OAuthURLValidator.isLoopback(issuer))
         return tokenEndpoint
     }
 }

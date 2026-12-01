@@ -367,11 +367,15 @@ public struct OAuthConfiguration: Sendable {
         public let resource: URL
         /// Selected authorization server issuer URL, if discovered.
         public let authorizationServer: URL?
-        /// Authorization endpoint from AS metadata, if available.
+        /// Authorization endpoint from AS metadata, if available. The SDK has
+        /// not checked it: it may be on a loopback or private host.
         public let authorizationEndpoint: URL?
-        /// Token endpoint from AS metadata (or configuration override), if available.
+        /// Token endpoint from AS metadata (or configuration override), if
+        /// available. One from AS metadata has not been checked: it may be on
+        /// a loopback or private host.
         public let tokenEndpoint: URL?
-        /// Dynamic registration endpoint from AS metadata, if available.
+        /// Dynamic registration endpoint from AS metadata, if available. The
+        /// SDK has not checked it: it may be on a loopback or private host.
         public let registrationEndpoint: URL?
         /// `scope` value from the latest challenge header, when present.
         public let challengedScope: String?

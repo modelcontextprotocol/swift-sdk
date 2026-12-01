@@ -62,8 +62,9 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
         /// The authorization server supports neither Client ID Metadata Documents nor dynamic
         /// registration: ``clientID``.
         public static let cimdNotSupported = Code(rawValue: "cimdNotSupported")
-        /// A URL resolves to a private or reserved IP address, blocked against SSRF:
-        /// ``context``, ``url``.
+        /// A URL resolves to a private or reserved IP address, or names a
+        /// loopback host while the server that named it is not on one,
+        /// blocked against SSRF: ``context``, ``url``.
         public static let privateIPAddressBlocked = Code(rawValue: "privateIPAddressBlocked")
         /// An endpoint is neither HTTPS nor loopback HTTP: ``context``, ``url``.
         public static let insecureOAuthEndpoint = Code(rawValue: "insecureOAuthEndpoint")

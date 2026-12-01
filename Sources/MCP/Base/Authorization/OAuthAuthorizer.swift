@@ -625,7 +625,8 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
             if !triedRefresh, let rejected, let refreshToken = rejected.refreshToken {
                 let asMetadata: OAuthAuthorizationServerMetadata?
                 do {
-                    asMetadata = try await resolveAuthorizationServerMetadata(metadata: current, session: session)
+                    asMetadata = try await resolveAuthorizationServerMetadata(
+                        metadata: current, endpoint: endpoint, session: session)
                 } catch let error where error is OAuthMetadataUnavailable || error is CancellationError {
                     // Says nothing about the server: keep the token.
                     throw error
@@ -843,7 +844,8 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
             try urlValidator.validateHTTPSOrLoopback(
                 challengeURL, context: "Protected resource metadata URL")
             try urlValidator.rejectPrivateIP(
-                challengeURL, context: "Protected resource metadata URL")
+                challengeURL, context: "Protected resource metadata URL",
+                allowingLoopback: OAuthURLValidator.isLoopback(endpoint))
             candidates.append(challengeURL)
         }
         if let configuredURL = configuration.endpointOverrides.protectedResourceMetadataURL,
@@ -922,6 +924,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
 
     private func resolveAuthorizationServerMetadata(
         metadata: OAuthProtectedResourceMetadata,
+        endpoint: URL,
         session: URLSession
     ) async throws -> OAuthAuthorizationServerMetadata {
         if let cached = authorizationServerMetadata {
@@ -948,6 +951,10 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
             }
             candidates = metadata.authorizationServers
         }
+        // A server the resource names is on loopback only when the resource
+        // is; one the application configures may be.
+        let allowsLoopback =
+            configuration.endpointOverrides.authorizationServerURL != nil || OAuthURLValidator.isLoopback(endpoint)
 
         // The issuer of a jwt-bearer server is checked even when configured:
         // it is the audience of the assertion (RFC 7523 §3), and the ID-JAG
@@ -963,7 +970,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
         do {
             (server, asMetadata) = try await discoveryClient.fetchAuthorizationServerMetadata(
                 candidates: candidates, trustedIssuer: trustedIssuer,
-                reportRefused: !usesDefaultEndpointsFallback, session: session)
+                reportRefused: !usesDefaultEndpointsFallback, allowingLoopback: allowsLoopback, session: session)
         } catch OAuthAuthorizationError.authorizationServerMetadataDiscoveryFailed
             where usesDefaultEndpointsFallback
         {
@@ -979,6 +986,12 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
         return asMetadata
     }
 
+    /// Whether the selected authorization server is on a loopback host: only
+    /// then may the endpoints its metadata names be on one.
+    private var authorizationServerIsLoopback: Bool {
+        OAuthURLValidator.isLoopback(selectedAuthorizationServer)
+    }
+
     // MARK: - Token Acquisition
 
     private func acquireToken(
@@ -988,7 +1001,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
         session: URLSession
     ) async throws {
         let asMetadata = try await resolveAuthorizationServerMetadata(
-            metadata: metadata, session: session)
+            metadata: metadata, endpoint: endpoint, session: session)
         try checkDPoPSupport(metadata: metadata, asMetadata: asMetadata)
         try await maybeRegisterClient(asMetadata: asMetadata, session: session)
         let resource = try canonicalResource(for: endpoint)
@@ -1121,7 +1134,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
             throw OAuthAuthorizationError.tokenEndpointMissing
         }
         try urlValidator.validateAuthorizationServerAndHost(
-            authorizationEndpoint, context: "Authorization endpoint")
+            authorizationEndpoint, context: "Authorization endpoint", allowingLoopback: authorizationServerIsLoopback)
         try urlValidator.validateRedirectURI(configuration.authorizationRedirectURI)
         try PKCE.checkSupport(in: asMetadata)
 
@@ -1302,6 +1315,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
             result = try await clientRegistrar.register(
                 configuration: configuration,
                 asMetadata: asMetadata,
+                allowingLoopback: authorizationServerIsLoopback,
                 session: session
             )
         } catch {
@@ -1386,7 +1400,8 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
         guard let tokenEndpoint = asMetadata.tokenEndpoint else {
             throw OAuthAuthorizationError.tokenEndpointMissing
         }
-        try urlValidator.validateAuthorizationServerAndHost(tokenEndpoint, context: "Token endpoint")
+        try urlValidator.validateAuthorizationServerAndHost(
+            tokenEndpoint, context: "Token endpoint", allowingLoopback: authorizationServerIsLoopback)
         return tokenEndpoint
     }
 
@@ -1490,7 +1505,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
             throw OAuthAuthorizationError.assertionProviderMissing
         }
         let asMetadata = try await resolveAuthorizationServerMetadata(
-            metadata: metadata, session: session)
+            metadata: metadata, endpoint: endpoint, session: session)
         let resource = try canonicalResource(for: endpoint)
         let authorizationServer = configuration.endpointOverrides.authorizationServerURL
             ?? selectedAuthorizationServer

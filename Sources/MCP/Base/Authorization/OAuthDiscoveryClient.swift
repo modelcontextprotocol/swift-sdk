@@ -8,21 +8,24 @@ import Foundation
 protocol OAuthDiscoveryFetching: Sendable {
     var metadataDiscovery: any OAuthMetadataDiscovering { get }
     func fetchProtectedResourceMetadata(candidates: [URL], fallbackIssuer: URL?, session: URLSession) async throws -> OAuthProtectedResourceMetadata
-    func fetchAuthorizationServerMetadata(candidates: [URL], trustedIssuer: URL?, reportRefused: Bool, session: URLSession) async throws -> (server: URL, metadata: OAuthAuthorizationServerMetadata)
+    func fetchAuthorizationServerMetadata(candidates: [URL], trustedIssuer: URL?, reportRefused: Bool, allowingLoopback: Bool, session: URLSession) async throws -> (server: URL, metadata: OAuthAuthorizationServerMetadata)
 }
 
 extension OAuthDiscoveryFetching {
+    /// A candidate on a loopback host is refused.
     func fetchAuthorizationServerMetadata(
         candidates: [URL], session: URLSession
     ) async throws -> (server: URL, metadata: OAuthAuthorizationServerMetadata) {
         try await fetchAuthorizationServerMetadata(candidates: candidates, trustedIssuer: nil, session: session)
     }
 
+    /// A candidate on a loopback host is refused.
     func fetchAuthorizationServerMetadata(
         candidates: [URL], trustedIssuer: URL?, session: URLSession
     ) async throws -> (server: URL, metadata: OAuthAuthorizationServerMetadata) {
         try await fetchAuthorizationServerMetadata(
-            candidates: candidates, trustedIssuer: trustedIssuer, reportRefused: true, session: session)
+            candidates: candidates, trustedIssuer: trustedIssuer, reportRefused: true, allowingLoopback: false,
+            session: session)
     }
 }
 
@@ -147,7 +150,8 @@ struct OAuthDiscoveryClient: Sendable {
     /// The metadata `issuer` must match the issuer the well-known URL was
     /// built from (RFC 8414 §3.3, SEP-2468); metadata that names another
     /// issuer, or none, is not used. For `trustedIssuer`, an issuer the
-    /// application configured, metadata is accepted with any `issuer`.
+    /// application configured, metadata is accepted with any `issuer`. A
+    /// candidate on a loopback host is refused unless `allowingLoopback`.
     ///
     /// - Throws: `CancellationError` when cancelled;
     ///   ``OAuthAuthorizationError/authorizationServerIssuerMismatch(expected:actual:)``
@@ -167,6 +171,7 @@ struct OAuthDiscoveryClient: Sendable {
         candidates: [URL],
         trustedIssuer: URL?,
         reportRefused: Bool,
+        allowingLoopback: Bool,
         session: URLSession
     ) async throws -> (server: URL, metadata: OAuthAuthorizationServerMetadata) {
         let decoder = JSONDecoder()
@@ -178,7 +183,7 @@ struct OAuthDiscoveryClient: Sendable {
         for candidateServer in candidates {
             do {
                 try urlValidator.validateAuthorizationServerAndHost(
-                    candidateServer, context: "Authorization server issuer")
+                    candidateServer, context: "Authorization server issuer", allowingLoopback: allowingLoopback)
             } catch {
                 refused = refused ?? error
                 continue

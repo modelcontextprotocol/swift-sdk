@@ -21,20 +21,26 @@ protocol OAuthURLValidating: Sendable {
 
 extension OAuthURLValidating {
     /// Throws ``OAuthAuthorizationError/privateIPAddressBlocked(context:url:)``
-    /// when `url` has a private or reserved IP literal host.
-    func rejectPrivateIP(_ url: URL, context: String) throws {
+    /// when `url` has a private or reserved IP literal host, or a loopback
+    /// host (``OAuthURLValidator/isLoopbackHost(_:)``) unless `allowingLoopback`.
+    ///
+    /// A server may send the client to this machine only from this machine
+    /// (RFC 9728 §7.7): set `allowingLoopback` when the party that named
+    /// `url` is on a loopback host, as ``OAuthRedirectGuard`` does for redirects.
+    func rejectPrivateIP(_ url: URL, context: String, allowingLoopback: Bool) throws {
         if let host = URLComponents(url: url, resolvingAgainstBaseURL: false)?.host?.lowercased(),
-            isPrivateIPHost(host)
+            isPrivateIPHost(host) || (!allowingLoopback && OAuthURLValidator.isLoopbackHost(host))
         {
             throw OAuthAuthorizationError.privateIPAddressBlocked(
                 context: context, url: url.absoluteString)
         }
     }
 
-    /// Validates an authorization server URL and rejects private IP literal hosts.
-    func validateAuthorizationServerAndHost(_ url: URL, context: String) throws {
+    /// Validates an authorization server URL and rejects private IP literal
+    /// hosts, and loopback hosts unless `allowingLoopback`.
+    func validateAuthorizationServerAndHost(_ url: URL, context: String, allowingLoopback: Bool) throws {
         try validateAuthorizationServer(url, context: context)
-        try rejectPrivateIP(url, context: context)
+        try rejectPrivateIP(url, context: context, allowingLoopback: allowingLoopback)
     }
 }
 
@@ -190,6 +196,27 @@ public struct OAuthURLValidator: Sendable {
             return Self.isPrivateIPv4(bytes, loopback: loopback)
         }
         return Self.isNumericIPv4(literal)
+    }
+
+    /// Whether `host` names this machine: `localhost`, a name under
+    /// `.localhost` (RFC 6761 §6.3), `127.0.0.0/8` or `::1`, also embedded
+    /// in IPv6 as for ``isPrivateIPHost(_:)``.
+    static func isLoopbackHost(_ host: String) -> Bool {
+        let host = host.lowercased()
+        let name = host.hasSuffix(".") ? String(host.dropLast()) : host
+        if name == OAuthLoopbackHost.localhost || name.hasSuffix(".\(OAuthLoopbackHost.localhost)") {
+            return true
+        }
+        let validator = OAuthURLValidator()
+        return validator.isPrivateIPHost(host, includingLoopback: true) && !validator.isPrivateIPHost(host)
+    }
+
+    /// Whether the host of `url` names this machine (``isLoopbackHost(_:)``).
+    static func isLoopback(_ url: URL?) -> Bool {
+        guard let url, let host = URLComponents(url: url, resolvingAgainstBaseURL: false)?.host else {
+            return false
+        }
+        return isLoopbackHost(host)
     }
 
     /// The bytes of `text` as an address of `family`, or `nil`.

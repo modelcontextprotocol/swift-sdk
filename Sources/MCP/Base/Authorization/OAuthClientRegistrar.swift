@@ -9,6 +9,7 @@ protocol OAuthClientRegistering: Sendable {
     func register(
         configuration: OAuthConfiguration,
         asMetadata: OAuthAuthorizationServerMetadata,
+        allowingLoopback: Bool,
         session: URLSession
     ) async throws -> (
         response: OAuthClientRegistrationResponse,
@@ -37,10 +38,14 @@ struct OAuthClientRegistrar: Sendable {
     ///
     /// Throws ``OAuthAuthorizationError/registrationInformationRequired`` when
     /// the client ID is empty and the server has no registration endpoint.
+    /// Throws ``OAuthAuthorizationError/privateIPAddressBlocked(context:url:)``
+    /// before a request when the registration endpoint is on a private
+    /// address, or on a loopback host unless `allowingLoopback`.
     /// Throws if registration was attempted but failed (4xx, 5xx, or unexpected response).
     func register(
         configuration: OAuthConfiguration,
         asMetadata: OAuthAuthorizationServerMetadata,
+        allowingLoopback: Bool,
         session: URLSession
     ) async throws -> (
         response: OAuthClientRegistrationResponse,
@@ -81,7 +86,7 @@ struct OAuthClientRegistrar: Sendable {
             return nil
         }
         try urlValidator.validateAuthorizationServerAndHost(
-            registrationEndpoint, context: "Client registration endpoint")
+            registrationEndpoint, context: "Client registration endpoint", allowingLoopback: allowingLoopback)
 
         var request = URLRequest(url: registrationEndpoint)
         request.httpMethod = "POST"

@@ -48,22 +48,14 @@ final class OAuthRedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sen
         if validator.isPrivateIPHost(host) { return false }
         let sourceComponents = source.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
         // A remote server must not send the client to services on this machine.
-        if isLoopback(host), !(sourceComponents?.host.map { isLoopback($0.lowercased()) } ?? false) {
+        if OAuthURLValidator.isLoopbackHost(host),
+            !(sourceComponents?.host.map { OAuthURLValidator.isLoopbackHost($0) } ?? false)
+        {
             return false
         }
         if scheme == OAuthURLScheme.https { return true }
         return scheme == OAuthURLScheme.http && sourceComponents?.scheme?.lowercased() == OAuthURLScheme.http
             && OAuthLoopbackHost.isLoopback(host)
-    }
-
-    /// Whether `host` names this machine: `localhost`, a name under
-    /// `.localhost` (RFC 6761 §6.3), `127.0.0.0/8` or `::1`.
-    private func isLoopback(_ host: String) -> Bool {
-        let name = host.hasSuffix(".") ? String(host.dropLast()) : host
-        if name == OAuthLoopbackHost.localhost || name.hasSuffix(".\(OAuthLoopbackHost.localhost)") {
-            return true
-        }
-        return validator.isPrivateIPHost(host, includingLoopback: true) && !validator.isPrivateIPHost(host)
     }
 }
 

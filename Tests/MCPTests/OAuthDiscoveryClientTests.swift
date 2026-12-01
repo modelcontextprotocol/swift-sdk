@@ -334,6 +334,87 @@ import Testing
             #expect(storage.load()?.value == "override-token")
         }
 
+        @Test("A loopback candidate is refused without a request unless loopback is allowed")
+        func testFetchAuthorizationServerMetadataRefusesLoopback() async throws {
+            let (session, key) = makeIsolatedSession()
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                Issue.record("no request may be sent to a refused issuer: \(request.url!)")
+                return (HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+            }
+            let loopback = URL(string: "https://localhost:9443")!
+            await #expect {
+                try await makeClient().fetchAuthorizationServerMetadata(
+                    candidates: [loopback], trustedIssuer: nil, reportRefused: true, allowingLoopback: false,
+                    session: session)
+            } throws: { error in
+                (error as? OAuthAuthorizationError)?.errorDescription
+                    == OAuthAuthorizationError.privateIPAddressBlocked(
+                        context: "Authorization server issuer", url: loopback.absoluteString
+                    ).errorDescription
+            }
+        }
+
+        @Test("A loopback candidate is fetched when loopback is allowed")
+        func testFetchAuthorizationServerMetadataAllowsLoopback() async throws {
+            let loopback = URL(string: "https://localhost:9443")!
+            let body = try makeASMetadataBody(issuer: loopback.absoluteString)
+            let (session, key) = makeIsolatedSession()
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+            }
+            let (server, _) = try await makeClient().fetchAuthorizationServerMetadata(
+                candidates: [loopback], trustedIssuer: nil, reportRefused: true, allowingLoopback: true,
+                session: session)
+            #expect(server == loopback)
+        }
+
+        @Test("A resource that is not on loopback cannot send discovery or token requests to loopback hosts")
+        func testRemoteResourceCannotReachLoopbackHosts() async throws {
+            let resourceMetadataURL = URL(string: "https://mcp.example.com/.well-known/oauth-protected-resource/mcp")!
+            let asMetadataURL = URL(string: "https://auth.example.com/.well-known/oauth-authorization-server")!
+            let requested = RequestedURLs()
+            let (session, key) = makeIsolatedSession()
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                let url = request.url!
+                await requested.append(url)
+                let body: [String: Any]
+                switch url {
+                case resourceMetadataURL:
+                    body = [
+                        "resource": "https://mcp.example.com/mcp",
+                        "authorization_servers": ["https://127.0.0.1:9443", "https://auth.example.com"],
+                    ]
+                case asMetadataURL:
+                    body = ["issuer": "https://auth.example.com", "token_endpoint": "https://localhost:9443/token"]
+                default:
+                    return (HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+                }
+                return (
+                    HTTPURLResponse(
+                        url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!,
+                    try JSONSerialization.data(withJSONObject: body)
+                )
+            }
+            let authorizer = OAuthAuthorizer(
+                configuration: OAuthConfiguration(
+                    grantType: .clientCredentials, authentication: .clientSecretPost(clientID: "c", clientSecret: "s")))
+
+            await #expect {
+                try await authorizer.handleChallenge(
+                    statusCode: 401,
+                    headers: ["WWW-Authenticate": "Bearer resource_metadata=\"\(resourceMetadataURL.absoluteString)\""],
+                    endpoint: URL(string: "https://mcp.example.com/mcp")!, session: session)
+            } throws: { error in
+                (error as? OAuthAuthorizationError)?.errorDescription
+                    == OAuthAuthorizationError.privateIPAddressBlocked(
+                        context: "Token endpoint", url: "https://localhost:9443/token"
+                    ).errorDescription
+            }
+            let urls = await requested.urls
+            #expect(urls.contains(asMetadataURL))
+            #expect(!urls.contains { OAuthURLValidator.isLoopback($0) })
+        }
+
         @Test("Throws discovery failed when every candidate answers 404")
         func testFetchAuthorizationServerMetadataThrowsWhenAllAbsent() async throws {
             let (session, key) = makeIsolatedSession()
@@ -416,6 +497,13 @@ import Testing
                 candidates: [issuer], trustedIssuer: issuer, session: session)
             #expect(server == issuer)
         }
+    }
+
+    /// The URLs a mock session was asked for.
+    actor RequestedURLs {
+        private(set) var urls: [URL] = []
+
+        func append(_ url: URL) { urls.append(url) }
     }
 
 #endif

@@ -79,6 +79,8 @@ final class MockDiscoveryClient: OAuthDiscoveryFetching, @unchecked Sendable {
     var authorizationServerMetadataError: Error?
     /// The `candidates` of the last protected resource metadata fetch.
     var lastProtectedResourceMetadataCandidates: [URL] = []
+    /// The `allowingLoopback` of the last authorization server metadata fetch.
+    var lastAllowingLoopback: Bool?
 
     func fetchProtectedResourceMetadata(candidates: [URL], fallbackIssuer: URL?, session: URLSession) async throws -> OAuthProtectedResourceMetadata {
         fetchProtectedResourceMetadataCallCount += 1
@@ -91,11 +93,12 @@ final class MockDiscoveryClient: OAuthDiscoveryFetching, @unchecked Sendable {
     }
 
     func fetchAuthorizationServerMetadata(
-        candidates: [URL], trustedIssuer: URL?, reportRefused: Bool, session: URLSession
+        candidates: [URL], trustedIssuer: URL?, reportRefused: Bool, allowingLoopback: Bool, session: URLSession
     ) async throws -> (server: URL, metadata: OAuthAuthorizationServerMetadata) {
         fetchAuthorizationServerMetadataCallCount += 1
         lastTrustedIssuer = trustedIssuer
         lastReportRefused = reportRefused
+        lastAllowingLoopback = allowingLoopback
         if let error = authorizationServerMetadataError { throw error }
         if let refusal = candidateRefusal {
             throw reportRefused ? refusal : OAuthAuthorizationError.authorizationServerMetadataDiscoveryFailed
@@ -136,6 +139,8 @@ final class MockClientRegistrar: OAuthClientRegistering, @unchecked Sendable {
     var registerCallCount = 0
     /// The authentication each registration started from.
     var registeredFrom: [OAuthConfiguration.TokenEndpointAuthentication] = []
+    /// The `allowingLoopback` of the last registration.
+    var lastAllowingLoopback: Bool?
     var registrationResult: (
         response: OAuthClientRegistrationResponse,
         updatedAuthentication: OAuthConfiguration.TokenEndpointAuthentication
@@ -144,6 +149,7 @@ final class MockClientRegistrar: OAuthClientRegistering, @unchecked Sendable {
     func register(
         configuration: OAuthConfiguration,
         asMetadata: OAuthAuthorizationServerMetadata,
+        allowingLoopback: Bool,
         session: URLSession
     ) async throws -> (
         response: OAuthClientRegistrationResponse,
@@ -151,6 +157,7 @@ final class MockClientRegistrar: OAuthClientRegistering, @unchecked Sendable {
     )? {
         registerCallCount += 1
         registeredFrom.append(configuration.authentication)
+        lastAllowingLoopback = allowingLoopback
         return registrationResult
     }
 }
@@ -511,20 +518,25 @@ struct OAuthAuthorizerTests {
     /// An authorizer with the SDK's URL validator.
     func makeValidatingAuthorizer(
         grantType: OAuthConfiguration.GrantType = .clientCredentials,
+        authentication: OAuthConfiguration.TokenEndpointAuthentication = .clientSecretBasic(
+            clientID: "client", clientSecret: "secret"),
+        endpointOverrides: OAuthConfiguration.EndpointOverrides = .none,
         discoveryClient: MockDiscoveryClient,
         tokenClient: MockTokenClient = MockTokenClient(),
+        registrar: MockClientRegistrar = MockClientRegistrar(),
         authCodeFlow: MockAuthCodeFlow = MockAuthCodeFlow()
     ) -> OAuthAuthorizer {
         OAuthAuthorizer(
             configuration: OAuthConfiguration(
                 grantType: grantType,
-                authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"),
+                authentication: authentication,
+                endpointOverrides: endpointOverrides,
                 authorizationRedirectURI: URL(string: "https://app.example.com/callback")!
             ),
             urlValidator: OAuthURLValidator(),
             discoveryClient: discoveryClient,
             tokenEndpointClient: tokenClient,
-            clientRegistrar: MockClientRegistrar(),
+            clientRegistrar: registrar,
             authCodeFlow: authCodeFlow
         )
     }
@@ -589,5 +601,141 @@ struct OAuthAuthorizerTests {
         } throws: { isPrivateIPBlocked($0, "Authorization endpoint", authorizationEndpoint) }
         #expect(authCodeFlow.buildURLCallCount == 0)
         #expect(authCodeFlow.performCallCount == 0)
+    }
+
+    // MARK: - Loopback hosts
+
+    /// URLs on this machine, written in the ways a server can name them.
+    static let loopbackURLs = [
+        "http://127.0.0.1:8080/x", "https://127.0.0.2/x", "https://localhost/x", "https://localhost./x",
+        "https://app.localhost/x", "https://[::1]/x", "https://[::ffff:127.0.0.1]/x",
+    ]
+
+    @Test(
+        "A loopback resource_metadata URL from an endpoint that is not on loopback is refused before discovery",
+        arguments: loopbackURLs)
+    func testLoopbackResourceMetadataURLIsRefused(metadataURL: String) async throws {
+        let discovery = MockDiscoveryClient()
+        let authorizer = makeValidatingAuthorizer(discoveryClient: discovery)
+
+        await #expect {
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: ["WWW-Authenticate": "Bearer resource_metadata=\"\(metadataURL)\""],
+                endpoint: endpoint, operationKey: nil, session: .shared)
+        } throws: { isPrivateIPBlocked($0, "Protected resource metadata URL", metadataURL) }
+        #expect(discovery.fetchProtectedResourceMetadataCallCount == 0)
+    }
+
+    @Test("A loopback resource_metadata URL is fetched when the endpoint is on loopback too")
+    func testLoopbackResourceMetadataURLFromLoopbackEndpoint() async throws {
+        let discovery = MockDiscoveryClient()
+        let tokenClient = MockTokenClient()
+        let authorizer = makeValidatingAuthorizer(discoveryClient: discovery, tokenClient: tokenClient)
+        let localEndpoint = URL(string: "http://localhost:8080/mcp")!
+        let metadataURL = URL(string: "http://localhost:8080/.well-known/oauth-protected-resource/mcp")!
+
+        let handled = try await authorizer.handleChallenge(
+            statusCode: 401,
+            headers: ["WWW-Authenticate": "Bearer resource_metadata=\"\(metadataURL.absoluteString)\""],
+            endpoint: localEndpoint, operationKey: nil, session: .shared)
+
+        #expect(handled)
+        #expect(discovery.lastProtectedResourceMetadataCandidates.first == metadataURL)
+        #expect(tokenClient.requestCallCount == 1)
+    }
+
+    @Test(
+        "Authorization servers the resource names may be on loopback only when the endpoint is",
+        arguments: zip(["https://mcp.example.com/mcp", "http://127.0.0.1:8080/mcp"], [false, true]))
+    func testListedAuthorizationServersFollowTheEndpoint(endpoint: String, allowsLoopback: Bool) async throws {
+        let discovery = MockDiscoveryClient()
+        let authorizer = makeValidatingAuthorizer(discoveryClient: discovery)
+
+        _ = try await authorizer.handleChallenge(
+            statusCode: 401, headers: ["WWW-Authenticate": "Bearer"], endpoint: URL(string: endpoint)!,
+            operationKey: nil, session: .shared)
+
+        #expect(discovery.lastAllowingLoopback == allowsLoopback)
+    }
+
+    @Test("A configured authorization server on loopback is used with its loopback token endpoint")
+    func testConfiguredLoopbackAuthorizationServer() async throws {
+        let server = URL(string: "https://localhost:8443")!
+        let tokenEndpoint = URL(string: "https://localhost:8443/token")!
+        let discovery = MockDiscoveryClient(authorizationServer: server, tokenEndpoint: tokenEndpoint)
+        let tokenClient = MockTokenClient()
+        let authorizer = makeValidatingAuthorizer(
+            endpointOverrides: .init(authorizationServerURL: server), discoveryClient: discovery,
+            tokenClient: tokenClient)
+
+        let handled = try await authorizer.handleChallenge(
+            statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared)
+
+        #expect(handled)
+        #expect(discovery.lastAllowingLoopback == true)
+        #expect(tokenClient.capturedEndpoint == tokenEndpoint)
+    }
+
+    @Test("A loopback token endpoint of an authorization server that is not on loopback is refused")
+    func testLoopbackTokenEndpointIsRefused() async throws {
+        let tokenEndpoint = "https://127.0.0.1:9443/token"
+        let discovery = MockDiscoveryClient(tokenEndpoint: URL(string: tokenEndpoint)!)
+        let tokenClient = MockTokenClient()
+        let authorizer = makeValidatingAuthorizer(discoveryClient: discovery, tokenClient: tokenClient)
+
+        await #expect {
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared)
+        } throws: { isPrivateIPBlocked($0, "Token endpoint", tokenEndpoint) }
+        #expect(tokenClient.requestCallCount == 0)
+    }
+
+    @Test("A loopback authorization endpoint of an authorization server that is not on loopback is refused")
+    func testLoopbackAuthorizationEndpointIsRefused() async throws {
+        let authorizationEndpoint = "https://localhost/authorize"
+        let discovery = MockDiscoveryClient()
+        let server = discovery.authorizationServerMetadataResult
+        discovery.authorizationServerMetadataResult = (
+            server: server.server,
+            metadata: OAuthAuthorizationServerMetadata(
+                issuer: server.server,
+                authorizationEndpoint: URL(string: authorizationEndpoint)!,
+                tokenEndpoint: server.metadata.tokenEndpoint,
+                registrationEndpoint: nil,
+                codeChallengeMethodsSupported: ["S256"],
+                tokenEndpointAuthMethodsSupported: nil,
+                clientIDMetadataDocumentSupported: nil
+            )
+        )
+        let authCodeFlow = MockAuthCodeFlow()
+        let authorizer = makeValidatingAuthorizer(
+            grantType: .authorizationCode, discoveryClient: discovery, authCodeFlow: authCodeFlow)
+
+        await #expect {
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared)
+        } throws: { isPrivateIPBlocked($0, "Authorization endpoint", authorizationEndpoint) }
+        #expect(authCodeFlow.buildURLCallCount == 0)
+        #expect(authCodeFlow.performCallCount == 0)
+    }
+
+    @Test(
+        "The registration endpoint may be on loopback only when the authorization server is",
+        arguments: zip(["https://auth.example.com", "https://localhost:8443"], [false, true]))
+    func testRegistrationFollowsTheAuthorizationServer(server: String, allowsLoopback: Bool) async throws {
+        let serverURL = URL(string: server)!
+        let registrar = MockClientRegistrar()
+        let authorizer = makeValidatingAuthorizer(
+            authentication: .none(clientID: "plain-client"),
+            endpointOverrides: .init(authorizationServerURL: serverURL),
+            discoveryClient: MockDiscoveryClient(
+                authorizationServer: serverURL, tokenEndpoint: serverURL.appendingPathComponent("token")),
+            registrar: registrar)
+
+        _ = try await authorizer.handleChallenge(
+            statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared)
+
+        #expect(registrar.registerCallCount == 1)
+        #expect(registrar.lastAllowingLoopback == allowsLoopback)
     }
 }

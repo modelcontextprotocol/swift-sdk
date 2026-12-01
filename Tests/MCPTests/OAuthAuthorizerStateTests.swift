@@ -121,7 +121,8 @@ final class FlakyClientRegistrar: OAuthClientRegistering, @unchecked Sendable {
     var registerCallCount: Int { lock.withLock { calls } }
 
     func register(
-        configuration: OAuthConfiguration, asMetadata: OAuthAuthorizationServerMetadata, session: URLSession
+        configuration: OAuthConfiguration, asMetadata: OAuthAuthorizationServerMetadata, allowingLoopback: Bool,
+        session: URLSession
     ) async throws -> (
         response: OAuthClientRegistrationResponse,
         updatedAuthentication: OAuthConfiguration.TokenEndpointAuthentication

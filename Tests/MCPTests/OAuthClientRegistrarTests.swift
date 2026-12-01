@@ -48,6 +48,7 @@ import Testing
             let result = try await registrar.register(
                 configuration: config,
                 asMetadata: makeASMetadata(),
+                allowingLoopback: false,
                 session: session
             )
             #expect(result == nil)
@@ -60,6 +61,7 @@ import Testing
             let result = try await registrar.register(
                 configuration: config,
                 asMetadata: makeASMetadata(registrationEndpoint: nil),
+                allowingLoopback: false,
                 session: session
             )
             #expect(result == nil)
@@ -77,6 +79,7 @@ import Testing
                 try await registrar.register(
                     configuration: config,
                     asMetadata: makeASMetadata(registrationEndpoint: nil),
+                    allowingLoopback: false,
                     session: session
                 )
             }
@@ -95,6 +98,7 @@ import Testing
             let result = try await registrar.register(
                 configuration: makeConfig(authentication: .none(clientID: "plain-client-id")),
                 asMetadata: makeASMetadata(registrationEndpoint: registrationEndpoint),
+                allowingLoopback: false,
                 session: session
             )
             #expect(result == nil)
@@ -117,6 +121,7 @@ import Testing
                 try await registrar.register(
                     configuration: config,
                     asMetadata: asMetadata,
+                    allowingLoopback: false,
                     session: session
                 )
             }
@@ -139,6 +144,7 @@ import Testing
             let result = try await registrar.register(
                 configuration: config,
                 asMetadata: makeASMetadata(registrationEndpoint: registrationEndpoint),
+                allowingLoopback: false,
                 session: session
             )
 
@@ -164,6 +170,7 @@ import Testing
                 try await registrar.register(
                     configuration: config,
                     asMetadata: makeASMetadata(registrationEndpoint: registrationEndpoint),
+                    allowingLoopback: false,
                     session: session
                 )
             }
@@ -184,10 +191,57 @@ import Testing
                 try await registrar.register(
                     configuration: config,
                     asMetadata: makeASMetadata(registrationEndpoint: registrationEndpoint),
+                    allowingLoopback: false,
                     session: session
                 )
             }
             #expect(error == .tokenRequestFailed(statusCode: 503, oauthError: nil))
+        }
+
+        // MARK: - Loopback registration endpoints
+
+        @Test("A loopback registration endpoint is refused before a request unless loopback is allowed")
+        func testRegisterRefusesLoopbackEndpoint() async throws {
+            let loopbackEndpoint = URL(string: "https://127.0.0.1:9443/register")!
+            let (session, key) = makeIsolatedSession()
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                Issue.record("no request may be sent to a refused registration endpoint: \(request.url!)")
+                let response = HTTPURLResponse(url: request.url!, statusCode: 201, httpVersion: nil, headerFields: nil)!
+                return (response, try self.successRegistrationBody())
+            }
+
+            let error = await #expect(throws: OAuthAuthorizationError.self) {
+                try await registrar.register(
+                    configuration: makeConfig(authentication: .none(clientID: "")),
+                    asMetadata: makeASMetadata(registrationEndpoint: loopbackEndpoint),
+                    allowingLoopback: false,
+                    session: session
+                )
+            }
+            #expect(
+                error
+                    == .privateIPAddressBlocked(
+                        context: "Client registration endpoint", url: loopbackEndpoint.absoluteString))
+        }
+
+        @Test("A loopback registration endpoint is used when loopback is allowed")
+        func testRegisterAllowsLoopbackEndpoint() async throws {
+            let loopbackEndpoint = URL(string: "https://localhost:9443/register")!
+            let body = try successRegistrationBody(clientID: "local-client")
+            let (session, key) = makeIsolatedSession()
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                let response = HTTPURLResponse(url: request.url!, statusCode: 201, httpVersion: nil, headerFields: nil)!
+                return (response, body)
+            }
+
+            let result = try await registrar.register(
+                configuration: makeConfig(authentication: .none(clientID: "")),
+                asMetadata: makeASMetadata(registrationEndpoint: loopbackEndpoint),
+                allowingLoopback: true,
+                session: session
+            )
+
+            #expect(try #require(result).updatedAuthentication == .none(clientID: "local-client"))
         }
 
         // MARK: - updatedAuthentication helper

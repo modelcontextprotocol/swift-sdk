@@ -100,7 +100,9 @@ See [auth.md](auth.md). In short:
 
 - The MCP endpoint, discovery URLs and authorization server endpoints must be HTTPS or loopback
   HTTP. URLs a server names are refused when their host is a private, link-local or reserved IP
-  literal, in any spelling (`isPrivateIPHost` parses with `inet_pton`).
+  literal, in any spelling (`isPrivateIPHost` parses with `inet_pton`), and when their host is
+  loopback (`OAuthURLValidator.isLoopbackHost`) unless the server that named them is on loopback
+  too. URLs set in `endpointOverrides` may be on loopback.
 - Discovery follows redirects only to URLs that pass the same checks; token, registration and
   exchange requests follow none (`OAuthRedirectGuard`, on every platform).
 - Authorization server metadata whose `issuer` differs from the candidate is refused. A refresh
