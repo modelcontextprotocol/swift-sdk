@@ -46,6 +46,7 @@ each change that breaks source code.
 | `.stateless(version)` | No retry with another version | Use `.automatic` for negotiation |
 | Sampling with tools | The client refuses tools without `sampling.tools`, and tool messages that break the rules, with -32602; `requestSampling` refuses them before it sends | Declare `sampling.tools` when the sampling handler takes tools |
 | `.none(clientID:)` | A plain client ID is pre-registered: no dynamic registration | Pass `""` to register |
+| OAuth loopback URLs | A URL a server names may be on a loopback host only when that server is; otherwise `privateIPAddressBlocked`, also from `OAuthTokenExchange.tokenEndpoint(issuer:)` | Set `endpointOverrides` for a local authorization server used with a remote MCP endpoint |
 | `StatelessHTTPServerTransport` with an `initializeHook` | Handshake requests other than `initialize` are refused with -32600 unless a `statelessRequestHook` is set | Set a `statelessRequestHook` |
 | Terminated stateful HTTP session | After a session ends and validation passes, requests without a session ID receive 400 instead of 404; requests with any session ID receive 404 | Route a new sessionless `initialize` to a new transport and `Server` |
 | `data:` URL strings | Arrive as sent instead of rewritten as base64 `data:` URLs; prose such as `data: 3 rows, 2 columns` is no longer a `data:` URL | Nothing |
@@ -743,6 +744,23 @@ session ended.
   redirects only to `https` hosts that are not private addresses, and to a
   loopback host only from a loopback host, and follow
   no redirect for token and registration requests;
+- accept a loopback host (`localhost`, a name under `.localhost`,
+  `127.0.0.0/8`, `::1`) in a URL a server names only when that server is on
+  one: the challenge's `resource_metadata` URL and the listed authorization
+  servers follow the MCP endpoint, and the authorization, token and
+  registration endpoints follow the selected authorization server. The
+  previous release accepted them from any server; now they fail with
+  `privateIPAddressBlocked` before any request. To use a local authorization
+  server with a remote MCP endpoint, set
+  `endpointOverrides.authorizationServerURL` (and `tokenEndpoint` if
+  needed), which may be on loopback;
+- check the token endpoint that
+  `OAuthTokenExchange.tokenEndpoint(issuer:)` returns as `exchange` does. It
+  throws `insecureAuthorizationServerEndpoint` when the endpoint is not
+  `https`, `invalidResourceURI` when it has a fragment or no host, and
+  `privateIPAddressBlocked` when its host is a private IP literal, or a
+  loopback host while the issuer is not. The previous release returned it
+  unchecked;
 - count as private the IPv6 addresses that embed a private IPv4 address as
   IPv4-translated (`::ffff:0:0:0/96`) or 6to4 (`2002::/16`), and the
   local-use NAT64 prefix `64:ff9b:1::/48`. A host with `:` that is not an
