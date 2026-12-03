@@ -765,6 +765,11 @@ public actor Client {
     /// Responses that wait for the queued progress notifications of their
     /// request, by token.
     private var parkedResponses: [ProgressToken: [Response<AnyMethod>]] = [:]
+    /// Per-request progress streams backing ``RequestHandle/progress``, keyed by progress token.
+    private var progressStreams:
+        [ProgressToken: (owner: ID, continuation: AsyncStream<ProgressNotification.Parameters>.Continuation)] = [:]
+    /// Reverse index from owning request ID to its active progress token.
+    private var progressStreamTokens: [ID: ProgressToken] = [:]
 
     /// Set while a notification handler runs.
     @TaskLocal private static var isHandlingNotification = false
@@ -777,6 +782,7 @@ public actor Client {
     private static let inlineNotifications: Set<String> = [
         CancelledNotification.name, SubscriptionsAcknowledgedNotification.name,
         TaskStatusNotification.name, TaskUpdatedNotification.name,
+        ProgressNotification.name,
     ]
     // Add reusable JSON encoder/decoder
     private let encoder = JSONEncoder()
@@ -1148,6 +1154,12 @@ public actor Client {
         progressTokens = [:]
         queuedProgress = [:]
         parkedResponses = [:]
+        let streamsToFinish = progressStreams.values.map(\.continuation)
+        progressStreams = [:]
+        progressStreamTokens = [:]
+        for continuation in streamsToFinish {
+            continuation.finish()
+        }
         inboundQueue?.finish()
         inboundQueue = nil
         if !(sparingCaller && Client.isHandlingNotification) {
@@ -1395,8 +1407,13 @@ public actor Client {
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/cancellation#transport-specific-cancellation
     public func send<M: Method>(_ request: Request<M>) throws -> RequestHandle<M.Result> {
-        let first = try dispatch(request)
-        return RequestHandle(id: request.id, task: withRoundTrips(request, first: first))
+        let (first, progress) = try dispatch(request, trackProgressStream: true)
+        return RequestHandle(
+            id: request.id,
+            task: withRoundTrips(request, first: first),
+            progress: progress,
+            client: self
+        )
     }
 
     /// Runs the multi round-trip loop on the result of `first` when the
@@ -1457,7 +1474,8 @@ public actor Client {
             params = current.retrying(inputResponses: responses, requestState: asking.requestState) as! M.Parameters
             let retry = Request<M>(method: M.name, params: params, meta: request.meta)
             roundTrips[request.id] = retry.id
-            result = try await Self.result(of: dispatch(retry))
+            let (retryTask, _) = try dispatch(retry, trackProgressStream: false)
+            result = try await Self.result(of: retryTask)
         }
         return result
     }
@@ -1475,6 +1493,15 @@ public actor Client {
         roundTrips[id] = nil
         cancelledRoundTrips.remove(id)
         roundTripCancellers[id] = nil
+        finishProgressStream(for: id)
+    }
+
+    private func finishProgressStream(for id: ID) {
+        guard let token = progressStreamTokens.removeValue(forKey: id) else { return }
+        if let entry = progressStreams[token], entry.owner == id {
+            progressStreams.removeValue(forKey: token)
+            entry.continuation.finish()
+        }
     }
 
     /// Runs the registered handlers for input requests, concurrently.
@@ -1528,7 +1555,10 @@ public actor Client {
     ///
     /// Registration happens before this returns, so a response or a
     /// `cancelRequest(_:)` that follows always finds the request.
-    private func register<M: Method>(_ request: Request<M>) throws -> (OutgoingRequest, Task<M.Result, Error>) {
+    private func register<M: Method>(
+        _ request: Request<M>,
+        trackProgressStream: Bool = false
+    ) throws -> (OutgoingRequest, Task<M.Result, Error>, RequestHandle<M.Result>.Progress) {
         var request = request
         var headers: [String: String] = [:]
         if isStateless, let version = negotiatedProtocolVersion {
@@ -1550,10 +1580,27 @@ public actor Client {
         if Client.isHandlingNotification {
             immediateResponses.insert(request.id)
         }
+        let token = Self.progressToken(ofRequest: data)
         if notificationHandlers[ExactString(ProgressNotification.name)]?.isEmpty == false,
-            let token = Self.progressToken(ofRequest: data)
+            let token
         {
             progressTokens[request.id] = token
+        }
+        let progress: RequestHandle<M.Result>.Progress
+        if trackProgressStream, let token {
+            let (stream, continuation) = AsyncStream<ProgressNotification.Parameters>.makeStream(
+                bufferingPolicy: .bufferingNewest(64)
+            )
+            if let previous = progressStreams.updateValue(
+                (owner: request.id, continuation: continuation), forKey: token)
+            {
+                progressStreamTokens.removeValue(forKey: previous.owner)
+                previous.continuation.finish()
+            }
+            progressStreamTokens[request.id] = token
+            progress = RequestHandle<M.Result>.Progress(stream)
+        } else {
+            progress = .empty
         }
 
         let id = request.id
@@ -1580,7 +1627,7 @@ public actor Client {
             }
             return value
         }
-        return (OutgoingRequest(id: request.id, data: data, headers: headers), task)
+        return (OutgoingRequest(id: request.id, data: data, headers: headers), task, progress)
     }
 
     /// A transport error raised while sending a request, as opposed to the
@@ -1589,17 +1636,19 @@ public actor Client {
         let error: Swift.Error
     }
 
-    /// Sends one request and returns the task for its result. With
+    /// Sends one request and returns the task for its result and its progress sequence. With
     /// `markingSendFailures`, transport errors are wrapped in ``SendFailure``.
     private func dispatch<M: Method>(
-        _ request: Request<M>, markingSendFailures: Bool = false
-    ) throws -> Task<M.Result, Error> {
+        _ request: Request<M>,
+        markingSendFailures: Bool = false,
+        trackProgressStream: Bool = false
+    ) throws -> (Task<M.Result, Error>, RequestHandle<M.Result>.Progress) {
         guard let connection = connection else {
             throw MCPError.notConnected
         }
-        let (outgoing, task) = try register(request)
+        let (outgoing, task, progress) = try register(request, trackProgressStream: trackProgressStream)
         Task { await self.transmit(outgoing, on: connection, markingSendFailures: markingSendFailures) }
-        return task
+        return (task, progress)
     }
 
     /// Hands a registered request to the transport, unless it was cancelled
@@ -1933,6 +1982,7 @@ public actor Client {
         if let current = roundTrips[requestID] {
             cancelledRoundTrips.insert(requestID)
             roundTripCancellers[requestID]?()
+            finishProgressStream(for: requestID)
             requestID = current
             inRoundTrip = true
         }
@@ -1988,6 +2038,9 @@ public actor Client {
         immediateResponses.remove(id)
         progressTokens[id] = nil
         pendingToolCalls.remove(id)
+        if roundTrips[id] == nil {
+            finishProgressStream(for: id)
+        }
         return pendingRequests.removeValue(forKey: id)
     }
 
@@ -2074,6 +2127,11 @@ public actor Client {
                 let params = Self.decode(message.params, as: SubscriptionsAcknowledgedNotification.Parameters.self)
             else { return }
             acknowledge(id, params.notifications)
+        case ProgressNotification.name:
+            guard let params = Self.decode(message.params, as: ProgressNotification.Parameters.self),
+                let entry = progressStreams[params.progressToken]
+            else { return }
+            entry.continuation.yield(params)
         case TaskStatusNotification.name, TaskUpdatedNotification.name:
             guard let taskID = message.params.objectValue?["taskId"]?.stringValue else { return }
             let id = ExactString(taskID)
@@ -2179,8 +2237,8 @@ public actor Client {
         ///   connection closed or was replaced while the closure ran;
         ///   ``MCPError/notConnected`` when the client is not connected.
         public func add<M: Method>(_ request: Request<M>) async throws -> RequestHandle<M.Result> {
-            let task = try await client.addBatchRequest(request, toBatch: id)
-            return RequestHandle(id: request.id, task: task)
+            let (task, progress) = try await client.addBatchRequest(request, toBatch: id)
+            return RequestHandle(id: request.id, task: task, progress: progress, client: client)
         }
 
         /// Replaced by ``add(_:)``.
@@ -2193,9 +2251,9 @@ public actor Client {
     /// Registers a request of the open batch `id`. Registering and adding run
     /// in one actor call, so no request is registered without being added, and
     /// a closed batch can't gain one.
-    private func addBatchRequest<M: Method>(_ request: Request<M>, toBatch id: Int) throws -> Task<
-        M.Result, Error
-    > {
+    private func addBatchRequest<M: Method>(_ request: Request<M>, toBatch id: Int) throws -> (
+        Task<M.Result, Error>, RequestHandle<M.Result>.Progress
+    ) {
         guard let batch = openBatches[id] else {
             throw MCPError.requestFinished
         }
@@ -2206,9 +2264,9 @@ public actor Client {
         guard connection != nil else {
             throw MCPError.notConnected
         }
-        let (outgoing, first) = try register(request)
+        let (outgoing, first, progress) = try register(request, trackProgressStream: true)
         openBatches[id]?.requests.append(outgoing)
-        return withRoundTrips(request, first: first)
+        return (withRoundTrips(request, first: first), progress)
     }
 
     /// Opens a batch on the current connection.
@@ -2476,8 +2534,9 @@ public actor Client {
             // `initialize` fallback must not be handled as a discovery error.
             let result: DiscoverServer.Result
             do {
+                let (discoverTask, _) = try dispatch(request, markingSendFailures: true)
                 let handle = RequestHandle(
-                    id: request.id, task: try dispatch(request, markingSendFailures: true))
+                    id: request.id, task: discoverTask, progress: .empty, client: self)
                 result = try await discoverResult(
                     handle, timeout: fallback ? configuration.discoveryTimeout : nil)
             } catch MCPError.unsupportedProtocolVersion(let supported, let requested) {

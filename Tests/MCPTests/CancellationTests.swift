@@ -985,6 +985,166 @@ struct CancellationTests {
         await client2.disconnect()
         await server.stop()
     }
+
+    @Test("RequestHandle.cancel(reason:) sends notifications/cancelled with reason at 2025-11-25, and cancelling one waiter cancels all waiters")
+    func testRequestHandleCancelReasonAndSharedWaiters() async throws {
+        // 1. handle.cancel(reason:) sends notifications/cancelled with exact reason at 2025-11-25.
+        do {
+            let (clientEnd, serverEnd) = InMemoryTransport.makePair()
+            let recorder = GatedSendTransport(clientEnd, gatingMethods: [])
+            let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+            let started = Flag()
+            await server.setHandler(for: CallTool.self) { _, _ in
+                await started.set()
+                try await Task.sleep(for: .seconds(60))
+                return .init(content: [])
+            }
+            try await server.start(transport: serverEnd)
+            defer { Task { await server.stop() } }
+
+            let client = Client(name: "c", version: "1", configuration: .handshake)
+            _ = try await client.connect(transport: recorder)
+            defer { Task { await client.disconnect() } }
+
+            let handle = try await client.startToolCall(name: "slow")
+            #expect(await eventually { await started.isSet })
+
+            await handle.cancel(reason: "User stopped")
+            await #expect(throws: CancellationError.self) { _ = try await handle.value }
+
+            #expect(await eventually {
+                let sent = await recorder.forwarded
+                return sent.contains { $0.objectValue?["method"] == .string(CancelledNotification.name) }
+            })
+            let cancelledMsg = try #require(
+                await recorder.forwarded.last { $0.objectValue?["method"] == .string(CancelledNotification.name) }
+            )
+            let expectedIDJSON = String(decoding: try JSONEncoder().encode(handle.id), as: UTF8.self)
+            expectWire(
+                cancelledMsg,
+                matches: try wireJSON(
+                    #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":\#(expectedIDJSON),"reason":"User stopped"}}"#
+                )
+            )
+        }
+
+        // 2. Cancelling one waiter of handle.value cancels the request and gives CancellationError to a second waiter.
+        do {
+            let (clientEnd, serverEnd) = InMemoryTransport.makePair()
+            let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+            let started = Flag()
+            let serverCancelled = Flag()
+            await server.setHandler(for: CallTool.self) { _, _ in
+                await started.set()
+                do {
+                    try await Task.sleep(for: .seconds(60))
+                } catch is CancellationError {
+                    await serverCancelled.set()
+                    throw CancellationError()
+                }
+                return .init(content: [])
+            }
+            try await server.start(transport: serverEnd)
+            defer { Task { await server.stop() } }
+
+            let client = Client(name: "c", version: "1", configuration: .handshake)
+            _ = try await client.connect(transport: clientEnd)
+            defer { Task { await client.disconnect() } }
+
+            let handle = try await client.startToolCall(name: "slow")
+            #expect(await eventually { await started.isSet })
+
+            let waiter1 = Task { try await handle.value }
+            let waiter2 = Task { try await handle.value }
+            waiter1.cancel()
+
+            await #expect(throws: CancellationError.self) { _ = try await waiter1.value }
+            await #expect(throws: CancellationError.self) { _ = try await waiter2.value }
+            #expect(await eventually { await serverCancelled.isSet })
+        }
+    }
+
+    @Test("Cancelling a callTool caller cancels the request on the server")
+    func testCancellingCallToolCancelsRequest() async throws {
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
+        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let started = Flag()
+        let serverCancelled = Flag()
+        await server.setHandler(for: CallTool.self) { _, _ in
+            await started.set()
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch is CancellationError {
+                await serverCancelled.set()
+                throw CancellationError()
+            }
+            return .init(content: [])
+        }
+        try await server.start(transport: serverEnd)
+        defer { Task { await server.stop() } }
+
+        let client = Client(name: "c", version: "1", configuration: .handshake)
+        _ = try await client.connect(transport: clientEnd)
+        defer { Task { await client.disconnect() } }
+
+        let task = Task { try await client.callTool(name: "slow") }
+        #expect(await eventually { await started.isSet })
+        task.cancel()
+
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        #expect(await eventually { await serverCancelled.isSet })
+    }
+
+    @Test("At 2026-07-28, cancelling handle.value abandons the transport stream instead of sending notifications/cancelled")
+    func testCancellingSendValueAt2026AbandonsStream() async throws {
+        actor AbandoningTransport: TransportWrapper {
+            nonisolated let wrapped: any Transport
+            private(set) var abandonedIDs: [ID] = []
+            private(set) var sentMethods: [String] = []
+
+            init(_ wrapped: any Transport) { self.wrapped = wrapped }
+
+            func send(_ data: Data, options: TransportSendOptions) async throws {
+                if let value = try? JSONDecoder().decode(Value.self, from: data),
+                    let method = value.objectValue?["method"]?.stringValue
+                {
+                    sentMethods.append(method)
+                }
+                try await wrapped.send(data, options: options)
+            }
+
+            func abandonRequest(_ id: ID) async -> Bool {
+                abandonedIDs.append(id)
+                return true
+            }
+        }
+
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
+        let transport = AbandoningTransport(clientEnd)
+        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let started = Flag()
+        await server.setHandler(for: CallTool.self) { _, _ in
+            await started.set()
+            try await Task.sleep(for: .seconds(60))
+            return .init(content: [])
+        }
+        try await server.start(transport: serverEnd)
+        defer { Task { await server.stop() } }
+
+        let client = Client(name: "c", version: "1")
+        _ = try await client.connect(transport: transport)
+        defer { Task { await client.disconnect() } }
+
+        let handle = try await client.startToolCall(name: "slow")
+        #expect(await eventually { await started.isSet })
+
+        let waiter = Task { try await handle.value }
+        waiter.cancel()
+
+        await #expect(throws: CancellationError.self) { _ = try await waiter.value }
+        #expect(await eventually { await transport.abandonedIDs == [handle.id] })
+        #expect(await !transport.sentMethods.contains(CancelledNotification.name))
+    }
 }
 
 private actor AsyncGate {

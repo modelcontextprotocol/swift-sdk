@@ -438,4 +438,193 @@ struct ProgressTests {
         let decoded = try JSONDecoder().decode(Metadata.self, from: Data(wire.utf8))
         #expect(decoded == meta)
     }
+
+    @Test("RequestHandle.progress yields updates in order, finishes at response, and notification handlers still run")
+    func testRequestHandleProgressYieldsInOrderAndFinishesAtResponse() async throws {
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        await server.setHandler(for: CallTool.self) { _, context in
+            try await context.reportProgress(1, total: 3, message: "one")
+            try await context.reportProgress(2, total: 3, message: "two")
+            try await context.reportProgress(3, total: 3, message: "three")
+            return .init(content: [.text(text: "done")])
+        }
+        try await server.start(transport: serverTransport)
+        defer { Task { await server.stop() } }
+
+        actor Recorder {
+            var values: [Double] = []
+            func add(_ v: Double) { values.append(v) }
+        }
+        let handlerSeen = Recorder()
+
+        let client = Client(name: "c", version: "1", configuration: .handshake)
+        await client.addNotificationHandler(for: ProgressNotification.self) { message in
+            await handlerSeen.add(message.params.progress)
+        }
+        _ = try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect() } }
+
+        let token = ProgressToken.string("handle-prog-1")
+        let handle = try await client.startToolCall(name: "work", meta: Metadata(progressToken: token))
+
+        var streamed: [ProgressNotification.Parameters] = []
+        for await update in handle.progress {
+            streamed.append(update)
+        }
+        let result = try await handle.value
+        #expect(result.content == [.text(text: "done")])
+        #expect(streamed.map(\.progress) == [1, 2, 3])
+        #expect(streamed.map(\.message) == ["one", "two", "three"])
+        #expect(streamed.allSatisfy { $0.progressToken == token && $0.total == 3 })
+        #expect(await handlerSeen.values == [1, 2, 3])
+    }
+
+    @Test("RequestHandle.progress yields nothing when request has no progress token")
+    func testRequestHandleProgressWithoutTokenFinishesImmediately() async throws {
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        await server.setHandler(for: CallTool.self) { _, _ in
+            .init(content: [.text(text: "ok")])
+        }
+        try await server.start(transport: serverTransport)
+        defer { Task { await server.stop() } }
+
+        let client = Client(name: "c", version: "1")
+        _ = try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect() } }
+
+        let handle = try await client.startToolCall(name: "no-token")
+        var count = 0
+        for await _ in handle.progress {
+            count += 1
+        }
+        #expect(count == 0)
+        let result = try await handle.value
+        #expect(result.content == [.text(text: "ok")])
+    }
+
+    @Test("RequestHandle.progress finishes on failure, cancel, and disconnect")
+    func testRequestHandleProgressFinishesOnFailureCancelAndDisconnect() async throws {
+        // 1. Server returns protocol error
+        do {
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+            let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+            await server.setHandler(for: CallTool.self) { _, context in
+                try await context.reportProgress(1, total: 2)
+                throw MCPError.invalidParams("boom")
+            }
+            try await server.start(transport: serverTransport)
+            defer { Task { await server.stop() } }
+
+            let client = Client(name: "c", version: "1", configuration: .handshake)
+            _ = try await client.connect(transport: clientTransport)
+            defer { Task { await client.disconnect() } }
+
+            let handle = try await client.startToolCall(name: "fail", meta: Metadata(progressToken: .string("tok-fail")))
+            var seen: [Double] = []
+            for await update in handle.progress {
+                seen.append(update.progress)
+            }
+            #expect(seen == [1])
+            await #expect(throws: MCPError.self) { _ = try await handle.value }
+        }
+
+        // 2. Client cancels handle
+        do {
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+            let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+            await server.setHandler(for: CallTool.self) { _, context in
+                try await context.reportProgress(1, total: 10)
+                try await Task.sleep(for: .seconds(60))
+                return .init(content: [])
+            }
+            try await server.start(transport: serverTransport)
+            defer { Task { await server.stop() } }
+
+            let client = Client(name: "c", version: "1", configuration: .handshake)
+            _ = try await client.connect(transport: clientTransport)
+            defer { Task { await client.disconnect() } }
+
+            let handle = try await client.startToolCall(name: "slow", meta: Metadata(progressToken: .string("tok-cancel")))
+            var iterator = handle.progress.makeAsyncIterator()
+            let first = await iterator.next()
+            #expect(first?.progress == 1)
+            await handle.cancel(reason: "done waiting")
+            #expect(await iterator.next() == nil)
+            await #expect(throws: CancellationError.self) { _ = try await handle.value }
+        }
+
+        // 3. Client disconnects while request is in flight
+        do {
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+            let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+            await server.setHandler(for: CallTool.self) { _, context in
+                try await context.reportProgress(1, total: 10)
+                try await Task.sleep(for: .seconds(60))
+                return .init(content: [])
+            }
+            try await server.start(transport: serverTransport)
+            defer { Task { await server.stop() } }
+
+            let client = Client(name: "c", version: "1", configuration: .handshake)
+            _ = try await client.connect(transport: clientTransport)
+
+            let handle = try await client.startToolCall(name: "slow", meta: Metadata(progressToken: .string("tok-disc")))
+            var iterator = handle.progress.makeAsyncIterator()
+            let first = await iterator.next()
+            #expect(first?.progress == 1)
+            await client.disconnect()
+            #expect(await iterator.next() == nil)
+            do {
+                _ = try await handle.value
+                Issue.record("Expected error after disconnect")
+            } catch MCPError.connectionClosed {
+                // Expected
+            } catch is CancellationError {
+                // Also expected for MRTR-wrapped tool calls cancelled during detachConnection
+            } catch {
+                Issue.record("Unexpected error after disconnect: \(error)")
+            }
+        }
+    }
+
+    @Test("RequestHandle.progress keeps one sequence across multi-round-trip rounds")
+    func testRequestHandleProgressAcrossMRTRRounds() async throws {
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        await server.setHandler(for: CallTool.self) { params, context in
+            if params.inputResponses?["confirm"] == nil {
+                try await context.reportProgress(1, total: 2, message: "round-1")
+                return .inputRequired(["confirm": .elicitation(message: "Proceed?")])
+            }
+            try await context.reportProgress(2, total: 2, message: "round-2")
+            return .init(content: [.text(text: "complete")])
+        }
+        try await server.start(transport: serverTransport)
+        defer { Task { await server.stop() } }
+
+        let client = Client(
+            name: "c", version: "1",
+            capabilities: .init(elicitation: .init(form: .init()))
+        )
+        await client.setElicitationHandler { _, _ in
+            .init(action: .accept, content: ["ok": .bool(true)])
+        }
+        _ = try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect() } }
+
+        let handle = try await client.startToolCall(
+            name: "mrtr-progress",
+            meta: Metadata(progressToken: .string("mrtr-tok"))
+        )
+        var updates: [ProgressNotification.Parameters] = []
+        for await update in handle.progress {
+            updates.append(update)
+        }
+        let result = try await handle.value
+        #expect(result.content == [.text(text: "complete")])
+        #expect(updates.map(\.progress) == [1, 2])
+        #expect(updates.map(\.message) == ["round-1", "round-2"])
+    }
 }
