@@ -360,24 +360,6 @@ struct SSEEvent: Sendable {
     }
 }
 
-// MARK: - HTTP Context Providing
-
-/// A transport that can surface the originating HTTP request for an in-flight JSON-RPC
-/// request, keyed by its JSON-RPC id.
-///
-/// The server consults this during dispatch so that registered method handlers can
-/// observe the HTTP request that triggered them (headers, auth, path, body) via
-/// ``Server/currentHandlerContext``, without changing the `withMethodHandler` signature.
-///
-/// Only JSON-RPC *requests* (with an id) are addressable — notifications have no id and
-/// are not correlated.
-public protocol HTTPContextProviding: Sendable {
-    /// Returns the HTTP request associated with the given JSON-RPC id, if the
-    /// transport still has it on hand. Implementations must return `nil` once the
-    /// corresponding response has been delivered or the session has terminated.
-    func httpRequestContext(for id: ID) async -> HTTPRequest?
-}
-
 // MARK: - JSON-RPC Message Classification
 
 /// Classifies a raw JSON-RPC message for routing purposes.
@@ -386,18 +368,18 @@ public protocol HTTPContextProviding: Sendable {
 /// - Responses are routed to the originating request's stream
 /// - Notifications and server requests are routed to the standalone GET stream
 package enum JSONRPCMessageKind: Decodable {
-    case request(id: String, method: String)
+    case request(id: ID, method: String)
     case notification(method: String)
     /// A response; `id` is `nil` for an error response whose `id` is
     /// `null`, which answers a request whose `id` could not be read and
     /// names no request (JSON-RPC 2.0 §5). A response may also carry a
     /// `method`, which is ignored.
-    case response(id: String?)
+    case response(id: ID?)
     /// An answer (a `result` or an `error`) whose `id` is a string or an
     /// integer but whose `jsonrpc` is not `"2.0"`. It is answered with
     /// -32600 and `"id": null`, and still given to the server, which fails
     /// the request it names instead of leaving it waiting.
-    case invalidResponse(id: String)
+    case invalidResponse(id: ID)
     /// A message with a string `method` that is neither a valid request
     /// nor a valid notification: its `id` is not a string or an integer,
     /// its `jsonrpc` is not `"2.0"`, or it has an `id` and also a `result`
@@ -459,12 +441,12 @@ package enum JSONRPCMessageKind: Decodable {
             } else if let id, container.contains(.result) || container.contains(.error) {
                 // Read as `Server` and `Client` read it: a response first.
                 if (try? Response<AnyMethod>(from: decoder)) != nil {
-                    self = .response(id: id.description)
+                    self = .response(id: id)
                 } else {
                     self = .invalid(method: method, id: id, reason: InvalidRequestReason.resultOrError)
                 }
             } else if let id {
-                self = .request(id: id.description, method: method)
+                self = .request(id: id, method: method)
             } else {
                 // A number too large to decode as a `Value` is `nil` here.
                 let reason = InvalidRequestReason.id(try? container.decode(Value.self, forKey: .id))
@@ -479,10 +461,10 @@ package enum JSONRPCMessageKind: Decodable {
                     throw DecodingError.dataCorruptedError(
                         forKey: .jsonrpc, in: container, debugDescription: InvalidRequestReason.jsonrpc)
                 }
-                self = .invalidResponse(id: id.description)
+                self = .invalidResponse(id: id)
                 return
             }
-            self = .response(id: id?.description)
+            self = .response(id: id)
         } else {
             throw DecodingError.dataCorrupted(
                 DecodingError.Context(
@@ -504,15 +486,17 @@ package enum JSONRPCMessageKind: Decodable {
         return false
     }
 
-    /// A message's `id`, rendered as a string; `nil` when absent or not a
-    /// string or an integer that fits `Int`.
-    package static func extractID(from json: [String: Any]) -> String? {
+    /// A message's `id`; `nil` when absent or not a string or an integer
+    /// that fits `Int`. The id `1` and the id `"1"` are different ids.
+    package static func extractID(from json: [String: Any]) -> ID? {
         switch json["id"] {
         case let string as String:
-            return string
-        // A JSON boolean is an `NSNumber` too, and `true as? Int` is 1 on Darwin.
+            return .string(string)
+        // A JSON boolean is an `NSNumber` too, and `true as? Int` is 1 on
+        // Darwin. A number `Int` does not hold exactly, such as one above
+        // 2^31 on a 32-bit platform, is `nil`.
         case let number as NSNumber where !isBoolean(number):
-            return (number as? Int).map(String.init)
+            return (number as? Int).map(ID.number)
         default:
             return nil
         }
@@ -523,9 +507,9 @@ package enum JSONRPCMessageKind: Decodable {
         String(cString: number.objCType) == "c"
     }
 
-    /// The `requestId` of a `notifications/cancelled` message, rendered like
-    /// a request's ID, or `nil` for any other message.
-    static func cancelledRequestID(in data: Data) -> String? {
+    /// The `requestId` of a `notifications/cancelled` message, read like a
+    /// request's ID, or `nil` for any other message.
+    static func cancelledRequestID(in data: Data) -> ID? {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             json["method"] as? String == CancelledNotification.name,
             let params = json["params"] as? [String: Any]

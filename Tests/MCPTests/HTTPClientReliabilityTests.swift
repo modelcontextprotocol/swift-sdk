@@ -30,20 +30,46 @@ struct HTTPClientRetryBoundsTests {
         #expect(HTTPClientTransport.reconnectDelay(retryInterval: 60_000, consecutiveFailures: 1000) == 60_000)
     }
 
-    @Test("The requestId of notifications/cancelled is read as a routing key")
+    @Test("Reconnection waits saturate at the cap instead of overflowing Int")
+    func backoffSaturates() throws {
+        // 60 s doubled 16 times is past Int32.max, the Int of arm64_32; an
+        // interval near Int.max overflows a 64-bit Int the same way.
+        #expect(HTTPClientTransport.reconnectDelay(retryInterval: 60_000, consecutiveFailures: 17) == 60_000)
+        for interval in [Int.max / 2, Int.max] {
+            for failures in [2, 17, 64, Int.max] {
+                #expect(
+                    HTTPClientTransport.reconnectDelay(retryInterval: interval, consecutiveFailures: failures)
+                        == 60_000)
+            }
+        }
+
+        // A retry: field at or past Int's range, as the transport reads it.
+        for field in ["9223372036854775807", "99999999999999999999999"] {
+            var parser = ServerSentEventParser()
+            var event: ServerSentEvent?
+            for byte in "retry: \(field)\n\n".utf8 { event = try parser.consume(byte) ?? event }
+            let retry = HTTPClientTransport.clampedRetryInterval(try #require(event?.retry))
+            #expect(retry == 60_000)
+            for failures in 0...64 {
+                #expect(HTTPClientTransport.reconnectDelay(retryInterval: retry, consecutiveFailures: failures) == 60_000)
+            }
+        }
+    }
+
+    @Test("The requestId of notifications/cancelled is read as a typed routing key")
     func cancelledRequestID() {
-        func id(_ json: String) -> String? { JSONRPCMessageKind.cancelledRequestID(in: Data(json.utf8)) }
-        #expect(id(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"r1"}}"#) == "r1")
-        #expect(id(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#) == "7")
+        func id(_ json: String) -> ID? { JSONRPCMessageKind.cancelledRequestID(in: Data(json.utf8)) }
+        #expect(id(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"r1"}}"#) == .string("r1"))
+        #expect(id(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#) == .number(7))
         #expect(id(#"{"jsonrpc":"2.0","method":"notifications/progress","params":{"requestId":"r1"}}"#) == nil)
         #expect(id(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{}}"#) == nil)
     }
 
     @Test("An answer with a method beside its result names the request it answers, as Client reads it")
     func answeredRequestIDWithMethod() {
-        func id(_ json: String) -> String? { HTTPClientTransport.answeredRequestID(in: Data(json.utf8)) }
-        #expect(id(#"{"jsonrpc":"2.0","id":"r1","method":"tools/list","result":{}}"#) == "r1")
-        #expect(id(#"{"jsonrpc":"2.0","id":7,"method":"m","error":{"code":-32603,"message":"x"}}"#) == "7")
+        func id(_ json: String) -> ID? { HTTPClientTransport.answeredRequestID(in: Data(json.utf8)) }
+        #expect(id(#"{"jsonrpc":"2.0","id":"r1","method":"tools/list","result":{}}"#) == .string("r1"))
+        #expect(id(#"{"jsonrpc":"2.0","id":7,"method":"m","error":{"code":-32603,"message":"x"}}"#) == .number(7))
         // It does not read as a response.
         #expect(id(#"{"jsonrpc":"2.0","id":"r1","method":"m","error":5}"#) == nil)
     }

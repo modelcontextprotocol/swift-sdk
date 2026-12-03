@@ -100,7 +100,7 @@ Details: [design/auth.md](design/auth.md).
 ### 2025-11-25 reliability
 
 - Notifications and server-to-client requests from a handler travel on the stream of the request
-  that caused them (`Transport.send(_:relatedRequestID:)`).
+  that caused them (`TransportSendOptions.relatedRequestID`).
 
 ## Planned
 

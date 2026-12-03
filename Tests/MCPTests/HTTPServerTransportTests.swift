@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import MCP
@@ -100,7 +101,7 @@ private func makeStatefulTransport(
 ) -> StatefulHTTPServerTransport {
     StatefulHTTPServerTransport(
         sessionIDGenerator: sessionIDGenerator,
-        validationPipeline: StandardValidationPipeline(validators: [])
+        validators: []
     )
 }
 
@@ -119,16 +120,16 @@ private func makeAuthenticatedStatefulTransport(
         challengeScopeProvider: { _, _ in challengeScopes }
     )
     return StatefulHTTPServerTransport(
-        validationPipeline: StandardValidationPipeline(validators: [
+        validators: [
             validator,
             SessionValidator(),
-        ])
+        ]
     )
 }
 
 private func makeStatelessTransport() -> StatelessHTTPServerTransport {
     StatelessHTTPServerTransport(
-        validationPipeline: StandardValidationPipeline(validators: [])
+        validators: []
     )
 }
 
@@ -643,12 +644,12 @@ struct StatefulHTTPServerTransportTests {
             "jsonrpc": "2.0", "method": "notifications/progress",
             "params": ["progressToken": "t", "progress": 1] as [String: Any],
         ])
-        try await transport.send(notification, relatedRequestID: .string(requestID))
+        try await transport.send(notification, options: TransportSendOptions(relatedRequestID: .string(requestID)))
         let serverRequest = try JSONSerialization.data(withJSONObject: [
             "jsonrpc": "2.0", "id": "srv-1", "method": "elicitation/create",
             "params": [:] as [String: Any],
         ])
-        try await transport.send(serverRequest, relatedRequestID: .string(requestID))
+        try await transport.send(serverRequest, options: TransportSendOptions(relatedRequestID: .string(requestID)))
         try await transport.send(makeResponseBody(id: requestID))
 
         let postText = try await postTask.value
@@ -694,7 +695,7 @@ struct StatefulHTTPServerTransportTests {
             "jsonrpc": "2.0", "method": "notifications/message",
             "params": ["level": "info", "data": "late"] as [String: Any],
         ])
-        try await transport.send(notification, relatedRequestID: .string(requestID))
+        try await transport.send(notification, options: TransportSendOptions(relatedRequestID: .string(requestID)))
 
         #expect(try await getTask.value.contains("late"))
         await transport.disconnect()
@@ -721,13 +722,13 @@ struct StatefulHTTPServerTransportTests {
             }
             break
         }
-        await transport.closeSSEStream(forRequestID: requestID)
+        await transport.closeSSEStream(forRequestID: .string(requestID))
 
         let notification = try JSONSerialization.data(withJSONObject: [
             "jsonrpc": "2.0", "method": "notifications/message",
             "params": ["level": "info", "data": "while-disconnected"] as [String: Any],
         ])
-        try await transport.send(notification, relatedRequestID: .string(requestID))
+        try await transport.send(notification, options: TransportSendOptions(relatedRequestID: .string(requestID)))
         try await transport.send(makeResponseBody(id: requestID))
 
         let resumed = await transport.handleRequest(
@@ -890,6 +891,193 @@ struct StatefulHTTPServerTransportTests {
         #expect(withSession.headers[HTTPHeaderName.sessionID] == nil)
     }
 
+    // MARK: - Validation While the Session Changes
+
+    @Test("A suspending token validator is awaited before the request is handled", .timeLimit(.minutes(1)))
+    func testSuspendingTokenValidator() async throws {
+        let gate = ValidationGate()
+        let transport = makeAuthenticatedStatefulTransport { token, _, _ in
+            await gate.wait()
+            return token == "valid" ? .valid(BearerTokenInfo()) : .invalidToken()
+        }
+        try await transport.connect()
+
+        let finished = Flag()
+        let initialize = Task {
+            let response = await transport.handleRequest(
+                makeStatefulPOSTRequest(body: makeInitializeBody(), authorization: "Bearer valid"))
+            await finished.set()
+            return response
+        }
+        #expect(await eventually { await gate.arrivals == 1 })
+
+        // The transport answers other requests while the token validator suspends.
+        let unauthenticated = await transport.handleRequest(makeStatefulPOSTRequest(body: makeInitializeBody()))
+        #expect(unauthenticated.statusCode == 401)
+        #expect(await finished.isSet == false)
+
+        await gate.open()
+        let response = await initialize.value
+        #expect(response.statusCode == 200)
+        #expect(response.headers[HTTPHeaderName.sessionID] != nil)
+        await transport.disconnect()
+    }
+
+    @Test("A DELETE while a POST is being validated ends the POST with 404 and opens no stream", .timeLimit(.minutes(1)))
+    func testDeleteDuringPostValidation() async throws {
+        let gate = ValidationGate()
+        let transport = StatefulHTTPServerTransport(validators: [
+            GateValidator(gate) { _, context in context.httpMethod == "POST" && !context.isInitializationRequest },
+            SessionValidator(),
+        ])
+        let sessionID = try await initializeSession(transport: transport)
+
+        let post = Task {
+            await transport.handleRequest(makeStatefulPOSTRequest(body: makeRequestBody(id: "2"), sessionID: sessionID))
+        }
+        #expect(await eventually { await gate.arrivals == 1 })
+        let delete = await transport.handleRequest(makeDELETERequest(sessionID: sessionID))
+        #expect(delete.statusCode == 200)
+
+        await gate.open()
+        let response = await post.value
+        #expect(response.statusCode == 404)
+        #expect(response.headers[HTTPHeaderName.sessionID] == sessionID)
+        if case .stream = response {
+            Issue.record("A POST on a terminated session opened a stream")
+        }
+        #expect(await transport.httpRequest(for: .string("2")) == nil)
+    }
+
+    @Test("Two initialize requests validated at the same time create one session", .timeLimit(.minutes(1)))
+    func testConcurrentInitializeValidation() async throws {
+        let gate = ValidationGate()
+        let transport = StatefulHTTPServerTransport(validators: [
+            GateValidator(gate) { _, context in context.isInitializationRequest },
+            SessionValidator(),
+        ])
+        try await transport.connect()
+
+        let first = Task { await transport.handleRequest(makeStatefulPOSTRequest(body: makeInitializeBody(id: "1"))) }
+        let second = Task { await transport.handleRequest(makeStatefulPOSTRequest(body: makeInitializeBody(id: "2"))) }
+        #expect(await eventually { await gate.arrivals == 2 })
+        await gate.open()
+        let responses = [await first.value, await second.value]
+
+        #expect(responses.map(\.statusCode).sorted() == [200, 400])
+        let created = try #require(responses.first { $0.statusCode == 200 })
+        let refused = try #require(responses.first { $0.statusCode == 400 })
+        #expect(created.headers[HTTPHeaderName.sessionID] != nil)
+        guard case .error(_, .invalidRequest(let message), _, _, _) = refused else {
+            Issue.record("Expected an invalid request error, got \(refused)")
+            return
+        }
+        #expect(message == "Bad Request: Session already initialized")
+        await transport.disconnect()
+    }
+
+    @Test(
+        "A request validated while a refused initialize drops the session gets 400 and doesn't reach the server",
+        .timeLimit(.minutes(1)))
+    func testRefusedInitializeDuringValidation() async throws {
+        let gate = ValidationGate()
+        let transport = StatefulHTTPServerTransport(validators: [
+            GateValidator(gate) { _, context in context.httpMethod == "POST" && !context.isInitializationRequest },
+            SessionValidator(),
+        ])
+        try await transport.connect()
+        let initialize = await transport.handleRequest(makeStatefulPOSTRequest(body: makeInitializeBody(id: "1")))
+        let sessionID = try #require(initialize.headers[HTTPHeaderName.sessionID])
+
+        let post = Task {
+            await transport.handleRequest(makeStatefulPOSTRequest(body: makeRequestBody(id: "2"), sessionID: sessionID))
+        }
+        #expect(await eventually { await gate.arrivals == 1 })
+        // The server refuses the initialize: the session is dropped.
+        try await transport.send(Data(#"{"jsonrpc":"2.0","id":"1","error":{"code":-32603,"message":"refused"}}"#.utf8))
+
+        await gate.open()
+        let response = await post.value
+        #expect(response.statusCode == 400)
+        guard case .error(_, .invalidRequest(let message), _, _, _) = response else {
+            Issue.record("Expected an invalid request error, got \(response)")
+            return
+        }
+        #expect(message == "Bad Request: Session not initialized")
+
+        // The server saw the initialize only.
+        await transport.disconnect()
+        var received: [Data] = []
+        for try await message in await transport.receive() { received.append(message) }
+        #expect(received.count == 1)
+        #expect(received.first.map { String(decoding: $0, as: UTF8.self).contains(#""initialize""#) } == true)
+    }
+
+    @Test("A GET validated while the session terminates gets 404 and registers no stream", .timeLimit(.minutes(1)))
+    func testGetDuringTermination() async throws {
+        let gate = ValidationGate()
+        let transport = StatefulHTTPServerTransport(validators: [GateValidator(gate, method: "GET"), SessionValidator()])
+        let sessionID = try await initializeSession(transport: transport)
+
+        let get = Task { await transport.handleRequest(makeGETRequest(sessionID: sessionID)) }
+        #expect(await eventually { await gate.arrivals == 1 })
+        await transport.disconnect()
+
+        await gate.open()
+        let response = await get.value
+        #expect(response.statusCode == 404)
+        if case .stream = response {
+            Issue.record("A GET on a terminated session registered a stream")
+        }
+    }
+
+    @Test("Concurrent DELETEs: one 200, then 404", .timeLimit(.minutes(1)))
+    func testConcurrentDeletes() async throws {
+        let gate = ValidationGate()
+        let transport = StatefulHTTPServerTransport(validators: [GateValidator(gate, method: "DELETE"), SessionValidator()])
+        let sessionID = try await initializeSession(transport: transport)
+
+        let first = Task { await transport.handleRequest(makeDELETERequest(sessionID: sessionID)) }
+        let second = Task { await transport.handleRequest(makeDELETERequest(sessionID: sessionID)) }
+        #expect(await eventually { await gate.arrivals == 2 })
+        await gate.open()
+
+        #expect([await first.value.statusCode, await second.value.statusCode].sorted() == [200, 404])
+    }
+
+    @Test("A request whose session changes during every validation run gets 503", .timeLimit(.minutes(1)))
+    func testSessionChangesDuringEveryValidationRun() async throws {
+        let gate = ValidationGate()
+        let transport = StatefulHTTPServerTransport(validators: [GateValidator(gate, method: "GET")])
+        try await transport.connect()
+
+        let get = Task { await transport.handleRequest(makeGETRequest(sessionID: "s")) }
+        #expect(await eventually { await gate.arrivals == 1 })
+        // The first run saw no session; an initialize creates one.
+        let created = await transport.handleRequest(makeStatefulPOSTRequest(body: makeInitializeBody(id: "1")))
+        #expect(created.statusCode == 200)
+
+        await gate.releaseOne()
+        #expect(await eventually { await gate.arrivals == 2 })
+        // The second run saw the session; refusing the initialize drops it.
+        try await transport.send(Data(#"{"jsonrpc":"2.0","id":"1","error":{"code":-32603,"message":"refused"}}"#.utf8))
+
+        await gate.releaseOne()
+        #expect(await eventually { await gate.arrivals == 3 })
+        // The third run saw no session; another initialize creates one.
+        let recreated = await transport.handleRequest(makeStatefulPOSTRequest(body: makeInitializeBody(id: "3")))
+        #expect(recreated.statusCode == 200)
+
+        await gate.releaseOne()
+        let response = await get.value
+        #expect(response.statusCode == 503)
+        if case .stream = response {
+            Issue.record("A GET validated against stale session state registered a stream")
+        }
+        #expect(await gate.arrivals == 3)
+        await transport.disconnect()
+    }
+
     // MARK: - Error Cases
 
     @Test("Unsupported method returns 405")
@@ -972,7 +1160,7 @@ struct StatefulHTTPServerTransportTests {
     @Test("An answer without jsonrpc 2.0 gets 400 and reaches the server only once validated")
     func testInvalidAnswerReachesServerOnceValidated() async throws {
         let transport = StatefulHTTPServerTransport(
-            validationPipeline: StandardValidationPipeline(validators: [SessionValidator()]))
+            validators: [SessionValidator()])
         let sessionID = try await initializeSession(transport: transport)
         let answer = Data(#"{"id":"r1","result":{}}"#.utf8)
 
@@ -1401,7 +1589,7 @@ struct StatefulHTTPServerTransportTests {
         let requestID = "cancel-1"
         let post = await transport.handleRequest(
             makeStatefulPOSTRequest(body: makeRequestBody(id: requestID), sessionID: sessionID))
-        #expect(await transport.httpRequestContext(for: .string(requestID)) != nil)
+        #expect(await transport.httpRequest(for: .string(requestID)) != nil)
 
         let cancel = try JSONSerialization.data(withJSONObject: [
             "jsonrpc": "2.0", "method": "notifications/cancelled",
@@ -1412,7 +1600,7 @@ struct StatefulHTTPServerTransportTests {
         #expect(accepted.statusCode == 202)
 
         #expect(await readToEnd(post) != nil)
-        #expect(await transport.httpRequestContext(for: .string(requestID)) == nil)
+        #expect(await transport.httpRequest(for: .string(requestID)) == nil)
 
         // Later related messages go to the GET stream.
         let get = await transport.handleRequest(makeGETRequest(sessionID: sessionID))
@@ -1432,7 +1620,7 @@ struct StatefulHTTPServerTransportTests {
             "jsonrpc": "2.0", "method": "notifications/message",
             "params": ["level": "info", "data": "after-cancel"] as [String: Any],
         ])
-        try await transport.send(notification, relatedRequestID: .string(requestID))
+        try await transport.send(notification, options: TransportSendOptions(relatedRequestID: .string(requestID)))
         #expect(try await getTask.value.contains("after-cancel"))
         await transport.disconnect()
     }
@@ -1489,31 +1677,205 @@ struct StatefulHTTPServerTransportTests {
         await transport.disconnect()
     }
 
+    // MARK: - Typed request IDs
+
+    @Test("Requests with ids 1 and \"1\" get their own streams and responses")
+    func testNumberAndStringIDsAreDistinct() async throws {
+        let transport = makeStatefulTransport()
+        let sessionID = try await initializeSession(transport: transport)
+
+        func post(id json: String) async -> HTTPResponse {
+            await transport.handleRequest(
+                makeStatefulPOSTRequest(
+                    body: Data(#"{"jsonrpc":"2.0","id":\#(json),"method":"tools/list","params":{}}"#.utf8),
+                    sessionID: sessionID))
+        }
+        let number = await post(id: "1")
+        let string = await post(id: #""1""#)
+        #expect(number.statusCode == 200)
+        #expect(string.statusCode == 200)
+        #expect(await transport.httpRequest(for: .number(1)) != nil)
+        #expect(await transport.httpRequest(for: .string("1")) != nil)
+
+        try await transport.send(Data(#"{"jsonrpc":"2.0","id":"1","result":{"answer":"string"}}"#.utf8))
+        #expect(await transport.httpRequest(for: .number(1)) != nil)
+        try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"result":{"answer":"number"}}"#.utf8))
+
+        let numberText = try #require(await readToEnd(number))
+        let stringText = try #require(await readToEnd(string))
+        #expect(numberText.contains(#""answer":"number""#))
+        #expect(!numberText.contains(#""answer":"string""#))
+        #expect(stringText.contains(#""answer":"string""#))
+        #expect(!stringText.contains(#""answer":"number""#))
+        await transport.disconnect()
+    }
+
+    @Test("Requests with canonically equivalent string ids get their own streams and responses")
+    func testCanonicallyEquivalentIDsAreDistinct() async throws {
+        let transport = makeStatefulTransport()
+        let sessionID = try await initializeSession(transport: transport)
+
+        func post(id json: String) async -> HTTPResponse {
+            await transport.handleRequest(
+                makeStatefulPOSTRequest(
+                    body: Data(#"{"jsonrpc":"2.0","id":"\#(json)","method":"tools/list","params":{}}"#.utf8),
+                    sessionID: sessionID))
+        }
+        // U+00E9, and e with U+0301: equal as Swift strings, different ids.
+        let precomposed = await post(id: #"\u00e9"#)
+        let decomposed = await post(id: #"e\u0301"#)
+        #expect(precomposed.statusCode == 200)
+        #expect(decomposed.statusCode == 200)
+        #expect(await transport.httpRequest(for: .string("\u{E9}")) != nil)
+        #expect(await transport.httpRequest(for: .string("e\u{301}")) != nil)
+
+        try await transport.send(Data(#"{"jsonrpc":"2.0","id":"e\u0301","result":{"answer":"decomposed"}}"#.utf8))
+        #expect(await transport.httpRequest(for: .string("\u{E9}")) != nil)
+        try await transport.send(Data(#"{"jsonrpc":"2.0","id":"\u00e9","result":{"answer":"precomposed"}}"#.utf8))
+
+        let precomposedText = try #require(await readToEnd(precomposed))
+        let decomposedText = try #require(await readToEnd(decomposed))
+        #expect(precomposedText.contains(#""answer":"precomposed""#))
+        #expect(!precomposedText.contains(#""answer":"decomposed""#))
+        #expect(decomposedText.contains(#""answer":"decomposed""#))
+        #expect(!decomposedText.contains(#""answer":"precomposed""#))
+        await transport.disconnect()
+    }
+
+    @Test("A request with the id _GET_stream doesn't replace the standalone stream", .timeLimit(.minutes(1)))
+    func testRequestIDDoesNotTakeOverStandaloneStream() async throws {
+        let transport = makeStatefulTransport()
+        let sessionID = try await initializeSession(transport: transport)
+
+        let get = await transport.handleRequest(makeGETRequest(sessionID: sessionID))
+        guard case .stream(let getStream, _) = get else {
+            Issue.record("Expected .stream response for GET")
+            return
+        }
+        let getTask = Task {
+            var text = ""
+            for try await chunk in getStream {
+                text += String(decoding: chunk, as: UTF8.self)
+                if text.contains("after-response") { break }
+            }
+            return text
+        }
+
+        let requestID = "_GET_stream"
+        let post = await transport.handleRequest(
+            makeStatefulPOSTRequest(body: makeRequestBody(id: requestID), sessionID: sessionID))
+        #expect(post.statusCode == 200)
+
+        func notify(_ marker: String) async throws {
+            try await transport.send(
+                Data(#"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"\#(marker)"}}"#.utf8))
+        }
+        try await notify("before-response")
+        try await transport.send(makeResponseBody(id: requestID))
+        try await notify("after-response")
+
+        let getText = try await getTask.value
+        #expect(getText.contains("before-response"))
+        #expect(getText.contains("after-response"))
+        let postText = try #require(await readToEnd(post))
+        #expect(postText.contains(#""tools""#))
+        #expect(!postText.contains("before-response"))
+        await transport.disconnect()
+    }
+
+    @Test("Event IDs of a string request id are percent-encoded and resume")
+    func testStringRequestIDEventIDsArePercentEncoded() async throws {
+        let transport = makeStatefulTransport()
+        let sessionID = try await initializeSession(transport: transport)
+
+        let requestID = "a_b\nc"
+        let post = await transport.handleRequest(
+            makeStatefulPOSTRequest(body: makeRequestBody(id: requestID), sessionID: sessionID))
+        guard case .stream(let postStream, _) = post else {
+            Issue.record("Expected .stream response for POST")
+            return
+        }
+        var iterator = postStream.makeAsyncIterator()
+        let priming = try #require(try await iterator.next())
+        // The request id's LF would end the `id:` line and start another.
+        let lines = String(decoding: priming, as: UTF8.self).split(separator: "\n")
+        #expect(lines.allSatisfy { $0.hasPrefix("id: ") || $0.hasPrefix("retry: ") || $0.hasPrefix("data:") })
+        let primingID = try #require(primingEventID(priming))
+        #expect(primingID.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "%_".contains($0)) })
+
+        await transport.closeSSEStream(forRequestID: .string(requestID))
+        #expect(try await iterator.next() == nil)
+        try await transport.send(makeResponseBody(id: requestID))
+
+        // Another spelling of the same stream is not an event ID the
+        // transport made.
+        let respelled = await transport.handleRequest(
+            makeGETRequest(sessionID: sessionID, lastEventID: primingID.lowercased()))
+        #expect(respelled.statusCode == 400)
+
+        let resumed = await transport.handleRequest(
+            makeGETRequest(sessionID: sessionID, lastEventID: primingID))
+        #expect(resumed.statusCode == 200)
+        #expect(await readToEnd(resumed)?.contains(#""tools""#) == true)
+        await transport.disconnect()
+    }
+
+    @Test(
+        "A request's stream resumes from its priming event ID",
+        arguments: [ID.number(1), -1, "", "a_b\nc", "é"])
+    func testRequestStreamResumes(id: ID) async throws {
+        let transport = makeStatefulTransport()
+        let sessionID = try await initializeSession(transport: transport)
+        let idJSON = String(decoding: try JSONEncoder().encode(id), as: UTF8.self)
+
+        let post = await transport.handleRequest(
+            makeStatefulPOSTRequest(
+                body: Data(#"{"jsonrpc":"2.0","id":\#(idJSON),"method":"tools/list","params":{}}"#.utf8),
+                sessionID: sessionID))
+        guard case .stream(let postStream, _) = post else {
+            Issue.record("Expected .stream response for POST")
+            return
+        }
+        var iterator = postStream.makeAsyncIterator()
+        let primingID = try #require(try await iterator.next().flatMap(primingEventID))
+        await transport.closeSSEStream(forRequestID: id)
+        #expect(try await iterator.next() == nil)
+        try await transport.send(Data(#"{"jsonrpc":"2.0","id":\#(idJSON),"result":{"tools":[]}}"#.utf8))
+
+        let resumed = await transport.handleRequest(makeGETRequest(sessionID: sessionID, lastEventID: primingID))
+        #expect(resumed.statusCode == 200)
+        #expect(await readToEnd(resumed)?.contains(#""tools""#) == true)
+        await transport.disconnect()
+    }
+
     @Test("The replay store keeps the newest events only")
     func testEventStoreCapacity() async throws {
         let transport = StatefulHTTPServerTransport(
-            validationPipeline: StandardValidationPipeline(validators: []), eventStoreCapacity: 2)
+            validators: [], eventStoreCapacity: 2)
         let sessionID = try await initializeSession(transport: transport)
 
-        // No GET stream is open: each message is stored for replay.
+        // No GET stream is open: each message is stored for replay. Send 4
+        // so both `first` and `second` are evicted and `first` has an evicted
+        // positive counter before `second`.
         let notification = makeNotificationBody(method: "notifications/tools/list_changed")
         try await transport.send(notification)
         let first = try #require(await transport.storedEventIDs.last)
+        try await transport.send(notification)
+        let second = try #require(await transport.storedEventIDs.last)
         try await transport.send(notification)
         try await transport.send(notification)
         let eventIDs = await transport.storedEventIDs
         #expect(eventIDs.count == 2)
         #expect(!eventIDs.contains(first))
+        #expect(!eventIDs.contains(second))
 
-        // Resuming from before a dropped event fails; from the dropped
+        // Resuming from before a dropped event fails; from the newest dropped
         // event itself, nothing after it is lost.
-        let separator = try #require(first.lastIndex(of: "_"))
-        let prefix = first[..<separator]
         let stale = await transport.handleRequest(
-            makeGETRequest(sessionID: sessionID, lastEventID: "\(prefix)_0"))
+            makeGETRequest(sessionID: sessionID, lastEventID: first))
         #expect(stale.statusCode == 400)
         let fromDropped = await transport.handleRequest(
-            makeGETRequest(sessionID: sessionID, lastEventID: first))
+            makeGETRequest(sessionID: sessionID, lastEventID: second))
         #expect(fromDropped.statusCode == 200)
 
         // The oldest kept event can; the newer one is replayed.
@@ -1525,6 +1887,32 @@ struct StatefulHTTPServerTransportTests {
             let replayed = String(decoding: try #require(try await iterator.next()), as: UTF8.self)
             #expect(replayed.contains("id: \(eventIDs[1])"))
         }
+        await transport.disconnect()
+    }
+
+    @Test("A Last-Event-ID with counter 0 is rejected")
+    func testLastEventIDCounterZeroRejected() async throws {
+        let transport = StatefulHTTPServerTransport(validators: [])
+        let sessionID = try await initializeSession(transport: transport)
+
+        // Counters issued by the transport start at 1: g_0 is never valid,
+        // even on a fresh session or after events are stored.
+        let fresh = await transport.handleRequest(
+            makeGETRequest(sessionID: sessionID, lastEventID: "g_0"))
+        #expect(fresh.statusCode == 400)
+
+        let notification = makeNotificationBody(method: "notifications/tools/list_changed")
+        try await transport.send(notification)
+        let withStored = await transport.handleRequest(
+            makeGETRequest(sessionID: sessionID, lastEventID: "g_0"))
+        #expect(withStored.statusCode == 400)
+
+        // Open a standalone GET stream; g_0 must not replace it.
+        let standalone = await transport.handleRequest(makeGETRequest(sessionID: sessionID))
+        #expect(standalone.statusCode == 200)
+        let replaceAttempt = await transport.handleRequest(
+            makeGETRequest(sessionID: sessionID, lastEventID: "g_0"))
+        #expect(replaceAttempt.statusCode == 400)
         await transport.disconnect()
     }
 }
@@ -1833,14 +2221,14 @@ private func nextServerRequestID(_ transport: StatelessHTTPServerTransport) asyn
     throw MCPError.connectionClosed
 }
 
-// MARK: - HTTPContextProviding / Server.currentHandlerContext
+// MARK: - httpRequest(for:) / Server.currentHandlerContext
 
 @Suite("Server.currentHandlerContext Tests")
 struct ServerHandlerContextTests {
 
-    // MARK: Stateful transport — HTTPContextProviding
+    // MARK: Stateful transport — httpRequest(for:)
 
-    @Test("Stateful: httpRequestContext returns in-flight request, cleared after response")
+    @Test("Stateful: httpRequest(for:) returns in-flight request, cleared after response")
     func testStatefulContextLifecycle() async throws {
         let sessionID = "test-session"
         let transport = makeStatefulTransport(
@@ -1865,7 +2253,7 @@ struct ServerHandlerContextTests {
         #expect(response.statusCode == 200)
 
         // In-flight: context surfaces through the protocol lookup.
-        let inFlight = await transport.httpRequestContext(for: .string("42"))
+        let inFlight = await transport.httpRequest(for: .string("42"))
         #expect(inFlight != nil)
         #expect(inFlight?.header("Authorization") == "Bearer token-xyz")
         #expect(inFlight?.path == "/mcp")
@@ -1878,11 +2266,11 @@ struct ServerHandlerContextTests {
         // Send the response — transport clears the context alongside the SSE map.
         try await transport.send(makeResponseBody(id: "42"))
         let deadline = ContinuousClock.now + .seconds(30)
-        while await transport.httpRequestContext(for: .string("42")) != nil && ContinuousClock.now < deadline {
+        while await transport.httpRequest(for: .string("42")) != nil && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
 
-        let afterResponse = await transport.httpRequestContext(for: .string("42"))
+        let afterResponse = await transport.httpRequest(for: .string("42"))
         #expect(afterResponse == nil)
     }
 
@@ -1903,15 +2291,15 @@ struct ServerHandlerContextTests {
                 authorization: "Bearer keep"
             )
         )
-        #expect(await transport.httpRequestContext(for: .string("7")) != nil)
+        #expect(await transport.httpRequest(for: .string("7")) != nil)
 
         // DELETE terminates the session.
         _ = await transport.handleRequest(makeDELETERequest(sessionID: sessionID))
 
-        #expect(await transport.httpRequestContext(for: .string("7")) == nil)
+        #expect(await transport.httpRequest(for: .string("7")) == nil)
     }
 
-    // MARK: Stateless transport — HTTPContextProviding
+    // MARK: Stateless transport — httpRequest(for:)
 
     @Test("Stateless: context available during handling, cleared after response")
     func testStatelessContextLifecycle() async throws {
@@ -1934,7 +2322,7 @@ struct ServerHandlerContextTests {
 
         // The context is keyed by the id the server sees.
         let internalID = try await nextServerRequestID(transport)
-        let inFlight = await transport.httpRequestContext(for: .string(internalID))
+        let inFlight = await transport.httpRequest(for: .string(internalID))
         #expect(inFlight != nil)
         #expect(inFlight?.header("Authorization") == "Bearer stateless-token")
         #expect(inFlight?.path == "/mcp")
@@ -1943,7 +2331,7 @@ struct ServerHandlerContextTests {
         try await transport.send(makeResponseBody(id: internalID))
         _ = await handleTask.value
 
-        let afterResponse = await transport.httpRequestContext(for: .string(internalID))
+        let afterResponse = await transport.httpRequest(for: .string(internalID))
         #expect(afterResponse == nil)
 
         await transport.disconnect()
@@ -1953,7 +2341,7 @@ struct ServerHandlerContextTests {
     func testStatelessContextUnknownID() async throws {
         let transport = makeStatelessTransport()
         try await transport.connect()
-        let none = await transport.httpRequestContext(for: .string("does-not-exist"))
+        let none = await transport.httpRequest(for: .string("does-not-exist"))
         #expect(none == nil)
         await transport.disconnect()
     }
@@ -2110,7 +2498,7 @@ struct StatefulReplayStoreTests {
     @Test("A quiet stream can be resumed after other streams filled the store")
     func quietStreamSurvives() async throws {
         let transport = StatefulHTTPServerTransport(
-            validationPipeline: StandardValidationPipeline(validators: []), eventStoreCapacity: 3)
+            validators: [], eventStoreCapacity: 3)
         let sessionID = try await initializeSession(transport: transport)
         // Open the GET stream and read its priming event.
         let get = await transport.handleRequest(makeGETRequest(sessionID: sessionID))
@@ -2126,7 +2514,7 @@ struct StatefulReplayStoreTests {
         // Traffic of request streams fills the store many times over.
         for index in 0..<10 {
             let response = Data(#"{"jsonrpc":"2.0","id":"x\#(index)","result":{}}"#.utf8)
-            try await transport.send(response, relatedRequestID: .string("x\(index)"))
+            try await transport.send(response, options: TransportSendOptions(relatedRequestID: .string("x\(index)")))
         }
         let resumed = await transport.handleRequest(makeGETRequest(sessionID: sessionID, lastEventID: primingID))
         #expect(resumed.statusCode == 200)
@@ -2136,7 +2524,7 @@ struct StatefulReplayStoreTests {
     @Test("The store keeps at most its byte capacity, and always the newest event")
     func byteCapacity() async throws {
         let transport = StatefulHTTPServerTransport(
-            validationPipeline: StandardValidationPipeline(validators: []), eventStoreByteCapacity: 1000)
+            validators: [], eventStoreByteCapacity: 1000)
         _ = try await initializeSession(transport: transport)
         let big = String(repeating: "x", count: 400)
         for _ in 0..<5 {
@@ -2153,13 +2541,221 @@ struct StatefulReplayStoreTests {
 
     @Test("A malformed or unknown Last-Event-ID gets 400")
     func unknownEventID() async throws {
-        let transport = StatefulHTTPServerTransport(validationPipeline: StandardValidationPipeline(validators: []))
+        let transport = StatefulHTTPServerTransport(validators: [])
         let sessionID = try await initializeSession(transport: transport)
-        for lastEventID in ["garbage", "nope_1", "_GET_stream_99999"] {
+        // Events 3 to 5 of the standalone stream, stored while no GET is open.
+        for _ in 0..<3 {
+            try await transport.send(makeNotificationBody(method: "notifications/tools/list_changed"))
+        }
+        #expect(await transport.storedEventIDs.suffix(3) == ["g_3", "g_4", "g_5"])
+        let unknown = [
+            "garbage", "nope_1", "_GET_stream_99999",
+            // A known stream, past the newest event.
+            "g_99999",
+            // A request that is not open; other spellings of a number id;
+            // the empty string id, which no request has; an unknown prefix.
+            "n7_1", "n01_1", "n+1_1", "s_1", "x_1",
+            // Other spellings of the counter.
+            "g_03", "g_+3", "g_-1",
+        ]
+        for lastEventID in unknown {
             let response = await transport.handleRequest(makeGETRequest(sessionID: sessionID, lastEventID: lastEventID))
             #expect(response.statusCode == 400, "\(lastEventID)")
         }
+        let resumed = await transport.handleRequest(makeGETRequest(sessionID: sessionID, lastEventID: "g_3"))
+        #expect(resumed.statusCode == 200)
         await transport.disconnect()
     }
 }
 
+
+// MARK: - Validators
+
+/// The names of the validators that ran, in order.
+private actor ValidatorLog {
+    private(set) var names: [String] = []
+    func append(_ name: String) { names.append(name) }
+}
+
+/// A validator that records that it ran, optionally after waiting on a gate.
+private struct RecordingValidator: HTTPRequestValidator {
+    let name: String
+    let log: ValidatorLog
+    var gate: ValidationGate?
+    var response: HTTPResponse?
+
+    func validate(_ request: HTTPRequest, context: HTTPValidationContext) async -> HTTPResponse? {
+        if let gate { await gate.wait() }
+        await log.append(name)
+        return response
+    }
+}
+
+@Suite("HTTP request validators")
+struct HTTPRequestValidatorTests {
+    @Test("defaultValidators are the documented validators, in order")
+    func defaultValidators() throws {
+        let localhost = OriginValidator.localhost()
+
+        let stateful = StatefulHTTPServerTransport.defaultValidators
+        #expect(
+            stateful.map { "\(type(of: $0))" } == [
+                "OriginValidator", "AcceptHeaderValidator", "ContentTypeValidator", "ProtocolVersionValidator",
+                "SessionValidator",
+            ])
+        let statefulOrigin = try #require(stateful.first as? OriginValidator)
+        #expect(statefulOrigin.allowedHosts == localhost.allowedHosts)
+        #expect(statefulOrigin.allowedOrigins == localhost.allowedOrigins)
+        #expect((stateful[1] as? AcceptHeaderValidator)?.mode == .sseRequired)
+
+        let stateless = StatelessHTTPServerTransport.defaultValidators
+        #expect(
+            stateless.map { "\(type(of: $0))" } == [
+                "OriginValidator", "AcceptHeaderValidator", "ContentTypeValidator", "ProtocolVersionValidator",
+            ])
+        let statelessOrigin = try #require(stateless.first as? OriginValidator)
+        #expect(statelessOrigin.allowedHosts == localhost.allowedHosts)
+        #expect(statelessOrigin.allowedOrigins == localhost.allowedOrigins)
+        #expect((stateless[1] as? AcceptHeaderValidator)?.mode == .jsonOnly)
+    }
+
+    @Test(
+        "StandardValidationPipeline awaits its validators in order and stops at the first response",
+        .timeLimit(.minutes(1)))
+    func pipelineOrder() async throws {
+        let log = ValidatorLog()
+        let gate = ValidationGate()
+        let pipeline = StandardValidationPipeline(validators: [
+            RecordingValidator(name: "first", log: log, gate: gate),
+            RecordingValidator(name: "second", log: log, response: .error(statusCode: 403, .invalidRequest("no"))),
+            RecordingValidator(name: "third", log: log),
+        ])
+        let validation = Task {
+            await pipeline.validate(
+                HTTPRequest(method: "POST", path: "/mcp"), context: HTTPValidationContext(httpMethod: "POST"))
+        }
+        #expect(await eventually { await gate.arrivals == 1 })
+        // The second validator waits for the first.
+        #expect(await log.names.isEmpty)
+
+        await gate.open()
+        #expect(await validation.value?.statusCode == 403)
+        #expect(await log.names == ["first", "second"])
+    }
+}
+
+// MARK: - Suspension Probes
+
+/// Records that a job ran.
+private final class JobMark: Sendable {
+    private let state = Mutex(false)
+    var isSet: Bool { state.withLock { $0 } }
+    func set() { state.withLock { $0 = true } }
+}
+
+/// Tells whether a call suspends: a job enqueued on the probe's actor
+/// before the call can run only while the call is suspended.
+private actor SuspensionProbe {
+    func otherJobRan(during validation: StandardValidationPipeline, request: HTTPRequest) async -> Bool {
+        let mark = JobMark()
+        let other = Task { self.run(mark) }
+        _ = await validation.validateInline(request, context: HTTPValidationContext(httpMethod: request.method))
+        let ran = mark.isSet
+        await other.value
+        return ran
+    }
+
+    /// The same through the public, nonisolated `validate`, which leaves
+    /// the actor.
+    func otherJobRan(duringPublicValidate validation: StandardValidationPipeline, request: HTTPRequest) async -> Bool {
+        let mark = JobMark()
+        let other = Task { self.run(mark) }
+        _ = await validation.validate(request, context: HTTPValidationContext(httpMethod: request.method))
+        let ran = mark.isSet
+        await other.value
+        return ran
+    }
+
+    private func run(_ mark: JobMark) { mark.set() }
+}
+
+extension StatefulHTTPServerTransport {
+    /// Handles `request`, and tells whether another job on the transport ran
+    /// meanwhile, which it can only while the handling is suspended.
+    fileprivate func handleRequestReportingSuspension(_ request: HTTPRequest) async -> (HTTPResponse, suspended: Bool) {
+        let mark = JobMark()
+        let other = Task { self.run(mark) }
+        let response = await handleRequest(request)
+        let suspended = mark.isSet
+        await other.value
+        return (response, suspended)
+    }
+
+    private func run(_ mark: JobMark) { mark.set() }
+}
+
+extension StatelessHTTPServerTransport {
+    /// Handles `request`, and tells whether another job on the transport ran
+    /// meanwhile, which it can only while the handling is suspended.
+    fileprivate func handleRequestReportingSuspension(_ request: HTTPRequest) async -> (HTTPResponse, suspended: Bool) {
+        let mark = JobMark()
+        let other = Task { self.run(mark) }
+        let response = await handleRequest(request)
+        let suspended = mark.isSet
+        await other.value
+        return (response, suspended)
+    }
+
+    private func run(_ mark: JobMark) { mark.set() }
+}
+
+@Suite("HTTP request validation without suspension")
+struct SynchronousValidationTests {
+    @Test("The default validators run without suspending, and an async validator suspends")
+    func pipelineRunsSynchronousValidatorsInline() async {
+        let probe = SuspensionProbe()
+        let post = makeStatefulPOSTRequest(body: makeRequestBody(), sessionID: "s")
+        for defaults in [StatefulHTTPServerTransport.defaultValidators, StatelessHTTPServerTransport.defaultValidators] {
+            // Nested in a pipeline too: its members run inline as well.
+            let nested = StandardValidationPipeline(validators: [StandardValidationPipeline(validators: defaults)])
+            #expect(await probe.otherJobRan(during: nested, request: post) == false)
+            // The probe sees the suspension of the public `validate`.
+            #expect(await probe.otherJobRan(duringPublicValidate: nested, request: post) == true)
+        }
+        let bearer = BearerTokenValidator(
+            resourceMetadataURL: authResourceMetadataURL, resourceIdentifier: authResourceIdentifier,
+            tokenValidator: { _, _, _ in .valid(BearerTokenInfo()) })
+        let withBearer = StandardValidationPipeline(validators: [bearer])
+        #expect(await probe.otherJobRan(during: withBearer, request: post) == true)
+    }
+
+    @Test("With the default validators the stateful transport handles a request without suspending")
+    func statefulHandlesRequestsAtomically() async throws {
+        let transport = StatefulHTTPServerTransport()
+        try await transport.connect()
+        let (response, suspended) = await transport.handleRequestReportingSuspension(
+            makeStatefulPOSTRequest(body: makeInitializeBody()))
+        #expect(response.statusCode == 200)
+        #expect(suspended == false)
+        await transport.disconnect()
+
+        // The probe sees a suspension when a validator awaits.
+        let authenticated = makeAuthenticatedStatefulTransport { _, _, _ in .valid(BearerTokenInfo()) }
+        try await authenticated.connect()
+        let (_, awaited) = await authenticated.handleRequestReportingSuspension(
+            makeStatefulPOSTRequest(body: makeInitializeBody(), authorization: "Bearer t"))
+        #expect(awaited == true)
+        await authenticated.disconnect()
+    }
+
+    @Test("With the default validators the stateless transport handles a notification without suspending")
+    func statelessHandlesRequestsAtomically() async throws {
+        let transport = StatelessHTTPServerTransport()
+        try await transport.connect()
+        let (response, suspended) = await transport.handleRequestReportingSuspension(
+            makeStatelessPOSTRequest(body: makeNotificationBody()))
+        #expect(response.statusCode == 202)
+        #expect(suspended == false)
+        await transport.disconnect()
+    }
+}

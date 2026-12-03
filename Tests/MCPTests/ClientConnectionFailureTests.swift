@@ -30,7 +30,7 @@ private actor ScriptedTransport: Transport {
     func disconnect() async { continuation.finish() }
     func receive() -> AsyncThrowingStream<Data, Swift.Error> { stream }
 
-    func send(_ data: Data) async throws {
+    func send(_ data: Data, options: TransportSendOptions) async throws {
         let message = try JSONDecoder().decode(Value.self, from: data).objectValue ?? [:]
         sent.append(message)
         if let method = message["method"]?.stringValue, let error = failures[method] { throw error }
@@ -264,7 +264,7 @@ struct OutgoingMessageTests {
             Data(
                 #"{"jsonrpc":"2.0","id":7,"method":" tools/call ","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#
                     .utf8))
-        #expect(message.requestID == "7")
+        #expect(message.requestID == .number(7))
         #expect(message.method == " tools/call ")
         #expect(message.operationKey == "tools/call")
         #expect(message.protocolVersion == "2026-07-28")
@@ -279,7 +279,7 @@ struct OutgoingMessageTests {
         let cancelled = OutgoingMessage(
             Data(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"r1"}}"#.utf8))
         #expect(cancelled.requestID == nil)
-        #expect(cancelled.cancelledRequestID == "r1")
+        #expect(cancelled.cancelledRequestID == .string("r1"))
         let read = OutgoingMessage(
             Data(#"{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"file:///a","name":"x"}}"#.utf8))
         #expect(read.nameValue == "file:///a")
@@ -324,6 +324,22 @@ struct OutgoingMessageTests {
             try await transport.connect()
             await #expect {
                 try await transport.send(request)
+            } throws: { error in
+                guard case .transportError(let underlying) = error as? MCPError else { return false }
+                return (underlying as? HTTPStatusError)?.statusCode == 400
+            }
+            await transport.disconnect()
+        }
+
+        @Test("An error with the id \"1\" does not answer request 1: it fails with the status")
+        func stringIDDoesNotAnswerNumberID() async throws {
+            let transport = await makeTransport { _ in
+                reply(400, #"{"jsonrpc":"2.0","id":"1","error":{"code":-32602,"message":"Bad params"}}"#)
+            }
+            try await transport.connect()
+            await #expect {
+                try await transport.send(
+                    Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}"#.utf8))
             } throws: { error in
                 guard case .transportError(let underlying) = error as? MCPError else { return false }
                 return (underlying as? HTTPStatusError)?.statusCode == 400

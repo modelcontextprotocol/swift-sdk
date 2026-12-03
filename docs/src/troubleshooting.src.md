@@ -37,7 +37,9 @@ The loggers do not print message bodies. To see them, wrap the transport:
 
 Pass `WireLog(transport, logger:)` to `connect(transport:)` or
 `start(transport:)` instead of the transport. Each line is the direction and
-the JSON message.
+the JSON message. `WireLog` adopts `TransportWrapper`, which forwards
+everything it doesn't implement to the wrapped transport, so an HTTP
+transport behind it keeps its headers and sessions.
 
 ### HTTP traffic
 
@@ -143,9 +145,10 @@ missing from the list that caller sees is refused when headers are sent.
 
 `Client` with `HTTPClientTransport` sends these headers itself. A mismatch
 usually means a proxy changed or removed headers, or a hand-built request.
-A custom or wrapping transport receives the `Mcp-Param-*` headers through
-`send(_:additionalHeaders:)`; one that keeps the default implementation drops
-them.
+A custom or wrapping transport receives the `Mcp-Param-*` headers in
+`options.headers` of `send(_:options:)`, and must pass `options` on; a wrapper
+that adopts `TransportWrapper` and doesn't implement `send(_:options:)` forwards
+them unchanged.
 Values that are not printable ASCII are sent as `=?base64?<Base64>?=`; build
 them with `MCPRequestHeaders.encode(_:)`.
 
@@ -199,11 +202,12 @@ Server transports:
 | 415 | both | A POST whose `Content-Type` is not `application/json`. |
 | 421 | both | A `Host` header that the `OriginValidator` does not allow. |
 | 503 | stateless | The transport stopped before the server answered. |
+| 503 | stateful | A POST, GET or DELETE whose session was created, or dropped by a refused `initialize`, during each of three runs of its validators. |
 
-The stateless transport's default pipeline is `OriginValidator.localhost()`,
+The stateless transport's default validators are `OriginValidator.localhost()`,
 `AcceptHeaderValidator(mode: .jsonOnly)`, `ContentTypeValidator()` and
-`ProtocolVersionValidator()`. Behind a proxy or on a public host, pass a
-pipeline with `OriginValidator(allowedHosts:allowedOrigins:)` listing the
+`ProtocolVersionValidator()`. Behind a proxy or on a public host, pass
+`validators:` with `OriginValidator(allowedHosts:allowedOrigins:)` listing the
 public host names and the browser origins you allow. A server behind a proxy
 is often an internal service that a web page visited by an employee can reach
 through DNS rebinding; the Host and Origin checks stop that, and the MCP

@@ -34,6 +34,11 @@ each change that breaks source code.
 | `Version.latest` | Renamed `Version.latestHandshake`; the old name is deprecated | Rename |
 | `Tool.Content` | `annotations` and `_meta` default to `nil`; the deprecated short forms are removed | Use `.text(text:)`, `.image(data:mimeType:)`, `.audio(data:mimeType:)` |
 | `HTTPClientTransport` errors | HTTP statuses and OAuth failures are `transportError` with `HTTPStatusError` or `OAuthAuthorizationError`, not `internalError` with a message | Match the typed errors |
+| `Transport` protocol | `logger` is `nonisolated`; `send(_:options:)` with `TransportSendOptions` replaces `send(_:)`; `receive()` is `async`; `HTTPContextProviding` removed (`httpRequestContext(for:)` → `httpRequest(for:)`); `HTTPClientTransport.updateNegotiatedProtocolVersion(_:)` → `didNegotiate(protocolVersion:)` | Update custom transports; wrap transports with `TransportWrapper` |
+| HTTP request validation | `HTTPRequestValidationPipeline` and `validationPipeline:` removed; `validate` methods and `TokenValidator` are `async` | Pass `validators:` (defaulting to `defaultValidators`) and mark custom validators `async` |
+| `NetworkTransport` | `HeartbeatConfiguration`, `BufferConfiguration`, and old 5-arg `init` removed; reconnection off by default; heartbeats no longer sent | Use `init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:)`; opt in to reconnection if needed |
+| `MCPError.isResourceTemporarilyUnavailable(_:)` | Removed; transports handle `EAGAIN` internally | Remove calls |
+| `Server.waitUntilCompleted()` | Now `async throws`; `Server.start` throws on overlapping starts or a `stop()` while connecting | Add `try` and handle or propagate transport and start errors |
 | `Server.start(transport:)` | Keeps handlers registered before it; answers `logging/setLevel` and filters `log` when the server declares `logging` | Remove workarounds |
 | `OAuthWWWAuthenticateParsing` | New requirement `parseChallenge(scheme:from:)`, with a default | Nothing |
 | `Server` | Serves 2026-07-28 requests by default | Nothing, or opt out |
@@ -52,7 +57,8 @@ each change that breaks source code.
 | `data:` URL strings | Arrive as sent instead of rewritten as base64 `data:` URLs; prose such as `data: 3 rows, 2 columns` is no longer a `data:` URL | Nothing |
 | HTTP transports | New error bodies, status codes and streaming | See below |
 | `HTTPClientTransport` | Default per-host connection limit 64; POST streams resume per stream; SSE on Linux | Raise `httpMaximumConnectionsPerHost` in custom configurations |
-| `StdioTransport`, `NetworkTransport` | A received message longer than 16 MiB ends the receive stream with `internalError` | Make sure the peer sends no message longer than 16 MiB; `StdioTransport` has no setting that raises the limit. For `NetworkTransport`, raise `maxReceiveBufferSize` or use `BufferConfiguration.unlimited` |
+| `StdioTransport`, `NetworkTransport` | A received message longer than 16 MiB ends the receive stream with `internalError`; stdio read errors finish with `transportError` | Make sure the peer sends no message longer than 16 MiB; `StdioTransport` has no setting that raises the limit. For `NetworkTransport`, pass `maximumMessageLength:` (`Int.max` for no limit) |
+| Exact code-point matching | `ID`, `ProgressToken`, task IDs/owners, method names, SEP-2243 headers/keys, subscription URIs, and `RequestState` audiences compare by exact Unicode scalars | Send matching Unicode scalar spellings (canonically equivalent forms no longer match) |
 | Package | Requires Swift 6.1 tools; depends on swift-crypto and Yams, no longer on eventsource; swift-docc-plugin `from: "1.4.0"` instead of its `main` branch | Use Xcode 16.3 or later; resolve packages again |
 | Platforms | Minimums raised to macOS 15, Mac Catalyst 18, iOS 18, tvOS 18, watchOS 11, visionOS 2 | Raise your deployment targets, or stay on 0.12 to keep older ones |
 
@@ -367,6 +373,177 @@ the current token, and decide which challenge is a nonce retry.
 defaulted initializer parameter; tokens saved by the previous release decode
 with `nil`.
 
+### `Transport` protocol
+
+`Transport` is frozen for 1.0 with `TransportSendOptions`, `TransportWrapper`,
+and six defaulted protocol hooks replacing concrete transport downcasts in
+`Client` and `Server`:
+
+- `Transport.logger` is now `nonisolated`.
+- `send(_ data: Data, options: TransportSendOptions) async throws` replaces
+  `send(_ data: Data) async throws` as the protocol requirement. A default
+  extension provides `send(_ data: Data)` forwarding with empty options, so
+  call sites passing only `Data` still compile.
+- `receive()` is now `async` (existing `await transport.receive()` calls still
+  compile).
+- Six hooks with default implementations handle optional transport features:
+  `didNegotiate(protocolVersion:)`, `abandonRequest(_:)`,
+  `authorizationEnd(of:)`, `prepare(servingProtocolVersions:)`,
+  `isSessionless`, and `httpRequest(for:)`. Wrap another transport with
+  `TransportWrapper` to forward every hook automatically.
+- `HTTPContextProviding` is removed: implement `Transport.httpRequest(for:)`
+  directly. `httpRequestContext(for:)` is renamed to `httpRequest(for:)` on
+  `StatefulHTTPServerTransport` and `StatelessHTTPServerTransport`.
+- `HTTPClientTransport.updateNegotiatedProtocolVersion(_:)` is renamed to
+  `didNegotiate(protocolVersion:)`.
+
+Before:
+
+```swift
+actor CustomTransport: Transport, HTTPContextProviding {
+    let logger: Logger
+    func send(_ data: Data) async throws { ... }
+    func receive() -> AsyncThrowingStream<Data, Swift.Error> { ... }
+    func httpRequestContext(for id: ID) async -> HTTPRequest? { ... }
+}
+```
+
+After:
+
+```swift
+actor CustomTransport: Transport {
+    nonisolated let logger: Logger
+    func send(_ data: Data, options: TransportSendOptions) async throws { ... }
+    func receive() async -> AsyncThrowingStream<Data, Swift.Error> { ... }
+    func httpRequest(for id: ID) async -> HTTPRequest? { ... }
+}
+```
+
+### Async HTTP request validation
+
+`HTTPRequestValidationPipeline` is removed, and HTTP request validation is now
+asynchronous so token and request validators can perform async work (such as
+JWKS fetches or remote introspection) without blocking threads:
+
+- `StatefulHTTPServerTransport.init` and `StatelessHTTPServerTransport.init`
+  take `validators: [any HTTPRequestValidator] = defaultValidators` instead of
+  `validationPipeline:`.
+- `HTTPRequestValidator.validate(_:context:)`,
+  `BearerTokenValidator.TokenValidator`, and
+  `StandardValidationPipeline.validate(_:context:)` are now `async`.
+- Built-in SDK validators other than `BearerTokenValidator` (which awaits its
+  token validator) continue to run inline without suspending on the transport
+  actor; custom async validators suspend.
+
+Before:
+
+```swift
+let transport = StatefulHTTPServerTransport(
+    validationPipeline: StandardValidationPipeline(validators: [
+        OriginValidator.localhost(),
+        BearerTokenValidator(
+            resourceMetadataURL: metadataURL,
+            resourceIdentifier: resourceURL,
+            tokenValidator: { token, _, _ in .valid(BearerTokenInfo()) }
+        ),
+    ])
+)
+// Or, for defaults:
+let defaults = StatefulHTTPServerTransport(validationPipeline: nil)
+```
+
+After:
+
+```swift
+let transport = StatefulHTTPServerTransport(
+    validators: [
+        OriginValidator.localhost(),
+        BearerTokenValidator(
+            resourceMetadataURL: metadataURL,
+            resourceIdentifier: resourceURL,
+            tokenValidator: { token, _, _ in .valid(BearerTokenInfo()) }
+        ),
+    ]
+)
+// Or, for defaults (omit `validators:` or pass `StatefulHTTPServerTransport.defaultValidators`):
+let defaults = StatefulHTTPServerTransport()
+```
+
+### `NetworkTransport` and `MCPError.isResourceTemporarilyUnavailable`
+
+- `NetworkTransport.HeartbeatConfiguration`, `NetworkTransport.BufferConfiguration`,
+  and `NetworkTransport.init(connection:logger:heartbeatConfig:reconnectionConfig:bufferConfig:)`
+  are removed.
+- Use `NetworkTransport.init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:)`:
+  - `maximumMessageLength` defaults to 16 MiB (`Int.max` removes the limit).
+  - `connectionTimeout` defaults to `.seconds(30)` (must be positive) and caps
+    both `connect()` and reconnections.
+  - `reconnection` defaults to `.disabled` (reconnection was on by default in
+    0.12.1). Pass `.default` (or `NetworkTransport.ReconnectionConfiguration(...)`)
+    to opt back in.
+  - `NetworkTransport` no longer sends heartbeats (it still skips heartbeats
+    received from 0.12 peers).
+- `MCPError.isResourceTemporarilyUnavailable(_:)` is removed: transports handle
+  `EAGAIN` internally, and `Client` and `Server` no longer retry `receive()`
+  after it.
+
+Before:
+
+```swift
+let transport = NetworkTransport(
+    connection: connection,
+    heartbeatConfig: .disabled,
+    reconnectionConfig: .default,
+    bufferConfig: .unlimited
+)
+```
+
+After:
+
+```swift
+let transport = NetworkTransport(
+    connection: connection,
+    maximumMessageLength: .max,
+    connectionTimeout: .seconds(30),
+    reconnection: .default
+)
+```
+
+### `Server.waitUntilCompleted()`
+
+`Server.waitUntilCompleted()` is now `async throws`. Every call without `try`
+no longer compiles: add `try`, then handle or propagate the error.
+
+Before:
+
+```swift
+try await server.start(transport: transport)
+await server.waitUntilCompleted()
+```
+
+After:
+
+```swift
+try await server.start(transport: transport)
+try await server.waitUntilCompleted()
+```
+
+- It returns normally when the receive stream finishes (for example at the end
+  of standard input), when the stream throws `MCPError.connectionClosed` (the
+  peer closed the connection), or after `stop()` once the transport is
+  disconnected.
+- It throws any other error the receive stream throws (for example
+  `MCPError.transportError` when a stdio read fails or a `NetworkTransport`
+  loses its connection), and it throws `start()`'s error when called during or
+  after a failed `start()`.
+- As before, cancelling the calling task does not end the wait: call `stop()`
+  from a cancellation handler, and the wait returns once `stop()` has
+  disconnected the transport.
+- `Server.start` throws `MCPError.internalError` if called while the server is
+  already starting or running (leaving the active run unaffected), or if
+  `stop()` is called while `connect()` is pending and `connect()` succeeds
+  (ending the run normally once `stop()` disconnects).
+
 ### Platforms
 
 The minimum platforms are the releases of the macOS 15 year
@@ -627,7 +804,8 @@ The specification's rules for sampling with tools (SEP-1577) are checked:
 `StatefulHTTPServerTransport` keeps at most `eventStoreCapacity` events
 (default 1000) and `eventStoreByteCapacity` bytes (default 16 MiB) per session
 for `Last-Event-ID` replay. The previous release kept every event until the
-session ended.
+session ended. Emitted event counters start at `1`, so a `Last-Event-ID` with
+counter `0` is rejected with HTTP 400.
 
 ### Server default handlers
 
@@ -681,20 +859,55 @@ session ended.
   transport to reconnect. The previous release raised an exception at the
   next send on Apple platforms. `disconnect()` also ends a notification's
   POST still waiting for its response.
+- `Mcp-Session-Id` on a reply to a 2026-07-28 request, or on a transport
+  configured for 2026-07-28, is ignored and does not open a standalone GET
+  stream. When a transport configured for 2026-07-28 falls back to `initialize`
+  against a handshake-only server, it still records `Mcp-Session-Id` from the
+  `initialize` reply and opens the GET stream once `didNegotiate` switches to
+  the handshake revision.
 
-### Stdio and network transports
+### Stdio, network, and in-memory transports
 
 - A received message longer than 16 MiB, the limit of an SSE line on the HTTP
   client transport, ends the receive stream of `StdioTransport` and
   `NetworkTransport` with `internalError`. That closes the connection: a
   `Client` fails its pending requests with the error, and `NetworkTransport`
   cancels its `NWConnection`. The previous release buffered the message however
-  long it grew. A `NetworkTransport` whose
-  `BufferConfiguration.maxReceiveBufferSize` is larger than 16 MiB accepts
-  messages up to that size, and one with `BufferConfiguration.unlimited` keeps
-  no limit. `StdioTransport` has no setting that raises or removes the limit,
-  so a peer that sends a longer message over stdio, such as a large resource or
-  image as base64, ends the connection.
+  long it grew. On `NetworkTransport`, pass `maximumMessageLength:` to raise
+  the limit (`Int.max` removes it). `StdioTransport` has no setting that raises
+  or removes the limit, so a peer that sends a longer message over stdio, such
+  as a large resource or image as base64, ends the connection.
+- `StdioTransport` no longer changes `O_NONBLOCK` on its descriptors and uses
+  dispatch-source readiness instead of polling. Read errors (such as `EIO` or
+  `ECONNRESET`) finish its receive stream with `MCPError.transportError`
+  instead of ending the stream like end of input.
+- `NetworkTransport` reconnection is off by default; `connectionTimeout`
+  (30 seconds by default) bounds `connect()` and reconnects, and `.waiting`
+  states do not consume retry attempts. A graceful peer close (final content
+  context) finishes the stream with `MCPError.connectionClosed`, while a
+  non-final completed context (such as a UDP datagram or WebSocket message)
+  keeps the stream open. With reconnection off, a lost connection finishes the
+  stream with `MCPError.transportError` carrying the `NWError`; a failed send
+  does not trigger reconnection.
+- Every SDK transport (`HTTPClientTransport`, `StdioTransport`,
+  `NetworkTransport`, and `InMemoryTransport`) serves a single connection:
+  `connect()` after `disconnect()` throws `internalError` (create a new
+  transport to reconnect), and sends after `disconnect()` or peer close throw
+  `MCPError.connectionClosed`. Disconnected `InMemoryTransport` pairs clear
+  their peer reference so both actors deallocate.
+
+### Exact code-point matching and 32-bit safety
+
+- JSON-RPC `ID`, `ProgressToken`, task IDs and owners, method names, SEP-2243
+  `Mcp-Method`/`Mcp-Name`/`Mcp-Param-*` headers and schema argument keys,
+  resource subscription URIs, and `RequestState` audiences now compare by exact
+  Unicode scalars rather than Swift canonical `String` equivalence. Canonically
+  equivalent spellings (such as `"K"` vs `"\u{212A}"`, or NFC vs NFD forms) no
+  longer match each other, and a `tools/call` argument key that matches a
+  header-annotated schema property only by canonical equivalence is rejected
+  with -32020.
+- Wire-controlled integers that exceed `Int` bounds on 32-bit platforms
+  saturate instead of trapping.
 
 ### Authorization
 
@@ -823,35 +1036,29 @@ These commits on `main` (`a0ae212..234e412`) are part of 1.0.0:
   process exited. After five consecutive empty reads on a connection
   that is no longer ready, the receive stream finishes with
   `connectionClosed` and the connection is cancelled, where the receive loop
-  ended and `receive()` kept waiting (#283). The transport then also counts
-  as disconnected and stops its heartbeats, which the previous release kept
-  sending to the closed connection (#326).
+  ended and `receive()` kept waiting (#283). Heartbeats are no longer sent in
+  1.0.0 (#326).
 - `NetworkTransport` clears the connection's state update handler on the
   actor's executor when a connection attempt ends. The previous release also
   cleared it from the state stream's termination callback, on any thread, a
   data race (#301).
-- `NetworkTransport.connect()` retries by dialing a fresh connection to the
-  same endpoint instead of restarting the cancelled `NWConnection`, which the
-  platform does not allow, so a retry now completes. `connect()` no longer
-  blocks indefinitely on an unreachable peer: a `.waiting` connection counts as
-  a failed attempt, so the configured `maxAttempts` and backoff apply and
-  `connect()` throws once they are exhausted. Code that connected while offline
-  and relied on `NWConnection` waiting for connectivity fails instead.
-  `disconnect()` stops a `connect()` in progress. A second `connect()` while
-  one is in progress throws instead of replacing the first one's connection,
-  and that includes a `connect()` stopped by `disconnect()` until it has
-  returned, which can take the rest of its backoff. A `connect()` after that
-  dials a fresh connection. A retry dials `connection.endpoint`, so it is for
-  outbound (client) connections; a connection accepted from an `NWListener`
-  cannot be rebuilt this way.
+- `NetworkTransport.connect()` retries (when reconnection is enabled) by
+  dialing a fresh connection to the same endpoint instead of restarting the
+  cancelled `NWConnection`, which the platform does not allow, so a retry now
+  completes. `connect()` no longer blocks indefinitely on an unreachable peer:
+  `connectionTimeout` (30 seconds by default) bounds the dial while `.waiting`
+  states wait without consuming retry attempts. `disconnect()` stops a
+  `connect()` in progress, and `connect()` after `disconnect()` throws
+  `internalError` (create a new transport to reconnect). A second `connect()`
+  while one is in progress throws instead of replacing the first one's
+  connection. A retry dials `connection.endpoint`, so it is for outbound
+  (client) connections; a connection accepted from an `NWListener` cannot be
+  rebuilt this way.
 - `StdioTransport.disconnect()` waits for the read loop and the sends in
-  progress, then turns `O_NONBLOCK` off again on each descriptor that was
-  blocking at `connect()` and still refers to the same file, and then
-  finishes the receive stream. The previous release left both descriptors
-  non-blocking, which also affects other users of the process's stdin and
-  stdout. A send in progress throws `transportError` (ENOTCONN) before its
-  next write once `disconnect()` is called, and `connect()` waits for a
-  `disconnect()` in progress (#297).
+  progress, then finishes the receive stream; in 1.0.0, `StdioTransport` never
+  changes `O_NONBLOCK` on its descriptors (#297). A send in progress throws
+  `connectionClosed` once `disconnect()` is called, and `connect()` after
+  `disconnect()` throws `internalError`.
 
 Three commits add API, listed in [New opt-in features](#new-opt-in-features):
 `Server.init` takes `description`, `websiteUrl` and `icons` (#258),
@@ -889,11 +1096,12 @@ CODEOWNERS changed (#155, #294, #306, #308, #318, #320, #331, #333).
 | Sealed request state | `Server.init(requestStateProtection:)`, `RequestStateProtection`, `AESGCMRequestStateCodec`, `RequestStateCodec` | [server.md](server.md#protecting-requeststate) |
 | Cache hints | `CacheableResult`, `ttlMs`, `cacheScope`, `CacheHint`, `Server.Configuration.cacheHints` | [server.md](server.md#cacheable-results) |
 | Result type | `ResultType`, `resultType` on the three input-capable results | [server.md](server.md#multi-round-trip-requests) |
-| Request headers (SEP-2243) | `MCPRequestHeaders`, `Tool.headerParameters()`, `Transport.send(_:additionalHeaders:)`, with a default, and `HTTPClientTransport.send(_:additionalHeaders:)` | [protocol.md](protocol.md#request-headers-sep-2243), [custom transports](protocol.md#custom-transports) |
+| Request headers (SEP-2243) | `MCPRequestHeaders`, `Tool.headerParameters()`, `TransportSendOptions.headers`, `Transport.send(_:options:)` | [protocol.md](protocol.md#request-headers-sep-2243), [custom transports](protocol.md#custom-transports) |
 | HTTP routing | `HTTPRequest.statelessProtocolVersion` | [protocol.md](protocol.md#routing-both-eras-on-one-endpoint) |
-| Per-request transport streams | `Transport.send(_:relatedRequestID:)`, with a default | [protocol.md](protocol.md#custom-transports) |
+| Per-request transport streams | `TransportSendOptions.relatedRequestID`, `Transport.send(_:options:)` | [protocol.md](protocol.md#custom-transports) |
+| Wrapping transports | `TransportWrapper` | [custom transports](protocol.md#custom-transports) |
+| Async HTTP validators | `StatefulHTTPServerTransport(validators:)`, `StatelessHTTPServerTransport(validators:)`, `defaultValidators` | [protocol.md](protocol.md#transports) |
 | Gate requests without `initialize` | `statelessRequestHook` of `Server.start(transport:initializeHook:statelessRequestHook:)`, `Server.StatelessRequestHook` | [server.md](server.md#the-initialize-hook) |
-| Abort a request's POST | `HTTPClientTransport.cancelRequest(_:)` | [protocol.md](protocol.md#http-client) |
 | Capability extensions | `extensions` on both capability structs | [server.md](server.md#capabilities-and-extensions) |
 | Log level order | `LogLevel: Comparable` | [server.md](server.md#logging) |
 | OAuth | `OAuthConfiguration.ApplicationType`, `OAuthAuthorizationCodeFlow.ExpectedIssuer` | [protocol.md](protocol.md#authorization) |

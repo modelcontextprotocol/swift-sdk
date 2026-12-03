@@ -14,8 +14,8 @@ vulnerabilities as described in [SECURITY.md](../SECURITY.md).
 | stdio, in-memory, `NetworkTransport` | none: the peer owns the connection | |
 
 Even so, one message is bounded: stdio and `NetworkTransport` end the receive stream once a message
-passes 16 MiB, or a larger `BufferConfiguration.maxReceiveBufferSize`, plus at most one read (unless
-`NetworkTransport` uses `BufferConfiguration.unlimited`), so a peer whose line never ends cannot grow
+passes 16 MiB (on `NetworkTransport`, its `maximumMessageLength`), plus at most one read (unless
+`NetworkTransport` has `maximumMessageLength: Int.max`), so a peer whose line never ends cannot grow
 memory without bound. Complete messages are still queued for the reader without a limit.
 
 The SDK assumes that the host's HTTP framework terminates TLS, and that a server's adapter
@@ -35,7 +35,9 @@ and side channels other than the `requestState` principal tag (compared in const
 
 ## Server side
 
-**Request validation.** `StandardValidationPipeline` runs on every HTTP request before decoding.
+**Request validation.** The transport's validators run on every HTTP request before decoding.
+A request whose session is created, or dropped by a refused `initialize`, while its validators
+suspend is validated again, and none reaches a terminated session.
 `OriginValidator.localhost()`, the default, refuses a `Host` that is not a loopback host (421) and an
 `Origin` that is not a loopback origin (403): the defense against DNS rebinding and cross-origin
 POSTs. A deployed server replaces it with its own hosts and origins. `AcceptHeaderValidator`, `ContentTypeValidator` and `ProtocolVersionValidator` reject what

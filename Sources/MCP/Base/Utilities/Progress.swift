@@ -54,10 +54,18 @@ public struct ProgressNotification: Notification {
 
 /// A token used to associate progress notifications with their originating request.
 ///
-/// Progress tokens can be either strings or integers.
-/// Progress tokens MUST be unique across all active requests.
+/// Progress tokens can be either strings or integers, chosen by the sender
+/// of the request, and MUST be unique across all active requests; the
+/// receiver sends them back unchanged. Two tokens are the same token when
+/// their JSON values are: `.string("1")` and `.integer(1)` differ, and so do
+/// two strings with different Unicode scalars. Equality and hashing compare
+/// a string's scalars exactly, as ``ID`` does, unlike Swift `String`
+/// equality, which treats canonically equivalent spellings such as
+/// `"\u{E9}"` and `"e\u{301}"` as equal.
 ///
 /// Frozen: no case is added in 1.x (a progress token is a string or an integer).
+///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress
 public enum ProgressToken: Hashable, Codable, Sendable {
     /// A string token.
     case string(String)
@@ -91,6 +99,34 @@ public enum ProgressToken: Hashable, Codable, Sendable {
     /// Creates a unique progress token using UUID.
     public static func unique() -> ProgressToken {
         .string(UUID().uuidString)
+    }
+
+    /// Returns whether two tokens are the same token: integers that are
+    /// equal, or strings with the same Unicode scalars.
+    ///
+    /// - Complexity: O(*n*), where *n* is the length of the strings in UTF-8.
+    public static func == (lhs: ProgressToken, rhs: ProgressToken) -> Bool {
+        switch (lhs, rhs) {
+        case (.integer(let lhs), .integer(let rhs)):
+            return lhs == rhs
+        case (.string(let lhs), .string(let rhs)):
+            return lhs.isExactly(rhs)
+        case (.integer, .string), (.string, .integer):
+            return false
+        }
+    }
+
+    /// Hashes the case and the integer, or the string's UTF-8 bytes, so
+    /// tokens that are equal hash alike.
+    public func hash(into hasher: inout Hasher) {
+        switch self {
+        case .integer(let integer):
+            hasher.combine(0)
+            hasher.combine(integer)
+        case .string(let string):
+            hasher.combine(1)
+            string.hashExactly(into: &hasher)
+        }
     }
 }
 

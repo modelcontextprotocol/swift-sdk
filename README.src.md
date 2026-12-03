@@ -52,7 +52,7 @@ targets: [
 ]
 ```
 
-## A server in 30 lines
+## A server in 40 lines
 
 This server has one tool and runs over stdio
 ([Examples/hello-server/main.swift](Examples/hello-server/main.swift)):

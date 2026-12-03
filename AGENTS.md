@@ -270,7 +270,8 @@ public struct WidgetListChangedNotification: Notification {
   `OAuthAuthorizer`).
 - Don't block threads. Don't use `DispatchSemaphore` or busy-waiting in library code.
 - New transports conform to `Transport` (`public actor`) with `public nonisolated let logger: Logger`.
-  They must finish their `receive()` stream on disconnect.
+  They follow the contract in `Transport`'s doc comment: they must finish their `receive()` stream
+  on disconnect. A wrapping transport adopts `TransportWrapper`.
 
 ### 5. Platform Compatibility
 

@@ -353,9 +353,9 @@ private func bodyJSON(_ response: HTTPResponse) throws -> Value {
 struct StatelessHTTPTests {
     private func start(_ server: Server) async throws -> StatelessHTTPServerTransport {
         let transport = StatelessHTTPServerTransport(
-            validationPipeline: StandardValidationPipeline(validators: [
+            validators: [
                 AcceptHeaderValidator(mode: .jsonOnly), ContentTypeValidator(), ProtocolVersionValidator(),
-            ]))
+            ])
         try await server.start(transport: transport)
         return transport
     }
@@ -366,6 +366,28 @@ struct StatelessHTTPTests {
         #expect(statelessRequest("{}", version: "2099-01-01").statelessProtocolVersion == "2099-01-01")
         #expect(statelessRequest("{}", version: "2025-11-25").statelessProtocolVersion == nil)
         #expect(statelessRequest("{}", version: nil).statelessProtocolVersion == nil)
+    }
+
+    @Test("A request validated while the transport stops gets 404")
+    func testStopDuringValidation() async throws {
+        let gate = ValidationGate()
+        let transport = StatelessHTTPServerTransport(validators: [GateValidator(gate, method: "POST")])
+        try await transport.connect()
+
+        let request = statelessRequest(#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":\#(statelessParams())}"#)
+        let pending = Task { await transport.handleRequest(request) }
+        #expect(await eventually { await gate.arrivals == 1 })
+        await transport.disconnect()
+        await gate.open()
+
+        // Without the check after validation, the request would wait for a
+        // server that is gone.
+        let response = await outcome(within: .seconds(10)) { await pending.value }
+        guard case .returned(let answer) = response else {
+            Issue.record("The request did not finish: \(response)")
+            return
+        }
+        #expect(answer.statusCode == 404)
     }
 
     @Test("Results keep the client's id; errors map to HTTP status")
@@ -595,7 +617,7 @@ struct StatelessHTTPTests {
     @Test("Stateful transport rejects stateless requests with -32022")
     func testStatefulRejectsStateless() async throws {
         let transport = StatefulHTTPServerTransport(
-            validationPipeline: StandardValidationPipeline(validators: []))
+            validators: [])
         try await transport.connect()
         defer { Task { await transport.disconnect() } }
 
@@ -699,7 +721,7 @@ struct StatelessHTTPTests {
     @Test("Messages are forwarded in the form the headers were checked against")
     func testForwardedAsChecked() async throws {
         let transport = StatelessHTTPServerTransport(
-            validationPipeline: StandardValidationPipeline(validators: []))
+            validators: [])
         try await transport.connect()
         defer { Task { await transport.disconnect() } }
         var messages = await transport.receive().makeAsyncIterator()
@@ -769,6 +791,93 @@ struct StatelessHTTPTests {
         if status == 400 {
             expectWire(try bodyJSON(response), matches: try wireJSON(#"{"id":"p","error":{"code":-32020}}"#))
         }
+    }
+
+    @Test("Mcp-Method, Mcp-Name, and Mcp-Param headers match by exact code points")
+    func testStandardAndParameterHeadersMatchExactly() async throws {
+        let server = await headerServer()
+        let transport = try await start(server)
+        defer { Task { await server.stop() } }
+
+        // Mcp-Method: ASCII "K" in header must not match U+212A KELVIN SIGN in body.
+        let methodMismatch = await transport.handleRequest(
+            statelessRequest(
+                #"{"jsonrpc":"2.0","id":"m","method":"\u212Aelvin/run","params":\#(statelessParams())}"#,
+                standardHeaders: false, extraHeaders: ["Mcp-Method": "Kelvin/run"]))
+        #expect(methodMismatch.statusCode == 400)
+        expectWire(try bodyJSON(methodMismatch), matches: try wireJSON(#"{"id":"m","error":{"code":-32020}}"#))
+
+        // Mcp-Name: Base64-encoded U+212A / NFD spelling must not match ASCII K / NFC in body.
+        let nameKelvin = await transport.handleRequest(
+            statelessRequest(
+                #"{"jsonrpc":"2.0","id":"nk","method":"tools/call","params":\#(statelessParams(#""name":"Key""#))}"#,
+                standardHeaders: false,
+                extraHeaders: ["Mcp-Method": "tools/call", "Mcp-Name": MCPRequestHeaders.encode("\u{212A}ey")]))
+        #expect(nameKelvin.statusCode == 400)
+        expectWire(try bodyJSON(nameKelvin), matches: try wireJSON(#"{"id":"nk","error":{"code":-32020}}"#))
+
+        let nameNFD = await transport.handleRequest(
+            statelessRequest(
+                #"{"jsonrpc":"2.0","id":"nn","method":"tools/call","params":\#(statelessParams(#""name":"caf\u00E9""#))}"#,
+                standardHeaders: false,
+                extraHeaders: ["Mcp-Method": "tools/call", "Mcp-Name": MCPRequestHeaders.encode("cafe\u{301}")]))
+        #expect(nameNFD.statusCode == 400)
+        expectWire(try bodyJSON(nameNFD), matches: try wireJSON(#"{"id":"nn","error":{"code":-32020}}"#))
+
+        // Mcp-Param-*: Base64-encoded NFD / U+212A spelling must not match NFC / K argument.
+        let paramNFD = await transport.handleRequest(
+            statelessRequest(
+                #"{"jsonrpc":"2.0","id":"pn","method":"tools/call","params":\#(statelessParams(#""name":"route","arguments":{"region":"caf\u00E9"}"#))}"#,
+                extraHeaders: ["Mcp-Param-Region": MCPRequestHeaders.encode("cafe\u{301}")]))
+        #expect(paramNFD.statusCode == 400)
+        expectWire(try bodyJSON(paramNFD), matches: try wireJSON(#"{"id":"pn","error":{"code":-32020}}"#))
+
+        let paramExact = await transport.handleRequest(
+            statelessRequest(
+                #"{"jsonrpc":"2.0","id":"pe","method":"tools/call","params":\#(statelessParams(#""name":"route","arguments":{"region":"caf\u00E9"}"#))}"#,
+                extraHeaders: ["Mcp-Param-Region": MCPRequestHeaders.encode("caf\u{E9}")]))
+        #expect(paramExact.statusCode == 200)
+
+        let paramKelvin = await transport.handleRequest(
+            statelessRequest(
+                #"{"jsonrpc":"2.0","id":"pk","method":"tools/call","params":\#(statelessParams(#""name":"route","arguments":{"region":"Kelvin"}"#))}"#,
+                extraHeaders: ["Mcp-Param-Region": MCPRequestHeaders.encode("\u{212A}elvin")]))
+        #expect(paramKelvin.statusCode == 400)
+        expectWire(try bodyJSON(paramKelvin), matches: try wireJSON(#"{"id":"pk","error":{"code":-32020}}"#))
+
+        // Canonically equivalent argument key ("r\u00E9gion" vs "re\u0301gion", or "\u212Aey" vs "Key")
+        // must be rejected whether the header is omitted or sent.
+        let keyServer = Server(name: "key-headers", version: "1.0", capabilities: .init(tools: .init()))
+        await keyServer.withMethodHandler(ListTools.self) { _ in
+            .init(tools: [
+                Tool(
+                    name: "lookup", description: nil,
+                    inputSchema: [
+                        "type": "object",
+                        "properties": [
+                            "Key": ["type": "string", "x-mcp-header": "Key"]
+                        ],
+                    ])
+            ])
+        }
+        await keyServer.withMethodHandler(CallTool.self) { params in
+            .init(content: [.text(text: params.arguments?["Key"]?.stringValue ?? "")])
+        }
+        let keyTransport = try await start(keyServer)
+        defer { Task { await keyServer.stop() } }
+
+        let keyWithoutHeader = await keyTransport.handleRequest(
+            statelessRequest(
+                #"{"jsonrpc":"2.0","id":"kw","method":"tools/call","params":\#(statelessParams(#""name":"lookup","arguments":{"\u212Aey":"secret"}"#))}"#))
+        #expect(keyWithoutHeader.statusCode == 400)
+        expectWire(try bodyJSON(keyWithoutHeader), matches: try wireJSON(#"{"id":"kw","error":{"code":-32020}}"#))
+
+        let keyWithHeader = await keyTransport.handleRequest(
+            statelessRequest(
+                #"{"jsonrpc":"2.0","id":"kh","method":"tools/call","params":\#(statelessParams(#""name":"lookup","arguments":{"\u212Aey":"secret"}"#))}"#,
+                extraHeaders: ["Mcp-Param-Key": "secret"]))
+        #expect(keyWithHeader.statusCode == 400)
+        expectWire(try bodyJSON(keyWithHeader), matches: try wireJSON(#"{"id":"kh","error":{"code":-32020}}"#))
     }
 
     @Test("Stateless tools/list omits tools with invalid x-mcp-header annotations")
@@ -868,9 +977,9 @@ struct StatelessHTTPTests {
         let server = Server(
             name: "listen", version: "1.0", capabilities: .init(tools: .init(listChanged: true)))
         let transport = StatelessHTTPServerTransport(
-            validationPipeline: StandardValidationPipeline(validators: [
+            validators: [
                 AcceptHeaderValidator(mode: .jsonOnly), ContentTypeValidator(), ProtocolVersionValidator(),
-            ]),
+            ],
             keepAliveInterval: .milliseconds(20))
         try await server.start(transport: transport)
         defer { Task { await server.stop() } }
@@ -931,9 +1040,9 @@ struct ParameterHeaderLookupTests {
 
     private func start(_ server: Server) async throws -> StatelessHTTPServerTransport {
         let transport = StatelessHTTPServerTransport(
-            validationPipeline: StandardValidationPipeline(validators: [
+            validators: [
                 AcceptHeaderValidator(mode: .jsonOnly), ContentTypeValidator(), ProtocolVersionValidator(),
-            ]))
+            ])
         try await server.start(transport: transport)
         return transport
     }
@@ -1060,9 +1169,9 @@ struct ParameterHeaderLookupTests {
         let counter = CallCounter()
         let server = await server(counter: counter)
         let transport = StatelessHTTPServerTransport(
-            validationPipeline: StandardValidationPipeline(validators: [
+            validators: [
                 AcceptHeaderValidator(mode: .jsonOnly), ContentTypeValidator(), ProtocolVersionValidator(),
-            ]))
+            ])
         try await server.start(
             transport: transport, initializeHook: { _, _ in },
             statelessRequestHook: { _, _ in throw MCPError.invalidRequest("not allowed") })

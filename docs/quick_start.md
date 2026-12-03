@@ -41,6 +41,7 @@ until standard input closes
 ([`Examples/hello-server/main.swift`](../Examples/hello-server/main.swift)):
 
 ```swift
+import Foundation
 import MCP
 
 let server = Server(
@@ -70,7 +71,13 @@ await server.withMethodHandler(CallTool.self) { params in
 }
 
 try await server.start(transport: StdioTransport())
-await server.waitUntilCompleted()
+do {
+    // Returns when standard input closes; throws when reading it fails.
+    try await server.waitUntilCompleted()
+} catch {
+    FileHandle.standardError.write(Data("hello-server: \(error)\n".utf8))
+    exit(1)
+}
 ```
 
 - `withMethodHandler(_:handler:)` registers one handler per method type. The
@@ -79,7 +86,8 @@ await server.waitUntilCompleted()
   should see is a result with `isError: true` instead; see [server.md](server.md#errors-and-iserror).
 - `start(transport:)` connects the transport and returns. The server handles
   messages in a background task; `waitUntilCompleted()` waits until that task
-  ends.
+  ends, and throws when reading standard input failed, so the server exits
+  with status 1.
 - The server serves both protocol eras: `initialize` clients and stateless
   2026-07-28 clients. See [protocol_versions.md](protocol_versions.md).
 

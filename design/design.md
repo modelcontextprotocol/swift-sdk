@@ -188,21 +188,42 @@ Why a task-local:
 
 ```swift
 public protocol Transport: Actor {
-    var logger: Logger { get }
+    nonisolated var logger: Logger { get }
     func connect() async throws
     func disconnect() async
-    func send(_ data: Data) async throws
-    func send(_ data: Data, relatedRequestID: ID?) async throws  // default calls send(_:)
-    func receive() -> AsyncThrowingStream<Data, Swift.Error>
+    func send(_ data: Data, options: TransportSendOptions) async throws
+    func receive() async -> AsyncThrowingStream<Data, Swift.Error>
+
+    // Hooks, each with a default that does nothing:
+    func didNegotiate(protocolVersion: String) async
+    @discardableResult func abandonRequest(_ id: ID) async -> Bool
+    func authorizationEnd(of id: ID) async -> ContinuousClock.Instant?
+    func prepare(servingProtocolVersions versions: [String]) async
+    nonisolated var isSessionless: Bool { get }
+    func httpRequest(for id: ID) async -> HTTPRequest?
 }
 ```
 
 - A transport moves whole JSON-RPC messages as `Data`. Framing (newline-delimited stdio, HTTP
   bodies, SSE events) is the transport's job; parsing is the client's or server's job.
-- `send(_:relatedRequestID:)` was added in 1.0.0 with a default implementation, so
-  existing custom transports compile unchanged. Transports with per-request streams use the id
-  to deliver progress, log and server-to-client messages on the stream of the request that
-  produced them (SEP-1699 behavior at 2025-11-25).
+- The contract: `connect()` throws when already connected and after `disconnect()`;
+  `disconnect()` can be called any number of times, also before `connect()`, and finishes the
+  stream; a send after `disconnect()`, or once the transport knows the peer can no longer read,
+  throws `connectionClosed`; `receive()` returns the same stream on every call, to be iterated
+  from one task; its end means the peer sends nothing more, though a transport may still send
+  (stdio after the end of its input).
+- `TransportSendOptions` carries what a message needs besides its bytes: `relatedRequestID`,
+  which transports with per-request streams use to deliver progress, log and server-to-client
+  messages on the stream of the request that produced them (SEP-1699 behavior at 2025-11-25),
+  and `headers`, the `Mcp-Param-*` headers of a 2026-07-28 `tools/call`. `send(_:)` is a
+  convenience in an extension.
+- `Client` and `Server` call each hook on every transport, never a concrete transport type.
+  Every hook is a protocol requirement: a method declared only in an extension is dispatched
+  statically, so a call through `any Transport` would never reach a wrapper's version.
+- `TransportWrapper` (`nonisolated var wrapped: any Transport`) forwards every requirement and
+  hook, so a logging or metrics wrapper keeps the wrapped transport's behavior. A hook added in
+  1.x is added to the protocol, its default and the wrapper's forwarding in the same change. A
+  method that only nearly matches a hook's signature compiles silently and is never called.
 
 ### HTTP server transports
 
@@ -212,16 +233,11 @@ converts its request to `HTTPRequest` (method, headers, body, path), calls
 an SSE body as `AsyncThrowingStream<Data, Error>`. `conformance/everything-server/HTTPApp.swift`
 and `Examples/http-server` are SwiftNIO adapters.
 
-Both server transports conform to `HTTPContextProviding`:
-
-```swift
-public protocol HTTPContextProviding: Sendable {
-    func httpRequestContext(for id: ID) async -> HTTPRequest?
-}
-```
-
-`Server` asks for the `HTTPRequest` of each request id and puts it in
-`HandlerContext.httpContext`. Handlers read headers and authentication data there.
+Both server transports implement the `httpRequest(for:)` hook. `Server` asks for the
+`HTTPRequest` of each request id and puts it in `HandlerContext.httpContext`. Handlers read
+headers and authentication data there. The stateless transport also implements
+`prepare(servingProtocolVersions:)`, for the versions its validators accept, and
+`isSessionless`, which makes `Server` serve each handshake request without `initialize`.
 
 | | `StatefulHTTPServerTransport` | `StatelessHTTPServerTransport` |
 |---|---|---|
@@ -237,8 +253,16 @@ Route requests with `HTTPRequest.statelessProtocolVersion`: a non-`nil` value is
 `MCP-Protocol-Version` header that names a revision outside `Version.handshake`. The -32022 answer
 of the stateful transport lets a `.automatic` client fall back to `initialize`.
 
-Request validation is a pipeline of `HTTPRequestValidator` values (`StandardValidationPipeline`).
-Defaults: localhost `OriginValidator`, `AcceptHeaderValidator`, `ContentTypeValidator`,
+Request validation runs the transport's `validators:`, an array of `HTTPRequestValidator` values,
+in order; the first response ends the request. `validate` is `async`, so a validator can call an
+introspection endpoint. The built-in validators other than `BearerTokenValidator` conform to the
+internal `SynchronousRequestValidator`, which the transports run on their actor without
+suspending, so the defaults handle each request atomically, as before validation was `async`.
+Other requests run while a validator suspends: the stateful transport counts changes of the
+session ID (created, or dropped by a refused `initialize`) and validates a request again when
+one happened meanwhile, up to three runs and then 503; both transports check for termination
+before acting on a request. `StandardValidationPipeline` groups validators into one.
+Defaults (`defaultValidators`): localhost `OriginValidator`, `AcceptHeaderValidator`, `ContentTypeValidator`,
 `ProtocolVersionValidator`, and on the stateful transport `SessionValidator`. Applications add
 `BearerTokenValidator` and `ProtectedResourceMetadataValidator` for authorization.
 
@@ -249,20 +273,22 @@ Defaults: localhost `OriginValidator`, `AcceptHeaderValidator`, `ContentTypeVali
 - `MCP-Protocol-Version` comes from the outgoing message's
   `_meta["io.modelcontextprotocol/protocolVersion"]` when present, otherwise from the negotiated
   version.
-- `useStatelessProtocol(_:)` drops the session id and the GET stream. `Client` calls it after a
+- `didNegotiate(protocolVersion:)` sets the version header. At a revision without sessions it
+  also drops the session id and the GET stream. `Client` calls it after `initialize` and after a
   successful `server/discover`.
 - When the version's profile has `usesStandardHeaders`, every POST carries `Mcp-Method` and, for
   `tools/call`, `prompts/get` and `resources/read`, `Mcp-Name`.
-- `send(_:additionalHeaders:)` carries `Mcp-Param-*` headers.
-- Each POST of a message with a JSON-RPC id runs in a task keyed by that id. `cancelRequest(_:)`
-  cancels it, which closes the response stream. At 2026-07-28 this is how a request is cancelled.
+- `options.headers` of `send(_:options:)` carry `Mcp-Param-*` headers.
+- Each POST of a message with a JSON-RPC id runs in a task keyed by that id.
+  `abandonRequest(_:)` cancels it, which closes the response stream. At 2026-07-28 this is how a
+  request is cancelled, so it returns `true` there and `Client` sends no `notifications/cancelled`.
+- `authorizationEnd(of:)` reports when the authorizer last finished with a request, so `Client`
+  doesn't count a sign-in against `discoveryTimeout`.
 - A non-2xx reply with a JSON-RPC response body is delivered as a response, so the client sees
   the -32020/-32022 error instead of an HTTP error.
 
-`Client` hands the `Mcp-Param-*` headers to any transport through the `Transport` requirement
-`send(_:additionalHeaders:)`, whose default ignores them. It reaches the other features by
-downcasting its transport to `HTTPClientTransport`, so a custom HTTP client transport does not
-get abort-based cancellation.
+`Client` reaches each of these through a `Transport` hook, so a custom HTTP client transport, or
+a wrapper around `HTTPClientTransport`, gets the same behavior.
 
 ## JSON-RPC types
 
@@ -504,7 +530,9 @@ Each change and the reason for it. [docs/migration.md](../docs/migration.md) has
 | `Server.init` gains `requestStateProtection:`, default `.ephemeral()` | `requestState` is client-held input; sealing is on by default ([mrtr.md](mrtr.md)). |
 | `CallTool`, `GetPrompt`, `ReadResource` parameters and results gain MRTR fields; results have custom `Codable` | SEP-2322. An input-required result encodes without content. |
 | List and read results conform to `CacheableResult` (`ttlMs`, `cacheScope`) | SEP-2549. |
-| `Transport.send(_:relatedRequestID:)` | Per-request streams. Defaulted, so custom transports compile. |
+| `Transport.send(_:options:)` replaces `send(_:)` as the requirement; `send(_:)` is a convenience | Per-request streams and HTTP headers in one call. A 0.12 conformer fails to compile until it implements it. |
+| `Transport` hooks with no-op defaults; `TransportWrapper` | `Client` and `Server` stop downcasting to the SDK's transports; wrappers keep the wrapped behavior. |
+| `Transport.logger` is `nonisolated`; `receive()` is `async` | No `await` to log; a wrapper can await the wrapped stream. |
 | `Request._meta`, `Message._meta`; `Message.init(method:params:_meta:)` | The stateless envelope on any request. |
 | `Client.Configuration` gains `protocolMode`, `logLevel`, `multiRoundTrip` | 2026-07-28 client. All defaulted. |
 | List-changed and resource-updated notifications are not sent on a connection without `initialize` | At 2026-07-28 they go only to listen streams. |
@@ -559,10 +587,5 @@ Implied by the design, not recorded as separate decisions:
 - A slow notification handler delays later notifications and the responses queued behind
   them. Running notification handlers concurrently, as the Python SDK does, would lose the
   ordering of progress before results.
-- `Client` hands the `Mcp-Param-*` headers to any transport through
-  `Transport.send(_:additionalHeaders:)`, but still downcasts to `HTTPClientTransport` to cancel
-  a request at 2026-07-28, to pass on the negotiated or discovered protocol version, and to
-  extend a request's timeout while a sign-in runs. A transport capability protocol would let
-  custom transports opt in.
 - The type-erasure round trip through JSON on every request could be replaced by direct
   decoding from the received bytes.

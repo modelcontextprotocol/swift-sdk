@@ -52,6 +52,18 @@ public struct HTTPStatusError: LocalizedError, Hashable, Sendable {
     }
 }
 
+extension HTTPStatusError {
+    /// Whether `error` reports a 400, 404 or 405 reply without a JSON-RPC
+    /// answer for the request: how a server that serves only the handshake
+    /// refuses a request without a session.
+    static func isSessionlessRefusal(_ error: Swift.Error) -> Bool {
+        guard case .transportError(let underlying) = error as? MCPError,
+            let status = underlying as? HTTPStatusError, !status.isSessionExpired
+        else { return false }
+        return [400, 404, 405].contains(status.statusCode)
+    }
+}
+
 extension HTTPStatusError: CustomDebugStringConvertible {
     /// The status code, ``isSessionExpired`` and the names of the headers.
     /// Header values, such as `Set-Cookie` or `WWW-Authenticate`, are left

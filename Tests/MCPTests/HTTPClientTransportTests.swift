@@ -239,12 +239,57 @@ import Testing
             }
             let request = Data(#"{"jsonrpc":"2.0","method":"tools/list","id":7}"#.utf8)
 
-            await transport.cancelRequest(.number(7))
+            // At a handshake revision the client still sends notifications/cancelled.
+            #expect(await transport.abandonRequest(.number(7)) == false)
             await #expect(throws: CancellationError.self) { try await transport.send(request) }
             #expect(await MockURLProtocol.requestHandlerStorage.callCount(for: testEndpoint) == 0)
 
             // The cancellation applies to one send only.
             try await transport.send(request)
+            #expect(await MockURLProtocol.requestHandlerStorage.callCount(for: testEndpoint) == 1)
+        }
+
+        @Test(
+            "abandonRequest of id 1 doesn't abort the POST of id \"1\"", .httpClientTransportSetup,
+            .timeLimit(.minutes(1)))
+        func testAbandonRequestMatchesTypedID() async throws {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [MockURLProtocol.self]
+            let transport = HTTPClientTransport(
+                endpoint: testEndpoint, configuration: configuration, streaming: false, logger: nil)
+            try await transport.connect()
+            defer { Task { await transport.disconnect() } }
+
+            let (started, markStarted) = AsyncStream<Void>.makeStream()
+            let (release, open) = AsyncStream<Void>.makeStream()
+            let answer = Data(#"{"jsonrpc":"2.0","result":{},"id":"1"}"#.utf8)
+            await MockURLProtocol.requestHandlerStorage.setHandler { [testEndpoint] _ in
+                markStarted.yield()
+                for await _ in release { break }
+                let response = HTTPURLResponse(
+                    url: testEndpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"])!
+                return (response, answer)
+            }
+
+            let post = Task {
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"tools/list","id":"1"}"#.utf8))
+            }
+            var startedPosts = started.makeAsyncIterator()
+            await startedPosts.next()
+
+            // Its result says whether Client still sends notifications/cancelled;
+            // this test checks only which POST the abandonment applies to.
+            _ = await transport.abandonRequest(.number(1))
+            open.finish()
+            try await post.value
+            var messages = await transport.receive().makeAsyncIterator()
+            #expect(try await messages.next() == answer)
+
+            // The abandoned request is the one with the number id.
+            await #expect(throws: CancellationError.self) {
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"tools/list","id":1}"#.utf8))
+            }
             #expect(await MockURLProtocol.requestHandlerStorage.callCount(for: testEndpoint) == 1)
         }
 
@@ -2667,6 +2712,9 @@ import Testing
         let request = Data(#"{"jsonrpc":"2.0","id":"r1","method":"tools/list"}"#.utf8)
 
         func makeTransport(
+            streaming: Bool = false,
+            sseInitializationTimeout: TimeInterval = 10,
+            protocolVersion: String = Version.latestHandshake,
             authorizer: (any HTTPClientAuthorizer)? = nil,
             _ handler: @escaping @Sendable (URLRequest) async throws -> (HTTPURLResponse, Data)
         ) async -> HTTPClientTransport {
@@ -2676,7 +2724,9 @@ import Testing
             configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
             await IsolatedMockURLProtocol.setHandler(key: key, handler)
             return HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: false, authorizer: authorizer)
+                endpoint: endpoint, configuration: configuration, streaming: streaming,
+                sseInitializationTimeout: sseInitializationTimeout, protocolVersion: protocolVersion,
+                authorizer: authorizer)
         }
 
         func reply(_ status: Int) -> (HTTPURLResponse, Data) {
@@ -2724,6 +2774,247 @@ import Testing
             try await transport.send(notification)
             await transport.disconnect()
             await #expect(throws: MCPError.self) { try await transport.connect() }
+        }
+
+        @Test("A 2026-07-28 server/discover reply with Mcp-Session-Id opens no GET, and the next POST carries no session ID")
+        func statelessReplySessionID() async throws {
+            actor Sent {
+                private(set) var httpMethods: [String] = []
+                private(set) var sessionIDs: [String?] = []
+                func record(_ request: URLRequest) {
+                    httpMethods.append(request.httpMethod ?? "")
+                    sessionIDs.append(request.value(forHTTPHeaderField: HTTPHeaderName.sessionID))
+                }
+            }
+            let sent = Sent()
+            // With a timeout this long, only a session ID ends the GET stream's wait while the
+            // transport is connected: no didNegotiate here switches the transport.
+            let transport = await makeTransport(streaming: true, sseInitializationTimeout: 3600) { [endpoint] request in
+                await sent.record(request)
+                guard request.httpMethod == "POST",
+                    let body = request.readBody(),
+                    let message = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+                    let id = message["id"] as? Int
+                else {
+                    return (HTTPURLResponse(url: endpoint, statusCode: 405, httpVersion: "HTTP/1.1", headerFields: [:])!, Data())
+                }
+                let response = HTTPURLResponse(
+                    url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json", HTTPHeaderName.sessionID: "stray"])!
+                return (response, Data(#"{"jsonrpc":"2.0","id":\#(id),"result":{"resultType":"complete"}}"#.utf8))
+            }
+            try await transport.connect()
+
+            try await transport.send(
+                Data(
+                    #"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#.utf8))
+            #expect(await transport.sessionID == nil)
+            try await transport.send(
+                Data(
+                    #"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#.utf8))
+            #expect(await transport.sessionID == nil)
+            // disconnect() ends the GET stream's wait with the transport closed: it sends no GET.
+            await transport.disconnect()
+
+            #expect(await sent.httpMethods == ["POST", "POST"])
+            #expect(await sent.sessionIDs == [nil, nil])
+        }
+
+        @Test("A transport configured for 2026-07-28 ignores Mcp-Session-Id even when the message omits _meta")
+        func statelessConfiguredTransportIgnoresSessionID() async throws {
+            actor Sent {
+                private(set) var httpMethods: [String] = []
+                private(set) var sessionIDs: [String?] = []
+                func record(_ request: URLRequest) {
+                    httpMethods.append(request.httpMethod ?? "")
+                    sessionIDs.append(request.value(forHTTPHeaderField: HTTPHeaderName.sessionID))
+                }
+            }
+            let sent = Sent()
+            let transport = await makeTransport(
+                streaming: true, sseInitializationTimeout: 0.05, protocolVersion: Version.v2026_07_28
+            ) { [endpoint] request in
+                await sent.record(request)
+                let response = HTTPURLResponse(
+                    url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json", HTTPHeaderName.sessionID: "stray"])!
+                return (response, Data(#"{"jsonrpc":"2.0","id":1,"result":{}}"#.utf8))
+            }
+            try await transport.connect()
+
+            // Message carries no _meta protocolVersion; transport's configured protocolVersion is 2026-07-28.
+            try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.utf8))
+            #expect(await transport.sessionID == nil)
+            // Past sseInitializationTimeout: no standalone GET stream opens for a stateless revision.
+            try await Task.sleep(for: .milliseconds(100))
+            try await transport.send(Data(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.utf8))
+            #expect(await transport.sessionID == nil)
+            await transport.disconnect()
+
+            #expect(await sent.httpMethods == ["POST", "POST"])
+            #expect(await sent.sessionIDs == [nil, nil])
+        }
+
+        @Test("A 2026-07-28 transport falling back to handshake initialize records Mcp-Session-Id and opens GET")
+        func statelessConfiguredTransportHandshakeFallbackKeepsSessionID() async throws {
+            actor Recorded {
+                private(set) var initializedSessionID: String?
+                private(set) var initializedVersion: String?
+                private(set) var getSessionID: String?
+                func recordInitialized(sessionID: String?, version: String?) {
+                    initializedSessionID = sessionID
+                    initializedVersion = version
+                }
+                func recordGET(sessionID: String?) {
+                    getSessionID = sessionID
+                }
+            }
+            let recorded = Recorded()
+            let transport = await makeTransport(
+                streaming: true, sseInitializationTimeout: 0.05, protocolVersion: Version.v2026_07_28
+            ) { [endpoint] request in
+                if request.httpMethod == "GET" {
+                    await recorded.recordGET(sessionID: request.value(forHTTPHeaderField: HTTPHeaderName.sessionID))
+                    let response = HTTPURLResponse(
+                        url: endpoint, statusCode: 405, httpVersion: "HTTP/1.1", headerFields: [:])!
+                    return (response, Data())
+                }
+                let body = request.readBody() ?? Data()
+                let json = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+                let method = json["method"] as? String
+                let id = json["id"]
+                if method == ServerDiscover.name {
+                    let response = HTTPURLResponse(
+                        url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                        headerFields: ["Content-Type": "application/json"])!
+                    let reply = try JSONSerialization.data(withJSONObject: [
+                        "jsonrpc": "2.0", "id": id as Any,
+                        "error": ["code": -32601, "message": "Method not found"],
+                    ])
+                    return (response, reply)
+                }
+                if method == Initialize.name {
+                    let response = HTTPURLResponse(
+                        url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                        headerFields: ["Content-Type": "application/json", HTTPHeaderName.sessionID: "hs-sess"])!
+                    let reply = try JSONSerialization.data(withJSONObject: [
+                        "jsonrpc": "2.0", "id": id as Any,
+                        "result": [
+                            "protocolVersion": Version.v2025_11_25,
+                            "capabilities": [String: Any](),
+                            "serverInfo": ["name": "legacy", "version": "1"],
+                        ],
+                    ])
+                    return (response, reply)
+                }
+                if method == InitializedNotification.name {
+                    await recorded.recordInitialized(
+                        sessionID: request.value(forHTTPHeaderField: HTTPHeaderName.sessionID),
+                        version: request.value(forHTTPHeaderField: HTTPHeaderName.protocolVersion))
+                    let response = HTTPURLResponse(
+                        url: endpoint, statusCode: 202, httpVersion: "HTTP/1.1", headerFields: [:])!
+                    return (response, Data())
+                }
+                let response = HTTPURLResponse(
+                    url: endpoint, statusCode: 202, httpVersion: "HTTP/1.1", headerFields: [:])!
+                return (response, Data())
+            }
+            let client = Client(name: "c", version: "1", configuration: .init(protocolMode: .automatic))
+            try await client.connect(transport: transport)
+
+            #expect(await transport.sessionID == "hs-sess")
+            #expect(await recorded.initializedSessionID == "hs-sess")
+            #expect(await recorded.initializedVersion == Version.v2025_11_25)
+            #expect(await eventually { await recorded.getSessionID == "hs-sess" })
+
+            await client.disconnect()
+        }
+
+        @Test("acceptStandaloneStream rejects a late 200 reply after switching to stateless, on 2026-07-28, or disconnecting")
+        func acceptStandaloneStreamRejectsAfterStatelessOrDisconnect() async throws {
+            let key = UUID().uuidString
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [IsolatedMockURLProtocol.self]
+            configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
+            await IsolatedMockURLProtocol.setHandler(key: key) { [endpoint] _ in
+                let response = HTTPURLResponse(
+                    url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "text/event-stream", HTTPHeaderName.sessionID: "stray"])!
+                return (response, Data("data: {}\n\n".utf8))
+            }
+            let session = URLSession(configuration: configuration)
+            let streaming = StreamingSession(configuration: configuration)
+            defer {
+                streaming.invalidate(along: session)
+            }
+
+            func makeReply() async throws -> HTTPClientTransport.EventStreamReply {
+                let (body, _) = try await session.responseBody(for: URLRequest(url: endpoint), streaming: streaming)
+                return HTTPClientTransport.EventStreamReply(
+                    stream: body, statusCode: 200,
+                    headers: [HTTPHeaderName.sessionID: "stray"], sessionID: "stray", sentSessionID: nil)
+            }
+
+            // Case 1: transport switched to stateless while GET was in flight.
+            let statelessTransport = HTTPClientTransport(
+                endpoint: endpoint, configuration: configuration, streaming: false)
+            try await statelessTransport.connect()
+            await statelessTransport.didNegotiate(protocolVersion: Version.v2026_07_28)
+            let statelessReply = try await makeReply()
+            await #expect(throws: CancellationError.self) {
+                try await statelessTransport.acceptStandaloneStream(statelessReply)
+            }
+            #expect(await statelessTransport.sessionID == nil)
+            await statelessTransport.disconnect()
+
+            // Case 2: transport initialized with 2026-07-28 (before didNegotiate).
+            let configuredStateless = HTTPClientTransport(
+                endpoint: endpoint, configuration: configuration, streaming: false,
+                protocolVersion: Version.v2026_07_28)
+            try await configuredStateless.connect()
+            let configuredReply = try await makeReply()
+            await #expect(throws: CancellationError.self) {
+                try await configuredStateless.acceptStandaloneStream(configuredReply)
+            }
+            #expect(await configuredStateless.sessionID == nil)
+            await configuredStateless.disconnect()
+
+            // Case 3: transport disconnected while GET was in flight.
+            let disconnectedTransport = HTTPClientTransport(
+                endpoint: endpoint, configuration: configuration, streaming: false)
+            try await disconnectedTransport.connect()
+            await disconnectedTransport.disconnect()
+            let disconnectedReply = try await makeReply()
+            await #expect(throws: CancellationError.self) {
+                try await disconnectedTransport.acceptStandaloneStream(disconnectedReply)
+            }
+            #expect(await disconnectedTransport.sessionID == nil)
+        }
+
+        @Test("abandonRequest returns true and cancels the POST before didNegotiate on a 2026-07-28 transport")
+        func abandonRequestReturnsTrueBeforeDidNegotiateOnStatelessTransport() async throws {
+            let gate = AuthorizerGate()
+            let (entered, enteredContinuation) = AsyncStream<Void>.makeStream()
+            let transport = await makeTransport(
+                streaming: false, protocolVersion: Version.v2026_07_28
+            ) { [self] _ in
+                enteredContinuation.yield()
+                await gate.wait()
+                return reply(200)
+            }
+            try await transport.connect()
+
+            let send = Task { try await transport.send(request) }
+            for await _ in entered { break }
+
+            // Before didNegotiate, protocolVersion is 2026-07-28 (no sessions), so abandoning
+            // the request reports true (peer learns via closed POST) and ends the in-flight send.
+            let handled = await transport.abandonRequest(.string("r1"))
+            #expect(handled == true)
+            await gate.open()
+            let finished = await outcome(within: .seconds(10)) { try await send.value }
+            #expect(!finished.didTimeOut, "abandoned POST did not finish")
+            await transport.disconnect()
         }
 
         @Test("disconnect() ends a notification's POST that waits for its response")

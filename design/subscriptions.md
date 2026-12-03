@@ -117,7 +117,8 @@ await subscription.cancel()
 - Notifications on the stream go to the handlers registered with `onNotification`, like any
   other notification.
 - `Subscription.cancel()` calls `Client.cancelRequest(id)`. On a stateless HTTP connection that
-  aborts the POST (`HTTPClientTransport.cancelRequest`) and sends no `notifications/cancelled`.
+  aborts the POST (`Transport.abandonRequest(_:)`, which returns `true` there) and sends no
+  `notifications/cancelled`.
   On other transports it sends `notifications/cancelled`.
 - `Subscription.finished()` waits for the request: it returns on a graceful end and throws on
   failure or cancellation.

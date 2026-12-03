@@ -662,38 +662,38 @@ struct OAuthAuthorizationTests {
     }
 
     @Test("BearerTokenValidator allows valid token with nil audience (opaque token)")
-    func testBearerValidatorNilAudienceAllows() {
+    func testBearerValidatorNilAudienceAllows() async {
         let validator = makeBearerValidator { _, _, _ in
             .valid(BearerTokenInfo(audience: nil))
         }
-        let result = validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
+        let result = await validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
         #expect(result == nil)
     }
 
     @Test("BearerTokenValidator allows token with matching audience")
-    func testBearerValidatorMatchingAudienceAllows() {
+    func testBearerValidatorMatchingAudienceAllows() async {
         let validator = makeBearerValidator { _, _, _ in
             .valid(BearerTokenInfo(audience: ["https://api.example.com"]))
         }
-        let result = validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
+        let result = await validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
         #expect(result == nil)
     }
 
     @Test("BearerTokenValidator allows token when one aud entry matches")
-    func testBearerValidatorOneOfMultipleAudienceMatches() {
+    func testBearerValidatorOneOfMultipleAudienceMatches() async {
         let validator = makeBearerValidator { _, _, _ in
             .valid(BearerTokenInfo(audience: ["https://other.example.com", "https://api.example.com"]))
         }
-        let result = validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
+        let result = await validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
         #expect(result == nil)
     }
 
     @Test("BearerTokenValidator returns 401 invalid_token when audience does not match")
-    func testBearerValidatorAudienceMismatchReturns401() {
+    func testBearerValidatorAudienceMismatchReturns401() async {
         let validator = makeBearerValidator { _, _, _ in
             .valid(BearerTokenInfo(audience: ["https://other.example.com"]))
         }
-        let result = validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
+        let result = await validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
         #expect(result?.statusCode == 401)
         let challenge = result?.headers[HTTPHeaderName.wwwAuthenticate]
         #expect(challenge?.contains("error=\"invalid_token\"") == true)
@@ -701,12 +701,12 @@ struct OAuthAuthorizationTests {
     }
 
     @Test("BearerTokenValidator returns 401 invalid_token when token is expired")
-    func testBearerValidatorExpiredTokenReturns401() {
+    func testBearerValidatorExpiredTokenReturns401() async {
         let pastDate = Date(timeIntervalSinceNow: -3600)
         let validator = makeBearerValidator { _, _, _ in
             .valid(BearerTokenInfo(expiresAt: pastDate))
         }
-        let result = validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
+        let result = await validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
         #expect(result?.statusCode == 401)
         let challenge = result?.headers[HTTPHeaderName.wwwAuthenticate]
         #expect(challenge?.contains("error=\"invalid_token\"") == true)
@@ -714,23 +714,23 @@ struct OAuthAuthorizationTests {
     }
 
     @Test("BearerTokenValidator allows token that has not yet expired")
-    func testBearerValidatorNonExpiredTokenAllows() {
+    func testBearerValidatorNonExpiredTokenAllows() async {
         let futureDate = Date(timeIntervalSinceNow: 3600)
         let validator = makeBearerValidator { _, _, _ in
             .valid(BearerTokenInfo(expiresAt: futureDate))
         }
-        let result = validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
+        let result = await validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
         #expect(result == nil)
     }
 
     @Test("BearerTokenValidator checks expiry before audience")
-    func testBearerValidatorExpiryCheckedBeforeAudience() {
+    func testBearerValidatorExpiryCheckedBeforeAudience() async {
         let pastDate = Date(timeIntervalSinceNow: -1)
         let validator = makeBearerValidator { _, _, _ in
             // Expired token but matching audience — expiry should win
             .valid(BearerTokenInfo(audience: ["https://api.example.com"], expiresAt: pastDate))
         }
-        let result = validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
+        let result = await validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
         #expect(result?.statusCode == 401)
         let challenge = result?.headers[HTTPHeaderName.wwwAuthenticate]
         #expect(challenge?.contains("Token has expired") == true)

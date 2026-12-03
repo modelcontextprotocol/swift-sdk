@@ -312,6 +312,11 @@ private func makeTaskServer(
                 let names = [first["q"], second["q"]].map { $0?.elicitation?.content?["name"]?.stringValue ?? "?" }
                 return .init(content: [.text(text: names.joined(separator: ","))])
             }
+        case "askKelvin":
+            return try await Server.runAsTask { task in
+                let answer = try await task.requestInput(["K": .elicitation(message: "Name?")])
+                return .init(content: [.text(text: answer["K"]?.elicitation?.content?["name"]?.stringValue ?? "?")])
+            }
         case "toolError":
             return try await Server.runAsTask { _ in .init(content: [.text(text: "bad")], isError: true) }
         case "dataText":
@@ -381,6 +386,7 @@ private struct TaskServer {
         Tool(name: "must", description: nil, inputSchema: [:], execution: .init(taskSupport: .required)),
         Tool(name: "ask", description: nil, inputSchema: [:], execution: .init(taskSupport: .optional)),
         Tool(name: "askTwice", description: nil, inputSchema: [:], execution: .init(taskSupport: .optional)),
+        Tool(name: "askKelvin", description: nil, inputSchema: [:], execution: .init(taskSupport: .optional)),
         Tool(name: "toolError", description: nil, inputSchema: [:], execution: .init(taskSupport: .optional)),
         Tool(name: "protocolError", description: nil, inputSchema: [:], execution: .init(taskSupport: .optional)),
         Tool(name: "plainError", description: nil, inputSchema: [:], execution: .init(taskSupport: .optional)),
@@ -647,6 +653,130 @@ struct StatelessTaskServerTests {
         let done = try await server.wait(id)
         #expect(done["status"] == "completed")
         #expect(done["result"]?.objectValue?["content"] == [["type": "text", "text": "Ada"]])
+    }
+
+    @Test("Input: a response key answers only the request key with the same code points")
+    func inputKeysMatchExactly() async throws {
+        let server = try await TaskServer()
+        defer { Task { await server.stop() } }
+        let id = try #require(try await server.call("askKelvin")["taskId"]?.stringValue)
+        let waiting = try await server.wait(id, for: "input_required")
+        #expect(waiting["inputRequests"]?.objectValue?.keys.sorted() == ["K"])
+
+        // U+212A KELVIN SIGN: equal to "K" as a Swift string, another key.
+        let answer: Value = ["action": "accept", "content": ["name": "Ada"]]
+        let ignored = try await server.result(
+            UpdateTask.name, ["taskId": .string(id), "inputResponses": ["\u{212A}": answer]])
+        #expect(ignored["resultType"] == "complete")
+        let still = try await server.get(id)
+        #expect(still["status"] == "input_required")
+        #expect(still["inputRequests"]?.objectValue?.keys.sorted() == ["K"])
+
+        _ = try await server.result(UpdateTask.name, ["taskId": .string(id), "inputResponses": ["K": answer]])
+        let done = try await server.wait(id)
+        #expect(done["status"] == "completed")
+        #expect(done["result"]?.objectValue?["content"] == [["type": "text", "text": "Ada"]])
+    }
+
+    @Test("A task id names only the task with the same code points")
+    func taskIDsMatchExactly() async throws {
+        let manager = TaskManager()
+        try await manager.store.insert(
+            TaskRecord(
+                id: "task-K", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
+                status: .completed, createdAt: Date(), ttlMs: nil, pollIntervalMs: 10,
+                result: try Value(CallTool.Result(content: [.text(text: "stored")]))))
+        let server = try await TaskServer(manager: manager)
+        defer { Task { await server.stop() } }
+
+        #expect(try await server.get("task-K")["taskId"] == "task-K")
+        // U+212A KELVIN SIGN: equal to "K" as a Swift string, another id.
+        let sign = "task-\u{212A}"
+        #expect(try await server.errorCode(GetTask.name, ["taskId": .string(sign)]) == -32602)
+        #expect(try await server.errorCode(CancelTask.name, ["taskId": .string(sign)]) == -32602)
+        #expect(
+            try await server.errorCode(
+                UpdateTask.name, ["taskId": .string(sign), "inputResponses": ["k": ["action": "decline"]]]) == -32602)
+    }
+
+    @Test("InMemoryTaskStore and TaskManager match task IDs and owners by exact code points")
+    func storeAndManagerMatchIDsAndOwnersExactly() async throws {
+        // U+212A KELVIN SIGN equals "K" under Swift canonical equality.
+        let (kelvinID, signID) = ("task-K", "task-\u{212A}")
+        let (kelvinOwner, signOwner) = ("owner-K", "owner-\u{212A}")
+
+        // InMemoryTaskStore keeps canonically equivalent IDs and owners distinct.
+        let store = InMemoryTaskStore()
+        let first = TaskRecord(
+            id: kelvinID, owner: kelvinOwner, protocolVersion: Version.v2026_07_28, method: CallTool.name,
+            status: .completed, createdAt: Date(), ttlMs: nil, pollIntervalMs: 10)
+        let second = TaskRecord(
+            id: signID, owner: signOwner, protocolVersion: Version.v2026_07_28, method: CallTool.name,
+            status: .completed, createdAt: Date(), ttlMs: nil, pollIntervalMs: 10)
+        await store.insert(first)
+        await store.insert(second)
+        #expect(await store.record(id: kelvinID)?.id.isExactly(kelvinID) == true)
+        #expect(await store.record(id: signID)?.id.isExactly(signID) == true)
+        #expect(await store.records(owner: kelvinOwner).map(\.id).map(ExactString.init) == [ExactString(kelvinID)])
+        #expect(await store.records(owner: signOwner).map(\.id).map(ExactString.init) == [ExactString(signID)])
+        await store.remove(id: signID)
+        #expect(await store.record(id: kelvinID) != nil)
+        #expect(await store.record(id: signID) == nil)
+
+        // A canonical String-keyed custom store must not have an expired task removed
+        // when looked up under a mismatched spelling, and must remove by the record's own ID.
+        actor CanonicalStore: TaskStore {
+            var tasks: [String: TaskRecord] = [:]
+            private(set) var removedIDs: [String] = []
+            func insert(_ record: TaskRecord) { tasks[record.id] = record }
+            func record(id: String) -> TaskRecord? { tasks[id] }
+            func update(_ record: TaskRecord) { tasks[record.id] = record }
+            func remove(id: String) {
+                removedIDs.append(id)
+                tasks[id] = nil
+            }
+            func records(owner: String?) -> [TaskRecord] { tasks.values.filter { $0.owner == owner } }
+            func removeExpired(asOf date: Date) -> [String] { [] }
+        }
+        let customStore = CanonicalStore()
+        let expired = TaskRecord(
+            id: kelvinID, owner: kelvinOwner, protocolVersion: Version.v2026_07_28, method: CallTool.name,
+            status: .working, createdAt: Date().addingTimeInterval(-60), ttlMs: 1, pollIntervalMs: 10)
+        await customStore.insert(expired)
+        let customManager = TaskManager(store: customStore) { $0.clientInfo?.name }
+        let kelvinContext = Server.HandlerContext(
+            id: 1, httpContext: nil, clientInfo: .init(name: kelvinOwner, version: "1"))
+        let signContext = Server.HandlerContext(
+            id: 2, httpContext: nil, clientInfo: .init(name: signOwner, version: "1"))
+
+        // Mismatched spelling must return nil without expiring or removing the real task.
+        #expect(try await customManager.lookup(signID, context: kelvinContext, generation: .v2) == nil)
+        #expect(await customStore.removedIDs.isEmpty)
+        // Exact spelling expires and removes by the record's exact ID.
+        #expect(try await customManager.lookup(kelvinID, context: kelvinContext, generation: .v2) == nil)
+        #expect(await customStore.removedIDs.map(ExactString.init) == [ExactString(kelvinID)])
+
+        // Owner isolation in lookup, list, and per-principal capacity.
+        let ownerManager = TaskManager(
+            configuration: .init(maxActiveTasks: 10, maxActiveTasksPerPrincipal: 1)
+        ) { $0.clientInfo?.name }
+        let createdForKelvin = try #require(
+            try await ownerManager.create(
+                context: kelvinContext, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: nil, pollInterval: nil))
+        #expect(try await ownerManager.lookup(createdForKelvin.id, context: kelvinContext, generation: .v2) != nil)
+        #expect(try await ownerManager.lookup(createdForKelvin.id, context: signContext, generation: .v2) == nil)
+        #expect(try await ownerManager.list(context: signContext, generation: .v2).isEmpty)
+        // Per-principal limit of 1 for kelvinOwner does not block canonically equivalent signOwner.
+        let createdForSign = try await ownerManager.create(
+            context: signContext, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+            requestedTTL: nil, ttl: nil, pollInterval: nil)
+        #expect(createdForSign != nil)
+        // Second task for kelvinOwner is blocked by its own per-principal limit of 1.
+        let blockedForKelvin = try await ownerManager.create(
+            context: kelvinContext, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+            requestedTTL: nil, ttl: nil, pollInterval: nil)
+        #expect(blockedForKelvin == nil)
     }
 
     @Test("Input keys stay unique for the life of the task")
@@ -1124,6 +1254,49 @@ struct ClientTaskTests {
         #expect(await client.taskPollerCount() == 0)
     }
 
+    @Test("A task notification wakes only the poller of the task with the same code points")
+    func taskNotificationsMatchExactly() async throws {
+        let transport = MockTransport()
+        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let initialize = Task {
+            try await transport.waitForSentMessages()
+            let data = try #require(await transport.sentMessages.last?.data(using: .utf8))
+            let request = try JSONDecoder().decode(Request<Initialize>.self, from: data)
+            try await transport.queue(
+                response: Initialize.response(
+                    id: request.id,
+                    result: .init(
+                        protocolVersion: Version.latestHandshake, capabilities: .init(tools: .init()),
+                        serverInfo: .init(name: "s", version: "1"), instructions: nil)))
+        }
+        try await client.connect(transport: transport)
+        try await initialize.value
+        defer { Task { await client.disconnect() } }
+        func notify(_ escapedID: String) async {
+            await transport.queue(
+                data: Data(
+                    #"{"jsonrpc":"2.0","method":"notifications/tasks/status","params":{"taskId":"\#(escapedID)","status":"working","createdAt":"2026-01-01T00:00:00Z","lastUpdatedAt":"2026-01-01T00:00:00Z","ttlMs":null}}"#
+                        .utf8))
+        }
+
+        let exact = Task { try await client.waitForTask("task-K", timeout: .seconds(60)) }
+        #expect(await eventually { await client.taskPollerCount() == 1 })
+
+        // U+212A KELVIN SIGN: equal to "K" as a Swift string, another task.
+        // Its poller returns once the notification is handled.
+        await notify(#"task-\u212A"#)
+        let sign = await outcome(within: .seconds(10)) {
+            try await client.waitForTask("task-\u{212A}", timeout: .seconds(60))
+        }
+        #expect(!sign.didTimeOut, "the notification did not reach its own task")
+        #expect(await client.taskPollerCount() == 1, "the notification woke the poller of another task")
+
+        await notify("task-K")
+        let woken = await outcome(within: .seconds(10)) { try await exact.value }
+        #expect(!woken.didTimeOut)
+        #expect(await client.taskPollerCount() == 0)
+    }
+
     @Test("Poll intervals are kept within the configured bounds")
     func pollBounds() throws {
         let options = Client.Configuration.Tasks(
@@ -1422,6 +1595,21 @@ struct HandshakeTaskServerTests {
         #expect(listed["tasks"]?.arrayValue?.compactMap { $0.objectValue?["taskId"] } == [first, second])
         #expect(listed["nextCursor"] == nil)
         #expect(try await server.errorCode(ListTasks.name, ["cursor": "bogus"]) == -32602)
+    }
+
+    @Test("A tasks/list cursor names only the task with the same code points")
+    func listCursorMatchesExactly() async throws {
+        let manager = TaskManager { context in context.clientInfo?.name }
+        try await manager.store.insert(
+            TaskRecord(
+                id: "task-K", owner: "c", protocolVersion: Version.v2025_11_25, method: CallTool.name,
+                createdAt: Date(), ttlMs: nil, pollIntervalMs: 10))
+        let server = try await HandshakeTaskServer(manager: manager)
+        defer { Task { await server.stop() } }
+        let listed = try await server.result(ListTasks.name, ["cursor": "task-K"])
+        #expect(listed["tasks"]?.arrayValue?.compactMap { $0.objectValue?["taskId"] } == ["task-K"])
+        // U+212A KELVIN SIGN: equal to "K" as a Swift string, another id.
+        #expect(try await server.errorCode(ListTasks.name, ["cursor": "task-\u{212A}"]) == -32602)
     }
 
     @Test("tasks/update does not exist at 2025-11-25; a v1 task is not visible at 2026-07-28")
@@ -2295,37 +2483,20 @@ struct TaskLifecycleEdgeTests {
 }
 
 /// Fails the next send of a method once armed, as a dropped connection does.
-private actor FlakyTransport: Transport {
-    nonisolated let logger = Logger(label: "test.flaky")
-    private let base: any Transport
+private actor FlakyTransport: TransportWrapper {
+    nonisolated let wrapped: any Transport
     private var failing: String?
 
-    init(_ base: any Transport) { self.base = base }
+    init(_ wrapped: any Transport) { self.wrapped = wrapped }
 
     func failNext(_ method: String) { failing = method }
 
-    func connect() async throws { try await base.connect() }
-    func disconnect() async { await base.disconnect() }
-    func send(_ data: Data) async throws {
+    func send(_ data: Data, options: TransportSendOptions) async throws {
         if let failing, (try? JSONDecoder().decode(Value.self, from: data))?.objectValue?["method"] == .string(failing) {
             self.failing = nil
             throw MCPError.transportError(POSIXError(.ECONNRESET))
         }
-        try await base.send(data)
-    }
-    func receive() -> AsyncThrowingStream<Data, Swift.Error> {
-        let base = self.base
-        return AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    for try await data in await base.receive() { continuation.yield(data) }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
+        try await wrapped.send(data, options: options)
     }
 }
 

@@ -388,6 +388,27 @@ struct GuidesSnippetTests {
         _ = await makeLoggedTransports()
     }
 
+    @Test("WireLog's receive() returns one stream")
+    func wireLogReceivesOnce() async throws {
+        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let log = WireLog(clientEnd, logger: makeDebugLogger())
+        let first = await log.receive()
+        _ = await log.receive()
+        try await log.connect()
+        try await serverEnd.connect()
+        try await serverEnd.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+
+        // The message reaches the stream of the first call, and is recorded once.
+        var messages = first.makeAsyncIterator()
+        let message = try #require(try await messages.next())
+        #expect(String(decoding: message, as: UTF8.self).contains("notifications/initialized"))
+        #expect(await log.lines.filter { $0.hasPrefix("receive: ") }.count == 1)
+
+        await log.disconnect()
+        #expect(try await messages.next() == nil)
+        await serverEnd.disconnect()
+    }
+
     @Test("Undeclared capabilities give -32601 in both eras", arguments: [
         (Client.ProtocolMode.handshake, "Unknown method: prompts/list"),
         (Client.ProtocolMode.automatic, "capability not declared by the server"),

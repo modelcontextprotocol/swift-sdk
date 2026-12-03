@@ -624,7 +624,7 @@ Read capabilities from the context, not from what one client sent earlier: at 20
 
 ### HTTP context
 
-`httpContext` is the originating `HTTPRequest` (method, headers, body, path) when the transport conforms to `HTTPContextProviding`. `StatefulHTTPServerTransport` and `StatelessHTTPServerTransport` do; `StdioTransport` and `InMemoryTransport` do not, so it is `nil` there. `HTTPRequest.header(_:)` looks headers up case-insensitively and joins repeated ones; `headerValues(_:)` returns the value of each field line.
+`httpContext` is the originating `HTTPRequest` (method, headers, body, path), from the transport's `httpRequest(for:)`. `StatefulHTTPServerTransport` and `StatelessHTTPServerTransport` return it; `StdioTransport` and `InMemoryTransport` return `nil`. `HTTPRequest.header(_:)` looks headers up case-insensitively and joins repeated ones; `headerValues(_:)` returns the value of each field line.
 
 %include Examples/Snippets/Server/Context.swift http-context
 
@@ -662,7 +662,7 @@ At 2026-07-28 the SDK answers -32601 for the methods of an undeclared capability
 
 ## Lifecycle
 
-`start(transport:initializeHook:statelessRequestHook:)` registers the built-in handlers, connects the transport and starts the receive loop. It returns once the loop is running. `waitUntilCompleted()` returns when the loop ends, for example when the transport closes. `stop()` ends the listen streams, cancels the loop, fails pending server-to-client requests with -32603 "Server disconnected" and disconnects the transport.
+`start(transport:initializeHook:statelessRequestHook:)` registers the built-in handlers, connects the transport and starts the receive loop. It returns once the loop is running. `waitUntilCompleted()` returns when the loop ends normally: when the transport finishes its receive stream, for example when stdin closes, when the stream throws `MCPError.connectionClosed` because the peer closed the connection, and after `stop()`. It throws any other error the stream throws, for example `MCPError.transportError` when a read from stdin fails, so a stdio server can exit with a failure status. Every caller gets the same outcome, and a call after the end gets it at once. Each `start` begins a new run, after any `stop()` in progress has disconnected its transport: from then on a call waits for that run, and a call before then gets the stopped run's outcome. When `start` throws after beginning a run, for example because the transport fails to connect, the wait throws the same error until the next `start`; a `start` while a run is already active throws without affecting it. A `stop()` while `start` is still connecting ends the run normally instead, and `start` throws. Cancelling the caller doesn't end the wait: to stop the server on cancellation, call `stop()` from a cancellation handler, as below, and the wait returns once `stop()` has disconnected the transport. `stop()` ends the listen streams, cancels the loop, fails pending server-to-client requests with -32603 "Server disconnected" and disconnects the transport. A `stop()` or `start` called while a `stop()` is in progress waits until that one has disconnected the transport.
 
 %include Examples/Snippets/Server/Server.swift lifecycle-run
 
@@ -707,9 +707,10 @@ struct MCPService: Service {
 
     func run() async throws {
         try await server.start(transport: StdioTransport())
-        // Returns when the transport closes, or after `stop()`.
-        await withTaskCancellationOrGracefulShutdownHandler {
-            await server.waitUntilCompleted()
+        // Returns when the transport closes, or once `stop()` has disconnected it; throws
+        // when the transport fails.
+        try await withTaskCancellationOrGracefulShutdownHandler {
+            try await server.waitUntilCompleted()
         } onCancelOrGracefulShutdown: {
             Task { await server.stop() }
         }

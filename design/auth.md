@@ -10,7 +10,8 @@ client registration, RFC 7591, or a Client ID Metadata Document, CIMD), obtains 
 
 The SDK implements the client side in `Sources/MCP/Base/Authorization/`. On the server side it
 provides HTTP validators: `ProtectedResourceMetadataValidator` serves PRM and
-`BearerTokenValidator` checks tokens with an application closure.
+`BearerTokenValidator` checks tokens with an `async` application closure, which may call an
+introspection endpoint (RFC 7662).
 
 1.0.0 adds issuer checks (RFC 8414 §3.3, RFC 9207, SEP-2468),
 `application_type` (SEP-837), authorization server migration (SEP-2352) and the 2025-03-26

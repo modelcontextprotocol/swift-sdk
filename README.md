@@ -54,12 +54,13 @@ targets: [
 ]
 ```
 
-## A server in 30 lines
+## A server in 40 lines
 
 This server has one tool and runs over stdio
 ([Examples/hello-server/main.swift](Examples/hello-server/main.swift)):
 
 ```swift
+import Foundation
 import MCP
 
 let server = Server(
@@ -89,7 +90,13 @@ await server.withMethodHandler(CallTool.self) { params in
 }
 
 try await server.start(transport: StdioTransport())
-await server.waitUntilCompleted()
+do {
+    // Returns when standard input closes; throws when reading it fails.
+    try await server.waitUntilCompleted()
+} catch {
+    FileHandle.standardError.write(Data("hello-server: \(error)\n".utf8))
+    exit(1)
+}
 ```
 
 A client calls it the same way in either era:

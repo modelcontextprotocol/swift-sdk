@@ -161,35 +161,37 @@ public protocol TaskStore: Sendable {
 /// ``TaskManager/Configuration/maximumTTL``, or with a store that limits what
 /// it keeps.
 public actor InMemoryTaskStore: TaskStore {
-    private var tasks: [String: TaskRecord] = [:]
+    private var tasks: [ExactString: TaskRecord] = [:]
 
     /// Creates an empty store.
     public init() {}
 
     /// Adds a new task.
     public func insert(_ record: TaskRecord) {
-        tasks[record.id] = record
+        tasks[ExactString(record.id)] = record
     }
 
     /// The task with `id`, or `nil`.
     public func record(id: String) -> TaskRecord? {
-        tasks[id]
+        tasks[ExactString(id)]
     }
 
     /// Replaces the stored task with the same id; does nothing for an unknown task.
     public func update(_ record: TaskRecord) {
-        guard tasks[record.id] != nil else { return }
-        tasks[record.id] = record
+        let key = ExactString(record.id)
+        guard tasks[key] != nil else { return }
+        tasks[key] = record
     }
 
     /// Removes the task with `id`.
     public func remove(id: String) {
-        tasks[id] = nil
+        tasks[ExactString(id)] = nil
     }
 
     /// The tasks of `owner`, oldest first.
     public func records(owner: String?) -> [TaskRecord] {
-        tasks.values.filter { $0.owner == owner }.sorted {
+        let exactOwner = owner.map(ExactString.init)
+        return tasks.values.filter { $0.owner.map(ExactString.init) == exactOwner }.sorted {
             ($0.createdAt, $0.id) < ($1.createdAt, $1.id)
         }
     }
@@ -197,7 +199,7 @@ public actor InMemoryTaskStore: TaskStore {
     /// Removes the tasks whose lifetime ended at `date` and returns their ids.
     public func removeExpired(asOf date: Date) -> [String] {
         let expired = tasks.values.filter { $0.isExpired(at: date) }.map(\.id)
-        for id in expired { tasks[id] = nil }
+        for id in expired { tasks[ExactString(id)] = nil }
         return expired
     }
 }
@@ -302,18 +304,18 @@ public actor TaskManager {
 
     /// The tasks that are not finished, which this process runs or waits on.
     /// The cache is authoritative while a task runs.
-    private var active: [String: TaskRecord] = [:]
+    private var active: [ExactString: TaskRecord] = [:]
     /// The work of each running task.
-    private var work: [String: Task<Void, Never>] = [:]
+    private var work: [ExactString: Task<Void, Never>] = [:]
     /// Outstanding `requestInput` calls by task, then by token.
-    private var exchanges: [String: [Int: Exchange]] = [:]
+    private var exchanges: [ExactString: [Int: Exchange]] = [:]
     /// The input keys each task has sent, so a key is never reused.
-    private var usedInputKeys: [String: Set<String>] = [:]
+    private var usedInputKeys: [ExactString: Set<String>] = [:]
     /// Input requests being sent to the client by a `tasks/result` (2025-11-25).
-    private var delivering: [String: Set<String>] = [:]
+    private var delivering: [ExactString: Set<String>] = [:]
     private var nextToken = 0
     /// Waiters for the next change of a task, by token.
-    private var changeWaiters: [String: [Int: ResponseSlot<Void>]] = [:]
+    private var changeWaiters: [ExactString: [Int: ResponseSlot<Void>]] = [:]
     /// Receives every change, in order, by token.
     private var observers: [Int: AsyncStream<TaskRecord>.Continuation] = [:]
     /// Store writes, in order.
@@ -342,14 +344,14 @@ public actor TaskManager {
     /// task that already finished is unchanged.
     public func complete(_ id: String, with result: CallTool.Result) async throws {
         let value = try Value.preservingStrings(result)
-        work.removeValue(forKey: id)?.cancel()
+        work.removeValue(forKey: ExactString(id))?.cancel()
         await finish(id, .result(value))
     }
 
     /// Fails a task with a protocol error and cancels its work. A task that
     /// already finished is unchanged.
     public func fail(_ id: String, with error: MCPError) async throws {
-        work.removeValue(forKey: id)?.cancel()
+        work.removeValue(forKey: ExactString(id))?.cancel()
         await finish(id, .error(error))
     }
 
@@ -359,16 +361,17 @@ public actor TaskManager {
     public func cancel(_ id: String) async throws -> TaskRecord? {
         guard var record = try await current(id) else { return nil }
         guard !record.status.isTerminal else { return record }
+        let key = ExactString(record.id)
         record.status = .cancelled
         record.statusMessage = record.statusMessage ?? "The task was cancelled"
         record.inputRequests = [:]
         record.lastUpdatedAt = Date()
-        active[id] = record
-        let pending = exchanges.removeValue(forKey: id) ?? [:]
+        active[key] = record
+        let pending = exchanges.removeValue(forKey: key) ?? [:]
         for exchange in pending.values { exchange.slot.resolve(.failure(CancellationError())) }
-        work.removeValue(forKey: id)?.cancel()
+        work.removeValue(forKey: key)?.cancel()
         await persist(record)
-        retire(id)
+        retire(record.id)
         changed(record)
         return record
     }
@@ -415,11 +418,12 @@ public actor TaskManager {
             createdAt: Date(), ttlMs: ttlMs.map { max(1, $0) },
             pollIntervalMs: max(1, (pollInterval ?? configuration.pollInterval).wholeMilliseconds))
         // Reserved before the first suspension, so the limits hold.
-        active[record.id] = record
+        let key = ExactString(record.id)
+        active[key] = record
         do {
             try await store.insert(record)
         } catch {
-            active[record.id] = nil
+            active[key] = nil
             throw error
         }
         creations += 1
@@ -430,8 +434,10 @@ public actor TaskManager {
     private func hasCapacity(for owner: String?) -> Bool {
         guard active.count < configuration.maxActiveTasks else { return false }
         // Without a principal hook every task has the same owner: only the overall limit applies.
+        let exactOwner = owner.map(ExactString.init)
         return !bindsPrincipals
-            || active.values.filter({ $0.owner == owner }).count < configuration.maxActiveTasksPerPrincipal
+            || active.values.filter({ $0.owner.map(ExactString.init) == exactOwner }).count
+                < configuration.maxActiveTasksPerPrincipal
     }
 
     /// Runs the work of a created task.
@@ -440,8 +446,9 @@ public actor TaskManager {
         _ body: @escaping @Sendable (TaskContext) async throws -> CallTool.Result,
         context: TaskContext
     ) {
-        guard active[id] != nil, work[id] == nil else { return }
-        work[id] = Task {
+        let key = ExactString(id)
+        guard active[key] != nil, work[key] == nil else { return }
+        work[key] = Task {
             let outcome: Outcome
             do {
                 let result = try await Server.$currentHandlerContext.withValue(nil) {
@@ -470,7 +477,8 @@ public actor TaskManager {
     }
 
     private func finish(_ id: String, _ outcome: Outcome) async {
-        work[id] = nil
+        let key = ExactString(id)
+        work[key] = nil
         guard var record = try? await current(id), !record.status.isTerminal else { return }
         switch outcome {
         case .result(let value):
@@ -485,8 +493,8 @@ public actor TaskManager {
         }
         record.inputRequests = [:]
         record.lastUpdatedAt = Date()
-        active[id] = record
-        let pending = exchanges.removeValue(forKey: id) ?? [:]
+        active[key] = record
+        let pending = exchanges.removeValue(forKey: key) ?? [:]
         for exchange in pending.values { exchange.slot.resolve(.failure(CancellationError())) }
         await persist(record)
         retire(id)
@@ -495,10 +503,11 @@ public actor TaskManager {
 
     /// Forgets the in-memory state of a finished task.
     private func retire(_ id: String) {
-        if active[id]?.status.isTerminal == true { active[id] = nil }
-        exchanges[id] = nil
-        usedInputKeys[id] = nil
-        delivering[id] = nil
+        let key = ExactString(id)
+        if active[key]?.status.isTerminal == true { active[key] = nil }
+        exchanges[key] = nil
+        usedInputKeys[key] = nil
+        delivering[key] = nil
         wakeWaiters(id)
     }
 
@@ -506,16 +515,17 @@ public actor TaskManager {
 
     /// The task with `id`; `nil` when unknown or expired.
     private func current(_ id: String) async throws -> TaskRecord? {
+        let key = ExactString(id)
         let record: TaskRecord?
-        if let cached = active[id] {
+        if let cached = active[key] {
             record = cached
         } else {
             record = try await store.record(id: id)
         }
-        guard let record else { return nil }
+        guard let record, record.id.isExactly(id) else { return nil }
         if record.isExpired(at: Date()) {
-            await expire([id])
-            try? await store.remove(id: id)
+            await expire([record.id])
+            try? await store.remove(id: record.id)
             return nil
         }
         return record
@@ -523,12 +533,16 @@ public actor TaskManager {
 
     /// The task with `id` as `context`'s caller may see it: `nil` when it is
     /// unknown, expired, owned by someone else or of another generation.
+    /// The id and owner match only the same code points, not a canonically
+    /// equivalent spelling that `String` keys would also find.
     func lookup(_ id: String, context: Server.HandlerContext, generation: TaskGeneration) async throws
         -> TaskRecord?
     {
         let owner = owner(of: context)
         if bindsPrincipals, owner == nil { return nil }
-        guard let record = try await current(id), record.owner == owner, record.generation == generation
+        guard let record = try await current(id),
+            record.owner.map(ExactString.init) == owner.map(ExactString.init),
+            record.generation == generation
         else { return nil }
         return record
     }
@@ -537,10 +551,12 @@ public actor TaskManager {
     func list(context: Server.HandlerContext, generation: TaskGeneration) async throws -> [TaskRecord] {
         let owner = owner(of: context)
         if bindsPrincipals, owner == nil { return [] }
+        let exactOwner = owner.map(ExactString.init)
         let now = Date()
         return try await store.records(owner: owner).compactMap { stored in
-            let record = active[stored.id] ?? stored
-            return record.generation == generation && !record.isExpired(at: now) ? record : nil
+            let record = active[ExactString(stored.id)] ?? stored
+            return record.owner.map(ExactString.init) == exactOwner
+                && record.generation == generation && !record.isExpired(at: now) ? record : nil
         }
     }
 
@@ -553,9 +569,12 @@ public actor TaskManager {
         if let expiresAt = seen.expiresAt {
             timeout = min(timeout, .milliseconds(max(0, Int(expiresAt.timeIntervalSinceNow * 1000))))
         }
-        guard let current = active[id] else {
+        let key = ExactString(id)
+        guard let current = active[key] else {
             // It may also have just finished here.
-            guard try await store.record(id: id) == seen else { return }
+            guard let stored = try await store.record(id: id), stored.id.isExactly(id), stored == seen else {
+                return
+            }
             let interval = Duration.milliseconds(seen.pollIntervalMs ?? configuration.pollInterval.wholeMilliseconds)
             try await Task.sleep(for: min(timeout, interval))
             return
@@ -564,15 +583,15 @@ public actor TaskManager {
         nextToken += 1
         let token = nextToken
         let slot = ResponseSlot<Void>()
-        changeWaiters[id, default: [:]][token] = slot
+        changeWaiters[key, default: [:]][token] = slot
         let timer = Task {
             try? await Task.sleep(for: timeout)
             slot.resolve(.success(()))
         }
         defer {
             timer.cancel()
-            changeWaiters[id]?[token] = nil
-            if changeWaiters[id]?.isEmpty == true { changeWaiters[id] = nil }
+            changeWaiters[key]?[token] = nil
+            if changeWaiters[key]?.isEmpty == true { changeWaiters[key] = nil }
         }
         try await withTaskCancellationHandler {
             try await slot.value()
@@ -583,10 +602,11 @@ public actor TaskManager {
 
     /// Waits until the task finished, expired or no longer runs here.
     func waitUntilFinished(_ id: String) async throws {
-        while let record = active[id], !record.status.isTerminal {
+        let key = ExactString(id)
+        while let record = active[key], !record.status.isTerminal {
             if record.isExpired(at: Date()) {
-                await expire([id])
-                try? await store.remove(id: id)
+                await expire([record.id])
+                try? await store.remove(id: record.id)
                 return
             }
             try await waitForChange(id, from: record, timeout: .seconds(30))
@@ -595,7 +615,7 @@ public actor TaskManager {
 
     /// The number of `waitForChange` calls waiting on the task.
     func changeWaiterCount(_ id: String) -> Int {
-        changeWaiters[id]?.count ?? 0
+        changeWaiters[ExactString(id)]?.count ?? 0
     }
 
     // MARK: Input
@@ -603,29 +623,30 @@ public actor TaskManager {
     /// Asks the client for input and waits for every response.
     func requestInput(_ id: String, _ requests: [String: InputRequest]) async throws -> [String: InputResponse] {
         guard !requests.isEmpty else { return [:] }
-        guard var record = active[id], !record.status.isTerminal else { throw CancellationError() }
-        var used = usedInputKeys[id] ?? []
+        let key = ExactString(id)
+        guard var record = active[key], !record.status.isTerminal else { throw CancellationError() }
+        var used = usedInputKeys[key] ?? []
         var wireKeys: [String: String] = [:]
-        for key in requests.keys.sorted() {
-            var wire = key
+        for requestKey in requests.keys.sorted() {
+            var wire = requestKey
             var suffix = 2
             while used.contains(wire) {
-                wire = "\(key)#\(suffix)"
+                wire = "\(requestKey)#\(suffix)"
                 suffix += 1
             }
             used.insert(wire)
-            wireKeys[key] = wire
-            record.inputRequests[wire] = requests[key]
+            wireKeys[requestKey] = wire
+            record.inputRequests[wire] = requests[requestKey]
         }
-        usedInputKeys[id] = used
+        usedInputKeys[key] = used
         nextToken += 1
         let token = nextToken
         let slot = ResponseSlot<[String: InputResponse]>()
-        exchanges[id, default: [:]][token] = Exchange(
+        exchanges[key, default: [:]][token] = Exchange(
             wireKeys: wireKeys, pending: Set(wireKeys.values), slot: slot)
         record.status = .inputRequired
         record.lastUpdatedAt = Date()
-        active[id] = record
+        active[key] = record
         await persist(record)
         changed(record)
 
@@ -640,14 +661,15 @@ public actor TaskManager {
     /// Withdraws the input requests of a `requestInput` call its caller
     /// cancelled while the task goes on.
     private func withdrawInput(_ id: String, _ token: Int) async {
-        guard let exchange = exchanges[id]?.removeValue(forKey: token),
-            var record = active[id], !record.status.isTerminal
+        let key = ExactString(id)
+        guard let exchange = exchanges[key]?.removeValue(forKey: token),
+            var record = active[key], !record.status.isTerminal
         else { return }
-        for key in exchange.pending { record.inputRequests[key] = nil }
-        delivering[id]?.subtract(exchange.pending)
+        for requestKey in exchange.pending { record.inputRequests[requestKey] = nil }
+        delivering[key]?.subtract(exchange.pending)
         if record.inputRequests.isEmpty { record.status = .working }
         record.lastUpdatedAt = Date()
-        active[id] = record
+        active[key] = record
         await persist(record)
         changed(record)
     }
@@ -655,33 +677,35 @@ public actor TaskManager {
     /// Takes the outstanding input requests no `tasks/result` is sending
     /// yet, by the keys sent; they stay outstanding until answered.
     func claimInput(_ id: String) -> [String: InputRequest] {
-        guard let record = active[id], !record.status.isTerminal else { return [:] }
-        let taken = delivering[id] ?? []
+        let key = ExactString(id)
+        guard let record = active[key], !record.status.isTerminal else { return [:] }
+        let taken = delivering[key] ?? []
         let claimed = record.inputRequests.filter { !taken.contains($0.key) }
-        delivering[id, default: []].formUnion(claimed.keys)
+        delivering[key, default: []].formUnion(claimed.keys)
         return claimed
     }
 
     /// Gives back claimed input requests that were not delivered, for the
     /// next `tasks/result`.
     func releaseInput(_ id: String, _ keys: some Sequence<String>) {
-        delivering[id]?.subtract(keys)
+        delivering[ExactString(id)]?.subtract(keys)
     }
 
     /// Fails the calls waiting for the input requests `keys`: the client
     /// could not answer them.
     func failInput(_ id: String, _ keys: Set<String>, _ error: MCPError) async {
-        delivering[id]?.subtract(keys)
-        guard var record = active[id], !record.status.isTerminal else { return }
-        for key in keys { record.inputRequests[key] = nil }
-        for (token, exchange) in exchanges[id] ?? [:] where !exchange.pending.isDisjoint(with: keys) {
-            exchanges[id]?[token] = nil
-            for key in exchange.pending { record.inputRequests[key] = nil }
+        let key = ExactString(id)
+        delivering[key]?.subtract(keys)
+        guard var record = active[key], !record.status.isTerminal else { return }
+        for requestKey in keys { record.inputRequests[requestKey] = nil }
+        for (token, exchange) in exchanges[key] ?? [:] where !exchange.pending.isDisjoint(with: keys) {
+            exchanges[key]?[token] = nil
+            for requestKey in exchange.pending { record.inputRequests[requestKey] = nil }
             exchange.slot.resolve(.failure(error))
         }
         if record.inputRequests.isEmpty { record.status = .working }
         record.lastUpdatedAt = Date()
-        active[id] = record
+        active[key] = record
         await persist(record)
         changed(record)
     }
@@ -692,41 +716,43 @@ public actor TaskManager {
     /// - Throws: -32602 when a response does not fit its request; -32603 for
     ///   an unfinished task that runs in another process.
     func submit(_ id: String, _ responses: [String: InputResponse]) async throws {
-        guard var record = active[id] else {
+        let key = ExactString(id)
+        guard var record = active[key] else {
             // Stored by another process: its work, and the calls that wait
             // for input, are not here.
-            if let stored = try await store.record(id: id), !stored.status.isTerminal {
+            if let stored = try await store.record(id: id), stored.id.isExactly(id), !stored.status.isTerminal {
                 throw MCPError.internalError("The task does not run in this process; its input cannot be delivered")
             }
             return
         }
         guard !record.status.isTerminal else { return }
         var accepted: [String: InputResponse] = [:]
-        for (key, response) in responses {
-            guard let request = record.inputRequests[key] else { continue }
-            accepted[key] = try Self.response(response, fitting: request, key: key)
+        for (responseKey, response) in responses {
+            // Only a key with the same code points answers a request.
+            guard let request = record.inputRequests.exactValue(forKey: responseKey) else { continue }
+            accepted[responseKey] = try Self.response(response, fitting: request, key: responseKey)
         }
         guard !accepted.isEmpty else { return }
-        for key in accepted.keys { record.inputRequests[key] = nil }
-        delivering[id]?.subtract(accepted.keys)
+        for responseKey in accepted.keys { record.inputRequests[responseKey] = nil }
+        delivering[key]?.subtract(accepted.keys)
 
         var resumed: [(ResponseSlot<[String: InputResponse]>, [String: InputResponse])] = []
-        for (token, var exchange) in exchanges[id] ?? [:] {
+        for (token, var exchange) in exchanges[key] ?? [:] {
             for (callerKey, wire) in exchange.wireKeys {
                 guard let response = accepted[wire], exchange.pending.contains(wire) else { continue }
                 exchange.pending.remove(wire)
                 exchange.responses[callerKey] = response
             }
             if exchange.pending.isEmpty {
-                exchanges[id]?[token] = nil
+                exchanges[key]?[token] = nil
                 resumed.append((exchange.slot, exchange.responses))
             } else {
-                exchanges[id]?[token] = exchange
+                exchanges[key]?[token] = exchange
             }
         }
         if record.inputRequests.isEmpty { record.status = .working }
         record.lastUpdatedAt = Date()
-        active[id] = record
+        active[key] = record
         await persist(record)
         for (slot, responses) in resumed { slot.resolve(.success(responses)) }
         changed(record)
@@ -755,10 +781,11 @@ public actor TaskManager {
 
     /// Sets the task's status message.
     func setStatusMessage(_ id: String, _ message: String?) async {
-        guard var record = active[id], !record.status.isTerminal else { return }
+        let key = ExactString(id)
+        guard var record = active[key], !record.status.isTerminal else { return }
         record.statusMessage = message
         record.lastUpdatedAt = Date()
-        active[id] = record
+        active[key] = record
         await persist(record)
         changed(record)
     }
@@ -800,19 +827,20 @@ public actor TaskManager {
     /// Ends the work of tasks whose lifetime ended.
     private func expire(_ ids: [String]) async {
         for id in ids {
-            work.removeValue(forKey: id)?.cancel()
-            let pending = exchanges.removeValue(forKey: id) ?? [:]
+            let key = ExactString(id)
+            work.removeValue(forKey: key)?.cancel()
+            let pending = exchanges.removeValue(forKey: key) ?? [:]
             for exchange in pending.values { exchange.slot.resolve(.failure(CancellationError())) }
-            active[id] = nil
-            usedInputKeys[id] = nil
-            delivering[id] = nil
+            active[key] = nil
+            usedInputKeys[key] = nil
+            delivering[key] = nil
             wakeWaiters(id)
         }
     }
 
     /// Resolves and forgets the waiters for the next change of a task.
     private func wakeWaiters(_ id: String) {
-        for slot in (changeWaiters.removeValue(forKey: id) ?? [:]).values {
+        for slot in (changeWaiters.removeValue(forKey: ExactString(id)) ?? [:]).values {
             slot.resolve(.success(()))
         }
     }

@@ -241,7 +241,8 @@ extension URLSession {
     func responseBody(
         for request: URLRequest, streaming: StreamingSession
     ) async throws -> (ResponseBody, URLResponse) {
-        guard streaming.lifetime.begin() else { throw MCPError.internalError("Transport not connected") }
+        // The lifetime ends at the transport's disconnect().
+        guard streaming.lifetime.begin() else { throw MCPError.connectionClosed }
         #if canImport(FoundationNetworking)
             let task = streaming.session.dataTask(
                 with: request.addingAdditionalHeaders(of: streaming.session.configuration))

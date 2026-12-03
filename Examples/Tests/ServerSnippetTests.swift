@@ -459,17 +459,35 @@ struct ServerSnippetTests {
         #expect(await code { _ = try await client.listTools(cursor: "bogus") } == -32602)
     }
 
-    @Test("Lifecycle: initialize hook, strict handshake-only server")
+    @Test("Lifecycle: initialize hook, cancelled serve, strict handshake-only server")
     func lifecycle() async throws {
         let blockedServer = makeServer()
         let (blockedClientTransport, blockedServerTransport) = await InMemoryTransport.createConnectedPair()
         let running = Task { try await serve(blockedServer, on: blockedServerTransport) }
-        try await Task.sleep(for: .milliseconds(50))
+        #expect(await eventually { await blockedServer.completionWaiterCount == 1 })
         let blocked = Client(
             name: "blocked-client", version: "1.0", configuration: .init(protocolMode: .handshake))
         #expect(await code { _ = try await blocked.connect(transport: blockedClientTransport) } == -32600)
         running.cancel()
         _ = await running.result
+
+        // Cancelling serve returns once the server is stopped: its transport is disconnected,
+        // so the client's sends fail. (With an initialize hook and no stateless hook the
+        // server serves handshake clients only.)
+        let server = makeServer()
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let serving = Task { try await serve(server, on: serverTransport) }
+        #expect(await eventually { await server.completionWaiterCount == 1 })
+        let connected = Client(name: "client", version: "1.0", configuration: .init(protocolMode: .handshake))
+        try await connected.connect(transport: clientTransport)
+        serving.cancel()
+        if case .failure(let error) = await serving.result {
+            Issue.record("serve threw \(error)")
+        }
+        await #expect(throws: MCPError.connectionClosed) {
+            try await clientTransport.send(Data("{}".utf8))
+        }
+        await connected.disconnect()
 
         // A handshake-only server: an automatic client falls back to initialize.
         let legacy = makeHandshakeOnlyServer()

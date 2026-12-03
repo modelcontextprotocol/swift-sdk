@@ -70,7 +70,8 @@ public enum MCPRequestHeaders {
         case .bool(let bool): return bool ? "true" : "false"
         case .int(let int): return String(int)
         case .double(let double) where double.rounded() == double && abs(double) < 9_007_199_254_740_992:
-            return String(Int(double))
+            // Int64, not Int: the value may be past a 32-bit Int.
+            return String(Int64(double))
         default: return nil
         }
     }
@@ -258,14 +259,32 @@ public enum MCPRequestHeaders {
         }
     }
 
-    /// The argument at `path`, or `nil` when absent or null.
-    static func argument(at path: [String], in arguments: Value?) -> Value? {
+    private enum ArgumentLookup {
+        case absent
+        case value(Value)
+        /// A key along the path matched only by Unicode canonical equivalence:
+        /// Swift's `Dictionary` subscript would read it, while exact-scalar
+        /// matching would treat it as absent.
+        case canonicalKeyMismatch
+    }
+
+    private static func lookupArgument(at path: [String], in arguments: Value?) -> ArgumentLookup {
         var current = arguments
         for key in path {
-            current = current?.objectValue?[key]
+            guard let object = current?.objectValue, let index = object.index(forKey: key) else {
+                return .absent
+            }
+            guard object[index].key.isExactly(key) else { return .canonicalKeyMismatch }
+            current = object[index].value
         }
-        if current == .null { return nil }
-        return current
+        guard let current, current != .null else { return .absent }
+        return .value(current)
+    }
+
+    /// The argument at `path`, or `nil` when absent or null.
+    static func argument(at path: [String], in arguments: Value?) -> Value? {
+        guard case .value(let value) = lookupArgument(at: path, in: arguments) else { return nil }
+        return value
     }
 
     /// The `Mcp-Param-*` headers for a `tools/call`.
@@ -290,22 +309,24 @@ public enum MCPRequestHeaders {
     ) -> String? {
         for parameter in parameters {
             let raw = header(parameter.fieldName)
-            let value = argument(at: parameter.path, in: arguments)
-            switch (raw, value) {
-            case (nil, nil):
-                continue
-            case (nil, .some):
-                return "Missing \(parameter.fieldName) header"
-            case (.some, nil):
-                return "\(parameter.fieldName) header sent for an absent argument"
-            case (.some(let raw), .some(let value)):
+            switch lookupArgument(at: parameter.path, in: arguments) {
+            case .canonicalKeyMismatch:
+                return "\(parameter.fieldName) argument key spelling does not match the schema"
+            case .absent:
+                if raw != nil {
+                    return "\(parameter.fieldName) header sent for an absent argument"
+                }
+            case .value(let value):
+                guard let raw else {
+                    return "Missing \(parameter.fieldName) header"
+                }
                 guard let decoded = decode(raw) else {
                     return "\(parameter.fieldName) header has invalid Base64"
                 }
                 guard let expected = render(value) else {
                     return "\(parameter.fieldName) argument is not a primitive value"
                 }
-                guard decoded == expected else {
+                guard decoded.isExactly(expected) else {
                     return "\(parameter.fieldName) header does not match the argument"
                 }
             }

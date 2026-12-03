@@ -33,7 +33,8 @@ func makeHandshakeOnlyServer() -> Server {
 // endsnippet
 
 // snippet: lifecycle-run
-/// Serves until the transport closes or the calling task is cancelled.
+/// Serves until the transport closes or, when the calling task is cancelled, until the
+/// server is stopped. Throws the transport's error when its receive stream fails.
 func serve(_ server: Server, on transport: any Transport) async throws {
     try await server.start(transport: transport) { clientInfo, capabilities in
         // Runs for `initialize` only. 2026-07-28 clients never send it.
@@ -41,8 +42,8 @@ func serve(_ server: Server, on transport: any Transport) async throws {
             throw MCPError.invalidRequest("This client is not allowed")
         }
     }
-    await withTaskCancellationHandler {
-        await server.waitUntilCompleted()
+    try await withTaskCancellationHandler {
+        try await server.waitUntilCompleted()
     } onCancel: {
         Task { await server.stop() }
     }

@@ -217,7 +217,9 @@ struct SkillClientTests {
                     + files.map { SkillResource(uri: $0.0, digest: "sha256:00", size: $0.1) })
             return entry
         }
-        #expect(await reason(listing([("skill://pdf/a", 1 << 62), ("skill://pdf/b", 1 << 62)])) == .tooLarge)
+        // Two sizes whose sum is past Int.max, with an Int of any width.
+        let half = Int.max / 2 + 1
+        #expect(await reason(listing([("skill://pdf/a", half), ("skill://pdf/b", half)])) == .tooLarge)
         #expect(await reason(listing([("skill://pdf/a", .max)])) == .tooLarge)
         #expect(await reason(listing([("skill://pdf/a", -1)])) == .invalidEntry)
         #expect(await reason(listing([("skill://pdf/a", -1)]), .init(enforcesLimits: false)) == .invalidEntry)

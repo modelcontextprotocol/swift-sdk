@@ -46,7 +46,7 @@ scripts/ci-linux.sh fuzz
 - `Value.swift` is the dynamic JSON value type used wherever the spec allows arbitrary JSON
   (tool arguments, resource metadata, etc).
 - `Transport.swift` defines the `Transport` protocol — implementations must be `Actor`s and
-  expose `connect()`/`disconnect()`/`send(_:)`/`receive()` (an `AsyncThrowingStream<Data, Error>`).
+  expose `connect()`/`disconnect()`/`send(_:options:)`/`receive()` (an `AsyncThrowingStream<Data, Error>`).
 - `Transports/` holds the concrete transports: `StdioTransport`, `HTTPClientTransport`,
   `HTTPServer/{Stateless,Stateful}HTTPServerTransport` (with a request validation pipeline in
   `HTTPRequestValidation.swift`), `InMemoryTransport` (same-process, used heavily in tests), and
@@ -124,8 +124,10 @@ client handles `notifications/cancelled` and the listen acknowledgement itself i
 loop (`handleBuiltIn`). Server-to-client requests run in `incomingRequests` tasks, at most
 `maxConcurrentServerRequests` at once (64 more queued), refused at 2026-07-28 and for a
 duplicate id. Cancelling the task that awaits `RequestContext.value` cancels the request. `HTTPClientTransport` takes `MCP-Protocol-Version` from the message `_meta`,
-delivers JSON-RPC error bodies of non-2xx replies, and `useStatelessProtocol(_:)` drops the
-session and GET stream. A handshake POST stream that ends before its response is resumed
+delivers JSON-RPC error bodies of non-2xx replies, and `didNegotiate(protocolVersion:)` at
+2026-07-28 drops the session and GET stream. `Client` and `Server` reach transport features only
+through `Transport` hooks (`didNegotiate`, `abandonRequest`, `authorizationEnd`, `prepare`,
+`isSessionless`, `httpRequest`), never by downcasting; wrappers adopt `TransportWrapper`. A handshake POST stream that ends before its response is resumed
 with a GET carrying that stream's own `Last-Event-ID` (-32603 when it cannot be); at
 2026-07-28 it fails at once. `HTTPClientTransport.defaultConfiguration` allows 64
 connections per host: server-to-client replies need a connection while each call holds

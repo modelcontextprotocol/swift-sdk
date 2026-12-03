@@ -64,7 +64,7 @@ numbers, arrays and objects have no header form.
 | Standard headers | `HTTPClientTransport.post` | When `Version.profile(for: version).usesStandardHeaders`, set `Mcp-Method` and, where defined, `Mcp-Name` (encoded). The version comes from the message's `_meta`. |
 | Schema cache | `Client.dispatch` → `recordTools` | Every `tools/list` result on a stateless connection fills `toolHeaderParameters[tool.name]`. Tools with invalid annotations are removed from the result returned to the caller, and their cache entry is cleared. A warning is logged. |
 | Parameter headers | `Client.dispatch` | For `tools/call` on a stateless connection, `MCPRequestHeaders.parameterHeaders` builds `Mcp-Param-*` from the cached parameters and the call's arguments. Absent, `null` and non-primitive arguments send no header. |
-| Sending | `Transport.send(_:additionalHeaders:)` | Used only when there are headers. `HTTPClientTransport` sends them on the request's POST. The default implementation ignores them and calls `send(_:)`, so a custom or wrapping transport implements the method to receive or forward them. |
+| Sending | `TransportSendOptions.headers` of `Transport.send(_:options:)` | Empty when there are no headers. `HTTPClientTransport` sends them on the request's POST; other transports ignore them. A `TransportWrapper` forwards them unless it overrides `send(_:options:)` and drops `options`. |
 
 The cache is filled only by `tools/list` results the client has received. A `tools/call` for a
 tool that was never listed sends no `Mcp-Param-*` headers.
@@ -135,11 +135,10 @@ header that disagrees with `_meta` ([stateless.md](stateless.md)).
   `tools/call` that has arguments or headers (and per call on a server with tasks).
 - **Checking parameter headers in the transport.** The transport has no access to handlers.
   The check runs in `Server`, where `HandlerContext.httpContext` provides the headers.
-- **Downcasting to `HTTPClientTransport`.** Replaced by `Transport.send(_:additionalHeaders:)`.
+- **Downcasting to `HTTPClientTransport`.** Replaced by `TransportSendOptions.headers`.
   With the downcast, a wrapping transport (a logger, a decorator) or a custom Streamable HTTP
   transport received a `tools/call` without its headers, and a conforming server answered -32020.
-  The requirement has a default that ignores the headers, so existing conformers compile
-  unchanged.
+  `send(_:options:)` is the one send requirement, so every conformer receives the headers.
 - **Lenient Base64 decoding.** Rejected. Canonical-only decoding means one header text per
   value, so comparisons are exact.
 
@@ -149,6 +148,5 @@ header that disagrees with `_meta` ([stateless.md](stateless.md)).
   them answers -32020. The client could list tools on demand.
 - The server calls the `tools/list` handler on every stateless `tools/call` with arguments. Cost
   is linear in the number of pages before the tool.
-- A custom transport whose `send(_:additionalHeaders:)` keeps the default sends no parameter
-  headers.
+- A custom HTTP transport that ignores `options.headers` sends no parameter headers.
 - Annotations under `$ref`, `allOf`, `anyOf` or `oneOf` are not found.

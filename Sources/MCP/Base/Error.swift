@@ -1,11 +1,5 @@
 import Foundation
 
-#if canImport(System)
-    import System
-#else
-    @preconcurrency import SystemPackage
-#endif
-
 /// Information about a required URL elicitation
 public struct URLElicitationInfo: Codable, Hashable, Sendable {
     /// Elicitation mode (must be "url")
@@ -121,20 +115,6 @@ public enum MCPError: Swift.Error, Sendable {
         case .transportError(let error):
             return ["error": .string(error.localizedDescription)]
         }
-    }
-
-    /// Check if an error represents a "resource temporarily unavailable" condition
-    public static func isResourceTemporarilyUnavailable(_ error: Swift.Error) -> Bool {
-        #if canImport(System)
-            if let errno = error as? System.Errno, errno == .resourceTemporarilyUnavailable {
-                return true
-            }
-        #else
-            if let errno = error as? SystemPackage.Errno, errno == .resourceTemporarilyUnavailable {
-                return true
-            }
-        #endif
-        return false
     }
 }
 

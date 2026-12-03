@@ -57,12 +57,13 @@ Client side (`Client.discoverOrInitialize`):
    `initialize` when `data.supported` is empty or lists a handshake revision. `.stateless(v)`
    throws the error.
 4. With `.automatic`, any other JSON-RPC error from the server, an HTTP 400/404/405 refusal
-   without a JSON-RPC error for the request (`HTTPClientTransport.isSessionlessRefusal`), or no
+   without a JSON-RPC error for the request (`HTTPStatusError.isSessionlessRefusal`), or no
    answer within `Configuration.discoveryTimeout`: fall back to `initialize`. The client tells
    transport errors from the server's answer by wrapping send failures (`SendFailure`); other
    transport errors propagate.
 5. `adopt` records capabilities, version, `serverInfo` (from `_meta`, `nil` when absent) and
-   instructions, and calls `HTTPClientTransport.useStatelessProtocol(_:)`; `connect(transport:)`
+   instructions, and calls the transport's `didNegotiate(protocolVersion:)`, which makes
+   `HTTPClientTransport` drop its session and GET stream; `connect(transport:)`
    returns that state as a `Client.ConnectionInfo`.
 
 On a stateless connection `ping()` sends `server/discover`, `setLoggingLevel(_:)` changes the
@@ -139,7 +140,7 @@ Responses:
 
 Why rewrite ids: without sessions, two clients may send the same id at the same time. The
 `Server` keys pending tasks and cancellation by id, so the transport makes them unique. The
-`HandlerContext.id` is therefore the internal id, and `HTTPContextProviding` is keyed by it.
+`HandlerContext.id` is therefore the internal id, and `httpRequest(for:)` is keyed by it.
 
 ### Result annotation
 

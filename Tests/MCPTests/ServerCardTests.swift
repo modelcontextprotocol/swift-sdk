@@ -284,8 +284,7 @@ struct ServerCardValidatorTests {
 
     @Test("Both HTTP server transports pass the validator's answers")
     func transports() async throws {
-        let pipeline = StandardValidationPipeline(validators: [validator])
-        let stateless = StatelessHTTPServerTransport(validationPipeline: pipeline)
+        let stateless = StatelessHTTPServerTransport(validators: [validator])
         let etag = try #require(await stateless.handleRequest(request()).headers[HTTPHeaderName.etag])
         #expect(await stateless.handleRequest(request()).statusCode == 200)
         #expect(await stateless.handleRequest(request(headers: ["If-None-Match": etag])).statusCode == 304)
@@ -293,7 +292,7 @@ struct ServerCardValidatorTests {
         #expect(await stateless.handleRequest(request("HEAD")).statusCode == 200)
         #expect(await stateless.handleRequest(request("HEAD", headers: ["If-None-Match": etag])).statusCode == 304)
 
-        let stateful = StatefulHTTPServerTransport(validationPipeline: pipeline)
+        let stateful = StatefulHTTPServerTransport(validators: [validator])
         #expect(await stateful.handleRequest(request()).statusCode == 200)
         #expect(await stateful.handleRequest(request(headers: ["If-None-Match": etag])).statusCode == 304)
         #expect(await stateful.handleRequest(request("OPTIONS")).statusCode == 204)

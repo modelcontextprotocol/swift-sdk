@@ -9,7 +9,7 @@ import struct Foundation.POSIXError
 
 /// Mock transport for testing
 actor MockTransport: Transport {
-    var logger: Logger
+    nonisolated let logger: Logger
 
     let encoder = JSONEncoder()
     let decoder = JSONDecoder()
@@ -27,16 +27,17 @@ actor MockTransport: Transport {
         }
     }
 
-    private var dataToReceive: [Data] = []
-    private(set) var receivedMessages: [String] = []
-
-    private var dataStreamContinuation: AsyncThrowingStream<Data, Swift.Error>.Continuation?
+    /// The stream `receive()` returns on every call. It buffers what
+    /// `queue(data:)` delivers before anyone reads it.
+    private let dataStream: AsyncThrowingStream<Data, Swift.Error>
+    private let dataStreamContinuation: AsyncThrowingStream<Data, Swift.Error>.Continuation
 
     var shouldFailConnect = false
     var shouldFailSend = false
 
     init(logger: Logger = Logger(label: "mcp.test.transport")) {
         self.logger = logger
+        (dataStream, dataStreamContinuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
     }
 
     public func connect() async throws {
@@ -48,36 +49,22 @@ actor MockTransport: Transport {
 
     public func disconnect() async {
         isConnected = false
-        dataStreamContinuation?.finish()
-        dataStreamContinuation = nil
+        dataStreamContinuation.finish()
     }
 
-    public func send(_ message: Data) async throws {
+    /// The `options.relatedRequestID` of each send, in call order.
+    private(set) var relatedRequestIDs: [ID?] = []
+
+    public func send(_ message: Data, options: TransportSendOptions) async throws {
         if shouldFailSend {
             throw MCPError.transportError(POSIXError(.EIO))
         }
         sentData.append(message)
-    }
-
-    /// Related request IDs passed to `send(_:relatedRequestID:)`, in call order.
-    private(set) var relatedRequestIDs: [ID?] = []
-
-    public func send(_ message: Data, relatedRequestID: ID?) async throws {
-        try await send(message)
-        relatedRequestIDs.append(relatedRequestID)
+        relatedRequestIDs.append(options.relatedRequestID)
     }
 
     public func receive() -> AsyncThrowingStream<Data, Swift.Error> {
-        return AsyncThrowingStream<Data, Swift.Error> { continuation in
-            dataStreamContinuation = continuation
-            for message in dataToReceive {
-                continuation.yield(message)
-                if let string = String(data: message, encoding: .utf8) {
-                    receivedMessages.append(string)
-                }
-            }
-            dataToReceive.removeAll()
-        }
+        dataStream
     }
 
     func setFailConnect(_ shouldFail: Bool) {
@@ -89,11 +76,7 @@ actor MockTransport: Transport {
     }
 
     func queue(data: Data) {
-        if let continuation = dataStreamContinuation {
-            continuation.yield(data)
-        } else {
-            dataToReceive.append(data)
-        }
+        dataStreamContinuation.yield(data)
     }
 
     func queue<M: Method>(request: Request<M>) throws {
@@ -139,6 +122,5 @@ actor MockTransport: Transport {
 
     func clearMessages() {
         sentData.removeAll()
-        dataToReceive.removeAll()
     }
 }

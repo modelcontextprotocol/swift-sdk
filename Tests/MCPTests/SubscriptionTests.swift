@@ -329,6 +329,129 @@ struct SubscriptionTests {
             ))
     }
 
+    @Test("A stream receives a resource or task event only for the same code points")
+    func testEventsMatchExactly() {
+        // U+00C5, and A with U+030A: equal as Swift strings, different on the wire.
+        let (precomposed, decomposed) = ("test://\u{C5}", "test://A\u{30A}")
+        let (kelvin, kelvinSign) = ("task-K", "task-\u{212A}")
+        let filter = SubscriptionFilter(resourceSubscriptions: [precomposed], taskIds: [kelvin])
+        #expect(SubscriptionEvent.resourceUpdated(uri: precomposed).matches(filter))
+        #expect(!SubscriptionEvent.resourceUpdated(uri: decomposed).matches(filter))
+        #expect(SubscriptionEvent.task(id: kelvin, snapshot: [:]).matches(filter))
+        #expect(!SubscriptionEvent.task(id: kelvinSign, snapshot: [:]).matches(filter))
+
+        let resources: Set = [ExactString(precomposed)]
+        let tasks: Set = [ExactString(kelvin)]
+        #expect(SubscriptionEvent.resourceUpdated(uri: precomposed).matches(filter, resources: resources, tasks: tasks))
+        #expect(!SubscriptionEvent.resourceUpdated(uri: decomposed).matches(filter, resources: resources, tasks: tasks))
+        #expect(SubscriptionEvent.task(id: kelvin, snapshot: [:]).matches(filter, resources: resources, tasks: tasks))
+        #expect(!SubscriptionEvent.task(id: kelvinSign, snapshot: [:]).matches(filter, resources: resources, tasks: tasks))
+    }
+
+    @Test("subscriptions/listen keeps canonically equivalent resource URIs and task IDs")
+    func testCheckedDeduplicatesByExactCodePoints() async throws {
+        let manager = TaskManager()
+        let (kelvinTask, signTask) = ("task-K", "task-\u{212A}")
+        for id in [signTask, kelvinTask] {
+            try await manager.store.insert(
+                TaskRecord(
+                    id: id, owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
+                    status: .working, createdAt: Date(), ttlMs: nil, pollIntervalMs: 10))
+        }
+        let server = makeListenServer()
+        await server.withTasks(manager)
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        try await server.start(transport: serverTransport)
+        let client = Client(
+            name: "probe", version: "1.0",
+            capabilities: .init(extensions: [ExtensionID.tasks: [:]]),
+            configuration: .init(protocolMode: .automatic))
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        let inbox = Inbox()
+        await client.onNotification(ResourceUpdatedNotification.self) { message in
+            await inbox.add(message.params.uri, message._meta?.subscriptionID)
+        }
+        try await client.connect(transport: clientTransport)
+
+        let (precomposed, decomposed) = ("file:///caf\u{E9}", "file:///cafe\u{301}")
+        let subscription = try await client.listen(
+            .init(resourceSubscriptions: [precomposed, decomposed], taskIds: [signTask, kelvinTask]))
+        let honoredURIs = try #require(subscription.notifications.resourceSubscriptions)
+        #expect(honoredURIs.map(ExactString.init) == [ExactString(precomposed), ExactString(decomposed)])
+        let honoredTasks = try #require(subscription.notifications.taskIds)
+        #expect(honoredTasks.map(ExactString.init) == [ExactString(signTask), ExactString(kelvinTask)])
+
+        try await server.notify(ResourceUpdatedNotification.message(.init(uri: precomposed)))
+        try await server.notify(ResourceUpdatedNotification.message(.init(uri: decomposed)))
+        #expect(
+            await eventually {
+                let uris = await inbox.received.filter { $0.subscriptionID == subscription.id }.map(\.method)
+                return uris.map(ExactString.init) == [ExactString(precomposed), ExactString(decomposed)]
+            })
+        await subscription.cancel()
+    }
+
+    @Test("Client 2026-07-28 resource subscriptions track canonically equivalent URIs separately")
+    func testClientResourceSubscriptionsMatchExactly() async throws {
+        let server = makeListenServer()
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        try await server.start(transport: serverTransport)
+        let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        let inbox = Inbox()
+        await client.onNotification(ResourceUpdatedNotification.self) { message in
+            await inbox.add(message.params.uri, message._meta?.subscriptionID)
+        }
+        try await client.connect(transport: clientTransport)
+
+        let (precomposed, decomposed) = ("test://\u{C5}", "test://A\u{30A}")
+        try await client.subscribeToResource(uri: precomposed)
+        try await client.subscribeToResource(uri: decomposed)
+        #expect(await client.subscribedResources.map(ExactString.init) == [ExactString(precomposed), ExactString(decomposed)])
+
+        try await server.notify(ResourceUpdatedNotification.message(.init(uri: precomposed)))
+        try await server.notify(ResourceUpdatedNotification.message(.init(uri: decomposed)))
+        #expect(
+            await eventually {
+                let uris = await inbox.methods.map(ExactString.init)
+                return uris.contains(ExactString(precomposed)) && uris.contains(ExactString(decomposed))
+            })
+
+        // Unsubscribing one spelling keeps the other subscribed.
+        try await client.unsubscribeFromResource(uri: precomposed)
+        #expect(await client.subscribedResources.map(ExactString.init) == [ExactString(decomposed)])
+        #expect(
+            await eventually {
+                await client.notificationStream?.notifications.resourceSubscriptions?.map(ExactString.init)
+                    == [ExactString(decomposed)]
+            })
+        #expect(await eventually { await server.openSubscriptionCount == 1 })
+        let countBefore = await inbox.methods.count
+        try await server.notify(ResourceUpdatedNotification.message(.init(uri: precomposed)))
+        try await server.notify(ResourceUpdatedNotification.message(.init(uri: decomposed)))
+        #expect(
+            await eventually {
+                let added = await inbox.methods.dropFirst(countBefore).map(ExactString.init)
+                return added.contains(ExactString(decomposed))
+            })
+        let addedAfterUnsubscribe = await inbox.methods.dropFirst(countBefore).map(ExactString.init)
+        #expect(!addedAfterUnsubscribe.contains(ExactString(precomposed)))
+
+        // Replacing one spelling with a canonically equivalent one reopens the stream.
+        try await client.unsubscribeFromResource(uri: decomposed)
+        try await client.subscribeToResource(uri: precomposed)
+        #expect(await client.subscribedResources.map(ExactString.init) == [ExactString(precomposed)])
+        let countBeforeSwap = await inbox.methods.count
+        try await server.notify(ResourceUpdatedNotification.message(.init(uri: precomposed)))
+        #expect(
+            await eventually {
+                let added = await inbox.methods.dropFirst(countBeforeSwap).map(ExactString.init)
+                return added.contains(ExactString(precomposed))
+            })
+    }
+
     // MARK: Automatic streams
 
     @Test("Handlers for list changes open a background listen stream")
@@ -796,7 +919,7 @@ private actor ListenScript: Transport {
         continuation.finish()
     }
     func receive() -> AsyncThrowingStream<Data, Swift.Error> { stream }
-    func send(_ data: Data) async throws {
+    func send(_ data: Data, options: TransportSendOptions) async throws {
         let message = try JSONDecoder().decode(Value.self, from: data).objectValue ?? [:]
         sent.append(message)
         if holdingCancellations, message["method"] == "notifications/cancelled" {

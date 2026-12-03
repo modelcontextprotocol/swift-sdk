@@ -870,3 +870,73 @@ struct ClientUndecodableResponseTests {
         await client.disconnect()
     }
 }
+
+@Suite("Client handler names", .timeLimit(.minutes(2)))
+struct ClientHandlerNameTests {
+    // "Kelvin" and "\u{212A}elvin" (KELVIN SIGN): equal as Swift strings,
+    // different method names on the wire.
+    private enum KelvinRun: MCP.Method {
+        static let name = "Kelvin/run"
+    }
+
+    private struct KelvinNote: MCP.Notification {
+        static let name = "notifications/Kelvin"
+        struct Parameters: Hashable, Codable, Sendable { let tag: String }
+    }
+
+    /// A handshake client connected to `transport`, which answers initialize.
+    private func connect(_ client: Client, _ transport: MockTransport) async throws {
+        let answer = Task {
+            try await transport.waitForSentMessages()
+            let data = try #require(await transport.sentMessages.last?.data(using: .utf8))
+            let request = try JSONDecoder().decode(Request<Initialize>.self, from: data)
+            try await transport.queue(
+                response: Initialize.response(
+                    id: request.id,
+                    result: .init(
+                        protocolVersion: Version.latestHandshake, capabilities: .init(),
+                        serverInfo: .init(name: "s", version: "1"), instructions: nil)))
+        }
+        _ = try await client.connect(transport: transport)
+        try await answer.value
+    }
+
+    @Test("A request handler answers only its method's exact name, not a canonically equivalent one")
+    func methodHandlersMatchExactly() async throws {
+        let transport = MockTransport()
+        let client = Client(name: "c", version: "1", configuration: .handshake)
+        await client.withMethodHandler(KelvinRun.self) { _ in Empty() }
+        try await connect(client, transport)
+        let before = await transport.sentMessages.count
+
+        await transport.queue(data: Data(#"{"jsonrpc":"2.0","id":"sign","method":"\u212Aelvin/run"}"#.utf8))
+        await transport.queue(data: Data(#"{"jsonrpc":"2.0","id":"exact","method":"Kelvin/run"}"#.utf8))
+        try await transport.waitForSentMessages(count: before + 2, timeout: .seconds(10))
+        let sent = await transport.sentMessages
+        let replies = try sent[before...].map { try JSONDecoder().decode(Value.self, from: Data($0.utf8)) }
+        let sign = try #require(replies.first { $0.objectValue?["id"] == "sign" })
+        let exact = try #require(replies.first { $0.objectValue?["id"] == "exact" })
+        #expect(sign.objectValue?["error"]?.objectValue?["code"] == -32601, "\(sign)")
+        #expect(exact.objectValue?["result"] != nil, "\(exact)")
+        await client.disconnect()
+    }
+
+    @Test("A notification handler runs only for its exact name, not a canonically equivalent one")
+    func notificationHandlersMatchExactly() async throws {
+        let transport = MockTransport()
+        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let notes = AsyncStream<String>.makeStream()
+        await client.onNotification(KelvinNote.self) { message in notes.continuation.yield(message.params.tag) }
+        try await connect(client, transport)
+
+        // Notifications are handled in order, so the first one the handler
+        // sees tells whether the other name reached it.
+        await transport.queue(
+            data: Data(#"{"jsonrpc":"2.0","method":"notifications/\u212Aelvin","params":{"tag":"sign"}}"#.utf8))
+        await transport.queue(
+            data: Data(#"{"jsonrpc":"2.0","method":"notifications/Kelvin","params":{"tag":"exact"}}"#.utf8))
+        var iterator = notes.stream.makeAsyncIterator()
+        #expect(await iterator.next() == "exact")
+        await client.disconnect()
+    }
+}

@@ -462,11 +462,7 @@ public actor Client {
     /// The connection to the server
     private var connection: (any Transport)?
     /// The logger for the client
-    var logger: Logger? {
-        get async {
-            await connection?.logger
-        }
-    }
+    var logger: Logger? { connection?.logger }
 
     /// The client information
     private let clientInfo: Client.Info
@@ -527,7 +523,7 @@ public actor Client {
     private(set) var subscribedResources: [String] = []
     /// The subscribed URIs that `subscribeToResource` added and no stream has
     /// served yet; one is dropped when the last call waiting for it is cancelled.
-    private var unservedResources: Set<String> = []
+    private var unservedResources: Set<ExactString> = []
     /// `subscribeToResource` calls waiting for a stream that names their URI.
     private(set) var resourceWaiters: [(id: UUID, uri: String, continuation: CheckedContinuation<Void, Swift.Error>)] = []
     /// Multi round-trip exchanges in progress: first request id to the id of the current round.
@@ -546,8 +542,8 @@ public actor Client {
     /// Tool names logged as invalid (SEP-986).
     private var toolNameWarnings = ToolNameWarnings()
     /// Task pollers waiting for the next poll, by task id then token; a task
-    /// notification wakes them early.
-    private var taskWakeups: [String: [Int: ResponseSlot<Void>]] = [:]
+    /// notification with the same code points wakes them early.
+    private var taskWakeups: [ExactString: [Int: ResponseSlot<Void>]] = [:]
     private var nextTaskWakeup = 0
     /// `tools/call` requests awaiting their response.
     private(set) var pendingToolCalls: Set<ID> = []
@@ -556,7 +552,7 @@ public actor Client {
     private var abandonedToolCalls: [ID] = []
     /// Tasks notified while no poller waited, oldest first, at most
     /// ``maxNotifiedTasks``: the next wait for one ends at once.
-    private var notifiedTasks: [String] = []
+    private var notifiedTasks: [ExactString] = []
     private static let maxNotifiedTasks = 256
     /// Whether the connection uses a stateless revision (2026-07-28 and later),
     /// where every request carries its `_meta` envelope.
@@ -564,10 +560,12 @@ public actor Client {
         negotiatedProtocolVersion.map { Version.profile(for: $0).usesRequestMeta } ?? false
     }
 
-    /// A dictionary of type-erased notification handlers, keyed by method name
-    private var notificationHandlers: [String: [NotificationHandlerBox]] = [:]
-    /// Method handlers for server-to-client requests
-    private var methodHandlers: [String: RequestHandlerBox] = [:]
+    /// A dictionary of type-erased notification handlers, keyed by method
+    /// name; a message selects them only by the same code points.
+    private var notificationHandlers: [ExactString: [NotificationHandlerBox]] = [:]
+    /// Method handlers for server-to-client requests, by method name
+    /// (`ExactString`, as above).
+    private var methodHandlers: [ExactString: RequestHandlerBox] = [:]
     /// The task for the message handling loop
     private var task: Task<Void, Never>?
     /// Changes on every connect, disconnect and close of the connection. A
@@ -690,6 +688,9 @@ public actor Client {
     /// connection: `server/discover` or `initialize`, depending on
     /// ``Configuration/protocolMode``.
     ///
+    /// The client calls the transport's ``Transport/connect()``, so pass one
+    /// that is not connected yet: a transport serves one connection.
+    ///
     /// If the client is already connected, it first disconnects the previous
     /// transport, and that connection's pending requests fail as they do with
     /// ``disconnect()``.
@@ -759,7 +760,7 @@ public actor Client {
             throw MCPError.internalError("Client disconnected")
         }
 
-        await logger?.debug(
+        logger?.debug(
             "Client connected", metadata: ["name": "\(name)", "version": "\(version)"])
 
         // Notification handlers run in arrival order, outside the receive
@@ -784,11 +785,11 @@ public actor Client {
         task = Task {
             let connection = transport
             var streamError: (any Swift.Error)?
-            repeat {
+            // Read until the stream finishes, which means the transport is
+            // closed: receive() would return the same, finished stream.
+            do {
                 // Stop if cancelled, or if this connection was closed or replaced.
-                if Task.isCancelled || connectionGeneration != generation { break }
-
-                do {
+                if !Task.isCancelled && connectionGeneration == generation {
                     let stream = await connection.receive()
                     for try await data in stream {
                         if Task.isCancelled || connectionGeneration != generation { break }
@@ -807,7 +808,7 @@ public actor Client {
                             if Self.inlineNotifications.contains(message.method) {
                                 await handleBuiltIn(message)
                             }
-                            if notificationHandlers[message.method]?.isEmpty == false {
+                            if notificationHandlers[ExactString(message.method)]?.isEmpty == false {
                                 if let token = Self.progressToken(of: message) {
                                     queuedProgress[token, default: 0] += 1
                                 }
@@ -824,7 +825,7 @@ public actor Client {
                                         id: id, error: .internalError("The server sent an invalid response")))
                             }
                             // Peer text: only a sanitized prefix is logged.
-                            await logger?.warning(
+                            logger?.warning(
                                 "Unexpected message received by client (not single/batch response or notification)",
                                 metadata: [
                                     "message": .string(
@@ -833,20 +834,13 @@ public actor Client {
                             )
                         }
                     }
-                    // The stream finished, so the transport is closed. Calling
-                    // receive() again would return a stream that has already ended.
-                    break
-                } catch let error where MCPError.isResourceTemporarilyUnavailable(error) {
-                    try? await Task.sleep(for: .milliseconds(10))
-                    continue
-                } catch {
-                    await logger?.error(
-                        "Error in message handling loop", metadata: ["error": "\(error)"])
-                    streamError = error
-                    break
                 }
-            } while true
-            await self.logger?.debug("Client message handling loop task is terminating.")
+            } catch {
+                logger?.error(
+                    "Error in message handling loop", metadata: ["error": "\(error)"])
+                streamError = error
+            }
+            self.logger?.debug("Client message handling loop task is terminating.")
             await connectionDidClose(generation: generation, error: streamError)
         }
 
@@ -874,7 +868,7 @@ public actor Client {
     /// transport closes the connection, the client's receive loop keeps the
     /// client and its transport alive.
     public func disconnect() async {
-        await logger?.debug("Initiating client disconnect...")
+        logger?.debug("Initiating client disconnect...")
         // A message loop that ends from here on leaves the teardown to this method.
         connectionGeneration += 1
 
@@ -891,26 +885,26 @@ public actor Client {
 
         // Resume continuations first
         closed.fail(with: MCPError.internalError("Client disconnected"))
-        await logger?.debug("Pending requests cancelled.")
+        logger?.debug("Pending requests cancelled.")
 
         // Cancel the task
         closed.task?.cancel()
-        await logger?.debug("Message loop task cancellation requested.")
+        logger?.debug("Message loop task cancellation requested.")
 
         // Disconnect the transport *before* awaiting the task
         // This should ensure the transport stream is finished, unblocking the loop.
         if let conn = closed.transport {
             await conn.disconnect()
-            await logger?.debug("Transport disconnected.")
+            logger?.debug("Transport disconnected.")
         } else {
-            await logger?.debug("No active transport connection to disconnect.")
+            logger?.debug("No active transport connection to disconnect.")
         }
 
         // Await the task completion *after* transport disconnect
         _ = await closed.task?.value
-        await logger?.debug("Client message loop task finished.")
+        logger?.debug("Client message loop task finished.")
 
-        await logger?.debug("Client disconnect complete.")
+        logger?.debug("Client disconnect complete.")
     }
 
     /// What is left to finish once the state of a connection is cleared.
@@ -1045,11 +1039,11 @@ public actor Client {
         }
         let closed = detachConnection(sparingCaller: false)
 
-        // Release the transport before resuming the callers, so that a caller
-        // that reconnects with the same transport is not disconnected afterwards.
+        // Close the transport before resuming the callers, so that a caller
+        // that retries with the same transport gets its connect() error at once.
         await closed.transport?.disconnect()
         closed.fail(with: failure)
-        await closed.transport?.logger.warning(
+        closed.transport?.logger.warning(
             "Client connection closed by the transport",
             metadata: [
                 "error": "\(failure)",
@@ -1073,7 +1067,7 @@ public actor Client {
         _ type: N.Type,
         handler: @escaping @Sendable (Message<N>) async throws -> Void
     ) async -> Self {
-        notificationHandlers[N.name, default: []].append(TypedNotificationHandler(handler))
+        notificationHandlers[ExactString(N.name), default: []].append(TypedNotificationHandler(handler))
         if Self.listChangeMethods.contains(N.name) {
             refreshNotificationStream()
         }
@@ -1093,7 +1087,7 @@ public actor Client {
         _ type: M.Type,
         handler: @escaping @Sendable (M.Parameters) async throws -> M.Result
     ) -> Self {
-        methodHandlers[M.name] = TypedRequestHandler { [weak self] (request: Request<M>) -> Response<M> in
+        methodHandlers[ExactString(M.name)] = TypedRequestHandler { [weak self] (request: Request<M>) -> Response<M> in
             var params = request.params
             if let sampling = params as? CreateSamplingMessage.Parameters {
                 try await self?.checkSamplingRequest(sampling)
@@ -1248,7 +1242,7 @@ public actor Client {
     {
         var calls: [(String, InputRequest, RequestHandlerBox, AnyRequest)] = []
         for (key, request) in requests {
-            guard let handler = methodHandlers[request.method] else {
+            guard let handler = methodHandlers[ExactString(request.method)] else {
                 throw MCPError.methodNotFound("No handler registered for \(request.method)")
             }
             calls.append((key, request, handler, Request(method: request.method, params: try request.params())))
@@ -1308,7 +1302,7 @@ public actor Client {
         if Client.isHandlingNotification {
             immediateResponses.insert(request.id)
         }
-        if notificationHandlers[ProgressNotification.name]?.isEmpty == false,
+        if notificationHandlers[ExactString(ProgressNotification.name)]?.isEmpty == false,
             let token = Self.progressToken(ofRequest: data)
         {
             progressTokens[request.id] = token
@@ -1332,7 +1326,7 @@ public actor Client {
                 }
             }
             if let listed = value as? ListTools.Result,
-                let filtered = await self.recordTools(listed, firstPage: firstToolPage)
+                let filtered = self.recordTools(listed, firstPage: firstToolPage)
             {
                 return filtered as! M.Result
             }
@@ -1367,11 +1361,7 @@ public actor Client {
     ) async {
         guard unsentRequests.remove(outgoing.id) != nil else { return }
         do {
-            if !outgoing.headers.isEmpty {
-                try await connection.send(outgoing.data, additionalHeaders: outgoing.headers)
-            } else {
-                try await connection.send(outgoing.data)
-            }
+            try await connection.send(outgoing.data, options: TransportSendOptions(headers: outgoing.headers))
         } catch {
             removePendingRequest(id: outgoing.id)?.resume(
                 throwing: markingSendFailures ? SendFailure(error: error) : error)
@@ -1425,7 +1415,7 @@ public actor Client {
     /// sends and the client has a handler for, and the subscribed resources.
     private var wantedNotifications: SubscriptionFilter {
         func wants(_ method: String, _ declared: Bool?) -> Bool? {
-            declared == true && notificationHandlers[method]?.isEmpty == false ? true : nil
+            declared == true && notificationHandlers[ExactString(method)]?.isEmpty == false ? true : nil
         }
         return SubscriptionFilter(
             toolsListChanged: wants(ToolListChangedNotification.name, serverCapabilities?.tools?.listChanged),
@@ -1449,7 +1439,7 @@ public actor Client {
         guard isStateless, connection != nil else { return }
         let wanted = wantedNotifications
         let none = SubscriptionFilter()
-        guard wanted != (notificationStreamFilter ?? none) else { return }
+        guard !wanted.isExactly(notificationStreamFilter ?? none) else { return }
         notificationStreamRetry?.cancel()
         notificationStreamRetry = nil
         notificationStreamGeneration += 1
@@ -1471,7 +1461,7 @@ public actor Client {
             opened = try await listen(wanted)
         } catch {
             guard generation == notificationStreamGeneration else { return }
-            await logger?.warning(
+            logger?.warning(
                 "Could not open the notification stream", metadata: ["error": "\(error)"])
             // Keep the stream that works.
             notificationStreamFilter = notificationStreamRequest
@@ -1542,7 +1532,7 @@ public actor Client {
     /// Retries ``refreshNotificationStream()`` after the backoff delay.
     private func scheduleNotificationStreamRetry() {
         guard notificationStreamRetry == nil, connection != nil,
-            wantedNotifications != (notificationStreamFilter ?? SubscriptionFilter())
+            !wantedNotifications.isExactly(notificationStreamFilter ?? SubscriptionFilter())
         else { return }
         let delay = Self.notificationStreamDelay(failures: notificationStreamFailures)
         let generation = connectionGeneration
@@ -1568,12 +1558,12 @@ public actor Client {
     /// Completes the `subscribeToResource` calls for the URIs `requested`
     /// named. URIs the server did not honor fail and are unsubscribed.
     private func resolveResourceWaiters(requested: SubscriptionFilter, honored: SubscriptionFilter) {
-        let named = Set(requested.resourceSubscriptions ?? [])
-        let served = Set(honored.resourceSubscriptions ?? [])
+        let named = Set((requested.resourceSubscriptions ?? []).map(ExactString.init))
+        let served = Set((honored.resourceSubscriptions ?? []).map(ExactString.init))
         let refused = named.subtracting(served)
         unservedResources.subtract(named)
         if !refused.isEmpty {
-            subscribedResources.removeAll { refused.contains($0) }
+            subscribedResources.removeAll { refused.contains(ExactString($0)) }
             if wantedNotifications == SubscriptionFilter() {
                 refreshNotificationStream()  // closes the stream
             } else {
@@ -1583,9 +1573,10 @@ public actor Client {
         }
         var waiting: [(id: UUID, uri: String, continuation: CheckedContinuation<Void, Swift.Error>)] = []
         for waiter in resourceWaiters {
-            if served.contains(waiter.uri) {
+            let key = ExactString(waiter.uri)
+            if served.contains(key) {
                 waiter.continuation.resume()
-            } else if refused.contains(waiter.uri) {
+            } else if refused.contains(key) {
                 waiter.continuation.resume(
                     throwing: MCPError.invalidRequest("The server does not send updates for \(waiter.uri)"))
             } else {
@@ -1599,16 +1590,16 @@ public actor Client {
     /// stream that could not be opened, named. Established subscriptions
     /// stay, so a stream that failed keeps being reopened for them.
     private func failResourceWaiters(requested: SubscriptionFilter, error: Swift.Error) {
-        let served = Set(notificationStream?.notifications.resourceSubscriptions ?? [])
-        let failed = Set(requested.resourceSubscriptions ?? [])
-            .intersection(resourceWaiters.map(\.uri))
+        let served = Set((notificationStream?.notifications.resourceSubscriptions ?? []).map(ExactString.init))
+        let failed = Set((requested.resourceSubscriptions ?? []).map(ExactString.init))
+            .intersection(resourceWaiters.map { ExactString($0.uri) })
             .subtracting(served)
         guard !failed.isEmpty else { return }
-        subscribedResources.removeAll { failed.contains($0) }
+        subscribedResources.removeAll { failed.contains(ExactString($0)) }
         unservedResources.subtract(failed)
         var waiting: [(id: UUID, uri: String, continuation: CheckedContinuation<Void, Swift.Error>)] = []
         for waiter in resourceWaiters {
-            if failed.contains(waiter.uri) {
+            if failed.contains(ExactString(waiter.uri)) {
                 waiter.continuation.resume(throwing: error)
             } else {
                 waiting.append(waiter)
@@ -1717,9 +1708,9 @@ public actor Client {
             return
         }
 
-        // At 2026-07-28 over HTTP, closing the response stream cancels the request.
-        if isStateless, let http = connection as? HTTPClientTransport {
-            await http.cancelRequest(requestID)
+        // At 2026-07-28, a transport that ends the request's exchange, as
+        // Streamable HTTP closes its response stream, has told the server.
+        if isStateless, let connection, await connection.abandonRequest(requestID) {
             return
         }
 
@@ -1836,7 +1827,8 @@ public actor Client {
             else { return }
             acknowledge(id, params.notifications)
         case TaskStatusNotification.name, TaskUpdatedNotification.name:
-            guard let id = message.params.objectValue?["taskId"]?.stringValue else { return }
+            guard let taskID = message.params.objectValue?["taskId"]?.stringValue else { return }
+            let id = ExactString(taskID)
             let waiting = taskWakeups.removeValue(forKey: id) ?? [:]
             if waiting.isEmpty {
                 if !notifiedTasks.contains(id) { notifiedTasks.append(id) }
@@ -1846,7 +1838,7 @@ public actor Client {
             }
         case CancelledNotification.name:
             guard let params = Self.decode(message.params, as: CancelledNotification.Parameters.self) else { return }
-            await logger?.debug(
+            logger?.debug(
                 "Received cancellation notification",
                 metadata: [
                     "requestId": params.requestId.map { "\($0)" } ?? "none",
@@ -1865,7 +1857,7 @@ public actor Client {
 
     /// Forgets the notifications of a task no one drives any more.
     func endDriving(_ id: String) {
-        notifiedTasks.removeAll { $0 == id }
+        notifiedTasks.removeAll { $0 == ExactString(id) }
     }
 
     /// Waits for `timeout`, or less when a notification for the task arrives
@@ -1874,7 +1866,8 @@ public actor Client {
     /// - Throws: The connection's error when it closes during the wait, and
     ///   ``MCPError/connectionClosed`` when it closed before.
     func waitForTask(_ id: String, timeout: Duration) async throws {
-        if let index = notifiedTasks.firstIndex(of: id) {
+        let key = ExactString(id)
+        if let index = notifiedTasks.firstIndex(of: key) {
             notifiedTasks.remove(at: index)
             return
         }
@@ -1882,10 +1875,10 @@ public actor Client {
         nextTaskWakeup += 1
         let token = nextTaskWakeup
         let slot = ResponseSlot<Void>()
-        taskWakeups[id, default: [:]][token] = slot
+        taskWakeups[key, default: [:]][token] = slot
         defer {
-            taskWakeups[id]?[token] = nil
-            if taskWakeups[id]?.isEmpty == true { taskWakeups[id] = nil }
+            taskWakeups[key]?[token] = nil
+            if taskWakeups[key]?.isEmpty == true { taskWakeups[key] = nil }
         }
         let timer = Task {
             try? await Task.sleep(for: timeout)
@@ -2083,11 +2076,11 @@ public actor Client {
 
         // Check if there are any requests to send
         guard !requests.isEmpty else {
-            await logger?.debug("Batch requested but no requests were added.")
+            logger?.debug("Batch requested but no requests were added.")
             return  // Nothing to send
         }
 
-        await logger?.debug(
+        logger?.debug(
             "Sending batch request", metadata: ["count": "\(requests.count)"])
         // Not on a connection that closed or was replaced while the batch was built.
         guard connectionGeneration == generation else {
@@ -2126,11 +2119,8 @@ public actor Client {
         self.serverInfo = result.serverInfo
         self.instructions = result.instructions
 
-        // For HTTP transport, ensure subsequent MCP-Protocol-Version headers
-        // reflect the negotiated lifecycle version.
-        if let httpTransport = connection as? HTTPClientTransport {
-            await httpTransport.updateNegotiatedProtocolVersion(result.protocolVersion)
-        }
+        // An HTTP transport sends the negotiated version in MCP-Protocol-Version.
+        await connection?.didNegotiate(protocolVersion: result.protocolVersion)
 
         try await notify(InitializedNotification.message())
     }
@@ -2139,14 +2129,10 @@ public actor Client {
     /// tools with invalid annotations, at revisions that define
     /// `Mcp-Param-*` headers (SEP-2243). Returns `nil` at other revisions.
     /// A first page (no cursor) replaces what earlier listings recorded.
-    ///
-    /// The record is replaced in one step before the warnings are logged:
-    /// logging awaits the transport's logger, and a `tools/call` sent
-    /// meanwhile must find every tool of the page.
-    private func recordTools(_ result: ListTools.Result, firstPage: Bool) async -> ListTools.Result? {
+    private func recordTools(_ result: ListTools.Result, firstPage: Bool) -> ListTools.Result? {
         // Names are not refused: the specification says SHOULD (SEP-986).
         for (name, problem) in toolNameWarnings.warnings(for: result.tools.map(\.name), checkDuplicates: false) {
-            await logger?.warning(
+            logger?.warning(
                 "The server listed a tool whose name does not follow the specification (SEP-986): \(problem)",
                 metadata: ["tool": "\(MCPRequestHeaders.sanitized(name))"])
         }
@@ -2168,7 +2154,7 @@ public actor Client {
         }
         toolHeaderParameters = recorded
         for (tool, error) in rejected {
-            await logger?.warning(
+            logger?.warning(
                 "Ignoring tool with an invalid x-mcp-header annotation",
                 metadata: ["tool": "\(tool)", "error": "\(error)"])
         }
@@ -2243,21 +2229,21 @@ public actor Client {
                 }
                 throw MCPError.unsupportedProtocolVersion(supported: supported, requested: requested)
             } catch let failure as SendFailure {
-                guard fallback, HTTPClientTransport.isSessionlessRefusal(failure.error) else {
+                guard fallback, HTTPStatusError.isSessionlessRefusal(failure.error) else {
                     throw failure.error
                 }
-                await logger?.info(
+                logger?.info(
                     "server/discover refused; falling back to initialize",
                     metadata: ["error": "\(failure.error)"])
                 return try await initialize()
             } catch is DiscoverTimeout {
-                await logger?.info("server/discover timed out; falling back to initialize")
+                logger?.info("server/discover timed out; falling back to initialize")
                 return try await initialize()
             } catch let error as MCPError where fallback && connection != nil {
                 // The peer answered with a JSON-RPC error. On a closed
                 // connection the error is rethrown: there is nothing to fall back on.
                 try ensureCurrent()
-                await logger?.info(
+                logger?.info(
                     "server/discover failed; falling back to initialize",
                     metadata: ["error": "\(error)"])
                 return try await initialize()
@@ -2293,15 +2279,15 @@ public actor Client {
                 guard (try? await Task.sleep(until: deadline, clock: .continuous)) != nil else { return }
                 // An interactive sign-in can outlast the timeout: cancelling
                 // it would sign in again for `initialize`.
-                guard let http = connection as? HTTPClientTransport,
-                    let ended = await http.authorizationEnd(of: context.requestID),
+                guard let connection = self.connection,
+                    let ended = await connection.authorizationEnd(of: context.requestID),
                     ended + timeout > .now
                 else { break }
                 deadline = ended + timeout
             }
             guard let pending = removePendingRequest(id: context.requestID) else { return }
             // No notifications/cancelled: the server may not know the request.
-            await (connection as? HTTPClientTransport)?.cancelRequest(context.requestID)
+            await connection?.abandonRequest(context.requestID)
             pending.resume(throwing: DiscoverTimeout())
         }
         defer { timer.cancel() }
@@ -2311,7 +2297,7 @@ public actor Client {
     /// Logs a notice the first time a server declares a capability the
     /// specification deprecates (SEP-2577).
     private func logDeprecationNotices(_ capabilities: Server.Capabilities) async {
-        DeprecationNotices.current.log(forServer: capabilities, to: await logger)
+        DeprecationNotices.current.log(forServer: capabilities, to: logger)
     }
 
     /// Records a `server/discover` result as the connection state.
@@ -2321,9 +2307,8 @@ public actor Client {
         negotiatedProtocolVersion = version
         serverInfo = result.serverInfo
         instructions = result.instructions
-        if let httpTransport = connection as? HTTPClientTransport {
-            await httpTransport.useStatelessProtocol(version)
-        }
+        // An HTTP transport drops its session and GET stream.
+        await connection?.didNegotiate(protocolVersion: version)
     }
 
     /// Checks that the server is reachable.
@@ -2400,11 +2385,12 @@ public actor Client {
             return
         }
         guard connection != nil else { throw MCPError.internalError("Client disconnected") }
-        if subscribedResourceURIs.contains(uri) { return }
+        let key = ExactString(uri)
+        if servedResourceURIs.contains(key) { return }
         try Task.checkCancellation()
-        if !subscribedResources.contains(uri) {
+        if !subscribedResources.contains(where: { $0.isExactly(uri) }) {
             subscribedResources.append(uri)
-            unservedResources.insert(uri)
+            unservedResources.insert(key)
         }
         let waiter = UUID()
         try await withTaskCancellationHandler { () async throws -> Void in
@@ -2436,10 +2422,11 @@ public actor Client {
         if let index = resourceWaiters.firstIndex(where: { $0.id == id }) {
             resourceWaiters.remove(at: index).continuation.resume(throwing: CancellationError())
         }
-        guard unservedResources.contains(uri), !resourceWaiters.contains(where: { $0.uri == uri })
+        let key = ExactString(uri)
+        guard unservedResources.contains(key), !resourceWaiters.contains(where: { $0.uri.isExactly(uri) })
         else { return }
-        unservedResources.remove(uri)
-        subscribedResources.removeAll { $0 == uri }
+        unservedResources.remove(key)
+        subscribedResources.removeAll { $0.isExactly(uri) }
         refreshNotificationStream()
     }
 
@@ -2456,12 +2443,12 @@ public actor Client {
             _ = try await send(request).value
             return
         }
-        guard subscribedResources.contains(uri) else { return }
-        subscribedResources.removeAll { $0 == uri }
-        unservedResources.remove(uri)
+        guard subscribedResources.contains(where: { $0.isExactly(uri) }) else { return }
+        subscribedResources.removeAll { $0.isExactly(uri) }
+        unservedResources.remove(ExactString(uri))
         var waiting: [(id: UUID, uri: String, continuation: CheckedContinuation<Void, Swift.Error>)] = []
         for waiter in resourceWaiters {
-            if waiter.uri == uri {
+            if waiter.uri.isExactly(uri) {
                 waiter.continuation.resume(throwing: CancellationError())
             } else {
                 waiting.append(waiter)
@@ -2471,9 +2458,15 @@ public actor Client {
         refreshNotificationStream()
     }
 
+    /// The subscribed URIs the open background stream serves, by exact code points.
+    private var servedResourceURIs: Set<ExactString> {
+        Set((notificationStream?.notifications.resourceSubscriptions ?? []).map(ExactString.init))
+            .intersection(subscribedResources.map(ExactString.init))
+    }
+
     /// The subscribed URIs the open background stream serves (2026-07-28).
     public var subscribedResourceURIs: Set<String> {
-        Set(notificationStream?.notifications.resourceSubscriptions ?? []).intersection(subscribedResources)
+        Set(servedResourceURIs.map(\.value))
     }
 
     /// Lists one page of the server's resource templates
@@ -2738,7 +2731,7 @@ public actor Client {
     // MARK: -
 
     private func handleResponse(_ response: Response<AnyMethod>) async {
-        await logger?.trace(
+        logger?.trace(
             "Processing response",
             metadata: ["id": "\(response.id)"])
 
@@ -2764,7 +2757,7 @@ public actor Client {
         } else {
             // Request was already removed (e.g., by send error handler or disconnect).
             // Log this, but it's not an error in race condition scenarios.
-            await logger?.warning(
+            logger?.warning(
                 "Attempted to handle response for already removed request",
                 metadata: ["id": "\(response.id)"]
             )
@@ -2780,7 +2773,7 @@ public actor Client {
     }
 
     private func handleMessage(_ message: Message<AnyNotification>) async {
-        await logger?.trace(
+        logger?.trace(
             "Processing notification",
             metadata: ["method": "\(message.method)"])
 
@@ -2792,14 +2785,14 @@ public actor Client {
         }
 
         // Find notification handlers for this method
-        guard let handlers = notificationHandlers[message.method] else { return }
+        guard let handlers = notificationHandlers[ExactString(message.method)] else { return }
 
         // Convert notification parameters to concrete type and call handlers
         for handler in handlers {
             do {
                 try await handler(message)
             } catch {
-                await logger?.error(
+                logger?.error(
                     "Error handling notification",
                     metadata: [
                         "method": "\(message.method)",
@@ -2818,7 +2811,7 @@ public actor Client {
         case ResourceListChangedNotification.name: return wanted.resourcesListChanged == true
         case ResourceUpdatedNotification.name:
             guard case .string(let uri)? = message.params.objectValue?["uri"] else { return false }
-            return subscribedResources.contains(uri)
+            return subscribedResources.contains { $0.isExactly(uri) }
         default: return true
         }
     }
@@ -2839,7 +2832,7 @@ public actor Client {
         // Answered at once, outside the handler slots: it checks liveness.
         if request.method == Ping.name {
             Task {
-                if self.methodHandlers[Ping.name] != nil {
+                if self.methodHandlers[ExactString(Ping.name)] != nil {
                     await self.handleIncomingRequest(request, on: transport)
                 } else {
                     try? await self.send(Response<AnyMethod>(id: request.id, result: .object([:])), on: transport)
@@ -2911,12 +2904,12 @@ public actor Client {
     }
 
     private func handleIncomingRequest(_ request: Request<AnyMethod>, on transport: any Transport) async {
-        await logger?.trace(
+        logger?.trace(
             "Processing incoming request from server",
             metadata: ["method": "\(request.method)", "id": "\(request.id)"])
 
-        guard let handler = methodHandlers[request.method] else {
-            await logger?.warning(
+        guard let handler = methodHandlers[ExactString(request.method)] else {
+            logger?.warning(
                 "No handler registered for method",
                 metadata: ["method": "\(request.method)"])
             let error = MCPError.methodNotFound("Unknown method: \(request.method)")
@@ -2924,7 +2917,7 @@ public actor Client {
             do {
                 try await send(response, on: transport)
             } catch {
-                await logger?.error(
+                logger?.error(
                     "Failed to send error response",
                     metadata: ["error": "\(error)"])
             }
@@ -2943,7 +2936,7 @@ public actor Client {
             do {
                 try await send(response, on: transport)
             } catch {
-                await logger?.error(
+                logger?.error(
                     "Failed to send error response",
                     metadata: ["error": "\(error)"])
             }
@@ -2972,7 +2965,7 @@ public actor Client {
 
     // Add handler for batch responses
     private func handleBatchResponse(_ responses: [AnyResponse]) async {
-        await logger?.trace("Processing batch response", metadata: ["count": "\(responses.count)"])
+        logger?.trace("Processing batch response", metadata: ["count": "\(responses.count)"])
         for response in responses {
             // Attempt to remove the pending request.
             // If successful, pendingRequest contains the request.
@@ -2987,7 +2980,7 @@ public actor Client {
             } else {
                 // If removal failed, it means the request ID was not found (or already handled).
                 // Log a warning.
-                await logger?.warning(
+                logger?.warning(
                     "Received response in batch for unknown or already handled request ID",
                     metadata: ["id": "\(response.id)"]
                 )

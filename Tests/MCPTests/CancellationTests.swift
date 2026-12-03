@@ -653,7 +653,7 @@ private actor BatchGate {
 /// A transport whose HTTP context lookup for one request waits until the
 /// test releases it. It reports the context lookup, every message the server
 /// sends and every message the server logs as events.
-private actor GatedContextTransport: Transport, HTTPContextProviding {
+private actor GatedContextTransport: Transport {
     nonisolated let logger: Logger
     nonisolated let events: AsyncStream<String>
     private nonisolated let eventSink: AsyncStream<String>.Continuation
@@ -679,7 +679,7 @@ private actor GatedContextTransport: Transport, HTTPContextProviding {
         release()
     }
 
-    func send(_ data: Data) async throws {
+    func send(_ data: Data, options: TransportSendOptions) async throws {
         eventSink.yield("sent " + String(decoding: data, as: UTF8.self))
     }
 
@@ -695,7 +695,7 @@ private actor GatedContextTransport: Transport, HTTPContextProviding {
         gate = nil
     }
 
-    func httpRequestContext(for id: ID) async -> HTTPRequest? {
+    func httpRequest(for id: ID) async -> HTTPRequest? {
         guard id == gatedID, !released else { return nil }
         eventSink.yield("context \(id)")
         await withCheckedContinuation { gate = $0 }
@@ -738,7 +738,7 @@ private actor ControlledSendTransport: Transport {
         release()
     }
 
-    func send(_ data: Data) async throws {
+    func send(_ data: Data, options: TransportSendOptions) async throws {
         let message = String(decoding: data, as: UTF8.self)
         if failing(message) {
             eventSink.yield("failed " + message)

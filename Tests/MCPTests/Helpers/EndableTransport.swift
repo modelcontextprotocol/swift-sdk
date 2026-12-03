@@ -45,6 +45,11 @@ actor EndableTransport: Transport {
     private var buffered: [Data] = []
     private var holdsNextDisconnect = false
     private var heldDisconnect: CheckedContinuation<Void, Never>?
+    private var holdsNextConnect = false
+    private var heldConnect: CheckedContinuation<Void, any Swift.Error>?
+    private var onPrepare: (@Sendable () async -> Void)?
+    private var holdsNextSend = false
+    private var heldSend: CheckedContinuation<Void, Never>?
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
@@ -63,7 +68,39 @@ actor EndableTransport: Transport {
         self.continuation = mode == .shared ? continuation : nil
     }
 
-    func connect() async throws {}
+    func setOnPrepare(_ handler: (@Sendable () async -> Void)?) {
+        onPrepare = handler
+    }
+
+    func prepare(servingProtocolVersions versions: [String]) async {
+        let handler = onPrepare
+        onPrepare = nil
+        await handler?()
+    }
+
+    func connect() async throws {
+        guard holdsNextConnect else { return }
+        holdsNextConnect = false
+        try await withCheckedThrowingContinuation { heldConnect = $0 }
+    }
+
+    /// Makes the next `connect()` wait until `releaseHeldConnect(throwing:)`.
+    func holdNextConnect() {
+        holdsNextConnect = true
+    }
+
+    /// Whether a `connect()` waits for `releaseHeldConnect(throwing:)`.
+    var isConnectHeld: Bool { heldConnect != nil }
+
+    /// Ends the held `connect()`: it throws `error` when given, and returns otherwise.
+    func releaseHeldConnect(throwing error: (any Swift.Error)? = nil) {
+        if let error {
+            heldConnect?.resume(throwing: error)
+        } else {
+            heldConnect?.resume()
+        }
+        heldConnect = nil
+    }
 
     func disconnect() async {
         disconnectCount += 1
@@ -96,10 +133,28 @@ actor EndableTransport: Transport {
         }
     }
 
+    /// Makes the next `send(_:options:)` wait until `releaseHeldSend()`, before it records
+    /// the message.
+    func holdNextSend() {
+        holdsNextSend = true
+    }
+
+    /// Whether a `send(_:options:)` waits for `releaseHeldSend()`.
+    var isSendHeld: Bool { heldSend != nil }
+
+    func releaseHeldSend() {
+        heldSend?.resume()
+        heldSend = nil
+    }
+
     /// Records the method of each message, the ID of each response, and
     /// counts batches. Like `StdioTransport` after the server closes its
     /// output, sending keeps working after the receive stream has ended.
-    func send(_ data: Data) async throws {
+    func send(_ data: Data, options: TransportSendOptions) async throws {
+        if holdsNextSend {
+            holdsNextSend = false
+            await withCheckedContinuation { heldSend = $0 }
+        }
         if data.first == UInt8(ascii: "[") {
             sentBatchCount += 1
             return

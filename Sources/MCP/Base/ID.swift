@@ -2,7 +2,17 @@ import struct Foundation.UUID
 
 /// A unique identifier for a request.
 ///
+/// A JSON-RPC 2.0 id is a JSON string or number (§4), and two ids are the
+/// same id when their JSON values are: `.string("1")` and `.number(1)` are
+/// different ids, and so are two strings with different Unicode scalars.
+/// Equality and hashing compare a string's scalars exactly, unlike Swift
+/// `String` equality, which treats canonically equivalent spellings such as
+/// `"\u{E9}"` and `"e\u{301}"` as equal. Peers in other languages compare
+/// the scalars, and so do the transports' routing keys.
+///
 /// Frozen: no case is added in 1.x (a JSON-RPC 2.0 ID is a string or a number).
+///
+/// - SeeAlso: https://www.jsonrpc.org/specification#request_object
 public enum ID: Hashable, Sendable {
     /// A string ID.
     case string(String)
@@ -13,6 +23,38 @@ public enum ID: Hashable, Sendable {
     /// Generates a random string ID.
     public static var random: ID {
         return .string(UUID().uuidString)
+    }
+}
+
+// MARK: - Equatable and Hashable
+
+extension ID {
+    /// Returns whether two IDs are the same JSON-RPC id: numbers that are
+    /// equal, or strings with the same Unicode scalars.
+    ///
+    /// - Complexity: O(*n*), where *n* is the length of the strings in UTF-8.
+    public static func == (lhs: ID, rhs: ID) -> Bool {
+        switch (lhs, rhs) {
+        case (.number(let lhs), .number(let rhs)):
+            return lhs == rhs
+        case (.string(let lhs), .string(let rhs)):
+            return lhs.isExactly(rhs)
+        case (.number, .string), (.string, .number):
+            return false
+        }
+    }
+
+    /// Hashes the case and the number, or the string's UTF-8 bytes, so IDs
+    /// that are equal hash alike.
+    public func hash(into hasher: inout Hasher) {
+        switch self {
+        case .number(let number):
+            hasher.combine(0)
+            hasher.combine(number)
+        case .string(let string):
+            hasher.combine(1)
+            string.hashExactly(into: &hasher)
+        }
     }
 }
 

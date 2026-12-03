@@ -29,6 +29,16 @@ public struct SubscriptionFilter: Hashable, Codable, Sendable {
         self.resourceSubscriptions = resourceSubscriptions
         self.taskIds = taskIds
     }
+
+    /// Whether the two filters ask for the same flags and the exact same URI
+    /// and task ID spellings (by Unicode scalars).
+    func isExactly(_ other: SubscriptionFilter) -> Bool {
+        toolsListChanged == other.toolsListChanged
+            && promptsListChanged == other.promptsListChanged
+            && resourcesListChanged == other.resourcesListChanged
+            && resourceSubscriptions?.map(ExactString.init) == other.resourceSubscriptions?.map(ExactString.init)
+            && taskIds?.map(ExactString.init) == other.taskIds?.map(ExactString.init)
+    }
 }
 
 /// Opens a stream for notifications that do not belong to a request
@@ -143,22 +153,26 @@ enum SubscriptionEvent: Hashable, Sendable {
         }
     }
 
+    /// Whether a stream with `filter` receives this event. Resource URIs and
+    /// task ids match by the same code points.
     func matches(_ filter: SubscriptionFilter) -> Bool {
         switch self {
         case .toolsListChanged: return filter.toolsListChanged == true
         case .promptsListChanged: return filter.promptsListChanged == true
         case .resourcesListChanged: return filter.resourcesListChanged == true
-        case .resourceUpdated(let uri): return filter.resourceSubscriptions?.contains(uri) == true
-        case .task(let id, _): return filter.taskIds?.contains(id) == true
+        case .resourceUpdated(let uri): return filter.resourceSubscriptions?.contains { $0.isExactly(uri) } == true
+        case .task(let id, _): return filter.taskIds?.contains { $0.isExactly(id) } == true
         }
     }
 
     /// Whether a stream with `filter`, whose resource URIs are `resources`
     /// and task ids `tasks`, receives this event.
-    func matches(_ filter: SubscriptionFilter, resources: Set<String>, tasks: Set<String> = []) -> Bool {
+    func matches(
+        _ filter: SubscriptionFilter, resources: Set<ExactString>, tasks: Set<ExactString> = []
+    ) -> Bool {
         switch self {
-        case .resourceUpdated(let uri): return resources.contains(uri)
-        case .task(let id, _): return tasks.contains(id)
+        case .resourceUpdated(let uri): return resources.contains(ExactString(uri))
+        case .task(let id, _): return tasks.contains(ExactString(id))
         default: return matches(filter)
         }
     }

@@ -228,7 +228,7 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             if let requestID = Server.currentHandlerContext?.id,
                 let stateful = transport as? StatefulHTTPServerTransport
             {
-                await stateful.closeSSEStream(forRequestID: requestID.description)
+                await stateful.closeSSEStream(forRequestID: requestID)
             }
             // Wait briefly for the client to reconnect before sending the response.
             try await Task.sleep(for: .milliseconds(100))
@@ -528,7 +528,7 @@ struct MCPHTTPServer {
             let transport = StdioTransport()
             let server = await createConformanceServer(state: ServerState(), transport: transport)
             try await server.start(transport: transport)
-            await server.waitUntilCompleted()
+            try await server.waitUntilCompleted()
             return
         }
         var port = 3001
@@ -557,19 +557,19 @@ struct MCPHTTPServer {
                 endpoint: "/mcp",
                 retryInterval: 1000
             ),
-            validationPipeline: StandardValidationPipeline(validators: [
+            validators: [
                 OriginValidator.localhost(port: port),
                 AcceptHeaderValidator(mode: .sseRequired),
                 ContentTypeValidator(),
                 ProtocolVersionValidator(),
                 SessionValidator(),
-            ]),
-            statelessValidationPipeline: StandardValidationPipeline(validators: [
+            ],
+            statelessValidators: [
                 OriginValidator.localhost(port: port),
                 AcceptHeaderValidator(mode: .jsonOnly),
                 ContentTypeValidator(),
                 ProtocolVersionValidator(),
-            ]),
+            ],
             serverFactory: { sessionID, transport in
                 logger.debug("Creating server", metadata: ["sessionID": "\(sessionID ?? "stateless")"])
                 return await createConformanceServer(state: state, transport: transport)

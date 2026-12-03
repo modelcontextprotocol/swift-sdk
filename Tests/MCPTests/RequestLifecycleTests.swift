@@ -8,32 +8,15 @@ import Testing
 // handlers outside the receive loop, batches, and server error replies.
 
 /// Records every message sent through a transport, in order.
-private actor RecordingTransport: Transport {
-    nonisolated let logger = Logger(label: "test.recording")
-    private let base: any Transport
+private actor RecordingTransport: TransportWrapper {
+    nonisolated let wrapped: any Transport
     private(set) var sent: [Value] = []
 
-    init(_ base: any Transport) { self.base = base }
+    init(_ wrapped: any Transport) { self.wrapped = wrapped }
 
-    func connect() async throws { try await base.connect() }
-    func disconnect() async { await base.disconnect() }
-    func send(_ data: Data) async throws {
+    func send(_ data: Data, options: TransportSendOptions) async throws {
         if let value = try? JSONDecoder().decode(Value.self, from: data) { sent.append(value) }
-        try await base.send(data)
-    }
-    func receive() -> AsyncThrowingStream<Data, Swift.Error> {
-        let base = self.base
-        return AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    for try await data in await base.receive() { continuation.yield(data) }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
+        try await wrapped.send(data, options: options)
     }
 
     /// Methods of the sent messages, `nil` for responses.
@@ -218,6 +201,46 @@ struct RequestLifecycleTests {
         try await client.connect(transport: clientEnd)
         _ = try await client.callTool(name: "progress", meta: Metadata(progressToken: .unique()))
         #expect(await handled.isSet)
+        await client.disconnect()
+        await server.stop()
+    }
+
+    @Test("A response waits only for progress of its own token, not of a canonically equivalent one")
+    func progressTokensMatchExactly() async throws {
+        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        await server.withMethodHandler(CallTool.self) { [weak server] params in
+            if params.name == "b", let token = params._meta?.progressToken {
+                try await server?.notify(ProgressNotification.message(.init(progressToken: token, progress: 1)))
+            }
+            return .init(content: [.text(text: params.name)])
+        }
+        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        try await server.start(transport: serverEnd)
+        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let entered = Flag()
+        let gate = AsyncStream<Void>.makeStream()
+        await client.onNotification(ProgressNotification.self) { _ in
+            await entered.set()
+            for await _ in gate.stream { break }
+        }
+        try await client.connect(transport: clientEnd)
+
+        // "K" and U+212A KELVIN SIGN: equal as Swift strings, different tokens.
+        let b = try await client.startToolCall(name: "b", meta: Metadata(progressToken: .string("K")))
+        #expect(await eventually { await entered.isSet })
+        let a = try await client.startToolCall(name: "a", meta: Metadata(progressToken: .string("\u{212A}")))
+        let first = await outcome(within: .seconds(5)) { try await a.value }
+        guard case .returned(let result) = first else {
+            Issue.record("The response to a waited for progress of another token: \(first)")
+            gate.continuation.finish()
+            await client.disconnect()
+            await server.stop()
+            return
+        }
+        #expect(result.content == [.text(text: "a")])
+
+        gate.continuation.finish()
+        #expect(try await b.value.content == [.text(text: "b")])
         await client.disconnect()
         await server.stop()
     }

@@ -4,6 +4,12 @@ import Testing
 
 @testable import MCP
 
+#if canImport(System)
+    import System
+#else
+    @preconcurrency import SystemPackage
+#endif
+
 @Suite("Server Tests")
 struct ServerTests {
     @Test("Start and stop server")
@@ -239,9 +245,8 @@ struct ServerTests {
         let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
         let server = Server(name: "TestServer", version: "1.0")
 
-        // Connect transports
+        // Connect the client's end; server.start connects the server's.
         try await clientTransport.connect()
-        try await serverTransport.connect()
 
         // Start receiving messages on client side
         let received = Counter()
@@ -380,6 +385,56 @@ struct ServerDefaultHandlerTests {
         _ = try await client.callTool(name: "log")
         var iterator = received.stream.makeAsyncIterator()
         #expect(await iterator.next() == "shown")
+        await client.disconnect()
+        await server.stop()
+    }
+
+    // "Kelvin" and "\u{212A}elvin" (KELVIN SIGN): equal as Swift strings,
+    // different method names on the wire.
+    private enum KelvinRun: MCP.Method {
+        static let name = "Kelvin/run"
+    }
+
+    private enum KelvinSignRun: MCP.Method {
+        static let name = "\u{212A}elvin/run"
+    }
+
+    private struct KelvinNote: MCP.Notification {
+        static let name = "notifications/Kelvin"
+        struct Parameters: Hashable, Codable, Sendable { let tag: String }
+    }
+
+    private struct KelvinSignNote: MCP.Notification {
+        static let name = "notifications/\u{212A}elvin"
+        typealias Parameters = KelvinNote.Parameters
+    }
+
+    @Test("A handler answers only its method's exact name, not a canonically equivalent one")
+    func handlersMatchMethodNamesExactly() async throws {
+        #expect(KelvinRun.name == KelvinSignRun.name, "the names must be canonically equivalent")
+        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        await server.withMethodHandler(KelvinRun.self) { _ in Empty() }
+        let notes = AsyncStream<String>.makeStream()
+        await server.onNotification(KelvinNote.self) { message in notes.continuation.yield(message.params.tag) }
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        try await server.start(transport: serverTransport)
+        let client = Client(name: "c", version: "1", configuration: .handshake)
+        try await client.connect(transport: clientTransport)
+
+        _ = try await client.send(KelvinRun.request(.init())).value
+        do {
+            _ = try await client.send(KelvinSignRun.request(.init())).value
+            Issue.record("A canonically equivalent method name reached the handler")
+        } catch {
+            #expect((error as? MCPError)?.code == -32601, "\(error)")
+        }
+
+        // Notifications are handled in order, so the first one the handler
+        // sees tells whether the other name reached it.
+        try await client.notify(KelvinSignNote.message(.init(tag: "equivalent")))
+        try await client.notify(KelvinNote.message(.init(tag: "exact")))
+        var iterator = notes.stream.makeAsyncIterator()
+        #expect(await iterator.next() == "exact")
         await client.disconnect()
         await server.stop()
     }
@@ -574,9 +629,9 @@ struct ServerLifecycleTests {
 }
 
 /// A transport that delivers the messages a test gives it, counts what the
-/// server sends, and holds every `httpRequestContext(for:)` call until the
+/// server sends, and holds every `httpRequest(for:)` call until the
 /// test releases it.
-private actor ContextGatedTransport: Transport, HTTPContextProviding {
+private actor ContextGatedTransport: Transport {
     nonisolated let logger = Logger(label: "mcp.test.context-gated") { _ in SwiftLogNoOpLogHandler() }
     private let stream: AsyncThrowingStream<Data, Swift.Error>
     private let continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation
@@ -589,14 +644,14 @@ private actor ContextGatedTransport: Transport, HTTPContextProviding {
 
     func connect() async throws {}
     func disconnect() async { continuation.finish() }
-    func send(_ data: Data) async throws { sentCount += 1 }
+    func send(_ data: Data, options: TransportSendOptions) async throws { sentCount += 1 }
     func receive() -> AsyncThrowingStream<Data, Swift.Error> { stream }
 
     func deliver(_ json: String) {
         continuation.yield(Data(json.utf8))
     }
 
-    func httpRequestContext(for id: ID) async -> HTTPRequest? {
+    func httpRequest(for id: ID) async -> HTTPRequest? {
         await withCheckedContinuation { heldContext = $0 }
         return nil
     }
@@ -605,7 +660,7 @@ private actor ContextGatedTransport: Transport, HTTPContextProviding {
         let deadline = ContinuousClock.now.advanced(by: timeout)
         while heldContext == nil {
             guard ContinuousClock.now < deadline else {
-                throw MCPError.internalError("httpRequestContext(for:) was never called")
+                throw MCPError.internalError("httpRequest(for:) was never called")
             }
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -614,6 +669,764 @@ private actor ContextGatedTransport: Transport, HTTPContextProviding {
     func releaseContext() {
         heldContext?.resume()
         heldContext = nil
+    }
+}
+
+@Suite("Server completion")
+struct ServerCompletionTests {
+    /// The `Errno` in the ``MCPError/transportError(_:)`` a wait threw.
+    private static func transportErrno(_ outcome: Outcome<Void>) -> Errno? {
+        guard case .transportError(let error) = outcome.mcpError else { return nil }
+        return error as? Errno
+    }
+
+    /// Whether a wait returned, rather than throwing or timing out.
+    private static func returned(_ outcome: Outcome<Void>) -> Bool {
+        if case .returned = outcome { return true }
+        return false
+    }
+
+    @Test("A failed stdio read makes waitUntilCompleted throw transportError with the errno")
+    func failedStdioReadThrows() async throws {
+        // A read from a directory fails with EISDIR on Darwin and Linux.
+        let input = try FileDescriptor.open(FileManager.default.temporaryDirectory.path, .readOnly)
+        let (reader, output) = try FileDescriptor.pipe()
+        defer {
+            try? input.close()
+            try? reader.close()
+            try? output.close()
+        }
+        let server = Server(name: "s", version: "1")
+        try await server.start(transport: StdioTransport(input: input, output: output, logger: nil))
+
+        let outcome = await outcome(within: .seconds(30)) { try await server.waitUntilCompleted() }
+        // Before the change the wait returned as if standard input had ended.
+        #expect(Self.transportErrno(outcome) == .isDirectory, "Got \(outcome)")
+        await server.stop()
+    }
+
+    @Test("The end of standard input makes waitUntilCompleted return")
+    func endOfInputReturns() async throws {
+        let (input, writer) = try FileDescriptor.pipe()
+        let (reader, output) = try FileDescriptor.pipe()
+        defer {
+            try? input.close()
+            try? reader.close()
+            try? output.close()
+        }
+        let server = Server(name: "s", version: "1")
+        try await server.start(transport: StdioTransport(input: input, output: output, logger: nil))
+
+        try writer.close()
+        let outcome = await outcome(within: .seconds(30)) { try await server.waitUntilCompleted() }
+        #expect(Self.returned(outcome), "Got \(outcome)")
+        await server.stop()
+    }
+
+    @Test("stop() makes a waiter return, though the stream never ends, and so does a later call")
+    func stopReturns() async throws {
+        let transport = EndableTransport(mode: .shared, finishesStreamOnDisconnect: false)
+        let server = Server(name: "s", version: "1")
+        try await server.start(transport: transport)
+        let waiting = Task { try await server.waitUntilCompleted() }
+        #expect(await eventually { await server.completionWaiterCount == 1 })
+
+        await server.stop()
+        let result = await outcome(within: .seconds(30)) { try await waiting.value }
+        #expect(Self.returned(result), "Got \(result)")
+        let later = await outcome(within: .seconds(30)) { try await server.waitUntilCompleted() }
+        #expect(Self.returned(later), "Got \(later)")
+    }
+
+    @Test("stop() over an InMemoryTransport makes a waiter return")
+    func stopOverInMemoryReturns() async throws {
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let server = Server(name: "s", version: "1")
+        try await server.start(transport: serverTransport)
+        let waiting = Task { try await server.waitUntilCompleted() }
+        #expect(await eventually { await server.completionWaiterCount == 1 })
+
+        await server.stop()
+        let outcome = await outcome(within: .seconds(30)) { try await waiting.value }
+        #expect(Self.returned(outcome), "Got \(outcome)")
+        await clientTransport.disconnect()
+    }
+
+    @Test("An InMemoryTransport's peer disconnecting makes waitUntilCompleted return")
+    func inMemoryPeerDisconnectReturns() async throws {
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let server = Server(name: "s", version: "1")
+        try await server.start(transport: serverTransport)
+
+        // The server's stream finishes with connectionClosed: the peer closed the connection.
+        await clientTransport.disconnect()
+        let result = await outcome(within: .seconds(30)) { try await server.waitUntilCompleted() }
+        #expect(Self.returned(result), "Got \(result)")
+        await server.stop()
+    }
+
+    @Test("A stream that throws connectionClosed makes waitUntilCompleted return, for every waiter")
+    func connectionClosedReturns() async throws {
+        let transport = EndableTransport(mode: .shared)
+        let server = Server(name: "s", version: "1")
+        try await server.start(transport: transport)
+        let waiting = Task { try await server.waitUntilCompleted() }
+        #expect(await eventually { await server.completionWaiterCount == 1 })
+
+        await transport.finishStream(throwing: MCPError.connectionClosed)
+        let result = await outcome(within: .seconds(30)) { try await waiting.value }
+        #expect(Self.returned(result), "Got \(result)")
+        let later = await outcome(within: .seconds(30)) { try await server.waitUntilCompleted() }
+        #expect(Self.returned(later), "Got \(later)")
+        await server.stop()
+    }
+
+    @Test("A stream that throws another transport error makes waitUntilCompleted throw it")
+    func otherTransportErrorThrows() async throws {
+        let transport = EndableTransport(mode: .shared)
+        let server = Server(name: "s", version: "1")
+        try await server.start(transport: transport)
+
+        await transport.finishStream(throwing: MCPError.transportError(Errno.connectionReset))
+        let result = await outcome(within: .seconds(30)) { try await server.waitUntilCompleted() }
+        #expect(Self.transportErrno(result) == .connectionReset, "Got \(result)")
+        await server.stop()
+    }
+
+    @Test("Every waiter gets the stream's error, and later calls throw it at once, also after stop()")
+    func everyWaiterGetsTheError() async throws {
+        let transport = EndableTransport(mode: .shared)
+        let server = Server(name: "s", version: "1")
+        try await server.start(transport: transport)
+        let first = Task { try await server.waitUntilCompleted() }
+        let second = Task { try await server.waitUntilCompleted() }
+        #expect(await eventually { await server.completionWaiterCount == 2 })
+
+        await transport.finishStream(throwing: MCPError.internalError("boom"))
+        for waiter in [first, second] {
+            let outcome = await outcome(within: .seconds(30)) { try await waiter.value }
+            #expect(outcome.mcpError == .internalError("boom"), "Got \(outcome)")
+        }
+        let later = await outcome(within: .seconds(30)) { try await server.waitUntilCompleted() }
+        #expect(later.mcpError == .internalError("boom"), "Got \(later)")
+
+        await server.stop()
+        let afterStop = await outcome(within: .seconds(30)) { try await server.waitUntilCompleted() }
+        #expect(afterStop.mcpError == .internalError("boom"), "Got \(afterStop)")
+    }
+
+    @Test("A cancelled waiter keeps waiting until the loop ends, and gets the loop's outcome")
+    func cancelledWaiterKeepsWaiting() async throws {
+        let transport = EndableTransport(mode: .shared)
+        let server = Server(name: "s", version: "1")
+        try await server.start(transport: transport)
+        let waiting = Task { try await server.waitUntilCompleted() }
+        #expect(await eventually { await server.completionWaiterCount == 1 })
+        // A caller already cancelled when it calls waits too.
+        let cancelledFirst = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await server.waitUntilCompleted()
+        }
+        #expect(await eventually { await server.completionWaiterCount == 2 })
+
+        waiting.cancel()
+        // Before the change the cancelled waiter threw CancellationError at once.
+        let early = await outcome(within: .milliseconds(250)) { try await waiting.value }
+        #expect(early.didTimeOut, "Got \(early)")
+        #expect(await server.completionWaiterCount == 2)
+
+        await transport.finishStream(throwing: MCPError.internalError("later"))
+        for waiter in [waiting, cancelledFirst] {
+            let result = await outcome(within: .seconds(30)) { try await waiter.value }
+            #expect(result.mcpError == .internalError("later"), "Got \(result)")
+        }
+        await server.stop()
+    }
+
+    @Test("The documented run pattern, cancelled, returns only once stop() has ended the listen streams and disconnected")
+    func cancelledRunPatternWaitsForStop() async throws {
+        let server = Server(
+            name: "s", version: "1", capabilities: .init(tools: .init(listChanged: true)))
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        try await server.start(transport: serverTransport)
+        let client = Client(name: "c", version: "1", configuration: .init(protocolMode: .automatic))
+        await client.onNotification(ToolListChangedNotification.self) { _ in }
+        try await client.connect(transport: clientTransport)
+        #expect(await eventually { await server.openSubscriptionCount == 1 })
+
+        let running = Task {
+            try await withTaskCancellationHandler {
+                try await server.waitUntilCompleted()
+            } onCancel: {
+                Task { await server.stop() }
+            }
+        }
+        #expect(await eventually { await server.completionWaiterCount == 1 })
+        running.cancel()
+        let result = await outcome(within: .seconds(30)) { try await running.value }
+        #expect(Self.returned(result), "Got \(result)")
+
+        // The server is stopped by then: its listen stream ended and its transport is
+        // disconnected, so the peer's sends fail. Before the change the wait returned
+        // before stop() had disconnected.
+        #expect(await server.openSubscriptionCount == 0)
+        await #expect(throws: MCPError.connectionClosed) {
+            try await clientTransport.send(Data("{}".utf8))
+        }
+        await client.disconnect()
+    }
+
+    @Test("A stop() during another waits for it; the waiter returns only once the transport is disconnected")
+    func concurrentStopsWaitForDisconnect() async throws {
+        let transport = EndableTransport(mode: .shared)
+        let server = Server(name: "s", version: "1")
+        try await server.start(transport: transport)
+        let waiting = Task { try await server.waitUntilCompleted() }
+        #expect(await eventually { await server.completionWaiterCount == 1 })
+
+        // The first stop() waits in disconnect() until the gate opens.
+        await transport.holdNextDisconnect()
+        let firstDone = Flag()
+        let secondDone = Flag()
+        let first = Task {
+            await server.stop()
+            await firstDone.set()
+        }
+        #expect(await eventually { await transport.disconnectCount == 1 })
+        let second = Task {
+            await server.stop()
+            await secondDone.set()
+        }
+        #expect(await eventually { await server.stopWaiterCount == 1 })
+
+        // Before the change the second stop() found no connection and released the waiter
+        // while the first one was still disconnecting.
+        #expect(await server.completionWaiterCount == 1)
+        #expect(await !firstDone.isSet)
+        #expect(await !secondDone.isSet)
+
+        await transport.releaseHeldDisconnect()
+        let result = await outcome(within: .seconds(30)) { try await waiting.value }
+        #expect(Self.returned(result), "Got \(result)")
+        await first.value
+        await second.value
+        #expect(await server.stopWaiterCount == 0)
+
+        // stop() stays idempotent: a later one has nothing to disconnect.
+        await server.stop()
+        #expect(await transport.disconnectCount == 1)
+    }
+
+    @Test("A wait begun while a restart connects throws start()'s error when connect() fails")
+    func waitDuringFailedStartThrowsItsError() async throws {
+        let server = Server(name: "s", version: "1")
+        let first = EndableTransport(mode: .shared)
+        try await server.start(transport: first)
+        await first.finishStream()
+        let ended = await outcome(within: .seconds(30)) { try await server.waitUntilCompleted() }
+        #expect(Self.returned(ended), "Got \(ended)")
+
+        let second = EndableTransport(mode: .shared)
+        await second.holdNextConnect()
+        let starting = Task { try await server.start(transport: second) }
+        #expect(await eventually { await second.isConnectHeld })
+        // Before the change the wait returned at once with the previous run's outcome.
+        let waiting = Task { try await server.waitUntilCompleted() }
+        #expect(await eventually { await server.completionWaiterCount == 1 })
+
+        await second.releaseHeldConnect(throwing: MCPError.internalError("refused"))
+        let started = await outcome(within: .seconds(30)) { try await starting.value }
+        #expect(started.mcpError == .internalError("refused"), "Got \(started)")
+        let result = await outcome(within: .seconds(30)) { try await waiting.value }
+        #expect(result.mcpError == .internalError("refused"), "Got \(result)")
+        await server.stop()
+    }
+
+    @Test("A wait begun while a restart connects gets the new loop's outcome, not the previous error")
+    func waitDuringStartGetsTheNewLoopsOutcome() async throws {
+        let server = Server(name: "s", version: "1")
+        let first = EndableTransport(mode: .shared)
+        try await server.start(transport: first)
+        await first.finishStream(throwing: MCPError.internalError("old"))
+        let failed = await outcome(within: .seconds(30)) { try await server.waitUntilCompleted() }
+        #expect(failed.mcpError == .internalError("old"), "Got \(failed)")
+        await server.stop()
+
+        let second = EndableTransport(mode: .shared)
+        await second.holdNextConnect()
+        let starting = Task { try await server.start(transport: second) }
+        #expect(await eventually { await second.isConnectHeld })
+        let waiting = Task { try await server.waitUntilCompleted() }
+        #expect(await eventually { await server.completionWaiterCount == 1 })
+
+        await second.releaseHeldConnect()
+        let started = await outcome(within: .seconds(30)) { try await starting.value }
+        #expect(Self.returned(started), "Got \(started)")
+        #expect(await server.completionWaiterCount == 1)
+        await second.finishStream()
+        let result = await outcome(within: .seconds(30)) { try await waiting.value }
+        #expect(Self.returned(result), "Got \(result)")
+        await server.stop()
+    }
+
+    @Test("After a failed start(), a wait throws its error, not the previous run's, until the next start()")
+    func waitAfterFailedStartThrowsItsError() async throws {
+        let server = Server(name: "s", version: "1")
+        let first = EndableTransport(mode: .shared)
+        try await server.start(transport: first)
+        await first.finishStream(throwing: MCPError.internalError("old"))
+        let failed = await outcome(within: .seconds(30)) { try await server.waitUntilCompleted() }
+        #expect(failed.mcpError == .internalError("old"), "Got \(failed)")
+        await server.stop()
+
+        let second = EndableTransport(mode: .shared)
+        await second.holdNextConnect()
+        let starting = Task { try await server.start(transport: second) }
+        #expect(await eventually { await second.isConnectHeld })
+        await second.releaseHeldConnect(throwing: MCPError.internalError("refused"))
+        let started = await outcome(within: .seconds(30)) { try await starting.value }
+        #expect(started.mcpError == .internalError("refused"), "Got \(started)")
+
+        for _ in 0..<2 {
+            let result = await outcome(within: .seconds(30)) { try await server.waitUntilCompleted() }
+            #expect(result.mcpError == .internalError("refused"), "Got \(result)")
+        }
+
+        // The next start() begins a new run.
+        let third = EndableTransport(mode: .shared)
+        try await server.start(transport: third)
+        await third.finishStream()
+        let next = await outcome(within: .seconds(30)) { try await server.waitUntilCompleted() }
+        #expect(Self.returned(next), "Got \(next)")
+        await server.stop()
+    }
+
+    @Test("A stop() while start() connects ends the run normally once disconnected; start() throws")
+    func stopDuringStartEndsTheRunNormally() async throws {
+        let server = Server(name: "s", version: "1")
+        let transport = EndableTransport(mode: .shared)
+        await transport.holdNextConnect()
+        let starting = Task { try await server.start(transport: transport) }
+        #expect(await eventually { await transport.isConnectHeld })
+        let waiting = Task { try await server.waitUntilCompleted() }
+        #expect(await eventually { await server.completionWaiterCount == 1 })
+
+        // stop() waits in disconnect() while connect() is still pending.
+        await transport.holdNextDisconnect()
+        let stopping = Task { await server.stop() }
+        #expect(await eventually { await transport.disconnectCount == 1 })
+
+        // connect() succeeds after the stop: start() throws and runs no loop. The waiter
+        // still waits for the stop() to finish disconnecting.
+        await transport.releaseHeldConnect()
+        let started = await outcome(within: .seconds(30)) { try await starting.value }
+        #expect(started.mcpError == .internalError("Server stopped while starting"), "Got \(started)")
+        #expect(await server.completionWaiterCount == 1)
+        #expect(await transport.receiveCallCount == 0)
+
+        await transport.releaseHeldDisconnect()
+        let result = await outcome(within: .seconds(30)) { try await waiting.value }
+        #expect(Self.returned(result), "Got \(result)")
+        await stopping.value
+        let later = await outcome(within: .seconds(30)) { try await server.waitUntilCompleted() }
+        #expect(Self.returned(later), "Got \(later)")
+    }
+
+    @Test("A start() during a stop() waits for it: the stopped run's waiter returns once disconnected")
+    func startDuringStopWaitsForIt() async throws {
+        let server = Server(name: "s", version: "1")
+        let first = EndableTransport(mode: .shared, finishesStreamOnDisconnect: false)
+        try await server.start(transport: first)
+        let waiting = Task { try await server.waitUntilCompleted() }
+        #expect(await eventually { await server.completionWaiterCount == 1 })
+
+        await first.holdNextDisconnect()
+        let stopping = Task { await server.stop() }
+        #expect(await eventually { await first.disconnectCount == 1 })
+        let second = EndableTransport(mode: .shared)
+        let starting = Task { try await server.start(transport: second) }
+        // Before the change the restart began a new run, and the stopped run's waiter
+        // waited for that one instead of returning.
+        #expect(await eventually { await server.stopWaiterCount == 1 })
+        #expect(await server.completionWaiterCount == 1)
+
+        await first.releaseHeldDisconnect()
+        let result = await outcome(within: .seconds(30)) { try await waiting.value }
+        #expect(Self.returned(result), "Got \(result)")
+        await stopping.value
+        let started = await outcome(within: .seconds(30)) { try await starting.value }
+        #expect(Self.returned(started), "Got \(started)")
+
+        // The new run is waited for: it ends when its stream ends.
+        let next = Task { try await server.waitUntilCompleted() }
+        #expect(await eventually { await server.completionWaiterCount == 1 })
+        await second.finishStream()
+        let nextResult = await outcome(within: .seconds(30)) { try await next.value }
+        #expect(Self.returned(nextResult), "Got \(nextResult)")
+        await server.stop()
+    }
+
+    /// A `subscriptions/listen` request at 2026-07-28, with id `listen-1`.
+    private static let listenRequest = Data(
+        #"{"jsonrpc":"2.0","id":"listen-1","method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+            .utf8)
+
+    /// A server restarted on `transport` with `connect()` held, and a `stop()` called
+    /// then and held before it reaches the disconnect.
+    ///
+    /// The window is reached by restarting after a run that ended on its own, without
+    /// `stop()`: that run's listen stream stays open, and `stop()` waits for its result
+    /// before it disconnects. That leftover state of the run before is a known follow-up,
+    /// so the tests assert only the outcomes of `start()` and of the wait, not where the
+    /// result goes.
+    private struct StopDuringRestart {
+        let server: Server
+        let transport: EndableTransport
+        let starting: Task<Void, any Swift.Error>
+        let waiting: Task<Void, any Swift.Error>
+        let stopping: Task<Void, Never>
+
+        init() async throws {
+            let server = Server(name: "s", version: "1", capabilities: .init(tools: .init(listChanged: true)))
+            let first = EndableTransport(mode: .shared)
+            try await server.start(transport: first)
+            await first.deliverFromServer(ServerCompletionTests.listenRequest)
+            #expect(await eventually { await server.openSubscriptionCount == 1 })
+            // Only stop() ends the listen stream: it stays open after the run ends.
+            await first.finishStream()
+            let ended = await outcome(within: .seconds(30)) { try await server.waitUntilCompleted() }
+            #expect(ServerCompletionTests.returned(ended), "Got \(ended)")
+
+            let transport = EndableTransport(mode: .shared)
+            await transport.holdNextConnect()
+            let starting = Task { try await server.start(transport: transport) }
+            #expect(await eventually { await transport.isConnectHeld })
+            let waiting = Task { try await server.waitUntilCompleted() }
+            #expect(await eventually { await server.completionWaiterCount == 1 })
+
+            // The old stream's result is sent on the current connection: holding it holds
+            // the stop().
+            await transport.holdNextSend()
+            let stopping = Task { await server.stop() }
+            #expect(await eventually { await transport.isSendHeld })
+            #expect(await transport.disconnectCount == 0)
+            self.server = server
+            self.transport = transport
+            self.starting = starting
+            self.waiting = waiting
+            self.stopping = stopping
+        }
+    }
+
+    @Test("A stop() still ending the old listen streams while start() connects ends the run; start() throws")
+    func stopEndingListenStreamsDuringStart() async throws {
+        let restart = try await StopDuringRestart()
+
+        // connect() succeeds while the stop() still waits for the stream's result.
+        await restart.transport.releaseHeldConnect()
+        let started = await outcome(within: .seconds(30)) { try await restart.starting.value }
+        // Before the change start() saw no stop() yet, ran a loop and returned.
+        #expect(started.mcpError == .internalError("Server stopped while starting"), "Got \(started)")
+        #expect(await restart.transport.receiveCallCount == 0)
+        #expect(await restart.server.completionWaiterCount == 1)
+
+        await restart.transport.releaseHeldSend()
+        let result = await outcome(within: .seconds(30)) { try await restart.waiting.value }
+        #expect(Self.returned(result), "Got \(result)")
+        await restart.stopping.value
+        #expect(await restart.server.openSubscriptionCount == 0)
+        let later = await outcome(within: .seconds(30)) { try await restart.server.waitUntilCompleted() }
+        #expect(Self.returned(later), "Got \(later)")
+    }
+
+    @Test("A stop() still ending the old listen streams while start() connects ends the run normally when connect() fails")
+    func stopEndingListenStreamsDuringFailedStart() async throws {
+        let restart = try await StopDuringRestart()
+
+        await restart.transport.releaseHeldConnect(throwing: MCPError.internalError("refused"))
+        let started = await outcome(within: .seconds(30)) { try await restart.starting.value }
+        #expect(started.mcpError == .internalError("refused"), "Got \(started)")
+        // Before the change the run failed with the error, and the waiter threw it.
+        #expect(await restart.server.completionWaiterCount == 1)
+
+        await restart.transport.releaseHeldSend()
+        let result = await outcome(within: .seconds(30)) { try await restart.waiting.value }
+        #expect(Self.returned(result), "Got \(result)")
+        await restart.stopping.value
+        let later = await outcome(within: .seconds(30)) { try await restart.server.waitUntilCompleted() }
+        #expect(Self.returned(later), "Got \(later)")
+    }
+
+    @Test("A receive stream ending while stop() tears down listen streams does not settle waitUntilCompleted early")
+    func streamEndingWhileStopSuspendsDoesNotSettleEarly() async throws {
+        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init(listChanged: true)))
+        let transport = EndableTransport(mode: .shared)
+        try await server.start(transport: transport)
+        await transport.deliverFromServer(Self.listenRequest)
+        #expect(await eventually { await server.openSubscriptionCount == 1 })
+        // Wait for the acknowledgement send to finish before holding the next send for stop().
+        #expect(await eventually { await transport.sentMethods.contains(SubscriptionsAcknowledgedNotification.name) })
+        let waiting = Task { try await server.waitUntilCompleted() }
+        #expect(await eventually { await server.completionWaiterCount == 1 })
+
+        // Hold stop() while it waits for the listen stream's result, before task?.cancel()
+        // and disconnect().
+        await transport.holdNextSend()
+        let stopping = Task { await server.stop() }
+        #expect(await eventually { await transport.isSendHeld })
+        #expect(await transport.disconnectCount == 0)
+
+        // End the stream with an error while stop() is suspended before cancelling the loop.
+        await transport.finishStream(throwing: MCPError.internalError("mid-stop"))
+        let early = await outcome(within: .milliseconds(150)) { try await waiting.value }
+        #expect(early.didTimeOut, "Got \(early)")
+        #expect(await server.completionWaiterCount == 1)
+
+        // Waiter still waits through disconnect(), then returns normally (not throwing).
+        await transport.holdNextDisconnect()
+        await transport.releaseHeldSend()
+        #expect(await eventually { await transport.disconnectCount == 1 })
+        #expect(await server.completionWaiterCount == 1)
+
+        await transport.releaseHeldDisconnect()
+        let result = await outcome(within: .seconds(30)) { try await waiting.value }
+        #expect(Self.returned(result), "Got \(result)")
+        await stopping.value
+        let later = await outcome(within: .seconds(30)) { try await server.waitUntilCompleted() }
+        #expect(Self.returned(later), "Got \(later)")
+    }
+
+    @Test("Overlapping start() calls fail without disturbing the active run")
+    func overlappingStartsThrowWithoutDisturbingActiveRun() async throws {
+        let server = Server(name: "s", version: "1")
+        let first = EndableTransport(mode: .shared)
+        await first.holdNextConnect()
+        let starting = Task { try await server.start(transport: first) }
+        #expect(await eventually { await first.isConnectHeld })
+
+        // A second start() while the first is connecting is rejected.
+        let second = EndableTransport(mode: .shared)
+        let duringConnect = await outcome(within: .seconds(30)) { try await server.start(transport: second) }
+        #expect(duringConnect.mcpError == .internalError("Server is already started"), "Got \(duringConnect)")
+        #expect(await second.receiveCallCount == 0)
+
+        await first.releaseHeldConnect()
+        let started = await outcome(within: .seconds(30)) { try await starting.value }
+        #expect(Self.returned(started), "Got \(started)")
+
+        // A start() while the server is already running is also rejected.
+        let third = EndableTransport(mode: .shared)
+        let whileRunning = await outcome(within: .seconds(30)) { try await server.start(transport: third) }
+        #expect(whileRunning.mcpError == .internalError("Server is already started"), "Got \(whileRunning)")
+        #expect(await third.receiveCallCount == 0)
+
+        // The active run is undisturbed.
+        let waiting = Task { try await server.waitUntilCompleted() }
+        #expect(await eventually { await server.completionWaiterCount == 1 })
+        await first.finishStream()
+        let result = await outcome(within: .seconds(30)) { try await waiting.value }
+        #expect(Self.returned(result), "Got \(result)")
+        await server.stop()
+    }
+
+    @Test("When two start() calls queue behind stop(), only one starts and the other throws")
+    func twoStartsQueuedBehindStopOnlyOneRuns() async throws {
+        let server = Server(name: "s", version: "1")
+        let first = EndableTransport(mode: .shared, finishesStreamOnDisconnect: false)
+        try await server.start(transport: first)
+
+        await first.holdNextDisconnect()
+        let stopping = Task { await server.stop() }
+        #expect(await eventually { await first.disconnectCount == 1 })
+
+        let second = EndableTransport(mode: .shared)
+        let third = EndableTransport(mode: .shared)
+        let startA = Task { try await server.start(transport: second) }
+        let startB = Task { try await server.start(transport: third) }
+        #expect(await eventually { await server.stopWaiterCount == 2 })
+
+        await first.releaseHeldDisconnect()
+        await stopping.value
+
+        let outcomeA = await outcome(within: .seconds(30)) { try await startA.value }
+        let outcomeB = await outcome(within: .seconds(30)) { try await startB.value }
+        let outcomes = [outcomeA, outcomeB]
+        #expect(outcomes.filter(Self.returned).count == 1, "Got \(outcomes)")
+        #expect(outcomes.filter { $0.mcpError == .internalError("Server is already started") }.count == 1, "Got \(outcomes)")
+        #expect(await eventually { await second.receiveCallCount + third.receiveCallCount == 1 })
+        await server.stop()
+    }
+
+    @Test("A stop() queued behind a start() on an active stop() stops the new run before returning")
+    func stopQueuedBehindStartStopsTheNewRun() async throws {
+        let server = Server(name: "s", version: "1")
+        let first = EndableTransport(mode: .shared, finishesStreamOnDisconnect: false)
+        try await server.start(transport: first)
+
+        await first.holdNextDisconnect()
+        let stopping1 = Task { await server.stop() }
+        #expect(await eventually { await first.disconnectCount == 1 })
+
+        // Queue a start() first, then a stop(), behind the stop() in progress.
+        let second = EndableTransport(mode: .shared)
+        await second.holdNextConnect()
+        let starting = Task { try await server.start(transport: second) }
+        #expect(await eventually { await server.stopWaiterCount == 1 })
+        let stopping2 = Task { await server.stop() }
+        #expect(await eventually { await server.stopWaiterCount == 2 })
+
+        // Releasing the first stop() resumes starting first, which begins connecting second;
+        // stopping2 sees the new loopRun and stops second instead of returning while it starts.
+        await first.releaseHeldDisconnect()
+        await stopping1.value
+        #expect(await eventually { await second.isConnectHeld })
+        #expect(await eventually { await second.disconnectCount == 1 })
+
+        await second.releaseHeldConnect()
+        let started = await outcome(within: .seconds(30)) { try await starting.value }
+        #expect(started.mcpError == .internalError("Server stopped while starting"), "Got \(started)")
+        await stopping2.value
+        #expect(await second.receiveCallCount == 0)
+        let later = await outcome(within: .seconds(30)) { try await server.waitUntilCompleted() }
+        #expect(Self.returned(later), "Got \(later)")
+    }
+
+    @Test("A stop() queued ahead of a start() on an active stop() returns first and lets the start() run")
+    func stopQueuedAheadOfStartReturnsThenStartRuns() async throws {
+        let server = Server(name: "s", version: "1")
+        let first = EndableTransport(mode: .shared, finishesStreamOnDisconnect: false)
+        try await server.start(transport: first)
+
+        await first.holdNextDisconnect()
+        let stopping1 = Task { await server.stop() }
+        #expect(await eventually { await first.disconnectCount == 1 })
+
+        // Queue a stop() first, then a start(), behind the stop() in progress.
+        let stopping2 = Task { await server.stop() }
+        #expect(await eventually { await server.stopWaiterCount == 1 })
+        let second = EndableTransport(mode: .shared)
+        let starting = Task { try await server.start(transport: second) }
+        #expect(await eventually { await server.stopWaiterCount == 2 })
+
+        await first.releaseHeldDisconnect()
+        await stopping1.value
+        await stopping2.value
+        let started = await outcome(within: .seconds(30)) { try await starting.value }
+        #expect(Self.returned(started), "Got \(started)")
+        #expect(await eventually { await second.receiveCallCount == 1 })
+        await server.stop()
+    }
+
+    @Test("A fresh stop() queuing while start() waiters drain still stops the newly started run")
+    func freshStopWhileStartWaitersDrainStopsNewRun() async throws {
+        let server = Server(name: "s", version: "1")
+        let first = EndableTransport(mode: .shared, finishesStreamOnDisconnect: false)
+        try await server.start(transport: first)
+
+        await first.holdNextDisconnect()
+        let stopping1 = Task { await server.stop() }
+        #expect(await eventually { await first.disconnectCount == 1 })
+
+        // Queue start1 followed by duplicate starts behind stopping1. Once stopping1 ends,
+        // start1 begins run 2 (loopRun = 2) and hands off to the queued duplicates while
+        // isDrainingStopWaiters stays true. Calling a fresh stop() right as start1 enters
+        // prepare() enters the queue while loopRun is already 2.
+        let second = EndableTransport(mode: .shared)
+        await second.holdNextConnect()
+        let freshStopDone = Flag()
+        await second.setOnPrepare {
+            Task {
+                await server.stop()
+                await freshStopDone.set()
+            }
+        }
+        let start1 = Task { try await server.start(transport: second) }
+        #expect(await eventually { await server.stopWaiterCount == 1 })
+
+        let duplicateCount = 24
+        let duplicates = (0..<duplicateCount).map { _ in
+            Task { try await server.start(transport: EndableTransport(mode: .shared)) }
+        }
+        #expect(await eventually { await server.stopWaiterCount == 1 + duplicateCount })
+
+        await first.releaseHeldDisconnect()
+        await stopping1.value
+
+        for duplicate in duplicates {
+            let duplicateOutcome = await outcome(within: .seconds(30)) { try await duplicate.value }
+            #expect(duplicateOutcome.mcpError == .internalError("Server is already started"), "Got \(duplicateOutcome)")
+        }
+
+        // The fresh stop() must stop run 2 (disconnecting second) instead of returning early
+        // with loopRun == runWhenWaited.
+        #expect(await eventually { await second.isConnectHeld })
+        #expect(await eventually { await second.disconnectCount == 1 })
+        #expect(await eventually { await freshStopDone.isSet })
+
+        await second.releaseHeldConnect()
+        let started = await outcome(within: .seconds(30)) { try await start1.value }
+        #expect(started.mcpError == .internalError("Server stopped while starting"), "Got \(started)")
+        #expect(await second.receiveCallCount == 0)
+        let later = await outcome(within: .seconds(30)) { try await server.waitUntilCompleted() }
+        #expect(Self.returned(later), "Got \(later)")
+    }
+
+    @Test("A failed start() clears connection so send fails and stop() does not disconnect it")
+    func failedStartClearsConnection() async throws {
+        let server = Server(name: "s", version: "1")
+        let transport = EndableTransport(mode: .shared)
+        await transport.holdNextConnect()
+        let starting = Task { try await server.start(transport: transport) }
+        #expect(await eventually { await transport.isConnectHeld })
+        await transport.releaseHeldConnect(throwing: MCPError.internalError("refused"))
+        let started = await outcome(within: .seconds(30)) { try await starting.value }
+        #expect(started.mcpError == .internalError("refused"), "Got \(started)")
+
+        await #expect(throws: MCPError.internalError("Server connection not initialized")) {
+            try await server.send(Ping.response(id: 1, result: .init()))
+        }
+        await server.stop()
+        #expect(await transport.disconnectCount == 0)
+    }
+
+    @Test("A CancellationError from the stream of a running server makes waitUntilCompleted throw it")
+    func streamCancellationErrorThrows() async throws {
+        let transport = EndableTransport(mode: .shared)
+        let server = Server(name: "s", version: "1")
+        try await server.start(transport: transport)
+
+        // Not a stop(): the loop isn't cancelled, so the stream failed.
+        await transport.finishStream(throwing: CancellationError())
+        let result = await outcome(within: .seconds(30)) { try await server.waitUntilCompleted() }
+        #expect(result.error is CancellationError, "Got \(result)")
+        await server.stop()
+    }
+
+    @Test("A wait after a restart waits for the new loop, not the outcome of the one before")
+    func restartWaitsForTheNewLoop() async throws {
+        let server = Server(name: "s", version: "1")
+        let failing = EndableTransport(mode: .shared)
+        try await server.start(transport: failing)
+        await failing.finishStream(throwing: MCPError.internalError("boom"))
+        let failed = await outcome(within: .seconds(30)) { try await server.waitUntilCompleted() }
+        #expect(failed.mcpError == .internalError("boom"), "Got \(failed)")
+        await server.stop()
+
+        let next = EndableTransport(mode: .shared)
+        try await server.start(transport: next)
+        let waiting = Task { try await server.waitUntilCompleted() }
+        #expect(await eventually { await server.completionWaiterCount == 1 })
+        await next.finishStream()
+        let outcome = await outcome(within: .seconds(30)) { try await waiting.value }
+        #expect(Self.returned(outcome), "Got \(outcome)")
+        await server.stop()
+    }
+
+    @Test("Before the first start, waitUntilCompleted returns at once")
+    func waitBeforeStartReturns() async throws {
+        let server = Server(name: "s", version: "1")
+        let outcome = await outcome(within: .seconds(30)) { try await server.waitUntilCompleted() }
+        #expect(Self.returned(outcome), "Got \(outcome)")
     }
 }
 

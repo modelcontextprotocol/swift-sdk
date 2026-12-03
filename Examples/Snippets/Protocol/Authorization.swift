@@ -136,8 +136,15 @@ func verifyToken(_ token: String) -> (subject: String, audience: [String], expir
     return ("user-1", ["https://mcp.example.com/mcp"], Date().addingTimeInterval(3600), ["tools:read"])
 }
 
-/// A validation pipeline for a protected stateful transport.
-func protectedPipeline() -> StandardValidationPipeline {
+/// Asks the authorization server about a token (RFC 7662 introspection). A stub that
+/// suspends like the network call it stands for.
+func introspectToken(_ token: String) async -> (subject: String, audience: [String], expiresAt: Date, scopes: Set<String>)? {
+    await Task.yield()
+    return verifyToken(token)
+}
+
+/// The validators of a protected stateful transport.
+func protectedValidators() -> [any HTTPRequestValidator] {
     // snippet: auth-server-pipeline
     let resource = URL(string: "https://mcp.example.com/mcp")!
     let metadataURL = URL(string: "https://mcp.example.com/.well-known/oauth-protected-resource")!
@@ -152,7 +159,8 @@ func protectedPipeline() -> StandardValidationPipeline {
         resourceMetadataURL: metadataURL,
         resourceIdentifier: resource,
         tokenValidator: { token, request, context in
-            guard let claims = verifyToken(token) else {
+            // The closure may suspend; the transport serves other requests meanwhile.
+            guard let claims = await introspectToken(token) else {
                 return .invalidToken(errorDescription: "Unknown token")
             }
             guard claims.scopes.contains("tools:read") else {
@@ -163,7 +171,7 @@ func protectedPipeline() -> StandardValidationPipeline {
                 audience: claims.audience, scopes: claims.scopes, expiresAt: claims.expiresAt))
         })
 
-    let pipeline = StandardValidationPipeline(validators: [
+    let validators: [any HTTPRequestValidator] = [
         metadata,  // before the bearer check: discovery is unauthenticated
         bearer,
         OriginValidator(allowedHosts: ["mcp.example.com"], allowedOrigins: ["https://app.example.com"]),
@@ -171,15 +179,15 @@ func protectedPipeline() -> StandardValidationPipeline {
         ContentTypeValidator(),
         ProtocolVersionValidator(),
         SessionValidator(),
-    ])
+    ]
     // endsnippet
-    return pipeline
+    return validators
 }
 
 /// A protected stateful transport.
 func protectedTransport() -> StatefulHTTPServerTransport {
     // snippet: auth-server-transport
-    let transport = StatefulHTTPServerTransport(validationPipeline: protectedPipeline())
+    let transport = StatefulHTTPServerTransport(validators: protectedValidators())
     // endsnippet
     return transport
 }

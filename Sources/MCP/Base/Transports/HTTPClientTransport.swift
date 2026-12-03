@@ -26,8 +26,8 @@ import Logging
 ///
 /// ``disconnect()`` ends the connection at once. A transport dropped without
 /// it is still released, and then stops its GET stream and invalidates its
-/// URL sessions; a ``send(_:)`` still running keeps the transport alive until
-/// it finishes or its task is cancelled.
+/// URL sessions; a ``send(_:options:)`` still running keeps the transport
+/// alive until it finishes or its task is cancelled.
 ///
 /// It behaves the same on Apple platforms and Linux. Response bodies are read
 /// as they arrive: with `URLSession.bytes(for:)` on Apple platforms, and with a
@@ -108,14 +108,14 @@ public actor HTTPClientTransport: Transport {
 
     /// The POSTs of requests in flight, by JSON-RPC ID. Cancelled by
     /// ``disconnect()`` and by an outgoing `notifications/cancelled`.
-    private var inFlightPosts: [String: Task<Void, Swift.Error>] = [:]
+    private var inFlightPosts: [ID: Task<Void, Swift.Error>] = [:]
     /// The other POSTs in flight: notifications, and responses to server
     /// requests. Cancelled by ``disconnect()``.
     private var otherPosts: [UUID: Task<Void, Swift.Error>] = [:]
 
     /// The authorizer calls of requests in flight, by JSON-RPC ID. See
     /// ``authorizationEnd(of:)``.
-    private var authorizations: [String: Authorization] = [:]
+    private var authorizations: [ID: Authorization] = [:]
 
     private struct Authorization {
         /// Authorizer calls in progress for the request's POST.
@@ -132,9 +132,9 @@ public actor HTTPClientTransport: Transport {
         }
     }
 
-    /// Requests passed to ``cancelRequest(_:)`` before their POST started,
+    /// Requests passed to `cancelRequest(_:)` before their POST started,
     /// oldest first, at most ``maxCancelledBeforeSend``.
-    private var cancelledBeforeSend: [String] = []
+    private var cancelledBeforeSend: [ID] = []
     static let maxCancelledBeforeSend = 64
 
     /// The bounds applied to a server's SSE `retry:` value, in milliseconds.
@@ -155,7 +155,9 @@ public actor HTTPClientTransport: Transport {
     static func reconnectDelay(retryInterval: Int, consecutiveFailures: Int) -> Int {
         guard consecutiveFailures > 1 else { return retryInterval }
         let doublings = min(consecutiveFailures - 1, 16)
-        return min(retryInterval * (1 << doublings), maxReconnectDelay)
+        // Saturates: 60 s doubled 16 times is past a 32-bit `Int`.
+        let (delay, overflow) = retryInterval.multipliedReportingOverflow(by: 1 << doublings)
+        return overflow ? maxReconnectDelay : min(delay, maxReconnectDelay)
     }
 
     /// The per-host connection limit of ``defaultConfiguration``.
@@ -255,7 +257,7 @@ public actor HTTPClientTransport: Transport {
     }
 
     /// The wait of the GET stream for a session ID. It ends once: on a
-    /// session ID, the timeout, ``disconnect()``, ``useStatelessProtocol(_:)``,
+    /// session ID, the timeout, ``disconnect()``, `useStatelessProtocol(_:)`,
     /// the cancellation of the waiting task, or the release of the transport.
     /// The transport owns it; the waiting task holds it, not the transport.
     private final class SessionIDSignal: @unchecked Sendable {
@@ -326,10 +328,13 @@ public actor HTTPClientTransport: Transport {
     /// connection. A transport dropped without it is still released, and its
     /// GET stream stops then.
     ///
-    /// - Throws: `MCPError.internalError` after ``disconnect()``: the
-    ///   transport serves one connection; use a new one to reconnect.
+    /// - Throws: `MCPError.internalError` when the transport is already
+    ///   connected, or after ``disconnect()``: the transport serves one
+    ///   connection; use a new one to reconnect.
     public func connect() async throws {
-        guard !isConnected else { return }
+        guard !isConnected else {
+            throw MCPError.internalError("Transport already connected")
+        }
         // disconnect() finished the stream receive() returns.
         guard !streamingSession.lifetime.isInvalidated else {
             throw MCPError.internalError("Transport disconnected; create a new transport to reconnect")
@@ -337,19 +342,28 @@ public actor HTTPClientTransport: Transport {
         isConnected = true
 
         sessionIDSignal = SessionIDSignal()
-
-        if streaming {
-            let reference = WeakReference(self)
-            let signal = sessionIDSignal
-            let timeout = sseInitializationTimeout
-            let logger = logger
-            streamingTask = Task {
-                await HTTPClientTransport.listenForServerEvents(
-                    reference, sessionIDSignal: signal, timeout: timeout, logger: logger)
-            }
-        }
+        startStreamingIfNeeded()
 
         logger.debug("HTTP transport connected")
+    }
+
+    /// Whether the transport's current revision uses sessions and a standalone GET stream.
+    private var usesSessions: Bool {
+        !isStateless && (protocolVersion.map { Version.profile(for: $0).usesSessions } ?? true)
+    }
+
+    /// Starts the standalone GET stream task when `streaming` is enabled and the
+    /// current protocol revision uses sessions.
+    private func startStreamingIfNeeded() {
+        guard streaming, isConnected, usesSessions, streamingTask == nil else { return }
+        let reference = WeakReference(self)
+        let signal = sessionIDSignal
+        let timeout = sseInitializationTimeout
+        let logger = logger
+        streamingTask = Task {
+            await HTTPClientTransport.listenForServerEvents(
+                reference, sessionIDSignal: signal, timeout: timeout, logger: logger)
+        }
     }
 
     deinit {
@@ -369,9 +383,10 @@ public actor HTTPClientTransport: Transport {
     /// This ends the connection at once: it stops the GET stream, cancels
     /// the POSTs in flight, invalidates the URL sessions and finishes the
     /// stream ``receive()`` returns. The transport cannot connect again; use
-    /// a new one to reconnect.
+    /// a new one to reconnect. Calling it again, or before ``connect()``,
+    /// leaves the transport closed.
     public func disconnect() async {
-        guard isConnected else { return }
+        guard !streamingSession.lifetime.isInvalidated else { return }
         isConnected = false
 
         streamingTask?.cancel()
@@ -396,14 +411,26 @@ public actor HTTPClientTransport: Transport {
         logger.debug("HTTP clienttransport disconnected")
     }
 
-    /// Updates the protocol version used for `MCP-Protocol-Version` headers on subsequent requests.
-    public func updateNegotiatedProtocolVersion(_ version: String) {
-        self.protocolVersion = version
+    /// Sends `version` in `MCP-Protocol-Version` from now on.
+    ///
+    /// At a revision without sessions (2026-07-28) the transport also drops
+    /// its session ID and its GET stream, and stops resuming response
+    /// streams. ``Client`` calls it after `initialize` and after
+    /// `server/discover`.
+    ///
+    /// - Parameter version: The negotiated protocol version.
+    public func didNegotiate(protocolVersion version: String) async {
+        if Version.profile(for: version).usesSessions {
+            protocolVersion = version
+            startStreamingIfNeeded()
+        } else {
+            useStatelessProtocol(version)
+        }
     }
 
     /// Switches the transport to a stateless revision (2026-07-28 and later):
     /// no session ID and no standalone GET stream.
-    public func useStatelessProtocol(_ version: String) {
+    func useStatelessProtocol(_ version: String) {
         protocolVersion = version
         isStateless = true
         sessionID = nil
@@ -415,28 +442,36 @@ public actor HTTPClientTransport: Transport {
     /// Sends data through an HTTP POST request.
     ///
     /// A request's POST, including the resumption of its response stream,
-    /// runs until its response arrives, ``disconnect()`` is called, or the
-    /// client sends `notifications/cancelled` for it. Any other POST, such as
-    /// a notification's, ends when its response arrives or at ``disconnect()``.
-    public func send(_ data: Data) async throws {
-        try await send(data, additionalHeaders: [:])
-    }
-
-    /// Sends data through an HTTP POST request with extra headers, such as
-    /// the `Mcp-Param-*` headers of a `tools/call` (SEP-2243).
+    /// runs until its response arrives, ``disconnect()`` is called, the
+    /// client sends `notifications/cancelled` for it, or
+    /// ``abandonRequest(_:)`` aborts it. Any other POST, such as a
+    /// notification's, ends when its response arrives or at ``disconnect()``.
     ///
-    /// A header named here replaces one the transport sets before it, such
-    /// as `Mcp-Method`. Applied after it are `Mcp-Session-Id`, which the
-    /// transport adds on a connection with a session, the authorizer's
-    /// headers and the `requestModifier`.
-    public func send(_ data: Data, additionalHeaders: [String: String]) async throws {
+    /// `options.headers` are sent on the POST, such as the `Mcp-Param-*`
+    /// headers of a `tools/call` (SEP-2243). A header named there replaces
+    /// one the transport sets before it, such as `Mcp-Method`. Applied after
+    /// it are `Mcp-Session-Id`, which the transport adds on a connection with
+    /// a session, the authorizer's headers and the `requestModifier`.
+    /// `options.relatedRequestID` is ignored: a client's messages need no
+    /// stream of their own.
+    ///
+    /// - Parameters:
+    ///   - data: The encoded message.
+    ///   - options: The headers to send with the message.
+    /// - Throws: ``MCPError/connectionClosed`` after ``disconnect()``;
+    ///   `MCPError.internalError` before ``connect()``; `CancellationError`
+    ///   for a request abandoned before its POST started; otherwise the error
+    ///   of the POST, such as ``MCPError/transportError(_:)`` with an
+    ///   ``HTTPStatusError``.
+    public func send(_ data: Data, options: TransportSendOptions) async throws {
+        let headers = options.headers
         let message = OutgoingMessage(data)
         if let id = message.requestID {
             if let cancelled = cancelledBeforeSend.firstIndex(of: id) {
                 cancelledBeforeSend.remove(at: cancelled)
                 throw CancellationError()
             }
-            let task = Task { try await self.post(message, additionalHeaders: additionalHeaders) }
+            let task = Task { try await self.post(message, headers: headers) }
             inFlightPosts[id] = task
             defer {
                 inFlightPosts[id] = nil
@@ -457,7 +492,7 @@ public actor HTTPClientTransport: Transport {
         }
         // In a task of its own, so that disconnect() can end it.
         let key = UUID()
-        let task = Task { try await self.post(message, additionalHeaders: additionalHeaders) }
+        let task = Task { try await self.post(message, headers: headers) }
         otherPosts[key] = task
         defer { otherPosts[key] = nil }
         try await withTaskCancellationHandler {
@@ -473,52 +508,72 @@ public actor HTTPClientTransport: Transport {
 
     /// Aborts the POST that carries request `id`, closing its response stream.
     ///
-    /// At protocol 2026-07-28 this is how a request is cancelled: the server
-    /// sees the client disconnect. When the request's POST has not started
-    /// yet, the next ``send(_:)`` of that request throws `CancellationError`
+    /// When the request's POST has not started yet, the next
+    /// ``send(_:options:)`` of that request throws `CancellationError`
     /// instead of posting it; the transport remembers the most recent such
     /// ids only.
-    public func cancelRequest(_ id: ID) {
-        let key = id.description
-        if let post = inFlightPosts[key] {
+    func cancelRequest(_ id: ID) {
+        if let post = inFlightPosts[id] {
             post.cancel()
             return
         }
-        guard !cancelledBeforeSend.contains(key) else { return }
-        cancelledBeforeSend.append(key)
+        guard !cancelledBeforeSend.contains(id) else { return }
+        cancelledBeforeSend.append(id)
         if cancelledBeforeSend.count > Self.maxCancelledBeforeSend {
             cancelledBeforeSend.removeFirst()
         }
     }
 
-    /// When the POST of request `id` last finished waiting on the authorizer,
-    /// or `nil` if it has not. While the POST waits on the authorizer, for
-    /// example for a user who signs in, this waits for it to finish.
+    /// Aborts the POST that carries request `id`, closing its response stream.
+    ///
+    /// When the request's POST has not started yet, the next
+    /// ``send(_:options:)`` of that request throws `CancellationError`
+    /// instead of posting it; the transport remembers the most recent such
+    /// ids only.
+    ///
+    /// - Parameter id: The JSON-RPC ID of the request.
+    /// - Returns: `true` on a connection at a revision without sessions
+    ///   (2026-07-28), where the server learns of the cancellation when the
+    ///   client closes the request's POST. At a handshake revision a closed
+    ///   POST cancels nothing, so it returns `false`, and ``Client`` sends
+    ///   `notifications/cancelled`.
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#cancellation
+    @discardableResult
+    public func abandonRequest(_ id: ID) async -> Bool {
+        cancelRequest(id)
+        return !usesSessions
+    }
+
+    /// Returns when the POST of request `id` last finished waiting on the
+    /// authorizer, waiting while it does, for example for a user who signs in.
     ///
     /// ``Client`` does not count that time against
     /// ``Client/Configuration/discoveryTimeout``.
-    func authorizationEnd(of id: ID) async -> ContinuousClock.Instant? {
-        let key = id.description
-        if authorizations[key]?.active ?? 0 > 0 {
+    ///
+    /// - Parameter id: The JSON-RPC ID of the request.
+    /// - Returns: When the last authorizer call for the request's POST ended,
+    ///   or `nil` when there was none, or the POST has finished.
+    public func authorizationEnd(of id: ID) async -> ContinuousClock.Instant? {
+        if authorizations[id]?.active ?? 0 > 0 {
             let waiter = UUID()
             await withTaskCancellationHandler {
                 await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    guard !Task.isCancelled, authorizations[key]?.active ?? 0 > 0 else {
+                    guard !Task.isCancelled, authorizations[id]?.active ?? 0 > 0 else {
                         continuation.resume()
                         return
                     }
-                    authorizations[key]?.waiters.append((waiter, continuation))
+                    authorizations[id]?.waiters.append((waiter, continuation))
                 }
             } onCancel: {
-                Task { await self.stopWaitingForAuthorization(waiter, of: key) }
+                Task { await self.stopWaitingForAuthorization(waiter, of: id) }
             }
         }
-        return authorizations[key]?.lastEnded
+        return authorizations[id]?.lastEnded
     }
 
-    private func stopWaitingForAuthorization(_ waiter: UUID, of key: String) {
-        guard let index = authorizations[key]?.waiters.firstIndex(where: { $0.id == waiter }) else { return }
-        authorizations[key]?.waiters.remove(at: index).continuation.resume()
+    private func stopWaitingForAuthorization(_ waiter: UUID, of id: ID) {
+        guard let index = authorizations[id]?.waiters.firstIndex(where: { $0.id == waiter }) else { return }
+        authorizations[id]?.waiters.remove(at: index).continuation.resume()
     }
 
     /// The callers of ``authorizationEnd(of:)`` waiting, for every request.
@@ -544,9 +599,17 @@ public actor HTTPClientTransport: Transport {
         return try await body()
     }
 
-    private func post(_ message: OutgoingMessage, additionalHeaders: [String: String]) async throws {
+    /// The error of a send while the transport is not connected:
+    /// ``MCPError/connectionClosed`` after ``disconnect()``, `internalError`
+    /// before ``connect()``.
+    private var notConnectedError: MCPError {
+        streamingSession.lifetime.isInvalidated
+            ? .connectionClosed : .internalError("Transport not connected")
+    }
+
+    private func post(_ message: OutgoingMessage, headers: [String: String]) async throws {
         guard isConnected else {
-            throw MCPError.internalError("Transport not connected")
+            throw notConnectedError
         }
 
         if let authorizer {
@@ -591,7 +654,7 @@ public actor HTTPClientTransport: Transport {
             for (name, value) in standardHeaders {
                 request.setValue(value, forHTTPHeaderField: name)
             }
-            for (name, value) in additionalHeaders {
+            for (name, value) in headers {
                 request.setValue(value, forHTTPHeaderField: name)
             }
 
@@ -604,7 +667,7 @@ public actor HTTPClientTransport: Transport {
 
             // disconnect() may have run while the authorizer was awaited.
             guard isConnected else {
-                throw MCPError.internalError("Transport not connected")
+                throw notConnectedError
             }
             // What the server answers about: another request may drop or
             // replace the session ID while this one waits.
@@ -666,12 +729,16 @@ public actor HTTPClientTransport: Transport {
         let contentType = httpResponse.value(forHTTPHeaderField: HTTPHeaderName.contentType) ?? ""
 
         if let newSessionID = httpResponse.value(forHTTPHeaderField: HTTPHeaderName.sessionID) {
-            let wasSessionIDNil = (self.sessionID == nil)
-            self.sessionID = newSessionID
-            if wasSessionIDNil {
-                triggerInitialSessionIDSignal()
+            if acceptsSessionID(inReplyTo: message) {
+                let wasSessionIDNil = (self.sessionID == nil)
+                self.sessionID = newSessionID
+                if wasSessionIDNil {
+                    triggerInitialSessionIDSignal()
+                }
+                logger.debug("Session ID received", metadata: ["sessionID": "\(newSessionID)"])
+            } else {
+                logger.warning("Ignoring Mcp-Session-Id on a reply at a revision without sessions")
             }
-            logger.debug("Session ID received", metadata: ["sessionID": "\(newSessionID)"])
         }
 
         if Self.mayCarryPeerError(httpResponse.statusCode), contentType.contains(ContentType.json) {
@@ -726,6 +793,21 @@ public actor HTTPClientTransport: Transport {
             // A request is owed JSON or SSE.
             logger.warning("Unexpected content type: \(contentType)")
         }
+    }
+
+    /// Whether a reply to `message` may set the session ID. Revisions without
+    /// sessions (2026-07-28) have no `Mcp-Session-Id`, so neither a
+    /// connection switched to one nor a request whose effective revision has
+    /// no sessions takes it. The reply to `server/discover` arrives before
+    /// ``Client`` calls ``didNegotiate(protocolVersion:)``: a session ID on it
+    /// would open the GET stream first. `initialize` without a stateless
+    /// `_meta` version is always a handshake request, so fallback from a
+    /// transport configured with `2026-07-28` still records its session ID.
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#backward-compatibility
+    private func acceptsSessionID(inReplyTo message: OutgoingMessage) -> Bool {
+        guard !isStateless else { return false }
+        if message.method == Initialize.name, message.protocolVersion == nil { return true }
+        return (message.protocolVersion ?? protocolVersion).map { Version.profile(for: $0).usesSessions } ?? true
     }
 
     /// Throws the error of a non-2xx reply to a POST that carried
@@ -869,17 +951,11 @@ public actor HTTPClientTransport: Transport {
         streamingTask = nil
     }
 
-    /// Whether `error` reports a 400, 404 or 405 reply without a JSON-RPC
-    /// answer for the request: how a server that serves only the handshake
-    /// refuses a request without a session.
-    package static func isSessionlessRefusal(_ error: Swift.Error) -> Bool {
-        guard case .transportError(let underlying) = error as? MCPError,
-            let status = underlying as? HTTPStatusError, !status.isSessionExpired
-        else { return false }
-        return [400, 404, 405].contains(status.statusCode)
-    }
-
-    /// Receives data in an async sequence
+    /// Returns the messages the server sends: responses and the messages of
+    /// the POST and GET streams.
+    ///
+    /// Every call returns the same stream; iterate it from one task only. It
+    /// finishes at ``disconnect()``.
     public func receive() -> AsyncThrowingStream<Data, Swift.Error> {
         return messageStream
     }
@@ -887,9 +963,10 @@ public actor HTTPClientTransport: Transport {
     // MARK: - SSE
 
     /// What the GET stream loop reads from the transport before each step:
-    /// `nil` once the transport is disconnected.
+    /// `nil` once the transport is disconnected or serves a revision without
+    /// sessions.
     private func listenState() -> (hasSessionID: Bool, retryInterval: Int)? {
-        isConnected ? (sessionID != nil, retryInterval) : nil
+        isConnected && usesSessions ? (sessionID != nil, retryInterval) : nil
     }
 
     /// The standalone GET stream loop. It holds `reference`'s transport only
@@ -1025,9 +1102,10 @@ public actor HTTPClientTransport: Transport {
     }
 
     /// Opens the standalone GET stream: its body once the server accepted
-    /// it, `nil` when the transport is not connected or was released. It
-    /// holds `reference`'s transport only while it reads or records state,
-    /// not while it waits for the authorizer or the response headers.
+    /// it, `nil` when the transport is not connected, serves a revision
+    /// without sessions, or was released. It holds `reference`'s transport
+    /// only while it reads or records state, not while it waits for the
+    /// authorizer or the response headers.
     private static func openStandaloneStream(_ reference: WeakReference, logger: Logger) async throws -> ResponseBody? {
         guard let resumeFrom = try await reference.transport?.standaloneStreamStart() else {
             logger.debug("⚠️ Skipping connectToEventStream - transport not connected")
@@ -1046,9 +1124,10 @@ public actor HTTPClientTransport: Transport {
     }
 
     /// Checks the endpoint for the standalone GET stream and reads what its
-    /// GET resumes from: `nil` when the transport is not connected.
+    /// GET resumes from: `nil` when the transport is not connected or serves a
+    /// revision without sessions.
     private func standaloneStreamStart() throws -> (lastEventID: String?, protocolVersion: String?)? {
-        guard isConnected else { return nil }
+        guard isConnected && usesSessions else { return nil }
 
         if let authorizer {
             do {
@@ -1067,8 +1146,14 @@ public actor HTTPClientTransport: Transport {
     }
 
     /// Records the reply to the standalone GET: its session ID, or why the
-    /// server refused the stream, which it throws.
-    private func acceptStandaloneStream(_ reply: EventStreamReply) throws {
+    /// server refused the stream, which it throws. Cancels `reply.stream` and
+    /// throws `CancellationError` if the transport disconnected or serves a
+    /// revision without sessions.
+    func acceptStandaloneStream(_ reply: EventStreamReply) throws {
+        guard isConnected && usesSessions else {
+            reply.stream.cancel()
+            throw CancellationError()
+        }
         guard reply.statusCode == 200 else {
             reply.stream.cancel()
             if reply.statusCode == 405 {
@@ -1133,7 +1218,7 @@ public actor HTTPClientTransport: Transport {
     }
 
     /// The reply to a GET for an SSE stream.
-    private struct EventStreamReply: Sendable {
+    struct EventStreamReply: Sendable {
         let stream: ResponseBody
         let statusCode: Int
         let headers: [String: String]
@@ -1176,7 +1261,7 @@ public actor HTTPClientTransport: Transport {
 
         // disconnect() may have run while the authorizer was awaited.
         guard isConnected else {
-            throw MCPError.internalError("Transport not connected")
+            throw notConnectedError
         }
         return request
     }
@@ -1259,7 +1344,7 @@ public actor HTTPClientTransport: Transport {
     /// error instead of waiting forever. Revisions without sessions
     /// (2026-07-28) have no resumability: the request fails at once.
     private func resumeResponseStream(
-        after eventID: String?, retry: Int?, awaiting id: String, request message: OutgoingMessage
+        after eventID: String?, retry: Int?, awaiting id: ID, request message: OutgoingMessage
     ) async throws {
         let requestData = message.data
         let version = message.protocolVersion ?? protocolVersion
@@ -1374,7 +1459,7 @@ public actor HTTPClientTransport: Transport {
     /// The ID of the request a server message answers: a response, or one
     /// whose `jsonrpc` is not `"2.0"`. `Client` fails the request an answer
     /// it cannot read names, so the stream that carried it is done either way.
-    static func answeredRequestID(in data: Data) -> String? {
+    static func answeredRequestID(in data: Data) -> ID? {
         switch JSONRPCMessageKind(data: data) {
         case .response(let id?), .invalidResponse(let id): id
         default: nil
@@ -1392,11 +1477,11 @@ public actor HTTPClientTransport: Transport {
     @discardableResult
     private func processSSE(
         _ stream: ResponseBody,
-        until responseID: String? = nil,
+        until responseID: ID? = nil,
         onEventID: (String) -> Void = { _ in },
         onRetry: (Int) -> Void = { _ in },
         onMessage: () -> Void = {},
-        onResponse: ((String) -> Void)? = nil
+        onResponse: ((ID) -> Void)? = nil
     ) async throws -> Bool {
         logger.debug("📥 Starting SSE event processing")
         var eventCount = 0
@@ -1433,7 +1518,7 @@ public actor HTTPClientTransport: Transport {
                 if !event.data.isEmpty, let data = event.data.data(using: .utf8) {
                     hadDataEvent = true
                     onMessage()
-                    var delivered: String?
+                    var delivered: ID?
                     if responseID != nil || onResponse != nil,
                         let id = Self.answeredRequestID(in: data)
                     {
@@ -1462,9 +1547,9 @@ public actor HTTPClientTransport: Transport {
 /// once per send.
 struct OutgoingMessage: Sendable {
     let data: Data
-    /// A request's ID, rendered like ``JSONRPCMessageKind`` IDs; `nil` for
+    /// A request's ID, read like ``JSONRPCMessageKind`` IDs; `nil` for
     /// notifications, responses and batches.
-    let requestID: String?
+    let requestID: ID?
     /// The method name, as sent.
     let method: String?
     /// The `Mcp-Name` value: `params.name`, `params.uri` or `params.taskId`
@@ -1473,7 +1558,7 @@ struct OutgoingMessage: Sendable {
     /// `params._meta["io.modelcontextprotocol/protocolVersion"]`.
     let protocolVersion: String?
     /// The `requestId` of a `notifications/cancelled` message.
-    let cancelledRequestID: String?
+    let cancelledRequestID: ID?
 
     /// The trimmed method name; the operation key for authorization.
     var operationKey: String? {

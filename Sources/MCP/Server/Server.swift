@@ -277,11 +277,7 @@ public actor Server {
     /// The server connection
     private var connection: (any Transport)?
     /// The server logger
-    private var logger: Logger? {
-        get async {
-            await connection?.logger
-        }
-    }
+    private var logger: Logger? { connection?.logger }
 
     private let encoder: JSONEncoder = {
         let e = JSONEncoder()
@@ -314,16 +310,17 @@ public actor Server {
     /// The server configuration
     public var configuration: Configuration
 
-    /// Request handlers
-    private var methodHandlers: [String: RequestHandlerBox] = [:]
+    /// Request handlers, by method name. A request selects one only by the
+    /// same code points: `ExactString` keys.
+    private var methodHandlers: [ExactString: RequestHandlerBox] = [:]
     /// The methods whose handler is the SDK's default, which `start` may
     /// replace; a handler registered with `withMethodHandler` is never replaced.
-    private var defaultHandlerMethods: Set<String> = []
+    private var defaultHandlerMethods: Set<ExactString> = []
     /// The level of the last `logging/setLevel` on this connection; `nil`
     /// before one, when every message is sent.
     private var clientLogLevel: LogLevel?
-    /// Notification handlers
-    private var notificationHandlers: [String: [NotificationHandlerBox]] = [:]
+    /// Notification handlers, by method name (`ExactString`, as requests).
+    private var notificationHandlers: [ExactString: [NotificationHandlerBox]] = [:]
     /// Whether the built-in `notifications/cancelled` handler is registered:
     /// once per server, not on every `start`.
     private var registeredCancellationHandler = false
@@ -377,11 +374,27 @@ public actor Server {
     /// The tasks handling `subscriptions/listen` requests, by request id, so
     /// that ``stop()`` can wait for the results of the streams it ends.
     private var listenRequests: [ID: Task<Void, Never>] = [:]
-    /// Whether ``stop()`` is ending the listen streams; a stream that would
-    /// open meanwhile is refused.
+    /// Whether a ``stop()`` is in progress: a listen stream that would open
+    /// meanwhile is refused, another ``stop()`` or a `start` waits for this one, and
+    /// a `start` that is connecting counts as stopped.
     private var isStopping = false
+    /// Whether a waiter resumed from ``stopWaiters`` has not yet handed off to the next
+    /// one. Keeping new callers queued until it runs preserves FIFO order across queued
+    /// `start` and `stop()` calls.
+    private var isDrainingStopWaiters = false
+    /// The ``stop()`` and `start` calls that wait for the stop in progress to finish.
+    private var stopWaiters: [CheckedContinuation<Void, Never>] = []
     /// The task for the message handling loop
     private var task: Task<Void, Never>?
+    /// How the last run ended, for ``waitUntilCompleted()``: `nil` from the moment
+    /// ``start(transport:initializeHook:statelessRequestHook:)`` begins a run until its
+    /// loop ends, `stop()` ends it, or `start` fails. Before the first start it is a normal
+    /// end, so a wait returns at once.
+    private var loopOutcome: Result<Void, any Swift.Error>? = .success(())
+    /// Counts the runs started, so the end of a replaced run doesn't settle the current one.
+    private var loopRun = 0
+    /// The callers of ``waitUntilCompleted()`` waiting for the current run to end.
+    private var loopWaiters: [CheckedContinuation<Void, any Swift.Error>] = []
     /// Whether ``start(transport:initializeHook:statelessRequestHook:)`` got an initialize hook.
     private var hasInitializeHook = false
     /// Runs before each stateless request; see ``start(transport:initializeHook:statelessRequestHook:)``.
@@ -462,8 +475,12 @@ public actor Server {
     /// not sent on the connection, and with
     /// ``Configuration/strict-swift.property`` later requests are refused.
     ///
+    /// A call while ``stop()`` is in progress waits until that `stop()` has
+    /// disconnected its transport, and then begins a new run.
+    ///
     /// - Parameters:
-    ///   - transport: The transport to use for the server
+    ///   - transport: The transport to use for the server. `start` calls its
+    ///     ``Transport/connect()``, so pass one that is not connected yet.
     ///   - initializeHook: An optional hook that runs when the client sends an
     ///     initialize request, in the SDK's `Initialize` handler
     ///   - statelessRequestHook: An optional hook that runs before every
@@ -475,11 +492,43 @@ public actor Server {
     ///     `initializeHook` cannot be bypassed; clients then fall back to
     ///     `initialize`. Behind ``StatelessHTTPServerTransport`` handshake
     ///     requests other than `initialize` are then refused with -32600.
+    /// - Throws: The error ``Transport/connect()`` throws;
+    ///   ``MCPError/internalError(_:)`` when the server is already starting or running,
+    ///   or when ``stop()`` is called while `connect()` is pending and `connect()` then
+    ///   succeeds. When `start` fails after beginning a run without a ``stop()``, the run
+    ///   fails with the error: ``waitUntilCompleted()`` throws it until the next `start`.
+    ///   A ``stop()`` meanwhile ends the run normally instead.
     public func start(
         transport: any Transport,
         initializeHook: (@Sendable (Client.Info, Client.Capabilities) async throws -> Void)? = nil,
         statelessRequestHook: StatelessRequestHook? = nil
     ) async throws {
+        // A stop() in progress releases the waiters of its run once it has disconnected:
+        // the next run begins after that, in FIFO order across queued start/stop calls.
+        var resumedFromQueue = false
+        while isStopping || (isDrainingStopWaiters && !resumedFromQueue) {
+            resumedFromQueue = false
+            await withCheckedContinuation { stopWaiters.append($0) }
+            resumedFromQueue = true
+        }
+        defer {
+            if resumedFromQueue {
+                resumeNextStopWaiter()
+            }
+        }
+        guard loopOutcome != nil else {
+            throw MCPError.internalError("Server is already started")
+        }
+        // A new run begins: from here on waitUntilCompleted() waits for it, not for the
+        // outcome of the run before.
+        loopRun += 1
+        let run = loopRun
+        loopOutcome = nil
+        // No stop() is in progress here. One in progress later, or one that has
+        // incremented the generation, stopped this run while it connected: a stop() sets
+        // isStopping before it first suspends, and increments the generation only after.
+        let generation = connectionGeneration
+        func stopped() -> Bool { isStopping || connectionGeneration != generation || run != loopRun }
         self.connection = transport
         self.hasInitializeHook = initializeHook != nil
         self.statelessRequestHook = statelessRequestHook
@@ -488,18 +537,37 @@ public actor Server {
             registeredCancellationHandler = true
             registerCancellationHandler()
         }
-        if let stateless = transport as? StatelessHTTPServerTransport {
-            await stateless.serve(protocolVersions: configuration.protocolVersions)
+        // Hand off the queue before the first suspension so any waiter behind us
+        // (such as a queued stop() or second start()) observes this run.
+        if resumedFromQueue {
+            resumedFromQueue = false
+            resumeNextStopWaiter()
         }
-        try await transport.connect()
+        do {
+            await transport.prepare(servingProtocolVersions: configuration.protocolVersions)
+            try await transport.connect()
+            guard !stopped() else {
+                // stop() disconnects the transport, if it has not yet, and ends the run.
+                await transport.disconnect()
+                throw MCPError.internalError("Server stopped while starting")
+            }
+        } catch {
+            // Fails the run's waiters with the error. After a stop(), that stop() ends
+            // the run normally once it has disconnected the transport.
+            if !stopped() {
+                self.connection = nil
+                loopDidEnd(run: run, error: error)
+            }
+            throw error
+        }
 
-        await logger?.debug(
+        logger?.debug(
             "Server started", metadata: ["name": "\(name)", "version": "\(version)"]
         )
 
         // Start message handling loop
-        let generation = connectionGeneration
         task = Task {
+            var streamError: (any Swift.Error)?
             do {
                 let stream = await transport.receive()
                 for try await data in stream {
@@ -526,7 +594,7 @@ public actor Server {
                                 do {
                                     try await self.handleBatch(admitted, generation: generation)
                                 } catch {
-                                    await self.logger?.error(
+                                    self.logger?.error(
                                         "Error processing batch", metadata: ["error": "\(error)"])
                                 }
                             }
@@ -539,7 +607,7 @@ public actor Server {
                                         AnyMethod.response(
                                             id: request.id, error: .invalidRequest(Self.inProgress(request.id))))
                                 } catch {
-                                    await logger?.error(
+                                    logger?.error(
                                         "Failed to send error response",
                                         metadata: ["id": "\(request.id)", "error": "\(error)"])
                                 }
@@ -576,12 +644,12 @@ public actor Server {
                             // that request, which would otherwise never complete.
                             guard let item = try? decoder.decode(Server.Batch.Item.self, from: data) else {
                                 let error = JSONRPCMessageKind.classificationError(for: data)
-                                await logger?.warning("Invalid message", metadata: ["error": "\(error)"])
+                                logger?.warning("Invalid message", metadata: ["error": "\(error)"])
                                 await sendUnattributedError(error)
                                 continue
                             }
                             let error = MCPError.invalidRequest("Invalid JSON-RPC message")
-                            await logger?.warning("Invalid message", metadata: ["error": "\(error)"])
+                            logger?.warning("Invalid message", metadata: ["error": "\(error)"])
                             switch item {
                             case .invalid(let id?, _):
                                 try? await send(AnyMethod.response(id: id, error: error))
@@ -593,22 +661,64 @@ public actor Server {
                                 await sendUnattributedError(error)
                             }
                         }
-                    } catch let error where MCPError.isResourceTemporarilyUnavailable(error) {
-                        // Resource temporarily unavailable, retry after a short delay
-                        try? await Task.sleep(for: .milliseconds(10))
-                        continue
                     } catch {
                         // Unreadable messages are answered above; errors from
                         // notification handling are only logged.
-                        await logger?.error(
+                        logger?.error(
                             "Error processing message", metadata: ["error": "\(error)"])
                     }
                 }
             } catch {
-                await logger?.error(
-                    "Fatal error in message handling loop", metadata: ["error": "\(error)"])
+                // The stream threw. An error after stop() cancelled the loop is part of
+                // stopping, and connectionClosed means the peer closed the connection: the
+                // normal end, like a stream that finishes. Any other error, a
+                // CancellationError from the stream of a loop stop() did not cancel included,
+                // is a failure of the transport, for example a stdio read.
+                if Task.isCancelled || isStopping {
+                    logger?.debug(
+                        "Message handling loop ended by stop()", metadata: ["error": "\(error)"])
+                } else if case .connectionClosed? = error as? MCPError {
+                    logger?.debug("Connection closed by the peer", metadata: [:])
+                } else {
+                    logger?.error(
+                        "Fatal error in message handling loop", metadata: ["error": "\(error)"])
+                    streamError = error
+                }
             }
-            await logger?.debug("Server finished", metadata: [:])
+            logger?.debug("Server finished", metadata: [:])
+            // Cancelled by stop() (or stop() is already in progress), which settles the
+            // waiters once it has disconnected.
+            if !Task.isCancelled && !isStopping {
+                loopDidEnd(run: run, error: streamError)
+            }
+        }
+    }
+
+    /// Settles ``waitUntilCompleted()`` for run `run`: every waiter returns, or throws
+    /// `error`. Does nothing when a later start replaced the run, or the loop, ``stop()``
+    /// or a failed start already settled it.
+    private func loopDidEnd(run: Int, error: (any Swift.Error)?) {
+        guard run == loopRun, loopOutcome == nil else { return }
+        let outcome: Result<Void, any Swift.Error> = error.map { .failure($0) } ?? .success(())
+        loopOutcome = outcome
+        let waiters = loopWaiters
+        loopWaiters = []
+        for waiter in waiters {
+            waiter.resume(with: outcome)
+        }
+    }
+
+    /// Hands off to the next queued `stop()` or `start()` call, or ends draining when none remain.
+    private func resumeNextStopWaiter() {
+        guard !isStopping else {
+            isDrainingStopWaiters = false
+            return
+        }
+        if !stopWaiters.isEmpty {
+            isDrainingStopWaiters = true
+            stopWaiters.removeFirst().resume()
+        } else {
+            isDrainingStopWaiters = false
         }
     }
 
@@ -623,9 +733,34 @@ public actor Server {
     /// ``start(transport:initializeHook:statelessRequestHook:)``; the next
     /// connection starts from a fresh handshake, with no client info,
     /// capabilities or negotiated protocol version from the previous one.
+    ///
+    /// A call while another `stop()` is in progress waits until that one has
+    /// disconnected the transport. If a new run began before this call resumed
+    /// (for example from a `start` queued ahead of it on the same `stop()`), it
+    /// stops that run too before returning.
     public func stop() async {
+        // A second stop() would find no connection and release the waiters of
+        // waitUntilCompleted() while the first one is still disconnecting.
+        if isStopping || isDrainingStopWaiters {
+            var resumedFromQueue = false
+            while isStopping || (isDrainingStopWaiters && !resumedFromQueue) {
+                resumedFromQueue = false
+                await withCheckedContinuation { stopWaiters.append($0) }
+                resumedFromQueue = true
+            }
+            // If the server is already stopped, hand off to the next waiter and return.
+            // Otherwise stop the active run before returning.
+            if loopOutcome != nil && connection == nil {
+                resumeNextStopWaiter()
+                return
+            }
+        }
         isStopping = true
-        defer { isStopping = false }
+        isDrainingStopWaiters = false
+        defer {
+            isStopping = false
+            resumeNextStopWaiter()
+        }
         closeSubscriptions()
         // The handlers resume only once this suspends: closing the
         // transport first lost their results.
@@ -640,6 +775,8 @@ public actor Server {
         notifiedTasks = [:]
         task?.cancel()
         task = nil
+        // Waiters return once the transport is disconnected below, whatever the stream does.
+        let stoppedRun = loopRun
         unassociatedRequestMethods = []
         clientLogLevel = nil
         toolNameWarnings = ToolNameWarnings()
@@ -674,15 +811,68 @@ public actor Server {
         let stoppedConnection = connection
         connection = nil
         await stoppedConnection?.disconnect()
+        loopDidEnd(run: stoppedRun, error: nil)
     }
 
-    /// Waits until the message handling loop ends.
+    /// Waits until the message handling loop ends, and throws the error it ended with.
     ///
-    /// The loop ends when the transport stops delivering messages or on
-    /// ``stop()``. Returns at once when the server was not started.
-    public func waitUntilCompleted() async {
-        await task?.value
+    /// The loop ends normally, and this method returns, when:
+    ///
+    /// - the transport finishes its receive stream, for example when standard input closes;
+    /// - the stream throws ``MCPError/connectionClosed``: the peer closed the connection, as
+    ///   when an ``InMemoryTransport``'s peer disconnects or a `NetworkTransport`'s peer
+    ///   closes it gracefully;
+    /// - ``stop()`` ends it, once the transport is disconnected.
+    ///
+    /// The HTTP server transports end their stream normally, at ``stop()`` and when the
+    /// client ends the session.
+    ///
+    /// The loop fails, and this method throws, when the stream throws any other error: the
+    /// transport failed, for example ``MCPError/transportError(_:)`` when a read from
+    /// standard input fails, or when a `NetworkTransport` loses its connection.
+    ///
+    /// The wait doesn't end when the calling task is cancelled: it lasts until the loop
+    /// ends, and after ``stop()`` until the transport is disconnected. To stop the server
+    /// when the caller is cancelled, call ``stop()`` from a cancellation handler:
+    ///
+    /// ```swift
+    /// try await withTaskCancellationHandler {
+    ///     try await server.waitUntilCompleted()
+    /// } onCancel: {
+    ///     Task { await server.stop() }
+    /// }
+    /// ```
+    ///
+    /// Each ``start(transport:initializeHook:statelessRequestHook:)`` begins a run, and a
+    /// call waits for the current one: once `start` has begun its run, the outcome of the
+    /// run before no longer answers. `start` begins it at once, or, when a ``stop()`` is in
+    /// progress, once that `stop()` has disconnected its transport: a call in between gets
+    /// the stopped run's outcome. When `start` throws after beginning a run, for example
+    /// because ``Transport/connect()`` failed, the run fails with that error; a `start`
+    /// that throws because a run is already active leaves that run unaffected. A ``stop()``
+    /// while `start` is still connecting ends the run normally, once the transport is
+    /// disconnected, and `start` throws.
+    ///
+    /// Every caller gets the same outcome. A call after the run ended returns or throws at
+    /// once, with that run's outcome, until the next `start`; a loop that failed before
+    /// ``stop()`` keeps its error. A call before the server was ever started returns at once.
+    ///
+    /// - Throws: The error the transport's receive stream threw, other than
+    ///   ``MCPError/connectionClosed``, or the error
+    ///   ``start(transport:initializeHook:statelessRequestHook:)`` threw for this run.
+    public func waitUntilCompleted() async throws {
+        if let loopOutcome { return try loopOutcome.get() }
+        try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<Void, any Swift.Error>) in
+            loopWaiters.append(continuation)
+        }
     }
+
+    /// The ``waitUntilCompleted()`` calls waiting for the loop to end. Tests wait on it.
+    var completionWaiterCount: Int { loopWaiters.count }
+
+    /// The ``stop()`` and `start` calls waiting for the stop in progress. Tests wait on it.
+    var stopWaiterCount: Int { stopWaiters.count }
 
     // MARK: - Request Context
 
@@ -696,10 +886,10 @@ public actor Server {
         /// (e.g. transports closing an SSE stream mid-call per SEP-1699).
         package let id: ID
 
-        /// The originating HTTP request, if the active transport conforms to
-        /// ``HTTPContextProviding``. `nil` for transports that don't carry HTTP
-        /// context (stdio, in-memory) or for handlers reached off the dispatch
-        /// path.
+        /// The originating HTTP request, from the transport's
+        /// ``Transport/httpRequest(for:)``. `nil` for transports that don't
+        /// carry HTTP context (stdio, in-memory) or for handlers reached off the
+        /// dispatch path.
         public let httpContext: HTTPRequest?
 
         /// The protocol version of the request: from its `_meta` for stateless
@@ -801,14 +991,14 @@ public actor Server {
         handler: @escaping @Sendable (M.Parameters) async throws -> M.Result
     ) -> Self {
         let roundTrips = MRTR.carriers.contains(M.name)
-        methodHandlers[M.name] = TypedRequestHandler { [weak self] (request: Request<M>) -> Response<M> in
+        methodHandlers[ExactString(M.name)] = TypedRequestHandler { [weak self] (request: Request<M>) -> Response<M> in
             guard roundTrips, let self else {
                 return Response(id: request.id, result: try await handler(request.params))
             }
             let result = try await self.serveRoundTrips(M.self, request.params, handler: handler)
             return Response(id: request.id, result: result)
         }
-        defaultHandlerMethods.remove(M.name)
+        defaultHandlerMethods.remove(ExactString(M.name))
         return self
     }
 
@@ -816,9 +1006,10 @@ public actor Server {
     private func registerDefault<M: Method>(
         _ type: M.Type, handler: @escaping @Sendable (M.Parameters) async throws -> M.Result
     ) {
-        guard methodHandlers[M.name] == nil || defaultHandlerMethods.contains(M.name) else { return }
+        let name = ExactString(M.name)
+        guard methodHandlers[name] == nil || defaultHandlerMethods.contains(name) else { return }
         withMethodHandler(type, handler: handler)
-        defaultHandlerMethods.insert(M.name)
+        defaultHandlerMethods.insert(name)
     }
 
     // MARK: - Tasks (SEP-1686, SEP-2663)
@@ -991,7 +1182,7 @@ public actor Server {
         let tasks = try await manager.list(context: context, generation: .v1)
         var start = 0
         if let cursor = params.cursor {
-            guard let index = tasks.firstIndex(where: { $0.id == cursor }) else {
+            guard let index = tasks.firstIndex(where: { $0.id.isExactly(cursor) }) else {
                 throw MCPError.invalidParams("Invalid cursor")
             }
             start = index
@@ -1088,7 +1279,7 @@ public actor Server {
             else { return }
             try? await connection.send(data)
         case .v2:
-            guard listeners.values.contains(where: { $0.tasks.contains(record.id) }),
+            guard listeners.values.contains(where: { $0.tasks.contains(ExactString(record.id)) }),
                 let snapshot = try? Value.preservingStrings(record.snapshot(detailed: true))
             else { return }
             publish(.task(id: record.id, snapshot: snapshot), to: nil)
@@ -1432,7 +1623,7 @@ public actor Server {
         _ type: N.Type,
         handler: @escaping @Sendable (Message<N>) async throws -> Void
     ) -> Self {
-        notificationHandlers[N.name, default: []].append(TypedNotificationHandler(handler))
+        notificationHandlers[ExactString(N.name), default: []].append(TypedNotificationHandler(handler))
         return self
     }
 
@@ -1498,17 +1689,17 @@ public actor Server {
             guard isInitialized || sessionlessHandshake else { return }
         }
         try await connection.send(
-            notificationData, relatedRequestID: Server.currentHandlerContext?.id)
+            notificationData, options: TransportSendOptions(relatedRequestID: Server.currentHandlerContext?.id))
     }
 
     // MARK: - Subscriptions (2026-07-28)
 
     private struct Listener {
         let filter: SubscriptionFilter
-        /// `filter.resourceSubscriptions`, for lookups.
-        let resources: Set<String>
-        /// `filter.taskIds`, for lookups.
-        let tasks: Set<String>
+        /// `filter.resourceSubscriptions`, for lookups by the same code points.
+        let resources: Set<ExactString>
+        /// `filter.taskIds`, for lookups by the same code points.
+        let tasks: Set<ExactString>
         /// The caller, for ``notify(_:to:)``.
         let context: HandlerContext
         let events: AsyncStream<SubscriptionEvent>.Continuation
@@ -1583,8 +1774,8 @@ public actor Server {
     private func checked(_ requested: SubscriptionFilter) throws -> SubscriptionFilter {
         var filter = requested
         if let uris = requested.resourceSubscriptions {
-            var seen: Set<String> = []
-            let unique = uris.filter { seen.insert($0).inserted }
+            var seen: Set<ExactString> = []
+            let unique = uris.filter { seen.insert(ExactString($0)).inserted }
             guard unique.count <= configuration.maxResourceSubscriptions else {
                 throw MCPError.invalidParams(
                     "A listen stream may name at most \(configuration.maxResourceSubscriptions) resources")
@@ -1596,8 +1787,8 @@ public actor Server {
             filter.resourceSubscriptions = unique
         }
         if let ids = requested.taskIds {
-            var seen: Set<String> = []
-            let unique = ids.filter { seen.insert($0).inserted }
+            var seen: Set<ExactString> = []
+            let unique = ids.filter { seen.insert(ExactString($0)).inserted }
             guard unique.count <= configuration.maxResourceSubscriptions else {
                 throw MCPError.invalidParams(
                     "A listen stream may name at most \(configuration.maxResourceSubscriptions) tasks")
@@ -1656,18 +1847,20 @@ public actor Server {
         // Register before the acknowledgement so no event is lost; the
         // acknowledgement is still first because only this task writes.
         listeners[token] = Listener(
-            filter: filter, resources: Set(filter.resourceSubscriptions ?? []), tasks: Set(filter.taskIds ?? []),
+            filter: filter, resources: Set((filter.resourceSubscriptions ?? []).map { ExactString($0) }),
+            tasks: Set((filter.taskIds ?? []).map { ExactString($0) }),
             context: context, events: continuation)
         defer { listeners[token] = nil }
 
         let ack = Message<SubscriptionsAcknowledgedNotification>(
             method: SubscriptionsAcknowledgedNotification.name,
             params: .init(notifications: filter), _meta: meta)
-        try await connection.send(encoder.encode(ack), relatedRequestID: context.id)
+        try await connection.send(encoder.encode(ack), options: TransportSendOptions(relatedRequestID: context.id))
 
         for await event in events {
             try await connection.send(
-                encoder.encode(event.message(subscriptionID: context.id)), relatedRequestID: context.id)
+                encoder.encode(event.message(subscriptionID: context.id)),
+                options: TransportSendOptions(relatedRequestID: context.id))
         }
         try Task.checkCancellation()
         return SubscriptionsListen.Result(_meta: meta)
@@ -1686,7 +1879,7 @@ public actor Server {
         do {
             try await connection.send(encoder.encode(cancelled))
         } catch {
-            await logger?.debug("Listen teardown not sent", metadata: ["error": "\(error)"])
+            logger?.debug("Listen teardown not sent", metadata: ["error": "\(error)"])
         }
     }
 
@@ -1710,7 +1903,7 @@ public actor Server {
             try await withCheckedThrowingContinuation { continuation in
                 Task {
                     if let warning {
-                        await self.logger?.warning("\(warning)", metadata: ["method": "\(M.name)"])
+                        self.logger?.warning("\(warning)", metadata: ["method": "\(M.name)"])
                     }
                     // No suspension from here to the registration, so a
                     // withdraw either finds the id unsent or registered.
@@ -1735,7 +1928,7 @@ public actor Server {
                     // Send the request
                     do {
                         try await connection.send(
-                            requestData, relatedRequestID: relatedRequestID)
+                            requestData, options: TransportSendOptions(relatedRequestID: relatedRequestID))
                     } catch {
                         // If send fails, remove pending response and resume with error
                         if self.removePendingResponse(id: request.id) != nil {
@@ -2138,7 +2331,7 @@ public actor Server {
     /// - Parameter generation: The ``connectionGeneration`` the batch was
     ///   received in; nothing is sent once ``stop()`` changed it.
     private func handleBatch(_ batch: Batch, generation: Int) async throws {
-        await logger?.trace("Processing batch request", metadata: ["size": "\(batch.items.count)"])
+        logger?.trace("Processing batch request", metadata: ["size": "\(batch.items.count)"])
         guard generation == connectionGeneration else { return }
 
         if batch.items.isEmpty {
@@ -2238,7 +2431,7 @@ public actor Server {
             return nil
         }
 
-        await logger?.trace(
+        logger?.trace(
             "Processing request",
             metadata: [
                 "method": "\(request.method)",
@@ -2341,15 +2534,14 @@ public actor Server {
         }
 
         // Find handler for method name
-        guard let handler = methodHandlers[request.method] else {
+        guard let handler = methodHandlers[ExactString(request.method)] else {
             return try await reject(.methodNotFound("Unknown method: \(request.method)"))
         }
 
         // Ask the transport for the originating HTTP request so handlers can observe
         // headers/auth via `Server.currentHandlerContext?.httpContext`. Transports
-        // that don't carry HTTP context (stdio, in-memory) don't conform.
-        let httpContext = await (connection as? any HTTPContextProviding)?
-            .httpRequestContext(for: request.id)
+        // that don't carry HTTP context (stdio, in-memory) return nil.
+        let httpContext = await connection?.httpRequest(for: request.id)
         // `stop()` may have run meanwhile, and a new connection may have started.
         guard generation == connectionGeneration else {
             untrackStarting()
@@ -2400,7 +2592,8 @@ public actor Server {
         let resourceSources =
             request.method == ReadResource.name || request.method == ListResources.name ? builtInResourceSources : []
         let applicationList =
-            defaultHandlerMethods.contains(ListResources.name) ? nil : methodHandlers[ListResources.name]
+            defaultHandlerMethods.contains(ExactString(ListResources.name))
+            ? nil : methodHandlers[ExactString(ListResources.name)]
         let handlerContext = dispatchContext
         // Checked in the handler task, after the stateless hook, so it can be
         // cancelled and an unauthorized client cannot trigger it.
@@ -2457,7 +2650,7 @@ public actor Server {
                     }
 
                     if let declared = handlerContext.clientCapabilities {
-                        DeprecationNotices.current.log(forClient: declared, to: await self.logger)
+                        DeprecationNotices.current.log(forClient: declared, to: self.logger)
                     }
 
                     var context = handlerContext
@@ -2493,7 +2686,7 @@ public actor Server {
                     return annotate(response)
                 } catch is CancellationError {
                     // Request was cancelled, don't send a response per MCP spec
-                    await logger?.debug(
+                    logger?.debug(
                         "Request cancelled",
                         metadata: ["id": "\(request.id)", "method": "\(request.method)"]
                     )
@@ -2599,7 +2792,7 @@ public actor Server {
         let hasHeaders = http.headers.keys.contains { $0.lowercased().hasPrefix(prefix) }
         // Nothing to compare: skip the schema lookup.
         if arguments?.objectValue?.isEmpty ?? true, !hasHeaders { return nil }
-        guard methodHandlers[ListTools.name] != nil else {
+        guard methodHandlers[ExactString(ListTools.name)] != nil else {
             return hasHeaders ? .headerMismatch("No input schema to check the Mcp-Param headers against") : nil
         }
         let name = params?["name"]?.stringValue ?? ""
@@ -2654,11 +2847,11 @@ public actor Server {
         context: HandlerContext, request: Request<AnyMethod>, listing: inout ToolListing?
     ) async throws -> [String: ToolInfo]? {
         if let listing { return listing.tools }
-        guard let handler = methodHandlers[ListTools.name] else { return nil }
+        guard let handler = methodHandlers[ExactString(ListTools.name)] else { return nil }
         let tools = try await Self.listTools(handler, context: context, request: request)
         listing = ToolListing(tools: tools)
         if tools == nil {
-            await logger?.warning(
+            logger?.warning(
                 "Cannot read the tools/list input schemas; calls with Mcp-Param headers are refused")
         }
         return tools
@@ -2705,7 +2898,7 @@ public actor Server {
         else { return }
         let names = tools.compactMap { $0.objectValue?["name"]?.stringValue }
         for (name, problem) in toolNameWarnings.warnings(for: names, checkDuplicates: true) {
-            await logger?.warning(
+            logger?.warning(
                 "Tool name does not follow the specification (SEP-986): \(problem)",
                 metadata: ["tool": "\(MCPRequestHeaders.sanitized(name))"])
         }
@@ -2726,7 +2919,7 @@ public actor Server {
                 _ = try MCPRequestHeaders.parameters(in: tool.objectValue?["inputSchema"] ?? .null)
                 valid.append(tool)
             } catch {
-                await logger?.warning(
+                logger?.warning(
                     "Tool not listed: invalid x-mcp-header annotation",
                     metadata: [
                         "tool": "\(MCPRequestHeaders.sanitized(tool.objectValue?["name"]?.stringValue ?? "?"))",
@@ -2740,7 +2933,7 @@ public actor Server {
     }
 
     private func handleMessage(_ message: Message<AnyNotification>) async throws {
-        await logger?.trace(
+        logger?.trace(
             "Processing notification",
             metadata: ["method": "\(message.method)"])
 
@@ -2752,20 +2945,20 @@ public actor Server {
         if configuration.strict, !isInitialized, !isSessionless, !servedStatelessRequest,
             message.method != InitializedNotification.name, message.method != CancelledNotification.name
         {
-            await logger?.warning(
+            logger?.warning(
                 "Notification before initialize ignored", metadata: ["method": "\(message.method)"])
             return
         }
 
         // Find notification handlers for this method
-        guard let handlers = notificationHandlers[message.method] else { return }
+        guard let handlers = notificationHandlers[ExactString(message.method)] else { return }
 
         // Convert notification parameters to concrete type and call handlers
         for handler in handlers {
             do {
                 try await handler(message)
             } catch {
-                await logger?.error(
+                logger?.error(
                     "Error handling notification",
                     metadata: [
                         "method": "\(message.method)",
@@ -2784,7 +2977,7 @@ public actor Server {
                 pendingRequest.resume(throwing: error)
             }
         } else {
-            await logger?.warning(
+            logger?.warning(
                 "Received response for unknown request",
                 metadata: ["id": "\(response.id)"]
             )
@@ -2798,7 +2991,7 @@ public actor Server {
         do {
             try await connection.send(try encoder.encode(BatchReply.unattributedError(error)))
         } catch {
-            await logger?.error("Failed to send error response", metadata: ["error": "\(error)"])
+            logger?.error("Failed to send error response", metadata: ["error": "\(error)"])
         }
     }
 
@@ -2813,7 +3006,7 @@ public actor Server {
     /// Whether the transport has no connection or session, so that each
     /// handshake request stands alone (``StatelessHTTPServerTransport``).
     private var isSessionless: Bool {
-        connection is StatelessHTTPServerTransport
+        connection?.isSessionless ?? false
     }
 
     /// Validate the client capabilities.
