@@ -80,7 +80,7 @@ public struct Prompt: Hashable, Codable, Sendable {
         /// The argument description
         public let description: String?
         /// Whether the argument is required
-        public let isRequired: Bool?
+        public let isRequired: Bool
 
         /// Renamed to ``isRequired``.
         @available(*, unavailable, message: "Use isRequired")
@@ -91,7 +91,7 @@ public struct Prompt: Hashable, Codable, Sendable {
             name: String,
             title: String? = nil,
             description: String? = nil,
-            isRequired: Bool? = nil
+            isRequired: Bool = false
         ) {
             self.name = name
             self.title = title
@@ -113,6 +113,22 @@ public struct Prompt: Hashable, Codable, Sendable {
         private enum CodingKeys: String, CodingKey {
             case name, title, description
             case isRequired = "required"
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            name = try container.decode(String.self, forKey: .name)
+            title = try container.decodeIfPresent(String.self, forKey: .title)
+            description = try container.decodeIfPresent(String.self, forKey: .description)
+            isRequired = try container.decodeFlag(forKey: .isRequired)
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(name, forKey: .name)
+            try container.encodeIfPresent(title, forKey: .title)
+            try container.encodeIfPresent(description, forKey: .description)
+            try container.encodeFlag(isRequired, forKey: .isRequired)
         }
     }
 

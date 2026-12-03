@@ -206,7 +206,7 @@ struct Battery: Sendable {
         }
         await check("tool-simple-text") {
             let result = try await callTool("test_simple_text")
-            try require(result.isError != true && !text(result.content).isEmpty, "kinds \(kinds(result.content))")
+            try require(!result.isError && !text(result.content).isEmpty, "kinds \(kinds(result.content))")
             return text(result.content)
         }
         for (id, name, kind) in [
@@ -229,7 +229,7 @@ struct Battery: Sendable {
         }
         await check("tool-error") {
             let result = try await callTool("test_error_handling")
-            try require(result.isError == true, "isError \(String(describing: result.isError))")
+            try require(result.isError, "isError \(result.isError)")
             return text(result.content)
         }
         await check("logging-set-level", only: .handshake) {
@@ -255,13 +255,13 @@ struct Battery: Sendable {
         }
         await check("tool-sampling", only: .handshake) {
             let result = try await callTool("test_sampling", ["prompt": "Say hello"])
-            try require(result.isError != true, "isError: \(text(result.content))")
+            try require(!result.isError, "isError: \(text(result.content))")
             try require(text(result.content).contains("interop sampling reply"), text(result.content))
             return text(result.content)
         }
         await check("tool-elicitation", only: .handshake) {
             let result = try await callTool("test_elicitation", ["message": "Who are you?"])
-            try require(result.isError != true, "isError: \(text(result.content))")
+            try require(!result.isError, "isError: \(text(result.content))")
             try require(text(result.content).contains("accept"), text(result.content))
             return text(result.content)
         }
@@ -275,7 +275,7 @@ struct Battery: Sendable {
             await check(id, only: .stateless) {
                 let before = await counters.get(handler)
                 let result = try await callTool(name)
-                try require(result.isError != true, "isError: \(text(result.content))")
+                try require(!result.isError, "isError: \(text(result.content))")
                 let calls = await counters.get(handler) - before
                 try require(calls > 0, "handler not called")
                 return "\(calls) handler calls: \(text(result.content).prefix(80))"
@@ -284,7 +284,7 @@ struct Battery: Sendable {
         await check("unknown-tool") {
             do {
                 let result = try await callTool("interop_no_such_tool")
-                try require(result.isError == true, "accepted")
+                try require(result.isError, "accepted")
                 return "isError result"
             } catch let error as MCPError where error.code == -32602 {
                 // Only the spec's unknown-tool code: a crashed server or an
@@ -393,7 +393,7 @@ struct Battery: Sendable {
                     group.addTask {
                         let result = try await callTool(
                             "test_tool_with_progress", meta: Metadata(progressToken: .string(token)))
-                        try require(result.isError != true, "\(token): isError")
+                        try require(!result.isError, "\(token): isError")
                         return "progress"
                     }
                 }
@@ -434,7 +434,7 @@ struct Battery: Sendable {
                 for (name, arguments) in calls {
                     group.addTask {
                         let result = try await callTool(name, arguments)
-                        try require(result.isError != true, "\(name): \(text(result.content))")
+                        try require(!result.isError, "\(name): \(text(result.content))")
                     }
                 }
                 try await group.waitForAll()
@@ -509,13 +509,13 @@ struct Battery: Sendable {
                 // Header bindings come from the tool list; list_changed above invalidated it.
                 _ = try await client.listTools()
                 let result = try await callTool("test_x_mcp_header", ["region": .string(region)])
-                try require(result.isError != true && text(result.content).contains(region), text(result.content))
+                try require(!result.isError && text(result.content).contains(region), text(result.content))
                 return text(result.content)
             }
         }
         await check("streaming-elicitation") {
             let result = try await callTool("test_streaming_elicitation")
-            try require(result.isError != true, text(result.content))
+            try require(!result.isError, text(result.content))
             return text(result.content)
         }
     }
@@ -528,7 +528,7 @@ struct Battery: Sendable {
         }
         await check("tool-call") {
             let result = try await callTool(options.tool, options.toolArguments)
-            try require(result.isError != true, "isError: \(text(result.content))")
+            try require(!result.isError, "isError: \(text(result.content))")
             try require(text(result.content).contains(options.expect), text(result.content))
             return text(result.content)
         }
@@ -651,7 +651,7 @@ extension Battery {
         await check("task-tool-error") {
             try needs("failing_job")
             let result = try await callTool("failing_job")
-            try require(result.isError == true, "isError \(String(describing: result.isError))")
+            try require(result.isError, "isError \(result.isError)")
             return text(result.content)
         }
         await check("task-protocol-error") {

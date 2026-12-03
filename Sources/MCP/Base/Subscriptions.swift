@@ -4,22 +4,22 @@ import Foundation
 /// stream (2026-07-28, SEP-2575). Each type is opt-in.
 public struct SubscriptionFilter: Hashable, Codable, Sendable {
     /// Receive `notifications/tools/list_changed`.
-    public var toolsListChanged: Bool?
+    public var toolsListChanged: Bool
     /// Receive `notifications/prompts/list_changed`.
-    public var promptsListChanged: Bool?
+    public var promptsListChanged: Bool
     /// Receive `notifications/resources/list_changed`.
-    public var resourcesListChanged: Bool?
+    public var resourcesListChanged: Bool
     /// Receive `notifications/resources/updated` for these resource URIs.
     public var resourceSubscriptions: [String]?
     /// Receive `notifications/tasks` for these tasks (the tasks extension,
     /// SEP-2663).
     public var taskIDs: [String]?
 
-    /// Creates a filter. A `nil` type is not requested.
+    /// Creates a filter. Flags default to `false`, and a `nil` list is not requested.
     public init(
-        toolsListChanged: Bool? = nil,
-        promptsListChanged: Bool? = nil,
-        resourcesListChanged: Bool? = nil,
+        toolsListChanged: Bool = false,
+        promptsListChanged: Bool = false,
+        resourcesListChanged: Bool = false,
         resourceSubscriptions: [String]? = nil,
         taskIDs: [String]? = nil
     ) {
@@ -33,6 +33,24 @@ public struct SubscriptionFilter: Hashable, Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case toolsListChanged, promptsListChanged, resourcesListChanged, resourceSubscriptions
         case taskIDs = "taskIds"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        toolsListChanged = try container.decodeFlag(forKey: .toolsListChanged)
+        promptsListChanged = try container.decodeFlag(forKey: .promptsListChanged)
+        resourcesListChanged = try container.decodeFlag(forKey: .resourcesListChanged)
+        resourceSubscriptions = try container.decodeIfPresent([String].self, forKey: .resourceSubscriptions)
+        taskIDs = try container.decodeIfPresent([String].self, forKey: .taskIDs)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeFlag(toolsListChanged, forKey: .toolsListChanged)
+        try container.encodeFlag(promptsListChanged, forKey: .promptsListChanged)
+        try container.encodeFlag(resourcesListChanged, forKey: .resourcesListChanged)
+        try container.encodeIfPresent(resourceSubscriptions, forKey: .resourceSubscriptions)
+        try container.encodeIfPresent(taskIDs, forKey: .taskIDs)
     }
 
     /// Whether the two filters ask for the same flags and the exact same URI
@@ -166,9 +184,9 @@ enum SubscriptionEvent: Hashable, Sendable {
     /// task ids match by the same code points.
     func matches(_ filter: SubscriptionFilter) -> Bool {
         switch self {
-        case .toolsListChanged: return filter.toolsListChanged == true
-        case .promptsListChanged: return filter.promptsListChanged == true
-        case .resourcesListChanged: return filter.resourcesListChanged == true
+        case .toolsListChanged: return filter.toolsListChanged
+        case .promptsListChanged: return filter.promptsListChanged
+        case .resourcesListChanged: return filter.resourcesListChanged
         case .resourceUpdated(let uri): return filter.resourceSubscriptions?.contains { $0.isExactly(uri) } == true
         case .task(let id, _): return filter.taskIDs?.contains { $0.isExactly(id) } == true
         }

@@ -218,7 +218,7 @@ import Foundation
         ///   as JSON.
         public init(
             _ output: some ConvertibleToGeneratedContent,
-            isError: Bool? = nil,
+            isError: Bool = false,
             meta: Metadata? = nil
         ) throws {
             let content = output.generatedContent

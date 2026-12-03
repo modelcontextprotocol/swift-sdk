@@ -72,10 +72,10 @@ struct ServerSnippetTests {
 
         let ok = try await client.callTool(name: "get_weather", arguments: ["city": "Paris"])
         #expect(text(ok.content) == "18 degrees (metric), clear, in Paris")
-        #expect(ok.isError == nil)
+        #expect(!ok.isError)
 
         let failed = try await client.callTool(name: "get_weather")
-        #expect(failed.isError == true)
+        #expect(failed.isError)
 
         #expect(await code { _ = try await client.callTool(name: "nope") } == -32602)
 
@@ -184,7 +184,7 @@ struct ServerSnippetTests {
             await client.onNotification(ToolListChangedNotification.self) { _ in await inbox.add("tools") }
             if await client.isStateless {
                 let subscription = try await client.listen(for: .init(toolsListChanged: true))
-                #expect(subscription.notifications.toolsListChanged == true)
+                #expect(subscription.notifications.toolsListChanged)
             }
             try await catalog.add(weatherTool)
             #expect(await eventually { await !inbox.items.isEmpty })
@@ -273,7 +273,7 @@ struct ServerSnippetTests {
         await checked.withMethodHandler(CallTool.self) { _ in confirmation("Proceed?") }
         let other = try await connect(checked, mode: .automatic)
         defer { Task { await other.disconnect(); await checked.stop() } }
-        #expect(try await other.callTool(name: "x").isError == true)
+        #expect(try await other.callTool(name: "x").isError)
     }
 
     @Test("Multi round-trip: state protection variants")

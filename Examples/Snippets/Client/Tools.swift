@@ -41,7 +41,7 @@ func callEchoTool(_ client: Client) async throws -> String {
             print("unknown content: \(type)")
         }
     }
-    if result.isError == true {
+    if result.isError {
         // The tool ran and failed; `content` describes the failure to the model.
         print("tool error: \(text)")
     }
@@ -92,7 +92,7 @@ func renderGreeting(_ client: Client) async throws -> [String] {
     // snippet: prompts
     let prompts = try await client.listPrompts().prompts
     for prompt in prompts {
-        let required = prompt.arguments?.filter { $0.isRequired == true }.map(\.name) ?? []
+        let required = prompt.arguments?.filter(\.isRequired).map(\.name) ?? []
         print("\(prompt.name), required arguments: \(required)")
     }
 
@@ -136,7 +136,7 @@ func completeLanguage(_ client: Client) async throws -> [String] {
     let completion = try await client.complete(
         promptName: "review", argumentName: "language", argumentValue: "sw"
     ).completion
-    print(completion.values, completion.hasMore ?? false)
+    print(completion.values, completion.hasMore)
     // endsnippet
     return completion.values
 }

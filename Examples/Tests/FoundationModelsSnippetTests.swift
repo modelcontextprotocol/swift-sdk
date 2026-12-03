@@ -41,7 +41,7 @@ import Testing
             #expect(result.structuredContent == ["city": "Paris", "highs": [19, 20]])
 
             let outOfRange = try await client.callTool(name: tool.name, arguments: ["city": "Paris", "days": 0])
-            #expect(outOfRange.isError == true)
+            #expect(outOfRange.isError)
 
             let error = await #expect(throws: MCPError.self) {
                 try await client.callTool(name: tool.name, arguments: ["city": "Paris"])

@@ -729,6 +729,7 @@ struct ClientTests {
     @Test(
         "Strict client refuses a resource subscription unless the server declares subscribe: true",
         arguments: [
+            Server.Capabilities(resources: .init()),
             Server.Capabilities(resources: .init(subscribe: false)),
             Server.Capabilities(resources: .init(listChanged: true)),
             Server.Capabilities(),
@@ -829,6 +830,33 @@ struct ClientTests {
         #expect(wire == #"{"url":{}}"#)
         let decoded = try JSONDecoder().decode(Client.Capabilities.Elicitation.self, from: Data(wire.utf8))
         #expect(decoded == capability)
+    }
+
+    @Test("Client.Capabilities.Roots listChanged defaults to false, omits false on the wire, and rejects non-booleans")
+    func testClientCapabilitiesRootsFlagCodec() throws {
+        let decoder = JSONDecoder()
+
+        let empty = try decoder.decode(Client.Capabilities.Roots.self, from: Data("{}".utf8))
+        #expect(empty.listChanged == false)
+
+        let enabled = try decoder.decode(
+            Client.Capabilities.Roots.self, from: Data(#"{"listChanged":true}"#.utf8))
+        #expect(enabled.listChanged == true)
+
+        for json in [#"{"listChanged":false}"#, #"{"listChanged":null}"#] {
+            let decoded = try decoder.decode(Client.Capabilities.Roots.self, from: Data(json.utf8))
+            #expect(decoded.listChanged == false)
+        }
+
+        for bad in [#"{"listChanged":"yes"}"#, #"{"listChanged":1}"#] {
+            #expect(throws: DecodingError.self) {
+                try decoder.decode(Client.Capabilities.Roots.self, from: Data(bad.utf8))
+            }
+        }
+
+        #expect(try wireString(Client.Capabilities.Roots()) == "{}")
+        #expect(try wireString(Client.Capabilities.Roots(listChanged: false)) == "{}")
+        #expect(try wireString(Client.Capabilities.Roots(listChanged: true)) == #"{"listChanged":true}"#)
     }
 }
 

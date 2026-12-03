@@ -203,17 +203,35 @@ public enum Complete: Method {
             /// Optional total number of available matches
             public let total: Int?
             /// Whether additional results exist
-            public let hasMore: Bool?
+            public let hasMore: Bool
 
             /// Creates a completion with suggested values.
             public init(
                 values: [String],
                 total: Int? = nil,
-                hasMore: Bool? = nil
+                hasMore: Bool = false
             ) {
                 self.values = values
                 self.total = total
                 self.hasMore = hasMore
+            }
+
+            private enum CodingKeys: String, CodingKey {
+                case values, total, hasMore
+            }
+
+            public init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                values = try container.decode([String].self, forKey: .values)
+                total = try container.decodeIfPresent(Int.self, forKey: .total)
+                hasMore = try container.decodeFlag(forKey: .hasMore)
+            }
+
+            public func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encode(values, forKey: .values)
+                try container.encodeIfPresent(total, forKey: .total)
+                try container.encodeFlag(hasMore, forKey: .hasMore)
             }
         }
     }

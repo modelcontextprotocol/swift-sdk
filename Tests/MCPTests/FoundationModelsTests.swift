@@ -477,7 +477,7 @@ import Testing
             let result = try await tool.call(
                 CallTool.Parameters(name: tool.name, arguments: ["city": "Zürich", "units": "metric"]))
             #expect(result.structuredContent == ["city": "Zürich", "high": 21.5])
-            #expect(result.isError == nil)
+            #expect(result.isError == false)
         }
 
         @Test("Tool errors use localizedDescription without leaking internals; MCPError and cancellation throw")

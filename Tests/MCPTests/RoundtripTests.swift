@@ -118,7 +118,7 @@ struct RoundtripTests {
         #expect(tools.count == 1)
         #expect(tools.first?.name == "add")
         let call = try await calledTool
-        #expect(call.isError == nil)
+        #expect(call.isError == false)
         #expect(call.content == [.text(text: "3")])
 
         async let listedResources = client.listResources()

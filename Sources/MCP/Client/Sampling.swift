@@ -301,7 +301,7 @@ public enum Sampling {
         /// Structured data from tool execution
         public let structuredContent: [String: Value]?
         /// Whether the tool execution resulted in an error
-        public let isError: Bool?
+        public let isError: Bool
         /// Optional metadata
         public var meta: Metadata?
 
@@ -358,7 +358,7 @@ public enum Sampling {
             toolUseID: String,
             content: [ContentBlock],
             structuredContent: [String: Value]? = nil,
-            isError: Bool? = nil,
+            isError: Bool = false,
             meta: Metadata? = nil
         ) {
             self.toolUseID = toolUseID
@@ -384,6 +384,24 @@ public enum Sampling {
             case toolUseID = "toolUseId"
             case content, structuredContent, isError
             case meta = "_meta"
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            toolUseID = try container.decode(String.self, forKey: .toolUseID)
+            content = try container.decode([ContentBlock].self, forKey: .content)
+            structuredContent = try container.decodeIfPresent([String: Value].self, forKey: .structuredContent)
+            isError = try container.decodeFlag(forKey: .isError)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(toolUseID, forKey: .toolUseID)
+            try container.encode(content, forKey: .content)
+            try container.encodeIfPresent(structuredContent, forKey: .structuredContent)
+            try container.encodeFlag(isError, forKey: .isError)
+            try container.encodeIfPresent(meta, forKey: .meta)
         }
     }
 }
@@ -446,7 +464,7 @@ extension Sampling.Message.Content.ContentBlock: Codable {
             let toolUseID = try container.decode(String.self, forKey: .toolUseID)
             let content = try container.decode([Sampling.ToolResultContent.ContentBlock].self, forKey: .content)
             let structuredContent = try container.decodeIfPresent([String: Value].self, forKey: .structuredContent)
-            let isError = try container.decodeIfPresent(Bool.self, forKey: .isError)
+            let isError = try container.decodeFlag(forKey: .isError)
             let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             self = .toolResult(Sampling.ToolResultContent(
                 toolUseID: toolUseID,
@@ -489,7 +507,7 @@ extension Sampling.Message.Content.ContentBlock: Codable {
             try container.encode(toolResult.toolUseID, forKey: .toolUseID)
             try container.encode(toolResult.content, forKey: .content)
             try container.encodeIfPresent(toolResult.structuredContent, forKey: .structuredContent)
-            try container.encodeIfPresent(toolResult.isError, forKey: .isError)
+            try container.encodeFlag(toolResult.isError, forKey: .isError)
             try container.encodeIfPresent(toolResult.meta, forKey: .meta)
         case .unknown:
             return

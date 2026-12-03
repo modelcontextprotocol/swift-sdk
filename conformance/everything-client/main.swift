@@ -376,7 +376,7 @@ func runToolsCallScenario(_ args: [String]) async throws {
             arguments: ["a": 5, "b": 3]
         )
         logger.debug("Tool call result", metadata: [
-            "isError": "\(result.isError ?? false)",
+            "isError": "\(result.isError)",
             "contentCount": "\(result.content.count)"
         ])
     } else {
@@ -603,7 +603,7 @@ func runSSEScenario(_ args: [String]) async throws {
     logger.debug("Calling test_reconnection tool...")
     let result = try await client.callTool(name: "test_reconnection", arguments: [:])
     logger.debug("Tool call result received", metadata: [
-        "isError": "\(result.isError ?? false)",
+        "isError": "\(result.isError)",
         "contentCount": "\(result.content.count)"
     ])
 
@@ -695,7 +695,7 @@ func runElicitationSEP1034ClientDefaults(_ args: [String]) async throws {
             arguments: [:]
         )
         logger.debug("Tool call result", metadata: [
-            "isError": "\(result.isError ?? false)",
+            "isError": "\(result.isError)",
             "contentCount": "\(result.content.count)"
         ])
     } else {

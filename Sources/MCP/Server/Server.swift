@@ -155,87 +155,121 @@ public actor Server {
         }
     }
 
-    /// Server capabilities
+    /// Server capabilities.
+    ///
+    /// Capability flags (`subscribe` and `listChanged`) declare what the server
+    /// supports; they do not report that a change has happened, and declaring a
+    /// flag sends nothing on its own — call ``Server/notify(_:)`` when a list or
+    /// resource changes.
+    ///
+    /// At protocol 2026-07-28, a `subscriptions/listen` stream carries a
+    /// list-changed kind or honors resource URIs only when the matching flag is
+    /// `true`, and ``Client`` asks only for kinds the server declares. At
+    /// handshake revisions (`2025-11-25` and earlier), ``Server/notify(_:)``
+    /// does not read these flags.
     public struct Capabilities: Hashable, Codable, Sendable {
         /// The `resources` capability: the server serves resources.
         ///
         /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#capabilities
         public struct Resources: Hashable, Codable, Sendable {
-            /// Whether the server sends `notifications/resources/updated` for
-            /// the resources a client subscribes to.
+            /// Whether the server declares support for resource subscriptions
+            /// (`notifications/resources/updated`).
             ///
             /// With `true`, clients can call `resources/subscribe` (handshake)
             /// or name resource URIs in a `subscriptions/listen` filter
-            /// (2026-07-28). With `nil` or `false`, the server does not
-            /// support subscriptions, and a listen stream honors no resource
-            /// URIs. Declaring the flag does not send anything: call
-            /// ``Server/notify(_:)`` when a resource changes.
-            public var subscribe: Bool?
-            /// Whether the server sends `notifications/resources/list_changed`
-            /// when the list of resources changes.
-            ///
-            /// Declaring the flag does not send anything: call
-            /// ``Server/notify(_:)`` after each change. A
-            /// `subscriptions/listen` stream carries the notification only
-            /// when this is `true`; `nil` or `false` means the server does not
-            /// send it.
-            public var listChanged: Bool?
+            /// (2026-07-28).
+            public var subscribe: Bool
+            /// Whether the server declares support for resource list-change
+            /// notifications (`notifications/resources/list_changed`).
+            public var listChanged: Bool
 
             /// Creates the `resources` capability.
             ///
             /// - Parameters:
-            ///   - subscribe: Whether the server sends
+            ///   - subscribe: Whether the server declares support for
             ///     `notifications/resources/updated` for subscribed resources.
-            ///   - listChanged: Whether the server sends
+            ///   - listChanged: Whether the server declares support for
             ///     `notifications/resources/list_changed`.
             public init(
-                subscribe: Bool? = nil,
-                listChanged: Bool? = nil
+                subscribe: Bool = false,
+                listChanged: Bool = false
             ) {
                 self.subscribe = subscribe
                 self.listChanged = listChanged
+            }
+
+            private enum CodingKeys: String, CodingKey {
+                case subscribe, listChanged
+            }
+
+            public init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                subscribe = try container.decodeFlag(forKey: .subscribe)
+                listChanged = try container.decodeFlag(forKey: .listChanged)
+            }
+
+            public func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encodeFlag(subscribe, forKey: .subscribe)
+                try container.encodeFlag(listChanged, forKey: .listChanged)
             }
         }
 
         /// The `tools` capability: the server serves tools.
         public struct Tools: Hashable, Codable, Sendable {
-            /// Whether the server sends `notifications/tools/list_changed`
-            /// when the list of tools changes.
-            ///
-            /// Declaring the flag does not send anything: call
-            /// ``Server/notify(_:)`` after each change. A
-            /// `subscriptions/listen` stream carries the notification only
-            /// when this is `true`; `nil` or `false` means the server does not
-            /// send it.
-            public var listChanged: Bool?
+            /// Whether the server declares support for tool list-change
+            /// notifications (`notifications/tools/list_changed`).
+            public var listChanged: Bool
 
             /// Creates the `tools` capability.
             ///
-            /// - Parameter listChanged: Whether the server sends
+            /// - Parameter listChanged: Whether the server declares support for
             ///   `notifications/tools/list_changed`.
-            public init(listChanged: Bool? = nil) {
+            public init(listChanged: Bool = false) {
                 self.listChanged = listChanged
+            }
+
+            private enum CodingKeys: String, CodingKey {
+                case listChanged
+            }
+
+            public init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                listChanged = try container.decodeFlag(forKey: .listChanged)
+            }
+
+            public func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encodeFlag(listChanged, forKey: .listChanged)
             }
         }
 
         /// The `prompts` capability: the server serves prompts.
         public struct Prompts: Hashable, Codable, Sendable {
-            /// Whether the server sends `notifications/prompts/list_changed`
-            /// when the list of prompts changes.
-            ///
-            /// Declaring the flag does not send anything: call
-            /// ``Server/notify(_:)`` after each change. A
-            /// `subscriptions/listen` stream carries the notification only
-            /// when this is `true`; `nil` or `false` means the server does not
-            /// send it.
-            public var listChanged: Bool?
+            /// Whether the server declares support for prompt list-change
+            /// notifications (`notifications/prompts/list_changed`).
+            public var listChanged: Bool
 
             /// Creates the `prompts` capability.
             ///
-            /// - Parameter listChanged: Whether the server sends
+            /// - Parameter listChanged: Whether the server declares support for
             ///   `notifications/prompts/list_changed`.
-            public init(listChanged: Bool? = nil) {
+            public init(listChanged: Bool = false) {
                 self.listChanged = listChanged
+            }
+
+            private enum CodingKeys: String, CodingKey {
+                case listChanged
+            }
+
+            public init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                listChanged = try container.decodeFlag(forKey: .listChanged)
+            }
+
+            public func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encodeFlag(listChanged, forKey: .listChanged)
             }
         }
 
@@ -1942,12 +1976,9 @@ public actor Server {
     /// The part of a filter this server honors: kinds whose capability it declares.
     private func honored(_ requested: SubscriptionFilter) -> SubscriptionFilter {
         SubscriptionFilter(
-            toolsListChanged: requested.toolsListChanged == true && capabilities.tools?.listChanged == true
-                ? true : nil,
-            promptsListChanged: requested.promptsListChanged == true
-                && capabilities.prompts?.listChanged == true ? true : nil,
-            resourcesListChanged: requested.resourcesListChanged == true
-                && capabilities.resources?.listChanged == true ? true : nil,
+            toolsListChanged: requested.toolsListChanged && capabilities.tools?.listChanged == true,
+            promptsListChanged: requested.promptsListChanged && capabilities.prompts?.listChanged == true,
+            resourcesListChanged: requested.resourcesListChanged && capabilities.resources?.listChanged == true,
             resourceSubscriptions: capabilities.resources?.subscribe == true
                 && requested.resourceSubscriptions?.isEmpty == false
                 ? requested.resourceSubscriptions : nil,

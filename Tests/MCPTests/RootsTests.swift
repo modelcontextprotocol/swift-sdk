@@ -201,11 +201,11 @@ struct RootsTests {
         #expect(roots.listChanged == true)
     }
 
-    @Test("Client.Capabilities.Roots optional listChanged")
+    @Test("Client.Capabilities.Roots default listChanged")
     func testClientCapabilitiesRootsOptional() throws {
         let roots = Client.Capabilities.Roots()
 
-        #expect(roots.listChanged == nil)
+        #expect(roots.listChanged == false)
     }
 
     @Test("Client.Capabilities with roots")

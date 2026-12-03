@@ -622,8 +622,8 @@ public enum CallTool: Method {
         public let structuredContent: Value?
         /// Whether the tool reported an error, described in `content`.
         ///
-        /// An error the tool reports is a result, not a JSON-RPC error. `nil` means `false`.
-        public let isError: Bool?
+        /// An error the tool reports is a result, not a JSON-RPC error.
+        public let isError: Bool
         /// Optional metadata about this result
         public var meta: Metadata?
 
@@ -653,7 +653,7 @@ public enum CallTool: Method {
         public init(
             content: [Tool.Content] = [],
             structuredContent: Value? = nil,
-            isError: Bool? = nil,
+            isError: Bool = false,
             meta: Metadata? = nil
         ) {
             self.content = content
@@ -669,7 +669,7 @@ public enum CallTool: Method {
         public init(
             content: [Tool.Content] = [],
             structuredContent: some Encodable,
-            isError: Bool? = nil,
+            isError: Bool = false,
             meta: Metadata? = nil
         ) throws {
             let encoded = try Value(encoding: structuredContent)
@@ -749,7 +749,7 @@ public enum CallTool: Method {
             }
             try container.encode(content, forKey: .content)
             try container.encodeIfPresent(structuredContent, forKey: .structuredContent)
-            try container.encodeIfPresent(isError, forKey: .isError)
+            try container.encodeFlag(isError, forKey: .isError)
             try container.encodeIfPresent(meta, forKey: .meta)
         }
 
@@ -770,7 +770,7 @@ public enum CallTool: Method {
                 if declaredResultType == .task { task?.meta = nil }
                 content = []
                 structuredContent = nil
-                isError = nil
+                isError = false
                 return
             }
             if declaredResultType == .inputRequired {
@@ -779,13 +779,13 @@ public enum CallTool: Method {
                 requestState = try container.decodeIfPresent(String.self, forKey: .requestState)
                 content = []
                 structuredContent = nil
-                isError = nil
+                isError = false
                 return
             }
             content = try container.decode([Tool.Content].self, forKey: .content)
             structuredContent = try container.decodeIfPresent(
                 Value.self, forKey: .structuredContent)
-            isError = try container.decodeIfPresent(Bool.self, forKey: .isError)
+            isError = try container.decodeFlag(forKey: .isError)
         }
     }
 }
@@ -802,7 +802,7 @@ extension CallTool.Parameters: InputRespondingParameters {
 }
 
 extension CallTool.Result: InputRequiringResult {
-    var hasContent: Bool { !content.isEmpty || structuredContent != nil || isError != nil }
+    var hasContent: Bool { !content.isEmpty || structuredContent != nil || isError }
 }
 
 /// When the list of available tools changes, servers that declared the listChanged capability SHOULD send a notification:

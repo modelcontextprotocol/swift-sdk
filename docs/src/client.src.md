@@ -130,7 +130,7 @@ A connected client must be disconnected. Its receive loop and inbound queue keep
 
 %include Examples/Snippets/Client/Tools.swift call-tool
 
-`isError == true` means the tool ran and failed; the content describes the failure for the model. A protocol failure, such as an unknown tool or invalid arguments, is thrown as an `MCPError` with the code the server chose.
+When `isError` is `true`, the tool ran and failed; the content describes the failure for the model. A protocol failure, such as an unknown tool or invalid arguments, is thrown as an `MCPError` with the code the server chose.
 
 ### Structured content
 
@@ -197,7 +197,7 @@ Resources: `listResources(cursor:)`, `listResourceTemplates(cursor:)` and `readR
 
 %include Examples/Snippets/Client/Tools.swift resources
 
-Completions: `complete(promptName:argumentName:argumentValue:resolvedArguments:)` and `complete(resourceURI:argumentName:argumentValue:resolvedArguments:)` return a `Complete.Result`, whose `completion` has up to 100 `values`, an optional `total` and `hasMore`. `resolvedArguments` passes arguments already resolved.
+Completions: `complete(promptName:argumentName:argumentValue:resolvedArguments:)` and `complete(resourceURI:argumentName:argumentValue:resolvedArguments:)` return a `Complete.Result`, whose `completion` has up to 100 `values`, `hasMore`, and an optional `total`. `resolvedArguments` passes arguments already resolved.
 
 %include Examples/Snippets/Client/Tools.swift completions
 

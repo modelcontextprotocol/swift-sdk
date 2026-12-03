@@ -304,7 +304,7 @@ struct GuidesSnippetTests {
         let client = try await connectInMemory(to: server)
 
         let result = try await client.callTool(name: "add", arguments: ["a": 2, "b": 3])
-        #expect(result.isError == nil)
+        #expect(!result.isError)
         #expect(result.content == [.text(text: "5")])
 
         await client.disconnect()
@@ -332,7 +332,7 @@ struct GuidesSnippetTests {
         #expect(result.structuredContent == ["sum": 5])
 
         let invalid = try await addNumbers(.init(name: "add", arguments: ["a": "two"]))
-        #expect(invalid.isError == true)
+        #expect(invalid.isError)
 
         await #expect(throws: MCPError.self) {
             try await addNumbers(.init(name: "subtract"))

@@ -329,6 +329,56 @@ struct SubscriptionTests {
             ))
     }
 
+    @Test("SubscriptionFilter omits false flags on the wire, defaults missing/null to false, and rejects non-booleans")
+    func testFilterFlagCodec() throws {
+        let decoder = JSONDecoder()
+
+        #expect(try wireString(SubscriptionFilter()) == "{}")
+        #expect(
+            try wireString(
+                SubscriptionFilter(
+                    toolsListChanged: false,
+                    promptsListChanged: false,
+                    resourcesListChanged: false)) == "{}")
+        #expect(
+            try wireString(
+                SubscriptionFilter(
+                    toolsListChanged: true,
+                    promptsListChanged: false,
+                    resourcesListChanged: true))
+                == #"{"resourcesListChanged":true,"toolsListChanged":true}"#)
+        #expect(
+            try wireString(SubscriptionFilter(promptsListChanged: true))
+                == #"{"promptsListChanged":true}"#)
+
+        for json in [
+            "{}",
+            #"{"toolsListChanged":false,"promptsListChanged":false,"resourcesListChanged":false}"#,
+            #"{"toolsListChanged":null,"promptsListChanged":null,"resourcesListChanged":null}"#,
+        ] {
+            let decoded = try decoder.decode(SubscriptionFilter.self, from: Data(json.utf8))
+            #expect(decoded.toolsListChanged == false)
+            #expect(decoded.promptsListChanged == false)
+            #expect(decoded.resourcesListChanged == false)
+        }
+
+        let allTrue = try decoder.decode(
+            SubscriptionFilter.self,
+            from: Data(#"{"toolsListChanged":true,"promptsListChanged":true,"resourcesListChanged":true}"#.utf8))
+        #expect(allTrue.toolsListChanged == true)
+        #expect(allTrue.promptsListChanged == true)
+        #expect(allTrue.resourcesListChanged == true)
+
+        for key in ["toolsListChanged", "promptsListChanged", "resourcesListChanged"] {
+            for bad in [#""yes""#, "1"] {
+                let json = #"{"\#(key)":\#(bad)}"#
+                #expect(throws: DecodingError.self) {
+                    try decoder.decode(SubscriptionFilter.self, from: Data(json.utf8))
+                }
+            }
+        }
+    }
+
     @Test("A stream receives a resource or task event only for the same code points")
     func testEventsMatchExactly() {
         // U+00C5, and A with U+030A: equal as Swift strings, different on the wire.
@@ -622,7 +672,7 @@ struct SubscriptionTests {
     func testFailedReplacementKeepsStream() async throws {
         let server = makeListenServer()
         await server.withSubscriptionAuthorizer { filter, _ in
-            if filter.promptsListChanged == true { throw MCPError.invalidRequest("no prompts") }
+            if filter.promptsListChanged { throw MCPError.invalidRequest("no prompts") }
             return filter
         }
         let client = try await connect(server)

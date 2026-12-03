@@ -218,13 +218,13 @@ for item in result.content {
         print("unknown content: \(type)")
     }
 }
-if result.isError == true {
+if result.isError {
     // The tool ran and failed; `content` describes the failure to the model.
     print("tool error: \(text)")
 }
 ```
 
-`isError == true` means the tool ran and failed; the content describes the failure for the model. A protocol failure, such as an unknown tool or invalid arguments, is thrown as an `MCPError` with the code the server chose.
+When `isError` is `true`, the tool ran and failed; the content describes the failure for the model. A protocol failure, such as an unknown tool or invalid arguments, is thrown as an `MCPError` with the code the server chose.
 
 ### Structured content
 
@@ -349,7 +349,7 @@ Prompts: `listPrompts(cursor:)` and `getPrompt(name:arguments:)`. Prompt argumen
 ```swift
 let prompts = try await client.listPrompts().prompts
 for prompt in prompts {
-    let required = prompt.arguments?.filter { $0.isRequired == true }.map(\.name) ?? []
+    let required = prompt.arguments?.filter(\.isRequired).map(\.name) ?? []
     print("\(prompt.name), required arguments: \(required)")
 }
 
@@ -382,13 +382,13 @@ for content in contents {
 }
 ```
 
-Completions: `complete(promptName:argumentName:argumentValue:resolvedArguments:)` and `complete(resourceURI:argumentName:argumentValue:resolvedArguments:)` return a `Complete.Result`, whose `completion` has up to 100 `values`, an optional `total` and `hasMore`. `resolvedArguments` passes arguments already resolved.
+Completions: `complete(promptName:argumentName:argumentValue:resolvedArguments:)` and `complete(resourceURI:argumentName:argumentValue:resolvedArguments:)` return a `Complete.Result`, whose `completion` has up to 100 `values`, `hasMore`, and an optional `total`. `resolvedArguments` passes arguments already resolved.
 
 ```swift
 let completion = try await client.complete(
     promptName: "review", argumentName: "language", argumentValue: "sw"
 ).completion
-print(completion.values, completion.hasMore ?? false)
+print(completion.values, completion.hasMore)
 ```
 
 Differences between eras:
@@ -866,7 +866,7 @@ let subscription = try await client.listen(
 
 // What the server agreed to send; kinds it does not support are absent.
 let honored = subscription.notifications
-print(honored.toolsListChanged == true, honored.resourceSubscriptions ?? [])
+print(honored.toolsListChanged, honored.resourceSubscriptions ?? [])
 
 // Stop the stream when done.
 await subscription.cancel()

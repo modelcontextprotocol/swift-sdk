@@ -313,6 +313,86 @@ struct ServerTests {
         await clientTransport.disconnect()
         await serverTransport.disconnect()
     }
+
+    @Test("Server capability flags default to false, omit false on the wire, and reject non-booleans")
+    func testServerCapabilityFlagCodec() throws {
+        let decoder = JSONDecoder()
+
+        let emptyTools = try decoder.decode(Server.Capabilities.Tools.self, from: Data("{}".utf8))
+        #expect(emptyTools.listChanged == false)
+        let emptyPrompts = try decoder.decode(Server.Capabilities.Prompts.self, from: Data("{}".utf8))
+        #expect(emptyPrompts.listChanged == false)
+        let emptyResources = try decoder.decode(Server.Capabilities.Resources.self, from: Data("{}".utf8))
+        #expect(emptyResources.subscribe == false)
+        #expect(emptyResources.listChanged == false)
+
+        let trueTools = try decoder.decode(
+            Server.Capabilities.Tools.self, from: Data(#"{"listChanged":true}"#.utf8))
+        #expect(trueTools.listChanged == true)
+        let truePrompts = try decoder.decode(
+            Server.Capabilities.Prompts.self, from: Data(#"{"listChanged":true}"#.utf8))
+        #expect(truePrompts.listChanged == true)
+        let trueResources = try decoder.decode(
+            Server.Capabilities.Resources.self, from: Data(#"{"subscribe":true,"listChanged":true}"#.utf8))
+        #expect(trueResources.subscribe == true)
+        #expect(trueResources.listChanged == true)
+        let subscribeOnly = try decoder.decode(
+            Server.Capabilities.Resources.self, from: Data(#"{"subscribe":true}"#.utf8))
+        #expect(subscribeOnly.subscribe == true)
+        #expect(subscribeOnly.listChanged == false)
+        let listChangedOnly = try decoder.decode(
+            Server.Capabilities.Resources.self, from: Data(#"{"listChanged":true}"#.utf8))
+        #expect(listChangedOnly.subscribe == false)
+        #expect(listChangedOnly.listChanged == true)
+
+        for json in [#"{"listChanged":false}"#, #"{"listChanged":null}"#] {
+            let tools = try decoder.decode(Server.Capabilities.Tools.self, from: Data(json.utf8))
+            #expect(tools.listChanged == false)
+            let prompts = try decoder.decode(Server.Capabilities.Prompts.self, from: Data(json.utf8))
+            #expect(prompts.listChanged == false)
+            let resources = try decoder.decode(Server.Capabilities.Resources.self, from: Data(json.utf8))
+            #expect(resources.listChanged == false)
+            #expect(resources.subscribe == false)
+        }
+        for json in [#"{"subscribe":false}"#, #"{"subscribe":null}"#] {
+            let resources = try decoder.decode(Server.Capabilities.Resources.self, from: Data(json.utf8))
+            #expect(resources.subscribe == false)
+            #expect(resources.listChanged == false)
+        }
+
+        for bad in [#"{"listChanged":"yes"}"#, #"{"listChanged":1}"#] {
+            #expect(throws: DecodingError.self) {
+                try decoder.decode(Server.Capabilities.Tools.self, from: Data(bad.utf8))
+            }
+            #expect(throws: DecodingError.self) {
+                try decoder.decode(Server.Capabilities.Prompts.self, from: Data(bad.utf8))
+            }
+            #expect(throws: DecodingError.self) {
+                try decoder.decode(Server.Capabilities.Resources.self, from: Data(bad.utf8))
+            }
+        }
+        for bad in [#"{"subscribe":"yes"}"#, #"{"subscribe":1}"#] {
+            #expect(throws: DecodingError.self) {
+                try decoder.decode(Server.Capabilities.Resources.self, from: Data(bad.utf8))
+            }
+        }
+
+        #expect(try wireString(Server.Capabilities.Tools()) == "{}")
+        #expect(try wireString(Server.Capabilities.Tools(listChanged: false)) == "{}")
+        #expect(try wireString(Server.Capabilities.Tools(listChanged: true)) == #"{"listChanged":true}"#)
+
+        #expect(try wireString(Server.Capabilities.Prompts()) == "{}")
+        #expect(try wireString(Server.Capabilities.Prompts(listChanged: false)) == "{}")
+        #expect(try wireString(Server.Capabilities.Prompts(listChanged: true)) == #"{"listChanged":true}"#)
+
+        #expect(try wireString(Server.Capabilities.Resources()) == "{}")
+        #expect(try wireString(Server.Capabilities.Resources(subscribe: false, listChanged: false)) == "{}")
+        #expect(try wireString(Server.Capabilities.Resources(subscribe: true)) == #"{"subscribe":true}"#)
+        #expect(try wireString(Server.Capabilities.Resources(listChanged: true)) == #"{"listChanged":true}"#)
+        #expect(
+            try wireString(Server.Capabilities.Resources(subscribe: true, listChanged: true))
+                == #"{"listChanged":true,"subscribe":true}"#)
+    }
 }
 
 @Suite("Server default handlers")

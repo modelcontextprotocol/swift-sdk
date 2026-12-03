@@ -418,7 +418,7 @@ struct ProgressTests {
 
         #expect(progresses == [20, 40, 60, 80, 100])
         #expect(result.content == expectedToolCallResult.content)
-        #expect(result.isError == nil)
+        #expect(result.isError == false)
     }
 
     @Test("ProgressToken.number encodes as a JSON number and ProgressToken.random is a string")

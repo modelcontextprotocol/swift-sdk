@@ -240,7 +240,7 @@ struct CompletionTests {
         let values = completionDict?["values"] as? [String]
         #expect(values == ["python", "pytorch"])
         #expect(completionDict?["total"] as? Int == 2)
-        #expect(completionDict?["hasMore"] as? Bool == false)
+        #expect(completionDict?["hasMore"] == nil)
     }
 
     @Test("Complete result decoding")
@@ -268,13 +268,12 @@ struct CompletionTests {
     func testCompleteResultWithOptionalFields() throws {
         let completion = Complete.Result.Completion(
             values: ["value1"],
-            total: nil,
-            hasMore: nil
+            total: nil
         )
 
         #expect(completion.values == ["value1"])
         #expect(completion.total == nil)
-        #expect(completion.hasMore == nil)
+        #expect(completion.hasMore == false)
     }
 
     // MARK: - Client Integration Tests
@@ -694,5 +693,38 @@ struct CompletionTests {
         #expect(!wire.contains("reference"))
         let decoded = try JSONDecoder().decode(Complete.Parameters.self, from: Data(wire.utf8))
         #expect(decoded == params)
+    }
+
+    @Test("Complete.Result.Completion hasMore omits false on the wire, defaults missing/null to false, and rejects non-booleans")
+    func testCompletionHasMoreFlagCodec() throws {
+        let decoder = JSONDecoder()
+
+        #expect(try wireString(Complete.Result.Completion(values: ["a"])) == #"{"values":["a"]}"#)
+        #expect(try wireString(Complete.Result.Completion(values: ["a"], hasMore: false)) == #"{"values":["a"]}"#)
+        #expect(
+            try wireString(Complete.Result.Completion(values: ["a"], hasMore: true))
+                == #"{"hasMore":true,"values":["a"]}"#)
+
+        for json in [
+            #"{"values":["a"]}"#,
+            #"{"values":["a"],"hasMore":false}"#,
+            #"{"values":["a"],"hasMore":null}"#,
+        ] {
+            let decoded = try decoder.decode(Complete.Result.Completion.self, from: Data(json.utf8))
+            #expect(decoded.hasMore == false)
+        }
+
+        let hasMore = try decoder.decode(
+            Complete.Result.Completion.self, from: Data(#"{"values":["a"],"hasMore":true}"#.utf8))
+        #expect(hasMore.hasMore == true)
+
+        for bad in [
+            #"{"values":["a"],"hasMore":"yes"}"#,
+            #"{"values":["a"],"hasMore":1}"#,
+        ] {
+            #expect(throws: DecodingError.self) {
+                try decoder.decode(Complete.Result.Completion.self, from: Data(bad.utf8))
+            }
+        }
     }
 }

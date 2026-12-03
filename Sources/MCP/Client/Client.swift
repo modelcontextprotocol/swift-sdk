@@ -435,12 +435,29 @@ public actor Client {
     public struct Capabilities: Hashable, Codable, Sendable {
         /// The roots capabilities
         public struct Roots: Hashable, Codable, Sendable {
-            /// Whether the list of roots has changed
-            public var listChanged: Bool?
+            /// Whether the client declares support for `notifications/roots/list_changed`
+            /// when the list of roots changes.
+            ///
+            /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/roots
+            public var listChanged: Bool
 
             /// Creates a roots capability.
-            public init(listChanged: Bool? = nil) {
+            public init(listChanged: Bool = false) {
                 self.listChanged = listChanged
+            }
+
+            private enum CodingKeys: String, CodingKey {
+                case listChanged
+            }
+
+            public init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                listChanged = try container.decodeFlag(forKey: .listChanged)
+            }
+
+            public func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encodeFlag(listChanged, forKey: .listChanged)
             }
         }
 
@@ -1549,8 +1566,8 @@ public actor Client {
     /// What the background stream listens for: the list changes the server
     /// sends and the client has a handler for, and the subscribed resources.
     private var wantedNotifications: SubscriptionFilter {
-        func wants(_ method: String, _ declared: Bool?) -> Bool? {
-            declared == true && notificationHandlers[ExactString(method)]?.isEmpty == false ? true : nil
+        func wants(_ method: String, _ declared: Bool?) -> Bool {
+            declared == true && notificationHandlers[ExactString(method)]?.isEmpty == false
         }
         return SubscriptionFilter(
             toolsListChanged: wants(ToolListChangedNotification.name, serverCapabilities?.tools?.listChanged),
@@ -2524,15 +2541,28 @@ public actor Client {
     /// `CancellationError`; at 2026-07-28 the URI is dropped again when no
     /// stream has served it yet and no other call waits for it.
     ///
-    /// - Throws: ``MCPError/methodNotFound(_:)`` when ``Configuration/isStrict``
-    ///   is set and the server does not declare `resources.subscribe: true`,
-    ///   before anything is sent. A handshake connection otherwise throws the
-    ///   error of the server's `resources/subscribe` response. At 2026-07-28,
-    ///   ``MCPError/invalidRequest(_:)`` when the acknowledgement of the
-    ///   stream omits `uri`, as it does for a server that does not declare
-    ///   `resources.subscribe: true`, or the error that kept the stream from
-    ///   opening; ``MCPError/internalError(_:)`` when the client is
-    ///   disconnected.
+    /// - Throws:
+    ///   - **At handshake revisions (`2025-11-25` and earlier):**
+    ///     - When ``Configuration/isStrict`` is `true`: ``MCPError/methodNotFound(_:)``
+    ///       before anything is sent if the server capabilities are not initialized or
+    ///       `resources?.subscribe` is not `true`; otherwise any transport, disconnection,
+    ///       cancellation, or server response error from `resources/subscribe`.
+    ///     - When ``Configuration/isStrict`` is `false`: any transport, disconnection,
+    ///       cancellation, or server response error from `resources/subscribe`.
+    ///   - **At `2026-07-28` (stateless):**
+    ///     - When ``Configuration/isStrict`` is `true`: ``MCPError/methodNotFound(_:)``
+    ///       before touching the stream if the server capabilities are not initialized or
+    ///       `resources?.subscribe` is not `true`; otherwise the same errors as when
+    ///       `isStrict` is `false`.
+    ///     - When ``Configuration/isStrict`` is `false` (or `isStrict` is `true` and
+    ///       `resources.subscribe` is `true`): ``MCPError/internalError(_:)`` when the
+    ///       client is disconnected, `CancellationError` if the calling task is cancelled
+    ///       or ``unsubscribeFromResource(uri:)`` runs while waiting,
+    ///       ``MCPError/invalidRequest(_:)`` when the server's stream acknowledgement
+    ///       omits `uri` (for example when the server does not declare
+    ///       `resources.subscribe == true` or refuses `uri`), or the error that kept the
+    ///       `subscriptions/listen` stream from opening or ended the connection while
+    ///       waiting.
     public func subscribeToResource(uri: String) async throws {
         try requireServerFlag(\.resources?.subscribe, "Resource subscription")
         guard isStateless else {
@@ -2597,12 +2627,18 @@ public actor Client {
     /// arrive until the server acknowledges the replacement, and it does
     /// nothing when the URI is not subscribed.
     ///
-    /// - Throws: On handshake connections, ``MCPError/methodNotFound(_:)``
-    ///   when ``Configuration/isStrict`` is set and the server does
-    ///   not declare `resources.subscribe: true`, before anything is sent;
-    ///   otherwise the error of the server's `resources/unsubscribe`
-    ///   response, and the URI then stays in ``subscribedResourceURIs``. It
-    ///   does not throw at 2026-07-28.
+    /// - Throws:
+    ///   - **At handshake revisions (`2025-11-25` and earlier):**
+    ///     - When ``Configuration/isStrict`` is `true`: ``MCPError/methodNotFound(_:)``
+    ///       before anything is sent if the server capabilities are not initialized or
+    ///       `resources?.subscribe` is not `true`; otherwise any transport, disconnection,
+    ///       cancellation, or server response error from `resources/unsubscribe` (the URI
+    ///       then stays in ``subscribedResourceURIs``).
+    ///     - When ``Configuration/isStrict`` is `false`: any transport, disconnection,
+    ///       cancellation, or server response error from `resources/unsubscribe` (the URI
+    ///       then stays in ``subscribedResourceURIs``).
+    ///   - **At `2026-07-28` (stateless):** Does not throw, whether ``Configuration/isStrict``
+    ///     is `true` or `false`.
     public func unsubscribeFromResource(uri: String) async throws {
         guard isStateless else {
             try requireServerFlag(\.resources?.subscribe, "Resource subscription")
@@ -3013,9 +3049,9 @@ public actor Client {
     private func wantsNotification(_ message: Message<AnyNotification>) -> Bool {
         let wanted = wantedNotifications
         switch message.method {
-        case ToolListChangedNotification.name: return wanted.toolsListChanged == true
-        case PromptListChangedNotification.name: return wanted.promptsListChanged == true
-        case ResourceListChangedNotification.name: return wanted.resourcesListChanged == true
+        case ToolListChangedNotification.name: return wanted.toolsListChanged
+        case PromptListChangedNotification.name: return wanted.promptsListChanged
+        case ResourceListChangedNotification.name: return wanted.resourcesListChanged
         case ResourceUpdatedNotification.name:
             guard case .string(let uri)? = message.params.objectValue?["uri"] else { return false }
             return subscribedResources.contains { $0.isExactly(uri) }

@@ -159,7 +159,7 @@ exits:
 await client.disconnect()
 try toServer.fileHandleForWriting.close()  // EOF on the server's stdin: it exits.
 process.waitUntilExit()
-exit(result.isError == true ? 1 : 0)
+exit(result.isError ? 1 : 0)
 ```
 
 ## Running the examples

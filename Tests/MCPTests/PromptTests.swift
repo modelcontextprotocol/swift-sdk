@@ -974,4 +974,34 @@ struct PromptIntegrationTests {
         let decoded = try JSONDecoder().decode(Prompt.Argument.self, from: Data(wire.utf8))
         #expect(decoded == argument)
     }
+
+    @Test("Prompt.Argument isRequired omits false on the wire, defaults missing/null to false, and rejects non-booleans")
+    func testPromptArgumentIsRequiredFlagCodec() throws {
+        let decoder = JSONDecoder()
+
+        #expect(try wireString(Prompt.Argument(name: "a")) == #"{"name":"a"}"#)
+        #expect(try wireString(Prompt.Argument(name: "a", isRequired: false)) == #"{"name":"a"}"#)
+        #expect(try wireString(Prompt.Argument(name: "a", isRequired: true)) == #"{"name":"a","required":true}"#)
+
+        for json in [
+            #"{"name":"a"}"#,
+            #"{"name":"a","required":false}"#,
+            #"{"name":"a","required":null}"#,
+        ] {
+            let decoded = try decoder.decode(Prompt.Argument.self, from: Data(json.utf8))
+            #expect(decoded.isRequired == false)
+        }
+
+        let required = try decoder.decode(Prompt.Argument.self, from: Data(#"{"name":"a","required":true}"#.utf8))
+        #expect(required.isRequired == true)
+
+        for bad in [
+            #"{"name":"a","required":"yes"}"#,
+            #"{"name":"a","required":1}"#,
+        ] {
+            #expect(throws: DecodingError.self) {
+                try decoder.decode(Prompt.Argument.self, from: Data(bad.utf8))
+            }
+        }
+    }
 }

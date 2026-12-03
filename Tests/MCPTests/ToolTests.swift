@@ -562,7 +562,7 @@ struct ToolTests {
 
         let result = CallTool.Result(content: content)
         #expect(result.content.count == 2)
-        #expect(result.isError == nil)
+        #expect(result.isError == false)
 
         if case .text(let text, _, _) = result.content[0] {
             #expect(text == "Result 1")
@@ -661,5 +661,36 @@ struct ToolTests {
         #expect(tool.name == "test_tool")
         #expect(tool.description == nil)
         #expect(tool.inputSchema == [:])
+    }
+
+    @Test("CallTool.Result isError omits false on the wire, defaults missing/null to false, and rejects non-booleans")
+    func testCallToolResultIsErrorFlagCodec() throws {
+        let decoder = JSONDecoder()
+
+        #expect(try wireString(CallTool.Result(content: [])) == #"{"content":[]}"#)
+        #expect(try wireString(CallTool.Result(content: [], isError: false)) == #"{"content":[]}"#)
+        #expect(try wireString(CallTool.Result(content: [], isError: true)) == #"{"content":[],"isError":true}"#)
+
+        for json in [
+            #"{"content":[]}"#,
+            #"{"content":[],"isError":false}"#,
+            #"{"content":[],"isError":null}"#,
+        ] {
+            let decoded = try decoder.decode(CallTool.Result.self, from: Data(json.utf8))
+            #expect(decoded.isError == false)
+        }
+
+        let errorResult = try decoder.decode(
+            CallTool.Result.self, from: Data(#"{"content":[],"isError":true}"#.utf8))
+        #expect(errorResult.isError == true)
+
+        for bad in [
+            #"{"content":[],"isError":"yes"}"#,
+            #"{"content":[],"isError":1}"#,
+        ] {
+            #expect(throws: DecodingError.self) {
+                try decoder.decode(CallTool.Result.self, from: Data(bad.utf8))
+            }
+        }
     }
 }

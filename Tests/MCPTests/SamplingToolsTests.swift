@@ -398,6 +398,79 @@ struct SamplingToolWireTests {
             done[0],
             matches: try wireJSON(#"{"id":3,"result":{"resultType":"complete","content":[{"type":"text","text":"Paris is warmer."}]}}"#))
     }
+
+    @Test("Sampling.ToolResultContent isError omits false on the wire, defaults missing/null to false, and rejects non-booleans")
+    func toolResultIsErrorFlagCodec() throws {
+        let decoder = JSONDecoder()
+
+        #expect(
+            try wireString(Sampling.ToolResultContent(toolUseID: "1", content: []))
+                == #"{"content":[],"toolUseId":"1"}"#)
+        #expect(
+            try wireString(Sampling.ToolResultContent(toolUseID: "1", content: [], isError: false))
+                == #"{"content":[],"toolUseId":"1"}"#)
+        #expect(
+            try wireString(Sampling.ToolResultContent(toolUseID: "1", content: [], isError: true))
+                == #"{"content":[],"isError":true,"toolUseId":"1"}"#)
+
+        let falseBlock = Sampling.Message.Content.ContentBlock.toolResult(
+            Sampling.ToolResultContent(toolUseID: "1", content: [], isError: false))
+        #expect(try wireString(falseBlock) == #"{"content":[],"toolUseId":"1","type":"tool_result"}"#)
+
+        let trueBlock = Sampling.Message.Content.ContentBlock.toolResult(
+            Sampling.ToolResultContent(toolUseID: "1", content: [], isError: true))
+        #expect(try wireString(trueBlock) == #"{"content":[],"isError":true,"toolUseId":"1","type":"tool_result"}"#)
+
+        for json in [
+            #"{"toolUseId":"1","content":[]}"#,
+            #"{"toolUseId":"1","content":[],"isError":false}"#,
+            #"{"toolUseId":"1","content":[],"isError":null}"#,
+        ] {
+            let decoded = try decoder.decode(Sampling.ToolResultContent.self, from: Data(json.utf8))
+            #expect(decoded.isError == false)
+        }
+        let decodedTrue = try decoder.decode(
+            Sampling.ToolResultContent.self, from: Data(#"{"toolUseId":"1","content":[],"isError":true}"#.utf8))
+        #expect(decodedTrue.isError == true)
+
+        for json in [
+            #"{"type":"tool_result","toolUseId":"1","content":[]}"#,
+            #"{"type":"tool_result","toolUseId":"1","content":[],"isError":false}"#,
+            #"{"type":"tool_result","toolUseId":"1","content":[],"isError":null}"#,
+        ] {
+            let block = try decoder.decode(Sampling.Message.Content.ContentBlock.self, from: Data(json.utf8))
+            guard case .toolResult(let result) = block else {
+                Issue.record("Expected .toolResult, got \(block)")
+                return
+            }
+            #expect(result.isError == false)
+        }
+        let trueDecodedBlock = try decoder.decode(
+            Sampling.Message.Content.ContentBlock.self,
+            from: Data(#"{"type":"tool_result","toolUseId":"1","content":[],"isError":true}"#.utf8))
+        guard case .toolResult(let trueDecodedResult) = trueDecodedBlock else {
+            Issue.record("Expected .toolResult, got \(trueDecodedBlock)")
+            return
+        }
+        #expect(trueDecodedResult.isError == true)
+
+        for bad in [
+            #"{"toolUseId":"1","content":[],"isError":"yes"}"#,
+            #"{"toolUseId":"1","content":[],"isError":1}"#,
+        ] {
+            #expect(throws: DecodingError.self) {
+                try decoder.decode(Sampling.ToolResultContent.self, from: Data(bad.utf8))
+            }
+        }
+        for bad in [
+            #"{"type":"tool_result","toolUseId":"1","content":[],"isError":"yes"}"#,
+            #"{"type":"tool_result","toolUseId":"1","content":[],"isError":1}"#,
+        ] {
+            #expect(throws: DecodingError.self) {
+                try decoder.decode(Sampling.Message.Content.ContentBlock.self, from: Data(bad.utf8))
+            }
+        }
+    }
 }
 
 // MARK: - Capabilities and refusals

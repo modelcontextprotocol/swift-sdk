@@ -30,9 +30,9 @@ JSON-RPC id of the listen request. Over HTTP the client ends the stream by closi
 
 ```swift
 public struct SubscriptionFilter: Hashable, Codable, Sendable {
-    public var toolsListChanged: Bool?
-    public var promptsListChanged: Bool?
-    public var resourcesListChanged: Bool?
+    public var toolsListChanged: Bool
+    public var promptsListChanged: Bool
+    public var resourcesListChanged: Bool
     public var resourceSubscriptions: [String]?
 }
 public enum OpenSubscriptionStream: Method { /* Parameters(notifications:), Result(meta:) */ }
@@ -50,7 +50,7 @@ stateless-only method; a handshake request gets -32601.
 
 1. Compute the honored filter. A list kind is honored when requested and the server declares
    `listChanged` for it. `resourceSubscriptions` is honored when non-empty and the server declares
-   `resources.subscribe`. Unhonored kinds are `nil`.
+   `resources.subscribe`. Unhonored list kinds are `false`; unhonored `resourceSubscriptions` is `nil`.
 2. Create an `AsyncStream<SubscriptionEvent>` with `bufferingNewest(256)` and store it in
    `listeners` under a new token.
 3. Send the acknowledgement with `relatedRequestID` set to the listen request.

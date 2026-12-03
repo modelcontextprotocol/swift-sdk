@@ -144,7 +144,7 @@ import Foundation
                 var parts = texts
                 if !others.isEmpty { parts.append(others.joined(separator: "\n")) }
                 let body = parts.joined(separator: "\n\n")
-                if result.isError == true {
+                if result.isError {
                     return body.isEmpty ? "Error: Tool call failed." : "Error: \(body)"
                 }
                 return body

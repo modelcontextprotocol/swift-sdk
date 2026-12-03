@@ -38,7 +38,7 @@ func listenForChanges(_ client: Client) async throws -> SubscriptionFilter {
 
     // What the server agreed to send; kinds it does not support are absent.
     let honored = subscription.notifications
-    print(honored.toolsListChanged == true, honored.resourceSubscriptions ?? [])
+    print(honored.toolsListChanged, honored.resourceSubscriptions ?? [])
 
     // Stop the stream when done.
     await subscription.cancel()
