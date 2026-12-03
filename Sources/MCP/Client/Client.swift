@@ -181,7 +181,7 @@ public actor Client {
             /// When to ask for a task at 2025-11-25, where the client decides.
             public var augmentation: Augmentation
             /// The lifetime to ask for at 2025-11-25; `nil` leaves it to the server.
-            public var requestedTTL: Duration?
+            public var requestedTimeToLive: Duration?
 
             /// When the client asks the server to run a tool call as a task
             /// (2025-11-25). It asks only when the server declares
@@ -238,21 +238,21 @@ public actor Client {
                 maximumPollInterval: Duration = .seconds(30),
                 defaultPollInterval: Duration = .seconds(1),
                 augmentation: Augmentation = .whenRequired,
-                requestedTTL: Duration? = nil
+                requestedTimeToLive: Duration? = nil
             ) {
                 self.minimumPollInterval = minimumPollInterval
                 self.maximumPollInterval = maximumPollInterval
                 self.defaultPollInterval = defaultPollInterval
                 self.augmentation = augmentation
-                self.requestedTTL = requestedTTL
+                self.requestedTimeToLive = requestedTimeToLive
             }
 
             private enum CodingKeys: String, CodingKey {
                 case minimumPollIntervalMs, maximumPollIntervalMs, defaultPollIntervalMs, augmentation
-                // Uses the 1.0 JSON key name ("requestedTimeToLiveMs"); the Swift property is `requestedTTL`.
                 case requestedTimeToLiveMs
                 // The `Duration` form of prereleases, still read.
-                case minimumPollInterval, maximumPollInterval, defaultPollInterval, requestedTTL
+                case minimumPollInterval, maximumPollInterval, defaultPollInterval
+                case legacyRequestedTimeToLive = "requestedTTL"
             }
 
             public func encode(to encoder: Encoder) throws {
@@ -261,7 +261,7 @@ public actor Client {
                 try container.encodeMilliseconds(maximumPollInterval, forKey: .maximumPollIntervalMs)
                 try container.encodeMilliseconds(defaultPollInterval, forKey: .defaultPollIntervalMs)
                 try container.encode(augmentation, forKey: .augmentation)
-                try container.encodeMilliseconds(requestedTTL, forKey: .requestedTimeToLiveMs)
+                try container.encodeMilliseconds(requestedTimeToLive, forKey: .requestedTimeToLiveMs)
             }
 
             /// Decodes the options; missing keys, and durations that are not
@@ -282,12 +282,13 @@ public actor Client {
                     ?? defaults.defaultPollInterval
                 augmentation =
                     try container.decodeIfPresent(Augmentation.self, forKey: .augmentation) ?? defaults.augmentation
-                requestedTTL = try container.decodeDuration(forKey: .requestedTimeToLiveMs, legacyKey: .requestedTTL)
+                requestedTimeToLive = try container.decodeDuration(
+                    forKey: .requestedTimeToLiveMs, legacyKey: .legacyRequestedTimeToLive)
             }
 
             /// The wait before the next poll, from the server's suggestion.
-            func pollInterval(suggested milliseconds: Int?) -> Duration {
-                let suggested = milliseconds.map(Duration.init(wireMilliseconds:)) ?? defaultPollInterval
+            func pollInterval(suggested: Duration?) -> Duration {
+                let suggested = suggested ?? defaultPollInterval
                 return min(max(suggested, minimumPollInterval), maximumPollInterval)
             }
         }
@@ -365,7 +366,15 @@ public actor Client {
         /// Optional description of the client
         public var description: String?
         /// Optional website URL for the client
-        public var websiteUrl: String?
+        public var websiteURL: String?
+
+        /// Renamed to ``websiteURL``.
+        @available(*, unavailable, renamed: "websiteURL")
+        public var websiteUrl: String? {
+            get { fatalError() }
+            set { fatalError() }
+        }
+
         /// Optional set of sized icons for display in a user interface
         public var icons: [Icon]?
 
@@ -375,15 +384,34 @@ public actor Client {
             version: String,
             title: String? = nil,
             description: String? = nil,
-            websiteUrl: String? = nil,
+            websiteURL: String? = nil,
             icons: [Icon]? = nil
         ) {
             self.name = name
             self.title = title
             self.version = version
             self.description = description
-            self.websiteUrl = websiteUrl
+            self.websiteURL = websiteURL
             self.icons = icons
+        }
+
+        /// Replaced by ``init(name:version:title:description:websiteURL:icons:)``.
+        @available(*, unavailable, renamed: "init(name:version:title:description:websiteURL:icons:)")
+        public init(
+            name: String,
+            version: String,
+            title: String? = nil,
+            description: String? = nil,
+            websiteUrl: String? = nil,
+            icons: [Icon]? = nil
+        ) {
+            fatalError()
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case name, title, version, description
+            case websiteURL = "websiteUrl"
+            case icons
         }
     }
 
@@ -731,7 +759,7 @@ public actor Client {
     ) {
         self.clientInfo = Client.Info(
             name: name, version: version, title: title,
-            description: description, websiteUrl: websiteUrl, icons: icons)
+            description: description, websiteURL: websiteUrl, icons: icons)
         self.capabilities = capabilities
         self.configuration = configuration
         self.logLevel = configuration.logLevel
@@ -1803,7 +1831,7 @@ public actor Client {
 
         // Send cancellation notification to server
         let notification = CancelledNotification.message(
-            .init(requestId: requestID, reason: reason)
+            .init(requestID: requestID, reason: reason)
         )
         try await notify(notification)
     }
@@ -1928,13 +1956,13 @@ public actor Client {
             logger?.debug(
                 "Received cancellation notification",
                 metadata: [
-                    "requestId": params.requestId.map { "\($0)" } ?? "none",
+                    "requestId": params.requestID.map { "\($0)" } ?? "none",
                     "reason": params.reason.map { "\($0)" } ?? "none",
                 ])
-            guard let requestId = params.requestId else { return }
+            guard let requestID = params.requestID else { return }
             // The server cancels a request it sent: stop its handler.
-            if cancelIncomingRequest(requestId) { return }
-            if let pendingRequest = removePendingRequest(id: requestId) {
+            if cancelIncomingRequest(requestID) { return }
+            if let pendingRequest = removePendingRequest(id: requestID) {
                 pendingRequest.resume(throwing: CancellationError())
             }
         default:
@@ -2255,7 +2283,7 @@ public actor Client {
         guard valid.count != result.tools.count else { return result }
         return ListTools.Result(
             tools: valid, nextCursor: result.nextCursor, meta: result.meta,
-            ttlMs: result.ttlMs, cacheScope: result.cacheScope)
+            timeToLive: result.timeToLive, cacheScope: result.cacheScope)
     }
 
     /// The `_meta` envelope of a stateless request; keys already in `existing` win.
@@ -2667,7 +2695,7 @@ public actor Client {
             serverCapabilities?.tasks?.requests?.tools?.call != nil,
             let support = toolTaskSupport[name], options.augmentation.augments(support)
         {
-            params.task = TaskMetadata(ttl: options.requestedTTL?.wholeMilliseconds)
+            params.task = TaskMetadata(timeToLive: options.requestedTimeToLive)
         }
         return params
     }

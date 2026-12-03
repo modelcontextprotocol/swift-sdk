@@ -17,7 +17,7 @@ func appTools(_ client: Client) async throws -> (model: [Tool], views: [String: 
     let listing = try await client.listResources().resources
     var views: [String: AppResourceContents] = [:]
     for tool in tools {
-        guard let uri = tool.ui?.resourceUri else { continue }
+        guard let uri = tool.ui?.resourceURI else { continue }
         // The content item's _meta.ui, or the listing entry's.
         views[tool.name] = try await client.readAppResource(uri: uri, listing: listing.first { $0.uri == uri })
     }

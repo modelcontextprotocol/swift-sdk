@@ -346,8 +346,8 @@ public enum ListResources: Method {
             set { fatalError() }
         }
 
-        /// How long the result may be reused, in milliseconds (SEP-2549).
-        public var ttlMs: Int?
+        /// How long the result may be reused (SEP-2549).
+        public var timeToLive: Duration?
         /// Who may reuse the result (SEP-2549).
         public var cacheScope: CacheScope?
 
@@ -356,20 +356,21 @@ public enum ListResources: Method {
             resources: [Resource],
             nextCursor: String? = nil,
             meta: Metadata? = nil,
-            ttlMs: Int? = nil,
+            timeToLive: Duration? = nil,
             cacheScope: CacheScope? = nil
         ) {
             self.resources = resources
             self.nextCursor = nextCursor
             self.meta = meta
-            self.ttlMs = ttlMs
+            self.timeToLive = timeToLive
             self.cacheScope = cacheScope
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
             case resources, nextCursor
             case meta = "_meta"
-            case ttlMs, cacheScope
+            case timeToLive = "ttlMs"
+            case cacheScope
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -377,7 +378,7 @@ public enum ListResources: Method {
             try container.encode(resources, forKey: .resources)
             try container.encodeIfPresent(nextCursor, forKey: .nextCursor)
             try container.encodeIfPresent(meta, forKey: .meta)
-            try container.encodeIfPresent(ttlMs, forKey: .ttlMs)
+            try container.encodeMilliseconds(timeToLive, forKey: .timeToLive)
             try container.encodeIfPresent(cacheScope, forKey: .cacheScope)
         }
 
@@ -386,7 +387,7 @@ public enum ListResources: Method {
             resources = try container.decode([Resource].self, forKey: .resources)
             nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor)
             meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
-            ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
+            timeToLive = container.decodeDuration(forKey: .timeToLive)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
     }
@@ -454,8 +455,8 @@ public enum ReadResource: Method {
             set { fatalError() }
         }
 
-        /// How long the result may be reused, in milliseconds (SEP-2549).
-        public var ttlMs: Int?
+        /// How long the result may be reused (SEP-2549).
+        public var timeToLive: Duration?
         /// Who may reuse the result (SEP-2549).
         public var cacheScope: CacheScope?
 
@@ -473,12 +474,12 @@ public enum ReadResource: Method {
         public init(
             contents: [Resource.Content],
             meta: Metadata? = nil,
-            ttlMs: Int? = nil,
+            timeToLive: Duration? = nil,
             cacheScope: CacheScope? = nil
         ) {
             self.contents = contents
             self.meta = meta
-            self.ttlMs = ttlMs
+            self.timeToLive = timeToLive
             self.cacheScope = cacheScope
         }
 
@@ -508,7 +509,8 @@ public enum ReadResource: Method {
         private enum CodingKeys: String, CodingKey, CaseIterable {
             case contents
             case meta = "_meta"
-            case ttlMs, cacheScope
+            case timeToLive = "ttlMs"
+            case cacheScope
             case resultType, inputRequests, requestState
         }
 
@@ -523,7 +525,7 @@ public enum ReadResource: Method {
             }
             try container.encode(contents, forKey: .contents)
             try container.encodeIfPresent(meta, forKey: .meta)
-            try container.encodeIfPresent(ttlMs, forKey: .ttlMs)
+            try container.encodeMilliseconds(timeToLive, forKey: .timeToLive)
             try container.encodeIfPresent(cacheScope, forKey: .cacheScope)
         }
 
@@ -540,7 +542,7 @@ public enum ReadResource: Method {
                 return
             }
             contents = try container.decode([Resource.Content].self, forKey: .contents)
-            ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
+            timeToLive = container.decodeDuration(forKey: .timeToLive)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
     }
@@ -558,7 +560,7 @@ extension ReadResource.Parameters: InputRespondingParameters {
 }
 
 extension ReadResource.Result: InputRequiringResult {
-    var hasContent: Bool { !contents.isEmpty || ttlMs != nil || cacheScope != nil }
+    var hasContent: Bool { !contents.isEmpty || timeToLive != nil || cacheScope != nil }
 }
 
 /// To discover available resource templates, clients send a `resources/templates/list` request.
@@ -600,8 +602,8 @@ public enum ListResourceTemplates: Method {
             set { fatalError() }
         }
 
-        /// How long the result may be reused, in milliseconds (SEP-2549).
-        public var ttlMs: Int?
+        /// How long the result may be reused (SEP-2549).
+        public var timeToLive: Duration?
         /// Who may reuse the result (SEP-2549).
         public var cacheScope: CacheScope?
 
@@ -610,13 +612,13 @@ public enum ListResourceTemplates: Method {
             templates: [Resource.Template],
             nextCursor: String? = nil,
             meta: Metadata? = nil,
-            ttlMs: Int? = nil,
+            timeToLive: Duration? = nil,
             cacheScope: CacheScope? = nil
         ) {
             self.templates = templates
             self.nextCursor = nextCursor
             self.meta = meta
-            self.ttlMs = ttlMs
+            self.timeToLive = timeToLive
             self.cacheScope = cacheScope
         }
 
@@ -624,7 +626,8 @@ public enum ListResourceTemplates: Method {
             case templates = "resourceTemplates"
             case nextCursor
             case meta = "_meta"
-            case ttlMs, cacheScope
+            case timeToLive = "ttlMs"
+            case cacheScope
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -632,7 +635,7 @@ public enum ListResourceTemplates: Method {
             try container.encode(templates, forKey: .templates)
             try container.encodeIfPresent(nextCursor, forKey: .nextCursor)
             try container.encodeIfPresent(meta, forKey: .meta)
-            try container.encodeIfPresent(ttlMs, forKey: .ttlMs)
+            try container.encodeMilliseconds(timeToLive, forKey: .timeToLive)
             try container.encodeIfPresent(cacheScope, forKey: .cacheScope)
         }
 
@@ -641,7 +644,7 @@ public enum ListResourceTemplates: Method {
             templates = try container.decode([Resource.Template].self, forKey: .templates)
             nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor)
             meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
-            ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
+            timeToLive = container.decodeDuration(forKey: .timeToLive)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
     }

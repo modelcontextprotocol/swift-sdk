@@ -17,10 +17,10 @@ func makeWeatherAppServer() async throws -> Server {
     var weather = Tool(
         name: "get_weather", description: "Current weather for a city",
         inputSchema: ["type": "object", "properties": ["city": ["type": "string"]], "required": ["city"]])
-    weather.ui = ToolUIMeta(resourceUri: dashboard.uri)
+    weather.ui = ToolUIMeta(resourceURI: dashboard.uri)
     var refresh = Tool(
         name: "refresh_dashboard", description: "Reloads the dashboard data", inputSchema: ["type": "object"])
-    refresh.ui = ToolUIMeta(resourceUri: dashboard.uri, visibility: [.app])
+    refresh.ui = ToolUIMeta(resourceURI: dashboard.uri, visibility: [.app])
     let tools = [weather, refresh]
 
     await server.withMethodHandler(ListTools.self) { _ in .init(tools: tools) }

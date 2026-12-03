@@ -349,8 +349,8 @@ public enum ListPrompts: Method {
             set { fatalError() }
         }
 
-        /// How long the result may be reused, in milliseconds (SEP-2549).
-        public var ttlMs: Int?
+        /// How long the result may be reused (SEP-2549).
+        public var timeToLive: Duration?
         /// Who may reuse the result (SEP-2549).
         public var cacheScope: CacheScope?
 
@@ -359,20 +359,21 @@ public enum ListPrompts: Method {
             prompts: [Prompt],
             nextCursor: String? = nil,
             meta: Metadata? = nil,
-            ttlMs: Int? = nil,
+            timeToLive: Duration? = nil,
             cacheScope: CacheScope? = nil
         ) {
             self.prompts = prompts
             self.nextCursor = nextCursor
             self.meta = meta
-            self.ttlMs = ttlMs
+            self.timeToLive = timeToLive
             self.cacheScope = cacheScope
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
             case prompts, nextCursor
             case meta = "_meta"
-            case ttlMs, cacheScope
+            case timeToLive = "ttlMs"
+            case cacheScope
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -380,7 +381,7 @@ public enum ListPrompts: Method {
             try container.encode(prompts, forKey: .prompts)
             try container.encodeIfPresent(nextCursor, forKey: .nextCursor)
             try container.encodeIfPresent(meta, forKey: .meta)
-            try container.encodeIfPresent(ttlMs, forKey: .ttlMs)
+            try container.encodeMilliseconds(timeToLive, forKey: .timeToLive)
             try container.encodeIfPresent(cacheScope, forKey: .cacheScope)
         }
 
@@ -389,7 +390,7 @@ public enum ListPrompts: Method {
             prompts = try container.decode([Prompt].self, forKey: .prompts)
             nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor)
             meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
-            ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
+            timeToLive = container.decodeDuration(forKey: .timeToLive)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
     }

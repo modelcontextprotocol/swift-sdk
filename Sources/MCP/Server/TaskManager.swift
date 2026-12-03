@@ -26,11 +26,10 @@ public struct TaskRecord: Hashable, Codable, Sendable {
     public let createdAt: Date
     /// When the task last changed.
     public var lastUpdatedAt: Date
-    /// How long the task is kept after it was created, in milliseconds;
-    /// `nil` for no limit.
-    public var ttlMs: Int?
-    /// How long clients should wait between polls, in milliseconds.
-    public var pollIntervalMs: Int?
+    /// How long the task is kept after it was created; `nil` for no limit.
+    public var timeToLive: Duration?
+    /// How long clients should wait between polls.
+    public var pollInterval: Duration?
     /// The input requests the task waits for, keyed by the names sent to the
     /// client.
     public var inputRequests: [String: InputRequest]
@@ -44,7 +43,9 @@ public struct TaskRecord: Hashable, Codable, Sendable {
     // renamed.
     private enum CodingKeys: String, CodingKey {
         case id, owner, protocolVersion, method, status, statusMessage, createdAt, lastUpdatedAt
-        case ttlMs, pollIntervalMs, inputRequests, result, error
+        case timeToLive = "ttlMs"
+        case pollInterval = "pollIntervalMs"
+        case inputRequests, result, error
     }
 
     /// Creates a task record.
@@ -57,8 +58,8 @@ public struct TaskRecord: Hashable, Codable, Sendable {
         statusMessage: String? = nil,
         createdAt: Date,
         lastUpdatedAt: Date? = nil,
-        ttlMs: Int?,
-        pollIntervalMs: Int?,
+        timeToLive: Duration?,
+        pollInterval: Duration?,
         inputRequests: [String: InputRequest] = [:],
         result: Value? = nil,
         error: MCPError? = nil
@@ -71,16 +72,50 @@ public struct TaskRecord: Hashable, Codable, Sendable {
         self.statusMessage = statusMessage
         self.createdAt = createdAt
         self.lastUpdatedAt = lastUpdatedAt ?? createdAt
-        self.ttlMs = ttlMs
-        self.pollIntervalMs = pollIntervalMs
+        self.timeToLive = timeToLive
+        self.pollInterval = pollInterval
         self.inputRequests = inputRequests
         self.result = result
         self.error = error
     }
 
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        owner = try container.decodeIfPresent(String.self, forKey: .owner)
+        protocolVersion = try container.decode(String.self, forKey: .protocolVersion)
+        method = try container.decode(String.self, forKey: .method)
+        status = try container.decode(TaskStatus.self, forKey: .status)
+        statusMessage = try container.decodeIfPresent(String.self, forKey: .statusMessage)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        lastUpdatedAt = try container.decode(Date.self, forKey: .lastUpdatedAt)
+        timeToLive = container.decodeDuration(forKey: .timeToLive)
+        pollInterval = container.decodeDuration(forKey: .pollInterval)
+        inputRequests = try container.decode([String: InputRequest].self, forKey: .inputRequests)
+        result = try container.decodeIfPresent(Value.self, forKey: .result)
+        error = try container.decodeIfPresent(MCPError.self, forKey: .error)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encodeIfPresent(owner, forKey: .owner)
+        try container.encode(protocolVersion, forKey: .protocolVersion)
+        try container.encode(method, forKey: .method)
+        try container.encode(status, forKey: .status)
+        try container.encodeIfPresent(statusMessage, forKey: .statusMessage)
+        try container.encode(createdAt, forKey: .createdAt)
+        try container.encode(lastUpdatedAt, forKey: .lastUpdatedAt)
+        try container.encodeMilliseconds(timeToLive, forKey: .timeToLive)
+        try container.encodeMilliseconds(pollInterval, forKey: .pollInterval)
+        try container.encode(inputRequests, forKey: .inputRequests)
+        try container.encodeIfPresent(result, forKey: .result)
+        try container.encodeIfPresent(error, forKey: .error)
+    }
+
     /// When the task may be deleted; `nil` for no limit.
     public var expiresAt: Date? {
-        ttlMs.map { createdAt.addingTimeInterval(Double($0) / 1000) }
+        timeToLive.map { createdAt.addingTimeInterval(Double($0.wholeMilliseconds) / 1000) }
     }
 
     /// Whether the task's lifetime has ended at `date`.
@@ -113,8 +148,8 @@ public struct TaskRecord: Hashable, Codable, Sendable {
             && statusMessage == other.statusMessage
             && sameDate(createdAt, other.createdAt)
             && sameDate(lastUpdatedAt, other.lastUpdatedAt)
-            && ttlMs == other.ttlMs
-            && pollIntervalMs == other.pollIntervalMs
+            && timeToLive == other.timeToLive
+            && pollInterval == other.pollInterval
             && inputRequests == other.inputRequests
             && result == other.result
             && error == other.error
@@ -124,13 +159,13 @@ public struct TaskRecord: Hashable, Codable, Sendable {
     /// or the outstanding input (2026-07-28, `tasks/get`).
     func snapshot(detailed: Bool) -> TaskSnapshot {
         var snapshot = TaskSnapshot(
-            taskId: id,
+            taskID: id,
             status: status,
             statusMessage: statusMessage,
             createdAt: TaskTimestamp.string(from: createdAt),
             lastUpdatedAt: TaskTimestamp.string(from: lastUpdatedAt),
-            ttlMs: ttlMs,
-            pollIntervalMs: pollIntervalMs)
+            timeToLive: timeToLive,
+            pollInterval: pollInterval)
         switch generation {
         case .v1:
             if status == .completed, isToolError { snapshot.status = .failed }
@@ -188,7 +223,7 @@ public protocol TaskStore: Sendable {
 ///
 /// It keeps finished tasks, with their results, until their lifetime ends.
 /// A server open to untrusted clients bounds its memory with a shorter
-/// ``TaskManager/Configuration/maximumTTL``, or with a store that limits what
+/// ``TaskManager/Configuration/maximumTimeToLive``, or with a store that limits what
 /// it keeps.
 public actor InMemoryTaskStore: TaskStore {
     private var tasks: [ExactString: TaskRecord] = [:]
@@ -255,17 +290,17 @@ public actor TaskManager {
     public struct Configuration: Sendable {
         /// The lifetime of a task when the client asks for none; `nil` for
         /// no limit.
-        public var defaultTTL: Duration?
+        public var defaultTimeToLive: Duration?
         /// The longest lifetime a task may have; a longer one the client asks
         /// for is shortened. `nil` for no limit.
-        public var maximumTTL: Duration?
+        public var maximumTimeToLive: Duration?
         /// How long clients should wait between polls.
         public var pollInterval: Duration
         /// The most tasks running at once. When it is reached, a request that
         /// must run as a task fails with -32603 and any other runs inline.
         ///
         /// Finished tasks do not count: they stay in the store, with their
-        /// results, until their lifetime ends, so ``maximumTTL`` bounds how
+        /// results, until their lifetime ends, so ``maximumTimeToLive`` bounds how
         /// long ``InMemoryTaskStore`` keeps them.
         public var maxActiveTasks: Int
         /// The most tasks one principal may run at once; applies only when
@@ -277,15 +312,15 @@ public actor TaskManager {
 
         /// Creates a configuration.
         public init(
-            defaultTTL: Duration? = .seconds(3600),
-            maximumTTL: Duration? = .seconds(86_400),
+            defaultTimeToLive: Duration? = .seconds(3600),
+            maximumTimeToLive: Duration? = .seconds(86_400),
             pollInterval: Duration = .seconds(1),
             maxActiveTasks: Int = 1000,
             maxActiveTasksPerPrincipal: Int = 100,
             sendsStatusNotifications: Bool = true
         ) {
-            self.defaultTTL = defaultTTL
-            self.maximumTTL = maximumTTL
+            self.defaultTimeToLive = defaultTimeToLive
+            self.maximumTimeToLive = maximumTimeToLive
             self.pollInterval = pollInterval
             self.maxActiveTasks = maxActiveTasks
             self.maxActiveTasksPerPrincipal = maxActiveTasksPerPrincipal
@@ -428,7 +463,7 @@ public actor TaskManager {
     /// Creates a task for a request; `nil` when the limits are reached.
     func create(
         context: Server.HandlerContext, method: String, protocolVersion: String,
-        requestedTTL: Int?, ttl: Duration?, pollInterval: Duration?
+        requestedTTL: Duration?, ttl: Duration?, pollInterval: Duration?
     ) async throws -> TaskRecord? {
         let owner = owner(of: context)
         // A caller without a principal shares tasks with no one.
@@ -439,14 +474,16 @@ public actor TaskManager {
             guard hasCapacity(for: owner) else { return nil }
         }
 
-        var ttlMs = requestedTTL ?? (ttl ?? configuration.defaultTTL)?.wholeMilliseconds
-        if let maximum = configuration.maximumTTL?.wholeMilliseconds {
+        var ttlMs = (requestedTTL ?? ttl ?? configuration.defaultTimeToLive)?.wholeMilliseconds
+        if let maximum = configuration.maximumTimeToLive?.wholeMilliseconds {
             ttlMs = min(ttlMs ?? maximum, maximum)
         }
+        let pollMs = max(1, (pollInterval ?? configuration.pollInterval).wholeMilliseconds)
         let record = TaskRecord(
             id: TaskIdentifier.make(), owner: owner, protocolVersion: protocolVersion, method: method,
-            createdAt: Date(), ttlMs: ttlMs.map { max(1, $0) },
-            pollIntervalMs: max(1, (pollInterval ?? configuration.pollInterval).wholeMilliseconds))
+            createdAt: Date(),
+            timeToLive: ttlMs.map { Duration(wireMilliseconds: max(1, $0)) },
+            pollInterval: Duration(wireMilliseconds: pollMs))
         // Reserved before the first suspension, so the limits hold.
         let key = ExactString(record.id)
         active[key] = record
@@ -619,7 +656,7 @@ public actor TaskManager {
                 return
             }
             let intervalMs =
-                seen.pollIntervalMs.flatMap { $0 > 0 ? $0 : nil }
+                seen.pollInterval.flatMap { $0 > .zero ? $0.wholeMilliseconds : nil }
                 ?? max(1, configuration.pollInterval.wholeMilliseconds)
             let interval = Duration(wireMilliseconds: intervalMs)
             try await Task.sleep(for: min(timeout, interval))
@@ -1005,7 +1042,7 @@ struct TaskRuntime: Sendable {
     /// the extension (2026-07-28) or augmented the request (2025-11-25).
     let accepted: Bool
     /// The lifetime the client asked for (2025-11-25).
-    let requestedTTL: Int?
+    let requestedTTL: Duration?
     /// The tool's declared support.
     let support: TaskSupport
     /// Called with each task created for the request.
@@ -1029,14 +1066,14 @@ extension Server.HandlerContext {
     /// cannot use tasks is refused before the handler runs.
     ///
     /// - Parameters:
-    ///   - ttl: The task's lifetime when the client asks for none; defaults
-    ///     to the manager's.
+    ///   - timeToLive: The task's lifetime when the client asks for none;
+    ///     defaults to the manager's.
     ///   - pollInterval: How long clients should wait between polls;
     ///     defaults to the manager's.
     ///   - body: The work. Its errors fail the task: an ``MCPError`` as is,
     ///     any other as -32603. Cancelling the task cancels it.
     public func runAsTask(
-        ttl: Duration? = nil,
+        timeToLive: Duration? = nil,
         pollInterval: Duration? = nil,
         _ body: @escaping @Sendable (TaskContext) async throws -> CallTool.Result
     ) async throws -> CallTool.Result {
@@ -1051,7 +1088,7 @@ extension Server.HandlerContext {
         guard
             let record = try await runtime.manager.create(
                 context: self, method: method ?? CallTool.name, protocolVersion: protocolVersion,
-                requestedTTL: runtime.requestedTTL, ttl: ttl, pollInterval: pollInterval)
+                requestedTTL: runtime.requestedTTL, ttl: timeToLive, pollInterval: pollInterval)
         else {
             if runtime.support == .required || runtime.generation == .v1 {
                 throw MCPError.internalError("Too many tasks are running; try again later")
@@ -1070,10 +1107,10 @@ extension Server.HandlerContext {
 
 extension Server {
     /// Runs `body` as a task when the current request can use one; see
-    /// ``HandlerContext/runAsTask(ttl:pollInterval:_:)``. Outside a handler,
+    /// ``HandlerContext/runAsTask(timeToLive:pollInterval:_:)``. Outside a handler,
     /// `body` runs inline.
     public static func runAsTask(
-        ttl: Duration? = nil,
+        timeToLive: Duration? = nil,
         pollInterval: Duration? = nil,
         _ body: @escaping @Sendable (TaskContext) async throws -> CallTool.Result
     ) async throws -> CallTool.Result {
@@ -1081,6 +1118,6 @@ extension Server {
             return try await body(
                 TaskContext(taskID: nil, request: .init(id: .string(""), httpContext: nil), manager: nil, bridge: nil))
         }
-        return try await context.runAsTask(ttl: ttl, pollInterval: pollInterval, body)
+        return try await context.runAsTask(timeToLive: timeToLive, pollInterval: pollInterval, body)
     }
 }

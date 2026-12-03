@@ -22,9 +22,9 @@ implement the bridge.
 | `ExtensionID.ui` | `io.modelcontextprotocol/ui` |
 | `UIExtensionSettings` | the client's `extensions[ui]`: `mimeTypes` (required by the specification) |
 | `UIResourceMeta` | `_meta.ui` of a view: `csp`, `permissions`, `domain`, `prefersBorder` |
-| `UIResourceMeta.CSP` | `connectDomains`, `resourceDomains`, `frameDomains`, `baseUriDomains` |
+| `UIResourceMeta.CSP` | `connectDomains`, `resourceDomains`, `frameDomains`, `baseURIDomains` |
 | `UIResourceMeta.Permissions` | `camera`, `microphone`, `geolocation`, `clipboardWrite`: presence flags, `{}` on the wire |
-| `ToolUIMeta` | `_meta.ui` of a tool: `resourceUri`, `visibility` |
+| `ToolUIMeta` | `_meta.ui` of a tool: `resourceURI`, `visibility` |
 | `ToolUIMeta.Visibility` | open struct: `.model`, `.app` |
 
 The accessors `Tool.ui`, `Resource.ui` and `Resource.Content.ui` read and write `_meta.ui`. The

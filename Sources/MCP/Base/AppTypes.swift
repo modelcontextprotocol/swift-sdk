@@ -129,17 +129,17 @@ public struct UIResourceMeta: Hashable, Codable, Sendable {
         /// The origins of nested frames: `frame-src`.
         public var frameDomains: [String]?
         /// The allowed base URIs of the document: `base-uri`.
-        public var baseUriDomains: [String]?
+        public var baseURIDomains: [String]?
 
         /// Creates the origins of a view.
         public init(
             connectDomains: [String]? = nil, resourceDomains: [String]? = nil, frameDomains: [String]? = nil,
-            baseUriDomains: [String]? = nil
+            baseURIDomains: [String]? = nil
         ) {
             self.connectDomains = connectDomains
             self.resourceDomains = resourceDomains
             self.frameDomains = frameDomains
-            self.baseUriDomains = baseUriDomains
+            self.baseURIDomains = baseURIDomains
         }
 
         /// The policy that a host must use for a view without `csp`.
@@ -171,7 +171,7 @@ public struct UIResourceMeta: Hashable, Codable, Sendable {
                 [name, fixed, sources(domains)].filter { !$0.isEmpty }.joined(separator: " ")
             }
             let frames = sources(frameDomains)
-            let bases = sources(baseUriDomains)
+            let bases = sources(baseURIDomains)
             return [
                 "default-src 'none'",
                 directive("script-src", "'self' 'unsafe-inline'", resourceDomains),
@@ -195,7 +195,8 @@ public struct UIResourceMeta: Hashable, Codable, Sendable {
         }
 
         private enum CodingKeys: String, CodingKey {
-            case connectDomains, resourceDomains, frameDomains, baseUriDomains
+            case connectDomains, resourceDomains, frameDomains
+            case baseURIDomains = "baseUriDomains"
         }
 
         public init(from decoder: Decoder) throws {
@@ -207,7 +208,7 @@ public struct UIResourceMeta: Hashable, Codable, Sendable {
             connectDomains = strings(.connectDomains)
             resourceDomains = strings(.resourceDomains)
             frameDomains = strings(.frameDomains)
-            baseUriDomains = strings(.baseUriDomains)
+            baseURIDomains = strings(.baseURIDomains)
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -215,7 +216,7 @@ public struct UIResourceMeta: Hashable, Codable, Sendable {
             try container.encodeIfPresent(connectDomains, forKey: .connectDomains)
             try container.encodeIfPresent(resourceDomains, forKey: .resourceDomains)
             try container.encodeIfPresent(frameDomains, forKey: .frameDomains)
-            try container.encodeIfPresent(baseUriDomains, forKey: .baseUriDomains)
+            try container.encodeIfPresent(baseURIDomains, forKey: .baseURIDomains)
         }
     }
 
@@ -290,14 +291,14 @@ public struct UIResourceMeta: Hashable, Codable, Sendable {
 /// entries of `visibility` that are not strings are ignored.
 public struct ToolUIMeta: Hashable, Codable, Sendable {
     /// The `ui://` URI of the view that renders the tool's results.
-    public var resourceUri: String?
+    public var resourceURI: String?
     /// Who can call the tool. `nil` means both ``Visibility/model`` and
     /// ``Visibility/app``.
     public var visibility: [Visibility]?
 
     /// Creates tool metadata.
-    public init(resourceUri: String? = nil, visibility: [Visibility]? = nil) {
-        self.resourceUri = resourceUri
+    public init(resourceURI: String? = nil, visibility: [Visibility]? = nil) {
+        self.resourceURI = resourceURI
         self.visibility = visibility
     }
 
@@ -341,19 +342,20 @@ public struct ToolUIMeta: Hashable, Codable, Sendable {
     static let keys = ["resourceUri", "visibility"]
 
     private enum CodingKeys: String, CodingKey {
-        case resourceUri, visibility
+        case resourceURI = "resourceUri"
+        case visibility
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        resourceUri = (try? container.decodeIfPresent(String.self, forKey: .resourceUri)) ?? nil
+        resourceURI = (try? container.decodeIfPresent(String.self, forKey: .resourceURI)) ?? nil
         visibility = ((try? container.decodeIfPresent([Value].self, forKey: .visibility)) ?? nil)?
             .compactMap(\.stringValue).map(Visibility.init(rawValue:))
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encodeIfPresent(resourceUri, forKey: .resourceUri)
+        try container.encodeIfPresent(resourceURI, forKey: .resourceURI)
         try container.encodeIfPresent(visibility, forKey: .visibility)
     }
 }
@@ -370,8 +372,8 @@ extension Tool {
     public var ui: ToolUIMeta? {
         get {
             var ui: ToolUIMeta? = UIMetaField.read(meta)
-            if ui?.resourceUri == nil, let legacy = meta?[ToolUIMeta.legacyResourceUriKey]?.stringValue {
-                ui = ToolUIMeta(resourceUri: legacy, visibility: ui?.visibility)
+            if ui?.resourceURI == nil, let legacy = meta?[ToolUIMeta.legacyResourceUriKey]?.stringValue {
+                ui = ToolUIMeta(resourceURI: legacy, visibility: ui?.visibility)
             }
             return ui
         }

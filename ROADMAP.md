@@ -39,7 +39,7 @@ lifecycle and [docs/migration.md](docs/migration.md) for upgrading.
 
 | Revision | SEP | API | Design |
 |---|---|---|---|
-| 2026-07-28: the `io.modelcontextprotocol/tasks` extension (server-directed tasks, `tasks/get`, `tasks/update`, `tasks/cancel`, `notifications/tasks` on `subscriptions/listen`, -32021 gating, `Mcp-Name` routing) | SEP-2663 | `Server.withTasks(_:)`, `HandlerContext.runAsTask(ttl:pollInterval:_:)`, `TaskManager`, `Client.Configuration.tasks`, `TaskHandle`, `SubscriptionFilter.taskIds` | [tasks.md](design/tasks.md) |
+| 2026-07-28: the `io.modelcontextprotocol/tasks` extension (server-directed tasks, `tasks/get`, `tasks/update`, `tasks/cancel`, `notifications/tasks` on `subscriptions/listen`, -32021 gating, `Mcp-Name` routing) | SEP-2663 | `Server.withTasks(_:)`, `HandlerContext.runAsTask(timeToLive:pollInterval:_:)`, `TaskManager`, `Client.Configuration.tasks`, `TaskHandle`, `SubscriptionFilter.taskIDs` | [tasks.md](design/tasks.md) |
 | 2025-11-25: experimental tasks for `tools/call` (`task` parameter, `Tool.execution`, `tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel`, `notifications/tasks/status`, progress for the task's lifetime) | SEP-1686 | the same, with `Client.Configuration.Tasks.augmentation` | [tasks.md](design/tasks.md) |
 
 One task store (`TaskStore`, in-memory by default) is behind both wire forms. Earlier revisions
@@ -145,7 +145,7 @@ A change that implements a SEP updates its row.
 | 835 | Incremental scope consent through `WWW-Authenticate` | Not in the index | Implemented | `OAuthAuthorizer`: scope from the challenge, then `scopes_supported`; step-up on `403 insufficient_scope`. [auth.md](design/auth.md) |
 | 837 | `application_type` in dynamic client registration | Not in the index | Implemented | `OAuthConfiguration.applicationType` |
 | 932 | Governance | Process | Not applicable | Project governance; no protocol surface. |
-| 973 | Icons and other metadata for implementations, resources, tools and prompts | Standards | Implemented | `Icon`; `icons` on `Tool`, `Resource`, `Resource.Template`, `Prompt`, `Client.Info` and `Server.Info`; `websiteUrl` on `Client.Info` and `Server.Info` |
+| 973 | Icons and other metadata for implementations, resources, tools and prompts | Standards | Implemented | `Icon`; `icons` on `Tool`, `Resource`, `Resource.Template`, `Prompt`, `Client.Info` and `Server.Info`; `websiteURL` on `Client.Info` and `Server.Info` |
 | 985 | Protected resource metadata aligned with RFC 9728 | Standards | Implemented | `OAuthDiscovery` (the `WWW-Authenticate` URL, then the well-known URLs); `ProtectedResourceMetadataValidator` |
 | 986 | Tool name format | Standards | Implemented | `Tool.isValidName(_:)`. The server logs a warning once for each listed name that does not have the format or that a result has twice; the client logs one for each name without the format. Nothing is refused: the specification says SHOULD. |
 | 990 | Enterprise IdP policy controls | Standards | Implemented | `OAuthConfiguration.enterpriseManaged(...)`, `OAuthTokenExchange` |

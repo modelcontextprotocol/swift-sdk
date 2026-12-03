@@ -393,7 +393,7 @@ print(completion.values, completion.hasMore ?? false)
 Differences between eras:
 
 - `getPrompt` and `readResource`, like `callTool`, may receive input-required results at 2026-07-28. The loop answers them (see [Multi round-trip requests](#multi-round-trip-requests)).
-- At 2026-07-28, list results and `resources/read` may carry cache hints, `ttlMs` and `cacheScope` (SEP-2549), on the results these methods return.
+- At 2026-07-28, list results and `resources/read` may carry cache hints, `timeToLive` and `cacheScope` (SEP-2549), on the results these methods return.
 
 Errors:
 
@@ -522,7 +522,7 @@ On 2025-11-25 connections, a server can refuse a request until the user complete
 var pending: [URLElicitationInfo] = []
 await client.onNotification(ElicitationCompleteNotification.self) { message in
     // The server finished the out-of-band flow; retry the request now.
-    print("completed: \(message.params.elicitationId)")
+    print("completed: \(message.params.elicitationID)")
 }
 do {
     let content = try await client.callTool(name: "connect-calendar").content
@@ -655,7 +655,7 @@ let client = Client(
     capabilities: .init(elicitation: .init()),
     configuration: .init(
         protocolMode: mode,
-        tasks: .init(augmentation: .whenSupported, requestedTTL: .seconds(600))))
+        tasks: .init(augmentation: .whenSupported, requestedTimeToLive: .seconds(600))))
 
 // Answers the task's questions at both revisions.
 await client.withElicitationHandler { _ in
@@ -670,7 +670,7 @@ let content = try await client.callTool(name: "report").content
 ```
 
 - At 2026-07-28 the client declares the `io.modelcontextprotocol/tasks` extension in each request, and the server decides which calls become tasks. Without `tasks`, a server runs the work inline or refuses a tool that requires tasks with -32021.
-- At 2025-11-25 the client asks for a task with `task` on `tools/call`, as `augmentation` says: `.whenRequired` (the default) for tools listed with `execution.taskSupport: "required"`, `.whenSupported` also for `"optional"`, `.never` for none. An unknown `taskSupport` counts as `"forbidden"`. It asks only when the server declares `tasks.requests.tools.call` and the client has listed the tool on this connection. `requestedTTL` sets `task.ttl`.
+- At 2025-11-25 the client asks for a task with `task` on `tools/call`, as `augmentation` says: `.whenRequired` (the default) for tools listed with `execution.taskSupport: "required"`, `.whenSupported` also for `"optional"`, `.never` for none. An unknown `taskSupport` counts as `"forbidden"`. It asks only when the server declares `tasks.requests.tools.call` and the client has listed the tool on this connection. `requestedTimeToLive` sets `task.ttl`.
 
 `callTool` returns a task's result as it returns any other: it polls `tasks/get` at the interval the server suggests, kept between `minimumPollInterval` (100 ms) and `maximumPollInterval` (30 s), `defaultPollInterval` (1 s) when the server suggests none. A task notification from the server ends a wait early, and a closed connection ends it with the connection's error. The task's input requests go to the handlers registered with `withElicitationHandler`, `withSamplingHandler` and `withRootsHandler`, at both revisions: at 2026-07-28 the client answers `inputRequests` with `tasks/update`, any it has not answered yet; at 2025-11-25 it calls `tasks/result` once the task waits for input or finished, and the server sends its requests on that stream.
 
@@ -712,7 +712,7 @@ do {
 | `listTasks(cursor:)` | `tasks/list` | 2025-11-25, when the server declares `tasks.list` |
 | `TaskHandle.result()` | the loop `callTool` runs | both |
 
-To receive `notifications/tasks` at 2026-07-28, name the tasks in `SubscriptionFilter.taskIds` when you [listen](#listening-by-hand); at 2025-11-25 the server sends `notifications/tasks/status` on its own. Register `onNotification(TaskUpdatedNotification.self)` or `onNotification(TaskStatusNotification.self)` to see them.
+To receive `notifications/tasks` at 2026-07-28, name the tasks in `SubscriptionFilter.taskIDs` when you [listen](#listening-by-hand); at 2025-11-25 the server sends `notifications/tasks/status` on its own. Register `onNotification(TaskUpdatedNotification.self)` or `onNotification(TaskStatusNotification.self)` to see them.
 
 ## Skills
 
@@ -807,7 +807,7 @@ func appTools(_ client: Client) async throws -> (model: [Tool], views: [String: 
     let listing = try await client.listResources().resources
     var views: [String: AppResourceContents] = [:]
     for tool in tools {
-        guard let uri = tool.ui?.resourceUri else { continue }
+        guard let uri = tool.ui?.resourceURI else { continue }
         // The content item's _meta.ui, or the listing entry's.
         views[tool.name] = try await client.readAppResource(uri: uri, listing: listing.first { $0.uri == uri })
     }

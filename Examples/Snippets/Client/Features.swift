@@ -115,7 +115,7 @@ func callAfterURLElicitation(_ client: Client) async throws -> [URLElicitationIn
     var pending: [URLElicitationInfo] = []
     await client.onNotification(ElicitationCompleteNotification.self) { message in
         // The server finished the out-of-band flow; retry the request now.
-        print("completed: \(message.params.elicitationId)")
+        print("completed: \(message.params.elicitationID)")
     }
     do {
         let content = try await client.callTool(name: "connect-calendar").content

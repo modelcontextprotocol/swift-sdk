@@ -133,7 +133,15 @@ public enum CreateElicitation: Method {
             /// URL for the user to visit
             public var url: String
             /// Unique identifier for this elicitation
-            public var elicitationId: String
+            public var elicitationID: String
+
+            /// Renamed to ``elicitationID``.
+            @available(*, unavailable, renamed: "elicitationID")
+            public var elicitationId: String {
+                get { fatalError() }
+                set { fatalError() }
+            }
+
             /// Optional metadata
             public var meta: Metadata?
 
@@ -148,18 +156,30 @@ public enum CreateElicitation: Method {
             public init(
                 message: String,
                 url: String,
-                elicitationId: String,
+                elicitationID: String,
                 meta: Metadata? = nil
             ) {
                 self.message = message
                 self.mode = .url
                 self.url = url
-                self.elicitationId = elicitationId
+                self.elicitationID = elicitationID
                 self.meta = meta
             }
 
+            /// Replaced by ``init(message:url:elicitationID:meta:)``.
+            @available(*, unavailable, renamed: "init(message:url:elicitationID:meta:)")
+            public init(
+                message: String,
+                url: String,
+                elicitationId: String,
+                _meta: Metadata? = nil
+            ) {
+                fatalError()
+            }
+
             private enum CodingKeys: String, CodingKey {
-                case message, mode, url, elicitationId
+                case message, mode, url
+                case elicitationID = "elicitationId"
                 case meta = "_meta"
             }
         }
@@ -229,7 +249,8 @@ public enum CreateElicitation: Method {
 
 extension CreateElicitation.Parameters: Codable {
     private enum CodingKeys: String, CodingKey {
-        case mode, message, requestedSchema, url, elicitationId
+        case mode, message, requestedSchema, url
+        case elicitationID = "elicitationId"
         case meta = "_meta"
     }
 
@@ -246,12 +267,12 @@ extension CreateElicitation.Parameters: Codable {
             // URL mode
             let message = try container.decode(String.self, forKey: .message)
             let url = try container.decode(String.self, forKey: .url)
-            let elicitationId = try container.decode(String.self, forKey: .elicitationId)
+            let elicitationID = try container.decode(String.self, forKey: .elicitationID)
             let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             self = .url(URLParameters(
                 message: message,
                 url: url,
-                elicitationId: elicitationId,
+                elicitationID: elicitationID,
                 meta: meta))
         } else {
             // Form mode (default for backward compatibility)
@@ -284,7 +305,7 @@ extension CreateElicitation.Parameters: Codable {
             try container.encode(params.message, forKey: .message)
             try container.encode(params.mode, forKey: .mode)
             try container.encode(params.url, forKey: .url)
-            try container.encode(params.elicitationId, forKey: .elicitationId)
+            try container.encode(params.elicitationID, forKey: .elicitationID)
             try container.encodeIfPresent(params.meta, forKey: .meta)
         case .unknown:
             return
@@ -299,11 +320,28 @@ public enum ElicitationCompleteNotification: Notification {
     /// The parameters of `notifications/elicitation/complete`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The elicitation ID that was completed
-        public var elicitationId: String
+        public var elicitationID: String
+
+        /// Renamed to ``elicitationID``.
+        @available(*, unavailable, renamed: "elicitationID")
+        public var elicitationId: String {
+            get { fatalError() }
+            set { fatalError() }
+        }
 
         /// Creates the parameters for a completed elicitation.
+        public init(elicitationID: String) {
+            self.elicitationID = elicitationID
+        }
+
+        /// Replaced by ``init(elicitationID:)``.
+        @available(*, unavailable, renamed: "init(elicitationID:)")
         public init(elicitationId: String) {
-            self.elicitationId = elicitationId
+            fatalError()
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case elicitationID = "elicitationId"
         }
     }
 }

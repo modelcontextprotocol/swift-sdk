@@ -33,7 +33,7 @@ private func use(_ id: String, _ city: String) -> Sampling.Message.Content.Conte
 }
 
 private func result(_ id: String, _ text: String = "ok") -> Sampling.Message.Content.ContentBlock {
-    .toolResult(.init(toolUseId: id, content: [.text(text)]))
+    .toolResult(.init(toolUseID: id, content: [.text(text)]))
 }
 
 /// The user message with one tool result for each tool use in `content`.

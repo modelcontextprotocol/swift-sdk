@@ -23,7 +23,7 @@ struct CancellationTests {
         let pingRequest = Ping.request()
         let received = Flag()
         await server.onNotification(CancelledNotification.self) { message in
-            if message.params.requestId == pingRequest.id { await received.set() }
+            if message.params.requestID == pingRequest.id { await received.set() }
         }
 
         // Connect client
@@ -72,7 +72,7 @@ struct CancellationTests {
         // The peer cancels the request: the client stops waiting for it.
         try await transport.queue(
             notification: CancelledNotification.message(
-                .init(requestId: pingRequest.id, reason: "Server cancelled")))
+                .init(requestID: pingRequest.id, reason: "Server cancelled")))
 
         let result = await outcome(within: .seconds(30)) { try await context.value }
         #expect(result.error is CancellationError, "got \(result)")
@@ -265,7 +265,7 @@ struct CancellationTests {
 
         // The handler task is not registered while its context lookup waits.
         await transport.deliver(
-            try encoder.encode(CancelledNotification.message(.init(requestId: .string("call-1")))))
+            try encoder.encode(CancelledNotification.message(.init(requestID: .string("call-1")))))
         while let event = await events.next(), event != "cancellation handled" {}
         await transport.release()
 

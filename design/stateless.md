@@ -34,7 +34,7 @@ public enum ServerDiscover: Method {
         public let capabilities: Server.Capabilities
         public let instructions: String?
         public var meta: Metadata?           // serverInfo
-        public var ttlMs: Int?
+        public var timeToLive: Duration?
         public var cacheScope: CacheScope?
     }
 }
@@ -151,18 +151,18 @@ Why rewrite ids: without sessions, two clients may send the same id at the same 
 - `_meta["io.modelcontextprotocol/serverInfo"]`: set from `Server.Info` when absent.
 - Cache hints, only for `tools/list`, `prompts/list`, `resources/list`,
   `resources/templates/list`, `resources/read` and `server/discover`, and only when `resultType`
-  is `"complete"`: `ttlMs = max(0, hint.ttlMs)` and `cacheScope = hint.scope`, each when absent.
+  is `"complete"`: `ttlMs = hint.timeToLive.wholeMilliseconds` and `cacheScope = hint.scope`, each when absent.
 - The hint is `Server.Configuration.cacheHints[method] ?? defaultCacheHint`. The default is
-  `CacheHint.uncached` (`ttlMs: 0`, `.private`).
+  `CacheHint.uncached` (`timeToLive: .zero`, `.private`).
 
-A handler that sets `ttlMs` or `cacheScope` on its result wins. For handshake requests nothing is
+A handler that sets `timeToLive` or `cacheScope` on its result wins. For handshake requests nothing is
 added, and `nil` hints are omitted from the encoding.
 
 ```swift
 let server = Server(
     name: "catalog", version: "1.0.0",
     capabilities: .init(tools: .init(listChanged: true)),
-    configuration: .init(cacheHints: ["tools/list": CacheHint(ttlMs: 60_000, scope: .public)]))
+    configuration: .init(cacheHints: ["tools/list": CacheHint(timeToLive: .seconds(60), scope: .public)]))
 ```
 
 ## Alternatives considered

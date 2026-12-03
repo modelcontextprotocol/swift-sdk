@@ -11,7 +11,7 @@ func buildReport(transport: any Transport, mode: Client.ProtocolMode) async thro
         capabilities: .init(elicitation: .init()),
         configuration: .init(
             protocolMode: mode,
-            tasks: .init(augmentation: .whenSupported, requestedTTL: .seconds(600))))
+            tasks: .init(augmentation: .whenSupported, requestedTimeToLive: .seconds(600))))
 
     // Answers the task's questions at both revisions.
     await client.withElicitationHandler { _ in

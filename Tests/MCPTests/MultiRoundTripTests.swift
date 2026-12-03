@@ -848,7 +848,7 @@ struct MultiRoundTripTests {
                 return .init(action: .accept)
             }
             await client.onNotification(CancelledNotification.self) { message in
-                await cancellations.add(message.params.requestId)
+                await cancellations.add(message.params.requestID)
             }
         }
         defer { Task { await client.disconnect(); await server.stop() } }

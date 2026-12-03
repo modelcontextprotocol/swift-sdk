@@ -626,7 +626,7 @@ extension Battery {
                 name: "slow_compute", arguments: ["seconds": 1, "label": "interop"]
             ).value
             guard let task = created.task else { throw Failure("no task: \(kinds(created.content))") }
-            await ids.add(task.taskId)
+            await ids.add(task.taskID)
             try require(task.status == .working, "status \(task.status)")
             let result = try await client.task(task).result()
             try require(text(result.content).contains("Computed interop"), text(result.content))
@@ -670,9 +670,9 @@ extension Battery {
                 name: "slow_compute", arguments: ["seconds": 60, "label": "interop-cancel"]
             ).value
             guard let task = created.task else { throw Failure("no task") }
-            await ids.add(task.taskId)
-            try await client.cancelTask(task.taskId)
-            let status = try await client.getTask(task.taskId).status
+            await ids.add(task.taskID)
+            try await client.cancelTask(task.taskID)
+            let status = try await client.getTask(task.taskID).status
             try require(status == .cancelled, "status \(status)")
             do {
                 _ = try await client.task(task).result()
@@ -696,7 +696,7 @@ extension Battery {
             var cursor: String?
             repeat {
                 let page = try await client.listTasks(cursor: cursor)
-                listed.formUnion(page.tasks.map(\.taskId))
+                listed.formUnion(page.tasks.map(\.taskID))
                 cursor = page.nextCursor
             } while cursor != nil
             let missing = await ids.all.filter { !listed.contains($0) }
@@ -756,9 +756,9 @@ extension Battery {
             guard let show = tools.first(where: { $0.name == "show_weather" }),
                 let refresh = tools.first(where: { $0.name == "refresh_weather" })
             else { throw Failure("no show_weather and refresh_weather") }
-            try require(show.ui?.resourceUri == AppsFixture.viewURI, "show_weather ui \(String(describing: show.ui))")
+            try require(show.ui?.resourceURI == AppsFixture.viewURI, "show_weather ui \(String(describing: show.ui))")
             try require(show.isVisibleToModel && show.isCallableFromApp, "show_weather visibility \(String(describing: show.ui?.visibility))")
-            try require(refresh.ui?.resourceUri == AppsFixture.viewURI, "refresh_weather ui \(String(describing: refresh.ui))")
+            try require(refresh.ui?.resourceURI == AppsFixture.viewURI, "refresh_weather ui \(String(describing: refresh.ui))")
             try require(!refresh.isVisibleToModel && refresh.isCallableFromApp, "refresh_weather visibility \(String(describing: refresh.ui?.visibility))")
             let flat = show.meta?["ui/resourceUri"] != nil
             return "show_weather -> \(AppsFixture.viewURI), refresh_weather app-only" + (flat ? ", flat key too" : "")

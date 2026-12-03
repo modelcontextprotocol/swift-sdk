@@ -741,7 +741,7 @@ func adviseTravel(_ params: CallTool.Parameters, maxRounds: Int = 4) throws -> C
         let results = reply.content.asArray.compactMap { block -> Sampling.Message.Content.ContentBlock? in
             guard case .toolUse(let call) = block else { return nil }
             let city = call.input["city"]?.stringValue ?? ""
-            return .toolResult(.init(toolUseId: call.id, content: [.text(currentWeather(in: city))]))
+            return .toolResult(.init(toolUseID: call.id, content: [.text(currentWeather(in: city))]))
         }
         history.append(.user(.multiple(results)))
     }
@@ -762,7 +762,7 @@ func adviseTravel(_ params: CallTool.Parameters, maxRounds: Int = 4) throws -> C
 
 | Code | Cause |
 | --- | --- |
-| -32603 | The result has both content and input requests or `requestState`. Content is `content`, `structuredContent` or `isError` for tools; `messages` or `description` for prompts; `contents`, `ttlMs` or `cacheScope` for resources. |
+| -32603 | The result has both content and input requests or `requestState`. Content is `content`, `structuredContent` or `isError` for tools; `messages` or `description` for prompts; `contents`, `timeToLive` or `cacheScope` for resources. |
 | -32603 | `.inputRequired()` with neither input requests nor `requestState` |
 | -32603 | (Handshake) The 10th handler call still asks for input |
 | -32603 | (Handshake) The client failed one of the bridged requests |
@@ -936,8 +936,8 @@ A `TaskManager` runs the work and keeps the tasks in a `TaskStore` (`InMemoryTas
 func makeTaskManager(authenticatedUser: @escaping @Sendable (HTTPRequest) -> String?) -> TaskManager {
     TaskManager(
         configuration: .init(
-            defaultTTL: .seconds(600),  // when the client asks for none
-            maximumTTL: .seconds(3600),  // a longer requested ttl is shortened
+            defaultTimeToLive: .seconds(600),  // when the client asks for none
+            maximumTimeToLive: .seconds(3600),  // a longer requested ttl is shortened
             pollInterval: .seconds(2),
             maxActiveTasks: 200,
             maxActiveTasksPerPrincipal: 10)
@@ -950,8 +950,8 @@ func makeTaskManager(authenticatedUser: @escaping @Sendable (HTTPRequest) -> Str
 
 | `TaskManager.Configuration` | Default | Effect |
 |---|---|---|
-| `defaultTTL` | 1 hour | A task's lifetime when the client asks for none |
-| `maximumTTL` | 24 hours | A longer lifetime the client asks for is shortened |
+| `defaultTimeToLive` | 1 hour | A task's lifetime when the client asks for none |
+| `maximumTimeToLive` | 24 hours | A longer lifetime the client asks for is shortened |
 | `pollInterval` | 1 second | The interval suggested to clients |
 | `maxActiveTasks` | 1000 | At the limit, a `required` tool or a 2025-11-25 call with `task` fails with -32603 "Too many tasks are running"; any other call runs inline |
 | `maxActiveTasksPerPrincipal` | 100 | The same, per principal; only with a principal |
@@ -995,7 +995,7 @@ At 2026-07-28 a client that did not declare the extension gets -32021 for `tasks
 
 ### Notifications
 
-At 2025-11-25 the server that created a task sends `notifications/tasks/status` on its connection each time the status changes. At 2026-07-28 a client names tasks in `SubscriptionFilter.taskIds` on a `subscriptions/listen` stream; the acknowledgement keeps the caller's own tasks, and each change arrives as `notifications/tasks` with the task as `tasks/get` returns it. Both are optional for clients, which keep polling.
+At 2025-11-25 the server that created a task sends `notifications/tasks/status` on its connection each time the status changes. At 2026-07-28 a client names tasks in `SubscriptionFilter.taskIDs` on a `subscriptions/listen` stream; the acknowledgement keeps the caller's own tasks, and each change arrives as `notifications/tasks` with the task as `tasks/get` returns it. Both are optional for clients, which keep polling.
 
 ## Skills
 
@@ -1143,10 +1143,10 @@ func makeWeatherAppServer() async throws -> Server {
     var weather = Tool(
         name: "get_weather", description: "Current weather for a city",
         inputSchema: ["type": "object", "properties": ["city": ["type": "string"]], "required": ["city"]])
-    weather.ui = ToolUIMeta(resourceUri: dashboard.uri)
+    weather.ui = ToolUIMeta(resourceURI: dashboard.uri)
     var refresh = Tool(
         name: "refresh_dashboard", description: "Reloads the dashboard data", inputSchema: ["type": "object"])
-    refresh.ui = ToolUIMeta(resourceUri: dashboard.uri, visibility: [.app])
+    refresh.ui = ToolUIMeta(resourceURI: dashboard.uri, visibility: [.app])
     let tools = [weather, refresh]
 
     await server.withMethodHandler(ListTools.self) { _ in .init(tools: tools) }
@@ -1165,7 +1165,7 @@ The server then:
 
 - declares `extensions["io.modelcontextprotocol/ui"]` and the `resources` capability;
 - answers `resources/read` of a view before your `resources/read` handler, with the HTML as `text` (or base64 `blob` for `.blob`) and `_meta.ui` on the content item. Other URIs, also other `ui://` URIs, go to your handler, so you can serve views that change;
-- adds the views to `resources/list` with `_meta.ui` on the entry, so a host can review the metadata before it reads a view. The first page is your handler's first page and the views' first page, as for [skills](#skills). At 2026-07-28 a merged page has the shortest `ttlMs` of its pages and is `.private` when any of them is; a page without hints, such as the views', counts with the [cache hint](#cacheable-results) of `resources/list`. Pass `listInResources: false` to leave them out; hosts then find them through the tools.
+- adds the views to `resources/list` with `_meta.ui` on the entry, so a host can review the metadata before it reads a view. The first page is your handler's first page and the views' first page, as for [skills](#skills). At 2026-07-28 a merged page has the shortest `timeToLive` of its pages and is `.private` when any of them is; a page without hints, such as the views', counts with the [cache hint](#cacheable-results) of `resources/list`. Pass `listInResources: false` to leave them out; hosts then find them through the tools.
 
 `UIResource(uri:name:title:description:html:ui:)` throws `UIResource.ValidationError` for a URI that does not start with `ui://` in lowercase. A later view with the URI of an earlier one replaces it. Call `withAppResources` again to replace the views, then send a `ResourceListChangedNotification`, and declare `resources: .init(listChanged: true)` when you create the server: `withAppResources` declares `resources` without it, and listen streams carry the notification only when it is declared.
 
@@ -1173,12 +1173,12 @@ The server then:
 
 | Field | What the host does with it |
 |---|---|
-| `csp` | Allows the declared origins: `connectDomains` (network requests), `resourceDomains` (scripts, styles, images, fonts, media), `frameDomains` (nested frames), `baseUriDomains`. Without `csp`, the host uses a policy that allows no external origin |
+| `csp` | Allows the declared origins: `connectDomains` (network requests), `resourceDomains` (scripts, styles, images, fonts, media), `frameDomains` (nested frames), `baseURIDomains`. Without `csp`, the host uses a policy that allows no external origin |
 | `permissions` | Can grant the camera, the microphone, the location and clipboard writes. A view must not assume them |
 | `domain` | A dedicated origin for the view, in a format that the host defines |
 | `prefersBorder` | Shows a border and background, or not. Without it, the host decides |
 
-`Tool.ui` is the tool's `ToolUIMeta`: `resourceUri`, and `visibility`. Without `visibility`, the agent and the view can both call the tool. `[.app]` hides the tool from the agent, for tools that only the view calls; `[.model]` keeps the view from calling it. The setter keeps the other keys of `_meta`.
+`Tool.ui` is the tool's `ToolUIMeta`: `resourceURI`, and `visibility`. Without `visibility`, the agent and the view can both call the tool. `[.app]` hides the tool from the agent, for tools that only the view calls; `[.model]` keeps the view from calling it. The setter keeps the other keys of `_meta`.
 
 A tool result must make sense without the view: give it `content` with text, for hosts without views, and put the data that the view reads in `structuredContent`. `Server.currentHandlerContext?.clientUISettings` is the extension settings that the client declared, if any. A server can give tools their `ui` only for clients that render views, but at 2026-07-28 a `tools/list` result that differs by client should have the `.private` [cache scope](#cacheable-results). It is simpler to list the same tools for every client.
 
@@ -1271,10 +1271,10 @@ func watchRoots(on server: Server, cache: RootsCache) async {
 
 At 2026-07-28 the results of `tools/list`, `prompts/list`, `resources/list`, `resources/templates/list`, `resources/read` and `server/discover` carry cache hints (SEP-2549):
 
-- `ttlMs`: how long the client may reuse the result, in milliseconds. 0 means stale at once.
+- `timeToLive`: how long the client may reuse the result (encoded as `ttlMs` in whole milliseconds). `.zero` means stale at once.
 - `cacheScope`: `.public` (any client, and shared caches, may reuse it) or `.private` (only this client).
 
-The SDK fills in hints the handler leaves `nil`, from `Configuration.cacheHints` keyed by method name, else `Configuration.defaultCacheHint`. The default is `CacheHint.uncached`: `ttlMs` 0, `.private`.
+The SDK fills in hints the handler leaves `nil`, from `Configuration.cacheHints` keyed by method name, else `Configuration.defaultCacheHint`. The default is `CacheHint.uncached`: `timeToLive` `.zero`, `.private`.
 
 ```swift
 func makeCachingServer() -> Server {
@@ -1283,10 +1283,10 @@ func makeCachingServer() -> Server {
         capabilities: .init(resources: .init(), tools: .init()),
         configuration: .init(
             cacheHints: [
-                ListTools.name: CacheHint(ttlMs: 60_000, scope: .public),
-                ServerDiscover.name: CacheHint(ttlMs: 300_000, scope: .public),
+                ListTools.name: CacheHint(timeToLive: .seconds(60), scope: .public),
+                ServerDiscover.name: CacheHint(timeToLive: .seconds(300), scope: .public),
             ],
-            defaultCacheHint: CacheHint(ttlMs: 5_000, scope: .private)))
+            defaultCacheHint: CacheHint(timeToLive: .seconds(5), scope: .private)))
 }
 ```
 
@@ -1298,7 +1298,7 @@ func registerCachedRead(on server: Server) async {
         // Hints on the result win over the configuration.
         ReadResource.Result(
             contents: [.text("v1", uri: params.uri)],
-            ttlMs: 1_000,
+            timeToLive: .seconds(1),
             cacheScope: .private)
     }
 }
@@ -1307,7 +1307,7 @@ func registerCachedRead(on server: Server) async {
 - The SDK fills in hints for stateless requests only. Hints a handler sets are encoded for handshake clients too.
 - Input-required results get no hints.
 - Every stateless result also gets `resultType: "complete"` (unless the handler set another) and `_meta["io.modelcontextprotocol/serverInfo"]`.
-- `ttlMs` values below 0 in the configuration are sent as 0.
+- `timeToLive` values below `.zero` in the configuration are sent as 0.
 
 ## Completion
 

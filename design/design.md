@@ -531,7 +531,7 @@ Each change and the reason for it. [docs/migration.md](../docs/migration.md) has
 | `Server.Configuration` gains `protocolVersions`, `cacheHints`, `defaultCacheHint` | Per-server control of the served revisions and SEP-2549 hints. |
 | `Server.init` gains `requestStateProtection:`, default `.ephemeral()` | `requestState` is client-held input; sealing is on by default ([mrtr.md](mrtr.md)). |
 | `CallTool`, `GetPrompt`, `ReadResource` parameters and results gain MRTR fields; results have custom `Codable` | SEP-2322. An input-required result encodes without content. |
-| List and read results conform to `CacheableResult` (`ttlMs`, `cacheScope`) | SEP-2549. |
+| List and read results conform to `CacheableResult` (`timeToLive`, `cacheScope`) | SEP-2549. |
 | `Transport.send(_:options:)` replaces `send(_:)` as the requirement; `send(_:)` is a convenience | Per-request streams and HTTP headers in one call. A 0.12 conformer fails to compile until it implements it. |
 | `Transport` hooks with no-op defaults; `TransportWrapper` | `Client` and `Server` stop downcasting to the SDK's transports; wrappers keep the wrapped behavior. |
 | `Transport.logger` is `nonisolated`; `receive()` is `async` | No `await` to log; a wrapper can await the wrapped stream. |

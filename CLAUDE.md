@@ -232,7 +232,7 @@ handshake, `Mcp-Session-Id`, `ping`, `logging/setLevel`,
 `resources/subscribe`/`unsubscribe`, SSE resumability (`Last-Event-ID`), the HTTP GET
 endpoint, and all server-initiated requests. It adds `server/discover`,
 `subscriptions/listen`, a required `resultType` on every result, `CacheableResult`
-(`ttlMs`/`cacheScope`), per-request `_meta` protocol version and capabilities, and
+(`timeToLive`/`cacheScope`), per-request `_meta` protocol version and capabilities, and
 renumbered error codes.
 
 The SDK stays dual-era: a request carrying `io.modelcontextprotocol/protocolVersion` in

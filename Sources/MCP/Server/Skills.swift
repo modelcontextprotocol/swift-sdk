@@ -64,7 +64,7 @@ extension Skill {
         let segment = rootURI.flatMap { $0.split(separator: "/").last.map(String.init) }
         return Resource(
             name: name ?? segment ?? Skill.manifestFileName, uri: uri, description: description,
-            mimeType: SkillPackage.markdownMimeType, size: size)
+            mimeType: SkillPackage.markdownMIMEType, size: size)
     }
 }
 
@@ -92,7 +92,7 @@ public struct SkillPackage: Sendable {
     public let skill: Skill
 
     /// The MIME type of `SKILL.md` and other Markdown files.
-    public static let markdownMimeType = "text/markdown"
+    public static let markdownMIMEType = "text/markdown"
 
     /// The error thrown for a skill that cannot be served.
     public struct ValidationError: Error, Hashable, CustomStringConvertible {
@@ -304,7 +304,7 @@ public struct SkillPackage: Sendable {
     }
 
     private static let mimeTypes: [String: String] = [
-        "md": markdownMimeType, "markdown": markdownMimeType, "txt": "text/plain", "text": "text/plain",
+        "md": markdownMIMEType, "markdown": markdownMIMEType, "txt": "text/plain", "text": "text/plain",
         "html": "text/html", "htm": "text/html", "css": "text/css", "csv": "text/csv",
         "xml": "application/xml", "json": "application/json", "yaml": "application/yaml",
         "yml": "application/yaml", "toml": "application/toml", "js": "text/javascript",
@@ -434,7 +434,7 @@ public actor InMemorySkillCatalog: SkillCatalog {
                             name: name, uri: child, mimeType: SkillPackage.mimeType(of: relative), size: data.count)
                     } else if children[parent]?[name] == nil {
                         children[parent, default: [:]][name] = Resource(
-                            name: name, uri: child, mimeType: ReadResourceDirectory.directoryMimeType)
+                            name: name, uri: child, mimeType: ReadResourceDirectory.directoryMIMEType)
                     }
                 }
             }

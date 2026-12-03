@@ -86,7 +86,7 @@ func adviseTravel(_ params: CallTool.Parameters, maxRounds: Int = 4) throws -> C
         let results = reply.content.asArray.compactMap { block -> Sampling.Message.Content.ContentBlock? in
             guard case .toolUse(let call) = block else { return nil }
             let city = call.input["city"]?.stringValue ?? ""
-            return .toolResult(.init(toolUseId: call.id, content: [.text(currentWeather(in: city))]))
+            return .toolResult(.init(toolUseID: call.id, content: [.text(currentWeather(in: city))]))
         }
         history.append(.user(.multiple(results)))
     }

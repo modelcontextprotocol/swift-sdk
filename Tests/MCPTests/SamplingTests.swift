@@ -1362,7 +1362,7 @@ struct SamplingBinaryContentTests {
     @Test("A tool_result block carries image bytes as base64")
     func toolResult() throws {
         let result = Sampling.ToolResultContent(
-            toolUseId: "u1", content: [.image(png, mimeType: "image/png"), .audio(Data("RIFF".utf8), mimeType: "audio/wav")])
+            toolUseID: "u1", content: [.image(png, mimeType: "image/png"), .audio(Data("RIFF".utf8), mimeType: "audio/wav")])
         let block = Sampling.Message.Content.ContentBlock.toolResult(result)
         let audioBlock = #"{"data":"UklGRg==","mimeType":"audio/wav","type":"audio"}"#
         #expect(

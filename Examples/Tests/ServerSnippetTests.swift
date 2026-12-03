@@ -385,12 +385,12 @@ struct ServerSnippetTests {
             let tools = try await client.send(ListTools.request(.init())).value
             let read = try await client.send(ReadResource.request(.init(uri: "test://a"))).value
             if await client.isStateless {
-                #expect(tools.ttlMs == 60_000 && tools.cacheScope == .public)
+                #expect(tools.timeToLive == .seconds(60) && tools.cacheScope == .public)
             } else {
-                #expect(tools.ttlMs == nil && tools.cacheScope == nil)
+                #expect(tools.timeToLive == nil && tools.cacheScope == nil)
             }
             // A handler's own hints are sent in both eras.
-            #expect(read.ttlMs == 1_000 && read.cacheScope == .private)
+            #expect(read.timeToLive == .seconds(1) && read.cacheScope == .private)
             await client.disconnect()
             await server.stop()
         }
@@ -580,7 +580,7 @@ struct AppSnippetTests {
         let tools = try await client.listTools().tools
         #expect(tools.map(\.name) == ["get_weather", "refresh_dashboard"])
         #expect(tools.map(\.isVisibleToModel) == [true, false])
-        let uri = try #require(tools.first?.ui?.resourceUri)
+        let uri = try #require(tools.first?.ui?.resourceURI)
         #expect(try await client.listResources().resources.map(\.uri) == [uri])
         let view = try await client.readAppResource(uri: uri)
         #expect(view.html.hasPrefix("<!DOCTYPE html>"))

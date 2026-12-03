@@ -18,11 +18,11 @@ let appTools: [Tool] = {
     var show = Tool(
         name: "show_weather", description: "Shows the weather in a view",
         inputSchema: ["type": "object", "properties": ["city": ["type": "string"]]])
-    show.ui = ToolUIMeta(resourceUri: viewURI)
+    show.ui = ToolUIMeta(resourceURI: viewURI)
     var refresh = Tool(
         name: "refresh_weather", description: "Refreshes the weather view; for the view only",
         inputSchema: ["type": "object", "properties": [:]])
-    refresh.ui = ToolUIMeta(resourceUri: viewURI, visibility: [.app])
+    refresh.ui = ToolUIMeta(resourceURI: viewURI, visibility: [.app])
     return [show, refresh]
 }()
 

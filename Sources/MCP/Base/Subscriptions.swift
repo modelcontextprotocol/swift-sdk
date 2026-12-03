@@ -13,7 +13,7 @@ public struct SubscriptionFilter: Hashable, Codable, Sendable {
     public var resourceSubscriptions: [String]?
     /// Receive `notifications/tasks` for these tasks (the tasks extension,
     /// SEP-2663).
-    public var taskIds: [String]?
+    public var taskIDs: [String]?
 
     /// Creates a filter. A `nil` type is not requested.
     public init(
@@ -21,13 +21,18 @@ public struct SubscriptionFilter: Hashable, Codable, Sendable {
         promptsListChanged: Bool? = nil,
         resourcesListChanged: Bool? = nil,
         resourceSubscriptions: [String]? = nil,
-        taskIds: [String]? = nil
+        taskIDs: [String]? = nil
     ) {
         self.toolsListChanged = toolsListChanged
         self.promptsListChanged = promptsListChanged
         self.resourcesListChanged = resourcesListChanged
         self.resourceSubscriptions = resourceSubscriptions
-        self.taskIds = taskIds
+        self.taskIDs = taskIDs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case toolsListChanged, promptsListChanged, resourcesListChanged, resourceSubscriptions
+        case taskIDs = "taskIds"
     }
 
     /// Whether the two filters ask for the same flags and the exact same URI
@@ -37,7 +42,7 @@ public struct SubscriptionFilter: Hashable, Codable, Sendable {
             && promptsListChanged == other.promptsListChanged
             && resourcesListChanged == other.resourcesListChanged
             && resourceSubscriptions?.map(ExactString.init) == other.resourceSubscriptions?.map(ExactString.init)
-            && taskIds?.map(ExactString.init) == other.taskIds?.map(ExactString.init)
+            && taskIDs?.map(ExactString.init) == other.taskIDs?.map(ExactString.init)
     }
 }
 
@@ -165,7 +170,7 @@ enum SubscriptionEvent: Hashable, Sendable {
         case .promptsListChanged: return filter.promptsListChanged == true
         case .resourcesListChanged: return filter.resourcesListChanged == true
         case .resourceUpdated(let uri): return filter.resourceSubscriptions?.contains { $0.isExactly(uri) } == true
-        case .task(let id, _): return filter.taskIds?.contains { $0.isExactly(id) } == true
+        case .task(let id, _): return filter.taskIDs?.contains { $0.isExactly(id) } == true
         }
     }
 

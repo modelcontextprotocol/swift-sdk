@@ -129,7 +129,7 @@ extension Server {
         var hints: [String: Value] = [:]
         if let first = pages.lazy.compactMap({ $0[ResultKeys.ttlMs] }).first {
             let ttls = pages.compactMap { page -> Int? in
-                guard let ttl = page[ResultKeys.ttlMs] else { return max(0, defaultHint.ttlMs) }
+                guard let ttl = page[ResultKeys.ttlMs] else { return defaultHint.timeToLive.wholeMilliseconds }
                 return ttl.intValue
             }
             hints[ResultKeys.ttlMs] = ttls.min().map(Value.int) ?? first

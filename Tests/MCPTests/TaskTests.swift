@@ -18,11 +18,11 @@ private func decoded<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
 private let created = Date(timeIntervalSince1970: 1_790_000_000.25)
 
 private func record(
-    _ version: String = Version.v2026_07_28, status: TaskStatus = .working, ttlMs: Int? = 60_000
+    _ version: String = Version.v2026_07_28, status: TaskStatus = .working, timeToLive: Duration? = .seconds(60)
 ) -> TaskRecord {
     TaskRecord(
         id: "t1", owner: nil, protocolVersion: version, method: CallTool.name, status: status,
-        createdAt: created, ttlMs: ttlMs, pollIntervalMs: 500)
+        createdAt: created, timeToLive: timeToLive, pollInterval: .milliseconds(500))
 }
 
 @Suite("Task result decoding")
@@ -58,7 +58,7 @@ struct TaskResultDecodingTests {
         let malformed = self.malformed
         await server.withMethodHandler(GetTask.self) { params in
             TaskSnapshot(
-                taskId: params.taskId, status: .completed, createdAt: "now", lastUpdatedAt: "now",
+                taskID: params.taskID, status: .completed, createdAt: "now", lastUpdatedAt: "now",
                 result: malformed)
         }
         let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
@@ -95,14 +95,14 @@ struct TaskWireTests {
                     "taskId": "t1", "status": "working", "createdAt": "2026-09-21T14:13:20.250Z",
                     "lastUpdatedAt": "2026-09-21T14:13:20.250Z", "ttlMs": 60_000, "pollIntervalMs": 500,
                 ])
-        let unlimited = try encoded(record(ttlMs: nil).snapshot(detailed: true))
+        let unlimited = try encoded(record(timeToLive: nil).snapshot(detailed: true))
         #expect(unlimited.objectValue?["ttlMs"] == .null)
         #expect(unlimited.objectValue?["ttl"] == nil)
     }
 
     @Test("A 2025-11-25 task uses ttl and pollInterval and carries no outcome")
     func v1Snapshot() throws {
-        var completed = record(Version.v2025_11_25, status: .completed, ttlMs: nil)
+        var completed = record(Version.v2025_11_25, status: .completed, timeToLive: nil)
         completed.result = try encoded(CallTool.Result(content: [.text(text: "ok")]))
         let value = try encoded(completed.snapshot(detailed: true))
         #expect(
@@ -148,12 +148,12 @@ struct TaskWireTests {
             TaskSnapshot.self,
             #"{"taskId":"a","status":"working","createdAt":"x","lastUpdatedAt":"x","ttl":1000.7,"pollInterval":200}"#)
         #expect(v1.generation == .v1)
-        #expect(v1.ttlMs == 1000)
-        #expect(v1.pollIntervalMs == 200)
+        #expect(v1.timeToLive == .milliseconds(1000))
+        #expect(v1.pollInterval == .milliseconds(200))
         let v2 = try decoded(
             TaskSnapshot.self, #"{"taskId":"a","status":"some_new_status","createdAt":"x","ttlMs":null}"#)
         #expect(v2.generation == .v2)
-        #expect(v2.ttlMs == nil)
+        #expect(v2.timeToLive == nil)
         #expect(v2.status == "some_new_status")
         #expect(!v2.status.isTerminal)
         #expect(v2.lastUpdatedAt == "x")
@@ -165,8 +165,8 @@ struct TaskWireTests {
             TaskSnapshot.self,
             #"{"taskId":"t","status":"working","createdAt":"2026-09-21T14:13:20Z","ttl":1000}"#)
         let built = TaskSnapshot(
-            taskId: "t", status: .working, createdAt: "2026-09-21T14:13:20Z",
-            lastUpdatedAt: "2026-09-21T14:13:20Z", ttlMs: 1000)
+            taskID: "t", status: .working, createdAt: "2026-09-21T14:13:20Z",
+            lastUpdatedAt: "2026-09-21T14:13:20Z", timeToLive: .seconds(1))
         #expect(decodedV1.generation == .v1)
         #expect(built.generation == .v2)
         #expect(decodedV1 == built)
@@ -179,20 +179,21 @@ struct TaskWireTests {
 
     @Test("Task timing fields decode leniently in both generations", arguments: millisecondCases)
     func lenientTimings(literal: String, expected: Int?) throws {
+        let expectedDuration = expected.map { Duration.milliseconds($0) }
         let v2 = try decoded(
             TaskSnapshot.self,
             #"{"taskId":"a","status":"working","createdAt":"x","ttlMs":\#(literal),"pollIntervalMs":\#(literal)}"#)
         #expect(v2.generation == .v2)
-        #expect(v2.ttlMs == expected)
-        #expect(v2.pollIntervalMs == expected)
+        #expect(v2.timeToLive == expectedDuration)
+        #expect(v2.pollInterval == expectedDuration)
         let v1 = try decoded(
             TaskSnapshot.self,
             #"{"taskId":"a","status":"working","createdAt":"x","ttl":\#(literal),"pollInterval":\#(literal)}"#)
         #expect(v1.generation == .v1)
-        #expect(v1.ttlMs == expected)
-        #expect(v1.pollIntervalMs == expected)
-        #expect(try decoded(TaskMetadata.self, #"{"ttl":\#(literal)}"#).ttl == expected)
-        #expect(try decoded(TaskMetadata.self, "{}").ttl == nil)
+        #expect(v1.timeToLive == expectedDuration)
+        #expect(v1.pollInterval == expectedDuration)
+        #expect(try decoded(TaskMetadata.self, #"{"ttl":\#(literal)}"#).timeToLive == expectedDuration)
+        #expect(try decoded(TaskMetadata.self, "{}").timeToLive == nil)
     }
 
     @Test("Task payloads from other SDKs decode")
@@ -204,43 +205,53 @@ struct TaskWireTests {
         )
         let task = try #require(created.task)
         #expect(task.generation == .v1)
-        #expect(task.ttlMs == 60_000)
-        #expect(task.pollIntervalMs == 100)
+        #expect(task.timeToLive == .seconds(60))
+        #expect(task.pollInterval == .milliseconds(100))
         // Floats from a dynamically typed peer, and null.
         let float = try decoded(
             TaskSnapshot.self,
             #"{"taskId":"t","status":"working","createdAt":"x","ttlMs":300000.0,"pollIntervalMs":null}"#)
-        #expect(float.ttlMs == 300_000)
-        #expect(float.pollIntervalMs == nil)
+        #expect(float.timeToLive == .seconds(300))
+        #expect(float.pollInterval == nil)
         let unlimited = try decoded(
             TaskSnapshot.self, #"{"taskId":"t","status":"working","createdAt":"x","ttl":null,"pollInterval":5000.0}"#)
         #expect(unlimited.generation == .v1)
-        #expect(unlimited.ttlMs == nil)
-        #expect(unlimited.pollIntervalMs == 5000)
+        #expect(unlimited.timeToLive == nil)
+        #expect(unlimited.pollInterval == .seconds(5))
     }
 
     @Test("Task timing fields encode as integers")
     func timingGoldens() throws {
-        #expect(try wireString(TaskMetadata(ttl: 60_000)) == #"{"ttl":60000}"#)
+        #expect(try wireString(TaskMetadata(timeToLive: .seconds(60))) == #"{"ttl":60000}"#)
+        #expect(try wireString(TaskMetadata(timeToLive: .milliseconds(1500))) == #"{"ttl":1500}"#)
         #expect(try wireString(TaskMetadata()) == "{}")
         #expect(
-            try wireString(record(ttlMs: 60_000).snapshot(detailed: false))
+            try wireString(record(timeToLive: .seconds(60)).snapshot(detailed: false))
                 == #"{"createdAt":"2026-09-21T14:13:20.250Z","lastUpdatedAt":"2026-09-21T14:13:20.250Z","pollIntervalMs":500,"status":"working","taskId":"t1","ttlMs":60000}"#
         )
         #expect(
-            try wireString(record(Version.v2025_11_25, ttlMs: nil).snapshot(detailed: false))
+            try wireString(record(Version.v2025_11_25, timeToLive: nil).snapshot(detailed: false))
                 == #"{"createdAt":"2026-09-21T14:13:20.250Z","lastUpdatedAt":"2026-09-21T14:13:20.250Z","pollInterval":500,"status":"working","taskId":"t1","ttl":null}"#
         )
     }
 
     @Test("A stored task record keeps its keys")
     func storedRecordKeys() throws {
-        let stored = try wireString(record())
+        let fixture =
+            #"{"createdAt":811692800.25,"id":"t1","inputRequests":{},"lastUpdatedAt":811692800.25,"method":"tools/call","pollIntervalMs":500,"protocolVersion":"2026-07-28","status":"working","ttlMs":60000}"#
+        let decodedRecord = try decoded(TaskRecord.self, fixture)
+        #expect(decodedRecord == record())
+        #expect(try wireString(decodedRecord) == fixture)
+
+        let unlimited = TaskRecord(
+            id: "t2", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name, status: .working,
+            createdAt: created, timeToLive: nil, pollInterval: nil)
+        let unlimitedWire = try wireString(unlimited)
         #expect(
-            stored
-                == #"{"createdAt":811692800.25,"id":"t1","inputRequests":{},"lastUpdatedAt":811692800.25,"method":"tools/call","pollIntervalMs":500,"protocolVersion":"2026-07-28","status":"working","ttlMs":60000}"#
+            unlimitedWire
+                == #"{"createdAt":811692800.25,"id":"t2","inputRequests":{},"lastUpdatedAt":811692800.25,"method":"tools/call","protocolVersion":"2026-07-28","status":"working"}"#
         )
-        #expect(try decoded(TaskRecord.self, stored) == record())
+        #expect(try decoded(TaskRecord.self, unlimitedWire) == unlimited)
     }
 
     @Test("The result that creates a task: flat at 2026-07-28, nested at 2025-11-25")
@@ -254,7 +265,7 @@ struct TaskWireTests {
         #expect(flat.objectValue?["content"] == nil)
         let decodedV2 = try JSONDecoder().decode(CallTool.Result.self, from: JSONEncoder().encode(v2))
         #expect(decodedV2.resultType == .task)
-        #expect(decodedV2.task?.taskId == "t1")
+        #expect(decodedV2.task?.taskID == "t1")
         #expect(decodedV2.content.isEmpty)
 
         let v1 = CallTool.Result.creating(record(Version.v2025_11_25).snapshot(detailed: false))
@@ -308,7 +319,7 @@ struct TaskWireTests {
         #expect(try decoded(Tool.self, #"{"name":"t","inputSchema":{},"execution":"bad"}"#).execution == nil)
         #expect(Tool(name: "u", description: nil, inputSchema: [:]).taskSupport == .forbidden)
 
-        let params = CallTool.Parameters(name: "t", task: .init(ttl: 5000))
+        let params = CallTool.Parameters(name: "t", task: .init(timeToLive: .seconds(5)))
         #expect(try encoded(params).objectValue?["task"] == ["ttl": 5000])
         #expect(try decoded(CallTool.Parameters.self, #"{"name":"t","task":{"ttl":-4}}"#).task == TaskMetadata())
     }
@@ -354,7 +365,7 @@ struct TaskWireTests {
         #expect(abs(parsed.timeIntervalSince1970 - readBack) < 0.001)
         let record = TaskRecord(
             id: "t", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name, createdAt: date,
-            ttlMs: nil, pollIntervalMs: nil)
+            timeToLive: nil, pollInterval: nil)
         let snapshot = record.snapshot(detailed: true)
         #expect(snapshot.createdAt == expected)
         #expect(snapshot.lastUpdatedAt == expected)
@@ -475,7 +486,7 @@ private func makeTaskServer(
             struct Plain: Error {}
             return try await Server.runAsTask { _ in throw Plain() }
         default:
-            return try await Server.runAsTask(ttl: params.arguments?["ttlMs"]?.intValue.map { .milliseconds($0) }) {
+            return try await Server.runAsTask(timeToLive: params.arguments?["ttlMs"]?.intValue.map { .milliseconds($0) }) {
                 task in
                 await ran.increment()
                 do {
@@ -802,7 +813,7 @@ struct StatelessTaskServerTests {
         try await manager.store.insert(
             TaskRecord(
                 id: "task-K", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
-                status: .completed, createdAt: Date(), ttlMs: nil, pollIntervalMs: 10,
+                status: .completed, createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10),
                 result: try Value(CallTool.Result(content: [.text(text: "stored")]))))
         let server = try await TaskServer(manager: manager)
         defer { Task { await server.stop() } }
@@ -827,10 +838,10 @@ struct StatelessTaskServerTests {
         let store = InMemoryTaskStore()
         let first = TaskRecord(
             id: kelvinID, owner: kelvinOwner, protocolVersion: Version.v2026_07_28, method: CallTool.name,
-            status: .completed, createdAt: Date(), ttlMs: nil, pollIntervalMs: 10)
+            status: .completed, createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10))
         let second = TaskRecord(
             id: signID, owner: signOwner, protocolVersion: Version.v2026_07_28, method: CallTool.name,
-            status: .completed, createdAt: Date(), ttlMs: nil, pollIntervalMs: 10)
+            status: .completed, createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10))
         await store.insert(first)
         await store.insert(second)
         #expect(await store.record(id: kelvinID)?.id.isExactly(kelvinID) == true)
@@ -859,7 +870,8 @@ struct StatelessTaskServerTests {
         let customStore = CanonicalStore()
         let expired = TaskRecord(
             id: kelvinID, owner: kelvinOwner, protocolVersion: Version.v2026_07_28, method: CallTool.name,
-            status: .working, createdAt: Date().addingTimeInterval(-60), ttlMs: 1, pollIntervalMs: 10)
+            status: .working, createdAt: Date().addingTimeInterval(-60), timeToLive: .milliseconds(1),
+            pollInterval: .milliseconds(10))
         await customStore.insert(expired)
         let customManager = TaskManager(store: customStore) { $0.clientInfo?.name }
         let kelvinContext = Server.HandlerContext(
@@ -1060,7 +1072,7 @@ struct StatelessTaskServerTests {
 
     @Test("The maximum TTL shortens a longer one")
     func maximumTTL() async throws {
-        let server = try await TaskServer(manager: TaskManager(configuration: .init(maximumTTL: .seconds(2))))
+        let server = try await TaskServer(manager: TaskManager(configuration: .init(maximumTimeToLive: .seconds(2))))
         defer { Task { await server.stop() } }
         #expect(try await server.call("slow")["ttlMs"] == 2000)
     }
@@ -1103,7 +1115,7 @@ struct StatelessTaskServerTests {
     func applicationHandlerWins() async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         await server.withMethodHandler(GetTask.self) { params in
-            TaskSnapshot(taskId: params.taskId, status: .completed, createdAt: "c", lastUpdatedAt: "c")
+            TaskSnapshot(taskID: params.taskID, status: .completed, createdAt: "c", lastUpdatedAt: "c")
         }
         await server.withTasks()
         let wire = WireExchange(server: server)
@@ -1290,8 +1302,8 @@ struct ClientTaskTests {
         #expect(created.resultType == .task)
         let handle = client.task(task)
         #expect(try await handle.snapshot().status == .working)
-        try await manager.cancel(task.taskId)
-        await #expect(throws: TaskCancelledError(taskID: task.taskId, statusMessage: "The task was cancelled")) {
+        try await manager.cancel(task.taskID)
+        await #expect(throws: TaskCancelledError(taskID: task.taskID, statusMessage: "The task was cancelled")) {
             try await handle.result()
         }
     }
@@ -1303,7 +1315,7 @@ struct ClientTaskTests {
         let (client, server) = try await connectTaskClient(manager: manager) { _ in throw Refused() }
         defer { Task { await client.disconnect(); await server.stop() } }
         let created = try await client.startToolCall(name: "ask").value
-        let id = try #require(created.task?.taskId)
+        let id = try #require(created.task?.taskID)
         await #expect(throws: (any Error).self) { try await client.task(id: id).result() }
         let deadline = ContinuousClock.now + .seconds(30)
         while try await manager.record(id: id)?.status != .cancelled, ContinuousClock.now < deadline {
@@ -1339,7 +1351,7 @@ struct ClientTaskTests {
         let (client, server) = try await connectTaskClient()
         defer { Task { await client.disconnect(); await server.stop() } }
         let created = try await client.startToolCall(name: "slow", arguments: ["seconds": 30]).value
-        let id = try #require(created.task?.taskId)
+        let id = try #require(created.task?.taskID)
         #expect(try await client.cancelTask(id) == nil)
         #expect(try await client.getTask(id).status == .cancelled)
         await #expect(throws: MCPError.self) { try await client.getTask("unknown") }
@@ -1420,12 +1432,12 @@ struct ClientTaskTests {
         let options = Client.Configuration.Tasks(
             minimumPollInterval: .milliseconds(100), maximumPollInterval: .seconds(2),
             defaultPollInterval: .milliseconds(700))
-        #expect(options.pollInterval(suggested: 5) == .milliseconds(100))
-        #expect(options.pollInterval(suggested: 60_000) == .seconds(2))
+        #expect(options.pollInterval(suggested: .milliseconds(5)) == .milliseconds(100))
+        #expect(options.pollInterval(suggested: .seconds(60)) == .seconds(2))
         #expect(options.pollInterval(suggested: nil) == .milliseconds(700))
-        #expect(options.pollInterval(suggested: 250) == .milliseconds(250))
-        #expect(options.pollInterval(suggested: Int.max) == options.maximumPollInterval)
-        #expect(options.pollInterval(suggested: 0) == options.minimumPollInterval)
+        #expect(options.pollInterval(suggested: .milliseconds(250)) == .milliseconds(250))
+        #expect(options.pollInterval(suggested: .milliseconds(Int.max)) == options.maximumPollInterval)
+        #expect(options.pollInterval(suggested: .zero) == options.minimumPollInterval)
 
         let configuration = Client.Configuration(tasks: options)
         let data = try JSONEncoder().encode(configuration)
@@ -1444,7 +1456,7 @@ struct ClientTaskTests {
         )
         let options = Client.Configuration.Tasks(
             minimumPollInterval: .microseconds(2500), maximumPollInterval: .seconds(Int64.max),
-            defaultPollInterval: .seconds(-1), augmentation: .whenSupported, requestedTTL: .seconds(90))
+            defaultPollInterval: .seconds(-1), augmentation: .whenSupported, requestedTimeToLive: .seconds(90))
         let saved = try wireString(options)
         #expect(
             saved
@@ -1454,7 +1466,7 @@ struct ClientTaskTests {
         #expect(loaded.minimumPollInterval == .milliseconds(2))
         #expect(loaded.maximumPollInterval == .milliseconds(Int.max))
         #expect(loaded.defaultPollInterval == .zero)
-        #expect(loaded.requestedTTL == .seconds(90))
+        #expect(loaded.requestedTimeToLive == .seconds(90))
         let invalid = #"{"minimumPollIntervalMs":-5,"defaultPollIntervalMs":"soon","requestedTimeToLiveMs":null}"#
         #expect(try JSONDecoder().decode(Client.Configuration.Tasks.self, from: Data(invalid.utf8)) == .init())
     }
@@ -1473,10 +1485,10 @@ struct ClientTaskTests {
             options
                 == .init(
                     minimumPollInterval: .milliseconds(5), maximumPollInterval: .seconds(3),
-                    defaultPollInterval: .milliseconds(1500), requestedTTL: .seconds(60)))
+                    defaultPollInterval: .milliseconds(1500), requestedTimeToLive: .seconds(60)))
         // The millisecond key wins over the old one.
         let both = Data(#"{"requestedTimeToLiveMs":1000,"requestedTTL":\#(try old(.seconds(60)))}"#.utf8)
-        #expect(try JSONDecoder().decode(Client.Configuration.Tasks.self, from: both).requestedTTL == .seconds(1))
+        #expect(try JSONDecoder().decode(Client.Configuration.Tasks.self, from: both).requestedTimeToLive == .seconds(1))
         #expect(!(try wireString(options).contains("requestedTTL")))
     }
 }
@@ -1767,7 +1779,7 @@ struct HandshakeTaskServerTests {
         try await manager.store.insert(
             TaskRecord(
                 id: "task-K", owner: "c", protocolVersion: Version.v2025_11_25, method: CallTool.name,
-                createdAt: Date(), ttlMs: nil, pollIntervalMs: 10))
+                createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10)))
         let server = try await HandshakeTaskServer(manager: manager)
         defer { Task { await server.stop() } }
         let listed = try await server.result(ListTasks.name, ["cursor": "task-K"])
@@ -1893,9 +1905,9 @@ struct HandshakeClientTaskTests {
         let created = try await client.startToolCall(name: "slow", arguments: ["seconds": 30]).value
         let task = try #require(created.task)
         #expect(task.generation == .v1)
-        #expect(try await client.getTask(task.taskId).status == .working)
-        #expect(try await client.listTasks().tasks.map(\.taskId) == [task.taskId])
-        let cancelled = try await client.cancelTask(task.taskId)
+        #expect(try await client.getTask(task.taskID).status == .working)
+        #expect(try await client.listTasks().tasks.map(\.taskID) == [task.taskID])
+        let cancelled = try await client.cancelTask(task.taskID)
         #expect(cancelled?.status == .cancelled)
         await #expect(throws: TaskCancelledError.self) { try await client.task(task).result() }
     }
@@ -1913,15 +1925,15 @@ struct HandshakeClientTaskTests {
         let created = try await client.startToolCall(name: "ask").value
         let task = try #require(created.task)
         let drive = Task { try await client.task(task).result() }
-        var status = try await client.getTask(task.taskId).status
+        var status = try await client.getTask(task.taskID).status
         let deadline = ContinuousClock.now + .seconds(30)
         while status != .inputRequired, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
-            status = try await client.getTask(task.taskId).status
+            status = try await client.getTask(task.taskID).status
         }
         try await Task.sleep(for: .milliseconds(50))
         let start = ContinuousClock.now
-        try await manager.cancel(task.taskId)
+        try await manager.cancel(task.taskID)
         await #expect(throws: TaskCancelledError.self) { try await drive.value }
         #expect(ContinuousClock.now - start < .seconds(5))
     }
@@ -1938,7 +1950,7 @@ struct HandshakeClientTaskTests {
         let transport = FlakyTransport(clientTransport)
         let client = Client(
             name: "c", version: "1",
-            configuration: .init(protocolMode: .handshake, tasks: .init(requestedTTL: requested)))
+            configuration: .init(protocolMode: .handshake, tasks: .init(requestedTimeToLive: requested)))
         try await client.connect(transport: transport)
         defer { Task { await client.disconnect(); await server.stop() } }
         _ = try await client.listTools()
@@ -2568,12 +2580,12 @@ struct TaskLifecycleEdgeTests {
 
     @Test("Waiting on a task with the longest lifetime a client can ask for ends at its timeout")
     func longestLifetimeWait() async throws {
-        let manager = TaskManager(configuration: .init(maximumTTL: nil))
+        let manager = TaskManager(configuration: .init(maximumTimeToLive: nil))
         let record = try #require(
             try await manager.create(
                 context: Server.HandlerContext(id: 1, httpContext: nil), method: CallTool.name,
-                protocolVersion: Version.v2025_11_25, requestedTTL: Int.max, ttl: nil, pollInterval: nil))
-        #expect(record.ttlMs == Int.max)
+                protocolVersion: Version.v2025_11_25, requestedTTL: .milliseconds(Int.max), ttl: nil, pollInterval: nil))
+        #expect(record.timeToLive == .milliseconds(Int.max))
         try await manager.waitForChange(record.id, from: record, timeout: .milliseconds(1))
         #expect(await manager.changeWaiterCount(record.id) == 0)
     }
@@ -2593,7 +2605,8 @@ struct TaskLifecycleEdgeTests {
         let store = CountingTaskStore()
         let record = TaskRecord(
             id: "foreign", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
-            createdAt: Date(timeIntervalSinceReferenceDate: createdAt), ttlMs: 60_000, pollIntervalMs: 50)
+            createdAt: Date(timeIntervalSinceReferenceDate: createdAt), timeToLive: .seconds(60),
+            pollInterval: .milliseconds(50))
         try await store.insert(record)
         let manager = TaskManager(store: store)
         let start = ContinuousClock.now
@@ -2612,12 +2625,12 @@ struct TaskLifecycleEdgeTests {
     @Test(
         "Waiting on a foreign task with a non-positive poll interval still sleeps",
         .timeLimit(.minutes(2)),
-        arguments: [0, -5])
-    func foreignNonPositivePollIntervalSleeps(pollIntervalMs: Int) async throws {
+        arguments: [Duration.zero, .milliseconds(-5)])
+    func foreignNonPositivePollIntervalSleeps(pollInterval: Duration) async throws {
         let store = InMemoryTaskStore()
         let record = TaskRecord(
             id: "foreign", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
-            createdAt: Date(), ttlMs: 60_000, pollIntervalMs: pollIntervalMs)
+            createdAt: Date(), timeToLive: .seconds(60), pollInterval: pollInterval)
         await store.insert(record)
         let manager = TaskManager(store: store, configuration: .init(pollInterval: .milliseconds(60)))
         let start = ContinuousClock.now
@@ -2633,7 +2646,7 @@ struct TaskLifecycleEdgeTests {
         let store = InMemoryTaskStore()
         let record = TaskRecord(
             id: "foreign", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
-            createdAt: Date(), ttlMs: 60_000, pollIntervalMs: nil)
+            createdAt: Date(), timeToLive: .seconds(60), pollInterval: nil)
         await store.insert(record)
         let manager = TaskManager(store: store, configuration: .init(pollInterval: .zero))
         let start = ContinuousClock.now
@@ -2649,7 +2662,7 @@ struct TaskLifecycleEdgeTests {
         let nanDate = Date(timeIntervalSinceReferenceDate: .nan)
         let base = TaskRecord(
             id: "t", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
-            createdAt: nanDate, lastUpdatedAt: nanDate, ttlMs: 60_000, pollIntervalMs: 50)
+            createdAt: nanDate, lastUpdatedAt: nanDate, timeToLive: .seconds(60), pollInterval: .milliseconds(50))
         #expect(base.isUnchanged(from: base))
         var statusChanged = base
         statusChanged.status = .completed
@@ -2685,7 +2698,7 @@ struct TaskLifecycleEdgeTests {
         let start = ContinuousClock.now
         let record = TaskRecord(
             id: "foreign", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
-            createdAt: Date(), ttlMs: 200, pollIntervalMs: 120_000)
+            createdAt: Date(), timeToLive: .milliseconds(200), pollInterval: .seconds(120))
         await store.insert(record)
         let manager = TaskManager(store: store)
         try await manager.waitForChange(record.id, from: record, timeout: .seconds(120))
@@ -2700,7 +2713,7 @@ struct TaskLifecycleEdgeTests {
         try await store.insert(
             TaskRecord(
                 id: "foreign", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
-                createdAt: Date(), ttlMs: nil, pollIntervalMs: 100))
+                createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(100)))
         let server = try await HandshakeTaskServer(manager: TaskManager(store: store))
         defer { Task { await server.stop() } }
         try await server.wire.send(
@@ -2716,7 +2729,7 @@ struct TaskLifecycleEdgeTests {
         await store.insert(
             TaskRecord(
                 id: "foreign", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
-                status: .inputRequired, createdAt: Date(), ttlMs: nil, pollIntervalMs: 100,
+                status: .inputRequired, createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(100),
                 inputRequests: ["k": .elicitation(message: "Name?", requestedSchema: .init())]))
         let server = try await TaskServer(manager: TaskManager(store: store))
         defer { Task { await server.stop() } }
@@ -2783,7 +2796,7 @@ struct TaskLifecycleEdgeTests {
         try await manager.store.insert(
             TaskRecord(
                 id: "ownerless", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
-                createdAt: Date(), ttlMs: nil, pollIntervalMs: 10))
+                createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10)))
         #expect(try await server.errorCode(GetTask.name, ["taskId": "ownerless"]) == -32602)
         #expect(try await server.errorCode(CancelTask.name, ["taskId": "ownerless"]) == -32602)
 
@@ -2791,7 +2804,7 @@ struct TaskLifecycleEdgeTests {
         try await anonymous.store.insert(
             TaskRecord(
                 id: "ownerless", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
-                createdAt: Date(), ttlMs: nil, pollIntervalMs: 10))
+                createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10)))
         let handshake = try await HandshakeTaskServer(manager: anonymous)
         defer { Task { await handshake.stop() } }
         #expect(try await handshake.result(ListTasks.name)["tasks"] == [])
@@ -2843,8 +2856,8 @@ struct ClientTaskEdgeTests {
             Issue.record("Expected the poll to fail")
         } catch MCPError.transportError {}
         // Without the fix, the client cancels the task, and this throws TaskCancelledError.
-        #expect(text(try await client.task(id: task.taskId).result()) == "task")
-        #expect(try await manager.record(id: task.taskId)?.status == .completed)
+        #expect(text(try await client.task(id: task.taskID).result()) == "task")
+        #expect(try await manager.record(id: task.taskID)?.status == .completed)
     }
     @Test("A task created already finished is read with tasks/get for its outcome")
     func createdFinished() async throws {
@@ -2852,9 +2865,9 @@ struct ClientTaskEdgeTests {
         let stamp = TaskTimestamp.string(from: Date())
         await server.withMethodHandler(GetTask.self) { params in
             var task = TaskSnapshot(
-                taskId: params.taskId, status: params.taskId == "done" ? .completed : .failed, createdAt: stamp,
+                taskID: params.taskID, status: params.taskID == "done" ? .completed : .failed, createdAt: stamp,
                 lastUpdatedAt: stamp)
-            if params.taskId == "done" {
+            if params.taskID == "done" {
                 task.result = try Value(CallTool.Result(content: [.text(text: "stored")]))
             } else {
                 task.error = .invalidParams("bad input")
@@ -2865,7 +2878,7 @@ struct ClientTaskEdgeTests {
         await server.withMethodHandler(CallTool.self) { params in
             .creating(
                 TaskSnapshot(
-                    taskId: params.name, status: params.name == "done" ? .completed : .failed, createdAt: stamp,
+                    taskID: params.name, status: params.name == "done" ? .completed : .failed, createdAt: stamp,
                     lastUpdatedAt: stamp))
         }
         let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()

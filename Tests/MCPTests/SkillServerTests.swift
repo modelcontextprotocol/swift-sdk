@@ -274,7 +274,7 @@ struct InMemorySkillCatalogTests {
 
         let root = try #require(try await catalog.readDirectory(uri: "skill://pdf", cursor: nil))
         #expect(root.resources.map(\.name) == ["SKILL.md", "templates"])
-        #expect(root.resources.last?.mimeType == ReadResourceDirectory.directoryMimeType)
+        #expect(root.resources.last?.mimeType == ReadResourceDirectory.directoryMIMEType)
         let templates = try #require(try await catalog.readDirectory(uri: "skill://pdf/templates", cursor: nil))
         #expect(templates.resources.map(\.uri) == ["skill://pdf/templates/invoice.md", "skill://pdf/templates/regional"])
         #expect(templates.resources.first?.size == 1)

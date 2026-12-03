@@ -450,21 +450,21 @@ struct ResultTypeAndCacheTests {
 
     @Test("Cache hints round-trip on every cacheable result")
     func testCacheHintsRoundTrip() throws {
-        let tools = ListTools.Result(tools: [], ttlMs: 60_000, cacheScope: .public)
+        let tools = ListTools.Result(tools: [], timeToLive: .seconds(60), cacheScope: .public)
         #expect(try JSONDecoder().decode(ListTools.Result.self, from: JSONEncoder().encode(tools)) == tools)
         let object = try json(tools)
         #expect(object["ttlMs"] as? Int == 60_000)
         #expect(object["cacheScope"] as? String == "public")
 
-        let prompts = ListPrompts.Result(prompts: [], ttlMs: 0, cacheScope: .private)
+        let prompts = ListPrompts.Result(prompts: [], timeToLive: .zero, cacheScope: .private)
         #expect(try JSONDecoder().decode(ListPrompts.Result.self, from: JSONEncoder().encode(prompts)) == prompts)
-        let resources = ListResources.Result(resources: [], ttlMs: 1, cacheScope: .private)
+        let resources = ListResources.Result(resources: [], timeToLive: .milliseconds(1), cacheScope: .private)
         #expect(try JSONDecoder().decode(ListResources.Result.self, from: JSONEncoder().encode(resources)) == resources)
-        let templates = ListResourceTemplates.Result(templates: [], ttlMs: 2, cacheScope: .public)
+        let templates = ListResourceTemplates.Result(templates: [], timeToLive: .milliseconds(2), cacheScope: .public)
         #expect(
             try JSONDecoder().decode(ListResourceTemplates.Result.self, from: JSONEncoder().encode(templates))
                 == templates)
-        let read = ReadResource.Result(contents: [], ttlMs: 3, cacheScope: .private)
+        let read = ReadResource.Result(contents: [], timeToLive: .milliseconds(3), cacheScope: .private)
         #expect(try JSONDecoder().decode(ReadResource.Result.self, from: JSONEncoder().encode(read)) == read)
     }
 
@@ -472,11 +472,11 @@ struct ResultTypeAndCacheTests {
     func testLenientCacheHints() throws {
         let unknown = try decode(ListTools.Result.self, ["tools": [], "cacheScope": "team", "ttlMs": 1500.9])
         #expect(unknown.cacheScope == CacheScope(rawValue: "team"))
-        #expect(unknown.ttlMs == 1500)
+        #expect(unknown.timeToLive == .milliseconds(1500))
 
         for bad: Any in [-5, "soon", 1e300, ["x": 1]] {
             let result = try decode(ListTools.Result.self, ["tools": [], "ttlMs": bad, "cacheScope": 3])
-            #expect(result.ttlMs == nil)
+            #expect(result.timeToLive == nil)
             #expect(result.cacheScope == nil)
         }
         #expect(CacheScope.public.rawValue == "public")
@@ -505,8 +505,9 @@ struct ResultTypeAndCacheTests {
             ListSkills.Result(skills: [skill]),
             GetSkill.Result(skill: skill),
         ]
+        let expectedDuration = expected.map { Duration.milliseconds($0) }
         for result in results {
-            #expect(try cacheTTL(of: result, member: #""ttlMs":\#(literal)"#) == expected, "\(type(of: result))")
+            #expect(try cacheTTL(of: result, member: #""ttlMs":\#(literal)"#) == expectedDuration, "\(type(of: result))")
             #expect(try cacheTTL(of: result, member: nil) == nil, "\(type(of: result))")
         }
     }
@@ -514,22 +515,31 @@ struct ResultTypeAndCacheTests {
     @Test("Cache hints encode as integers")
     func testCacheHintsEncodeAsIntegers() throws {
         #expect(
-            try wireString(ListTools.Result(tools: [], ttlMs: 0, cacheScope: .private))
+            try wireString(ListTools.Result(tools: [], timeToLive: .zero, cacheScope: .private))
                 == #"{"cacheScope":"private","tools":[],"ttlMs":0}"#)
         #expect(
-            try wireString(ListTools.Result(tools: [], ttlMs: 60_000, cacheScope: .public))
+            try wireString(ListTools.Result(tools: [], timeToLive: .seconds(60), cacheScope: .public))
                 == #"{"cacheScope":"public","tools":[],"ttlMs":60000}"#)
+        #expect(
+            try wireString(ListTools.Result(tools: [], timeToLive: .microseconds(500)))
+                == #"{"tools":[],"ttlMs":1}"#)
         #expect(try wireString(ListTools.Result(tools: [])) == #"{"tools":[]}"#)
+        let negative = try JSONDecoder().decode(ListTools.Result.self, from: Data(#"{"tools":[],"ttlMs":-5}"#.utf8))
+        #expect(negative.timeToLive == nil)
+        #expect(try wireString(TaskMetadata(timeToLive: .milliseconds(1500))) == #"{"ttl":1500}"#)
     }
 
     @Test("A configured cache hint keeps its keys")
     func testConfiguredCacheHintKeys() throws {
-        #expect(try wireString(CacheHint(ttlMs: 60_000, scope: .public)) == #"{"scope":"public","ttlMs":60000}"#)
+        #expect(try wireString(CacheHint(timeToLive: .seconds(60), scope: .public)) == #"{"scope":"public","ttlMs":60000}"#)
         let saved = #"{"strict":false,"cacheHints":{"tools/list":{"ttlMs":1500,"scope":"public"}}}"#
         let configuration = try JSONDecoder().decode(Server.Configuration.self, from: Data(saved.utf8))
-        #expect(configuration.cacheHints == [ListTools.name: CacheHint(ttlMs: 1500, scope: .public)])
+        #expect(configuration.cacheHints == [ListTools.name: CacheHint(timeToLive: .milliseconds(1500), scope: .public)])
         #expect(try wireString(configuration).contains(#""cacheHints":{"tools/list":{"scope":"public","ttlMs":1500}}"#))
         #expect(try wireString(configuration).contains(#""defaultCacheHint":{"scope":"private","ttlMs":0}"#))
+
+        let customDefault = Server.Configuration(defaultCacheHint: .init(timeToLive: .seconds(30), scope: .public))
+        #expect(try wireString(customDefault).contains(#""defaultCacheHint":{"scope":"public","ttlMs":30000}"#))
     }
 
     @Test(
@@ -595,12 +605,12 @@ let millisecondCases: [(String, Int?)] = [
     (String(UInt64(Int64.max) + 1), nil), (#""5""#, nil), ("null", nil), ("true", nil), ("{}", nil),
 ]
 
-/// The `ttlMs` that `result` decodes to with `member` added to its JSON, or
+/// The `timeToLive` that `result` decodes to with `member` added to its JSON, or
 /// with no `ttlMs` when `member` is `nil`.
-private func cacheTTL<Result: Codable & CacheableResult>(of result: Result, member: String?) throws -> Int? {
+private func cacheTTL<Result: Codable & CacheableResult>(of result: Result, member: String?) throws -> Duration? {
     var json = try wireString(result)
     if let member { json = "{\(member)," + json.dropFirst() }
-    return try JSONDecoder().decode(Result.self, from: Data(json.utf8)).ttlMs
+    return try JSONDecoder().decode(Result.self, from: Data(json.utf8)).timeToLive
 }
 
 /// Milliseconds under `t` read as an `Int32`, as `Int` reads on 32-bit platforms.
@@ -725,5 +735,68 @@ struct QualifiedProtocolNamesTests {
         let withoutParams = Data(#"{"jsonrpc":"2.0","id":"1","method":"server/discover"}"#.utf8)
         let decoded = try JSONDecoder().decode(Request<ServerDiscover>.self, from: withoutParams)
         #expect(decoded == request)
+    }
+}
+
+@Suite("Acronym Wire Key Goldens")
+struct AcronymWireKeyGoldenTests {
+    @Test("Renamed acronym properties keep their wire JSON keys")
+    func renamedAcronymPropertiesKeepWireKeys() throws {
+        let clientInfo = Client.Info(name: "c", version: "1", websiteURL: "https://example.com")
+        let clientInfoWire = try wireString(clientInfo)
+        #expect(clientInfoWire == #"{"name":"c","version":"1","websiteUrl":"https://example.com"}"#)
+        #expect(try JSONDecoder().decode(Client.Info.self, from: Data(clientInfoWire.utf8)) == clientInfo)
+
+        let serverInfo = Server.Info(name: "s", version: "1", websiteURL: "https://example.com")
+        let serverInfoWire = try wireString(serverInfo)
+        #expect(serverInfoWire == #"{"name":"s","version":"1","websiteUrl":"https://example.com"}"#)
+        #expect(try JSONDecoder().decode(Server.Info.self, from: Data(serverInfoWire.utf8)) == serverInfo)
+
+        let toolResult = Sampling.ToolResultContent(toolUseID: "tu-1", content: [])
+        let toolResultWire = try wireString(toolResult)
+        #expect(toolResultWire == #"{"content":[],"toolUseId":"tu-1"}"#)
+        #expect(try JSONDecoder().decode(Sampling.ToolResultContent.self, from: Data(toolResultWire.utf8)) == toolResult)
+
+        let urlParams = CreateElicitation.Parameters.URLParameters(
+            message: "m", url: "https://example.com", elicitationID: "e-1")
+        let urlParamsWire = try wireString(urlParams)
+        #expect(urlParamsWire == #"{"elicitationId":"e-1","message":"m","mode":"url","url":"https://example.com"}"#)
+        #expect(
+            try JSONDecoder().decode(CreateElicitation.Parameters.URLParameters.self, from: Data(urlParamsWire.utf8))
+                == urlParams)
+
+        let complete = ElicitationCompleteNotification.Parameters(elicitationID: "e-1")
+        let completeWire = try wireString(complete)
+        #expect(completeWire == #"{"elicitationId":"e-1"}"#)
+        #expect(
+            try JSONDecoder().decode(
+                ElicitationCompleteNotification.Parameters.self, from: Data(completeWire.utf8)) == complete)
+
+        let cancelled = CancelledNotification.Parameters(requestID: .string("r-1"))
+        let cancelledWire = try wireString(cancelled)
+        #expect(cancelledWire == #"{"requestId":"r-1"}"#)
+        #expect(
+            try JSONDecoder().decode(CancelledNotification.Parameters.self, from: Data(cancelledWire.utf8))
+                == cancelled)
+
+        let getTask = GetTask.Parameters(taskID: "t-1")
+        let getTaskWire = try wireString(getTask)
+        #expect(getTaskWire == #"{"taskId":"t-1"}"#)
+        #expect(try JSONDecoder().decode(GetTask.Parameters.self, from: Data(getTaskWire.utf8)) == getTask)
+
+        let filter = SubscriptionFilter(taskIDs: ["t-1"])
+        let filterWire = try wireString(filter)
+        #expect(filterWire == #"{"taskIds":["t-1"]}"#)
+        #expect(try JSONDecoder().decode(SubscriptionFilter.self, from: Data(filterWire.utf8)) == filter)
+
+        let toolUI = ToolUIMeta(resourceURI: "ui://v")
+        let toolUIWire = try wireString(toolUI)
+        #expect(toolUIWire == #"{"resourceUri":"ui://v"}"#)
+        #expect(try JSONDecoder().decode(ToolUIMeta.self, from: Data(toolUIWire.utf8)) == toolUI)
+
+        let csp = UIResourceMeta.CSP(baseURIDomains: ["https://example.com"])
+        let cspWire = try wireString(csp)
+        #expect(cspWire == #"{"baseUriDomains":["https://example.com"]}"#)
+        #expect(try JSONDecoder().decode(UIResourceMeta.CSP.self, from: Data(cspWire.utf8)) == csp)
     }
 }

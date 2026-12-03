@@ -9,10 +9,10 @@ func makeCachingServer() -> Server {
         capabilities: .init(resources: .init(), tools: .init()),
         configuration: .init(
             cacheHints: [
-                ListTools.name: CacheHint(ttlMs: 60_000, scope: .public),
-                ServerDiscover.name: CacheHint(ttlMs: 300_000, scope: .public),
+                ListTools.name: CacheHint(timeToLive: .seconds(60), scope: .public),
+                ServerDiscover.name: CacheHint(timeToLive: .seconds(300), scope: .public),
             ],
-            defaultCacheHint: CacheHint(ttlMs: 5_000, scope: .private)))
+            defaultCacheHint: CacheHint(timeToLive: .seconds(5), scope: .private)))
 }
 // endsnippet
 
@@ -22,7 +22,7 @@ func registerCachedRead(on server: Server) async {
         // Hints on the result win over the configuration.
         ReadResource.Result(
             contents: [.text("v1", uri: params.uri)],
-            ttlMs: 1_000,
+            timeToLive: .seconds(1),
             cacheScope: .private)
     }
 }

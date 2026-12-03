@@ -603,7 +603,7 @@ struct GuidesSnippetTests {
         await server.withMethodHandler(ListTools.self) { _ in .init(tools: []) }
         let client = try await connectInMemory(to: server, mode: mode)
         let result = try await client.listTools()
-        #expect((result.ttlMs == 0) == filled)
+        #expect((result.timeToLive == .zero) == filled)
         #expect((result.cacheScope == .private) == filled)
         #expect((result.meta?.serverInfo?.name == "calculator") == filled)
         await client.disconnect()

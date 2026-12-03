@@ -134,7 +134,7 @@ enum StatelessRequests {
         }
         if cacheableMethods.contains(method), object[ResultKeys.resultType] == "complete" {
             if object[ResultKeys.ttlMs] == nil {
-                object[ResultKeys.ttlMs] = .int(max(0, cacheHint.ttlMs))
+                object[ResultKeys.ttlMs] = .int(cacheHint.timeToLive.wholeMilliseconds)
             }
             if object[ResultKeys.cacheScope] == nil {
                 object[ResultKeys.cacheScope] = .string(cacheHint.scope.rawValue)
@@ -146,23 +146,37 @@ enum StatelessRequests {
 
 /// Default caching hints for results of cacheable methods (SEP-2549).
 public struct CacheHint: Hashable, Codable, Sendable {
-    /// How long the result may be reused, in milliseconds.
-    public var ttlMs: Int
+    /// How long the result may be reused.
+    public var timeToLive: Duration
     /// Who may reuse the result.
     public var scope: CacheScope
 
     /// Creates a cache hint.
-    public init(ttlMs: Int, scope: CacheScope) {
-        self.ttlMs = ttlMs
+    public init(timeToLive: Duration, scope: CacheScope) {
+        self.timeToLive = timeToLive
         self.scope = scope
     }
 
     /// Immediately stale and private to the client.
-    public static let uncached = CacheHint(ttlMs: 0, scope: .private)
+    public static let uncached = CacheHint(timeToLive: .zero, scope: .private)
 
     // The keys of `Server.Configuration`'s saved form: they do not change
     // when a property is renamed.
     private enum CodingKeys: String, CodingKey {
-        case ttlMs, scope
+        case timeToLive = "ttlMs"
+        case scope
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let ms = try container.decode(Int.self, forKey: .timeToLive)
+        timeToLive = Duration(wireMilliseconds: ms)
+        scope = try container.decode(CacheScope.self, forKey: .scope)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(timeToLive.wholeMilliseconds, forKey: .timeToLive)
+        try container.encode(scope, forKey: .scope)
     }
 }

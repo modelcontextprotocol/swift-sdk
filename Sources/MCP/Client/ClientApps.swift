@@ -19,7 +19,7 @@ public struct AppResourceError: Swift.Error, Hashable, Sendable, CustomStringCon
         /// The read returned no content item for the URI.
         public static let missingContent = Reason("missingContent")
         /// The content item's MIME type is not ``UIResource/mimeType``.
-        public static let unsupportedMimeType = Reason("unsupportedMimeType")
+        public static let unsupportedMIMEType = Reason("unsupportedMIMEType")
         /// The content item is a blob that is not UTF-8.
         public static let invalidContent = Reason("invalidContent")
     }
@@ -99,7 +99,7 @@ extension Client {
         }
         guard let mimeType = content.mimeType, Self.isViewMimeType(mimeType) else {
             throw AppResourceError(
-                .unsupportedMimeType, uri: uri,
+                .unsupportedMIMEType, uri: uri,
                 message: "\(uri) has MIME type \(content.mimeType ?? "none"), not \(UIResource.mimeType)")
         }
         let html: String

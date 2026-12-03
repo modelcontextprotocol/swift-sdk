@@ -109,7 +109,12 @@ public actor Server {
         /// Optional description of the server
         public let description: String?
         /// Optional website URL for the server
-        public let websiteUrl: String?
+        public let websiteURL: String?
+
+        /// Renamed to ``websiteURL``.
+        @available(*, unavailable, renamed: "websiteURL")
+        public var websiteUrl: String? { fatalError() }
+
         /// Optional set of sized icons for display in a user interface
         public let icons: [Icon]?
 
@@ -119,15 +124,32 @@ public actor Server {
             version: String,
             title: String? = nil,
             description: String? = nil,
-            websiteUrl: String? = nil,
+            websiteURL: String? = nil,
             icons: [Icon]? = nil
         ) {
             self.name = name
             self.title = title
             self.version = version
             self.description = description
-            self.websiteUrl = websiteUrl
+            self.websiteURL = websiteURL
             self.icons = icons
+        }
+
+        /// Replaced by ``init(name:version:title:description:websiteURL:icons:)``.
+        @available(*, unavailable, renamed: "init(name:version:title:description:websiteURL:icons:)")
+        public init(
+            name: String,
+            version: String,
+            title: String? = nil,
+            description: String? = nil,
+            websiteUrl: String? = nil,
+            icons: [Icon]? = nil
+        ) { fatalError() }
+
+        private enum CodingKeys: String, CodingKey {
+            case name, title, version, description
+            case websiteURL = "websiteUrl"
+            case icons
         }
     }
 
@@ -507,7 +529,7 @@ public actor Server {
             version: version,
             title: title,
             description: description,
-            websiteUrl: websiteUrl,
+            websiteURL: websiteUrl,
             icons: icons
         )
         self.capabilities = capabilities
@@ -1106,7 +1128,7 @@ public actor Server {
     /// serves, and declares tasks to clients: at 2026-07-28 the
     /// `io.modelcontextprotocol/tasks` extension in `server/discover`. A
     /// `tools/call` handler runs work as a task with
-    /// ``HandlerContext/runAsTask(ttl:pollInterval:_:)``; which tools may do
+    /// ``HandlerContext/runAsTask(timeToLive:pollInterval:_:)``; which tools may do
     /// so is declared by each tool's `execution.taskSupport` in `tools/list`.
     ///
     /// Servers that serve the same clients, such as the per-session servers
@@ -1153,8 +1175,8 @@ public actor Server {
 
     private func serveGetTask(_ params: GetTask.Parameters) async throws -> TaskSnapshot {
         let (manager, context, generation) = try taskRequest(GetTask.name)
-        guard let record = try await manager.lookup(params.taskId, context: context, generation: generation) else {
-            throw Self.unknownTask(params.taskId)
+        guard let record = try await manager.lookup(params.taskID, context: context, generation: generation) else {
+            throw Self.unknownTask(params.taskID)
         }
         return record.snapshot(detailed: generation == .v2)
     }
@@ -1164,17 +1186,17 @@ public actor Server {
         guard generation == .v2 else {
             throw MCPError.methodNotFound("\(UpdateTask.name) is not available at this protocol version")
         }
-        guard try await manager.lookup(params.taskId, context: context, generation: generation) != nil else {
-            throw Self.unknownTask(params.taskId)
+        guard try await manager.lookup(params.taskID, context: context, generation: generation) != nil else {
+            throw Self.unknownTask(params.taskID)
         }
-        try await manager.submit(params.taskId, params.inputResponses)
+        try await manager.submit(params.taskID, params.inputResponses)
         return Empty()
     }
 
     private func serveCancelTask(_ params: CancelTask.Parameters) async throws -> CancelTask.Result {
         let (manager, context, generation) = try taskRequest(CancelTask.name)
-        guard let record = try await manager.lookup(params.taskId, context: context, generation: generation) else {
-            throw Self.unknownTask(params.taskId)
+        guard let record = try await manager.lookup(params.taskID, context: context, generation: generation) else {
+            throw Self.unknownTask(params.taskID)
         }
         switch generation {
         case .v2:
@@ -1202,8 +1224,8 @@ public actor Server {
         guard generation == .v1 else {
             throw MCPError.methodNotFound("\(GetTaskPayload.name) is not available at this protocol version")
         }
-        guard var record = try await manager.lookup(params.taskId, context: context, generation: .v1) else {
-            throw Self.unknownTask(params.taskId)
+        guard var record = try await manager.lookup(params.taskID, context: context, generation: .v1) else {
+            throw Self.unknownTask(params.taskID)
         }
         while !record.status.isTerminal {
             try Task.checkCancellation()
@@ -1238,7 +1260,7 @@ public actor Server {
                 }
             }
             guard let next = try await manager.lookup(record.id, context: context, generation: .v1) else {
-                throw Self.unknownTask(params.taskId)
+                throw Self.unknownTask(params.taskID)
             }
             record = next
         }
@@ -1315,7 +1337,7 @@ public actor Server {
             if !augmented, support == .required {
                 throw MCPError.methodNotFound("The tool runs only as a task")
             }
-            let requested = task.flatMap { try? TaskMetadata(decoding: $0) }?.ttl
+            let requested = task.flatMap { try? TaskMetadata(decoding: $0) }?.timeToLive
             var runtime = TaskRuntime(
                 manager: manager, generation: .v1, accepted: augmented, requestedTTL: requested, support: support)
             if manager.configuration.sendsStatusNotifications {
@@ -1766,7 +1788,7 @@ public actor Server {
         id: ID, relatedTo relatedRequestID: ID?, reason: String?, on connection: any Transport
     ) async {
         do {
-            let cancelled = CancelledNotification.message(.init(requestId: id, reason: reason))
+            let cancelled = CancelledNotification.message(.init(requestID: id, reason: reason))
             try await connection.send(
                 encoder.encode(cancelled), options: TransportSendOptions(relatedRequestID: relatedRequestID))
         } catch {
@@ -1855,7 +1877,7 @@ public actor Server {
         let filter: SubscriptionFilter
         /// `filter.resourceSubscriptions`, for lookups by the same code points.
         let resources: Set<ExactString>
-        /// `filter.taskIds`, for lookups by the same code points.
+        /// `filter.taskIDs`, for lookups by the same code points.
         let tasks: Set<ExactString>
         /// The caller, for ``notify(_:to:)``.
         let context: HandlerContext
@@ -1923,7 +1945,7 @@ public actor Server {
             resourceSubscriptions: capabilities.resources?.subscribe == true
                 && requested.resourceSubscriptions?.isEmpty == false
                 ? requested.resourceSubscriptions : nil,
-            taskIds: requested.taskIds?.isEmpty == false ? requested.taskIds : nil)
+            taskIDs: requested.taskIDs?.isEmpty == false ? requested.taskIDs : nil)
     }
 
     /// The requested filter with duplicate URIs removed; throws -32602 for
@@ -1943,7 +1965,7 @@ public actor Server {
             }
             filter.resourceSubscriptions = unique
         }
-        if let ids = requested.taskIds {
+        if let ids = requested.taskIDs {
             var seen: Set<ExactString> = []
             let unique = ids.filter { seen.insert(ExactString($0)).inserted }
             guard unique.count <= configuration.maxResourceSubscriptions else {
@@ -1953,7 +1975,7 @@ public actor Server {
             guard unique.allSatisfy({ $0.utf8.count <= Self.maxSubscriptionURILength }) else {
                 throw MCPError.invalidParams("Task ids may have at most \(Self.maxSubscriptionURILength) bytes")
             }
-            filter.taskIds = unique
+            filter.taskIDs = unique
         }
         return filter
     }
@@ -1973,7 +1995,7 @@ public actor Server {
         }
         try checkCapacity()
         var requested = try checked(params.notifications)
-        if requested.taskIds?.isEmpty == false {
+        if requested.taskIDs?.isEmpty == false {
             guard context.clientCapabilities?.declaresTasksExtension == true else {
                 throw MCPError.missingRequiredClientCapabilities(
                     .init(extensions: [ExtensionID.tasks: [:]]),
@@ -1984,8 +2006,8 @@ public actor Server {
             requested = try checked(try await authorize(requested, context))
             try checkCapacity()
         }
-        if let ids = requested.taskIds, !ids.isEmpty {
-            requested.taskIds = try await visibleTasks(ids, context: context)
+        if let ids = requested.taskIDs, !ids.isEmpty {
+            requested.taskIDs = try await visibleTasks(ids, context: context)
             try checkCapacity()
         }
         // The server may have stopped, or be stopping, while the authorizer
@@ -2005,7 +2027,7 @@ public actor Server {
         // acknowledgement is still first because only this task writes.
         listeners[token] = Listener(
             filter: filter, resources: Set((filter.resourceSubscriptions ?? []).map { ExactString($0) }),
-            tasks: Set((filter.taskIds ?? []).map { ExactString($0) }),
+            tasks: Set((filter.taskIDs ?? []).map { ExactString($0) }),
             context: context, events: continuation)
         defer { listeners[token] = nil }
 
@@ -2032,7 +2054,7 @@ public actor Server {
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/cancellation
     private func sendListenTeardown(_ id: ID) async {
         guard !isSessionless, let connection else { return }
-        let cancelled = CancelledNotification.message(.init(requestId: id, reason: "Subscription closed"))
+        let cancelled = CancelledNotification.message(.init(requestID: id, reason: "Subscription closed"))
         do {
             try await connection.send(encoder.encode(cancelled))
         } catch {
@@ -2411,7 +2433,7 @@ public actor Server {
                 .init(
                     message: message,
                     url: url,
-                    elicitationId: elicitationId,
+                    elicitationID: elicitationId,
                     meta: meta
                 )
             )
@@ -3421,18 +3443,18 @@ public actor Server {
         onNotification(CancelledNotification.self) { [weak self] message in
             guard let self else { return }
 
-            let requestId = message.params.requestId
+            let requestID = message.params.requestID
             let reason = message.params.reason
 
             await self.logger?.debug(
                 "Received cancellation notification",
                 metadata: [
-                    "requestId": requestId.map { "\($0)" } ?? "none",
+                    "requestId": requestID.map { "\($0)" } ?? "none",
                     "reason": reason.map { "\($0)" } ?? "none",
                 ]
             )
 
-            guard let requestId = requestId else {
+            guard let requestID = requestID else {
                 await self.logger?.warning(
                     "Received cancellation notification with no requestId (violates spec MUST)",
                     metadata: ["reason": reason.map { "\($0)" } ?? "none"]
@@ -3441,17 +3463,17 @@ public actor Server {
             }
 
             // Cancel the pending request task if it exists and remove from tracking
-            if await self.cancelRequestHandler(id: requestId) {
+            if await self.cancelRequestHandler(id: requestID) {
                 await self.logger?.debug(
                     "Cancelled request",
-                    metadata: ["requestId": "\(requestId)"]
+                    metadata: ["requestId": "\(requestID)"]
                 )
             } else {
                 // Request may have already completed or is unknown
                 // Per MCP spec, we should ignore this gracefully
                 await self.logger?.trace(
                     "Cancellation notification for unknown or completed request",
-                    metadata: ["requestId": "\(requestId)"]
+                    metadata: ["requestId": "\(requestID)"]
                 )
             }
         }

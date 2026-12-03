@@ -21,7 +21,7 @@ private func makeServer(
         .init(tools: [Tool(name: "echo", description: nil, inputSchema: ["type": "object"])])
     }
     await server.withMethodHandler(ListResources.self) { _ in
-        .init(resources: [], ttlMs: 5_000, cacheScope: .public)
+        .init(resources: [], timeToLive: .seconds(5), cacheScope: .public)
     }
     return server
 }
@@ -74,7 +74,7 @@ struct StatelessServerTests {
         let info = Server.Info(
             name: "stateless", version: "2.0.0", icons: [Icon(src: "data:,hi", mimeType: "text/plain")])
         let annotated = StatelessRequests.annotate(
-            .object([:]), method: ListTools.name, serverInfo: info, cacheHint: .init(ttlMs: 0, scope: .private))
+            .object([:]), method: ListTools.name, serverInfo: info, cacheHint: .init(timeToLive: .zero, scope: .private))
         let icon = annotated.objectValue?["_meta"]?.objectValue?[MetaKey.serverInfo]?.objectValue?["icons"]?
             .arrayValue?.first?.objectValue
         #expect(icon?["src"] == .string("data:,hi"))
@@ -94,7 +94,7 @@ struct StatelessServerTests {
     @Test("Configured cache hints apply per method")
     func testConfiguredCacheHints() async throws {
         let configuration = Server.Configuration(
-            cacheHints: [ListTools.name: CacheHint(ttlMs: 60_000, scope: .public)])
+            cacheHints: [ListTools.name: CacheHint(timeToLive: .seconds(60), scope: .public)])
         let wire = WireExchange(server: await makeServer(configuration: configuration))
         try await wire.start()
         defer { Task { await wire.stop() } }
@@ -106,7 +106,7 @@ struct StatelessServerTests {
 
     @Test("A negative configured cache hint is sent as 0")
     func testNegativeCacheHint() async throws {
-        let configuration = Server.Configuration(cacheHints: [ListTools.name: CacheHint(ttlMs: -5, scope: .public)])
+        let configuration = Server.Configuration(cacheHints: [ListTools.name: CacheHint(timeToLive: .milliseconds(-5), scope: .public)])
         let wire = WireExchange(server: await makeServer(configuration: configuration))
         try await wire.start()
         defer { Task { await wire.stop() } }

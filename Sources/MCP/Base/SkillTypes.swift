@@ -182,26 +182,27 @@ public enum ListSkills: Method {
         public var nextCursor: String?
         /// Metadata of the result.
         public var meta: Metadata?
-        /// How long the result may be reused, in milliseconds (SEP-2549).
-        public var ttlMs: Int?
+        /// How long the result may be reused (SEP-2549).
+        public var timeToLive: Duration?
         /// Who may reuse the result (SEP-2549).
         public var cacheScope: CacheScope?
 
         /// Creates the result of a `skills/list` request.
         public init(
-            skills: [Skill], nextCursor: String? = nil, meta: Metadata? = nil, ttlMs: Int? = nil,
+            skills: [Skill], nextCursor: String? = nil, meta: Metadata? = nil, timeToLive: Duration? = nil,
             cacheScope: CacheScope? = nil
         ) {
             self.skills = skills
             self.nextCursor = nextCursor
             self.meta = meta
-            self.ttlMs = ttlMs
+            self.timeToLive = timeToLive
             self.cacheScope = cacheScope
         }
 
         private enum CodingKeys: String, CodingKey {
-            case skills, nextCursor, ttlMs, cacheScope
+            case skills, nextCursor, cacheScope
             case meta = "_meta"
+            case timeToLive = "ttlMs"
         }
 
         public init(from decoder: Decoder) throws {
@@ -209,7 +210,7 @@ public enum ListSkills: Method {
             skills = try container.decode([Skill].self, forKey: .skills)
             nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor)
             meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
-            ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
+            timeToLive = container.decodeDuration(forKey: .timeToLive)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
 
@@ -218,7 +219,7 @@ public enum ListSkills: Method {
             try container.encode(skills, forKey: .skills)
             try container.encodeIfPresent(nextCursor, forKey: .nextCursor)
             try container.encodeIfPresent(meta, forKey: .meta)
-            try container.encodeIfPresent(ttlMs, forKey: .ttlMs)
+            try container.encodeMilliseconds(timeToLive, forKey: .timeToLive)
             try container.encodeIfPresent(cacheScope, forKey: .cacheScope)
         }
     }
@@ -246,29 +247,30 @@ public enum GetSkill: Method {
         public var skill: Skill
         /// Metadata of the result.
         public var meta: Metadata?
-        /// How long the result may be reused, in milliseconds (SEP-2549).
-        public var ttlMs: Int?
+        /// How long the result may be reused (SEP-2549).
+        public var timeToLive: Duration?
         /// Who may reuse the result (SEP-2549).
         public var cacheScope: CacheScope?
 
         /// Creates the result of a `skills/get` request.
-        public init(skill: Skill, meta: Metadata? = nil, ttlMs: Int? = nil, cacheScope: CacheScope? = nil) {
+        public init(skill: Skill, meta: Metadata? = nil, timeToLive: Duration? = nil, cacheScope: CacheScope? = nil) {
             self.skill = skill
             self.meta = meta
-            self.ttlMs = ttlMs
+            self.timeToLive = timeToLive
             self.cacheScope = cacheScope
         }
 
         private enum CodingKeys: String, CodingKey {
-            case skill, ttlMs, cacheScope
+            case skill, cacheScope
             case meta = "_meta"
+            case timeToLive = "ttlMs"
         }
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             skill = try container.decode(Skill.self, forKey: .skill)
             meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
-            ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
+            timeToLive = container.decodeDuration(forKey: .timeToLive)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
 
@@ -276,7 +278,7 @@ public enum GetSkill: Method {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(skill, forKey: .skill)
             try container.encodeIfPresent(meta, forKey: .meta)
-            try container.encodeIfPresent(ttlMs, forKey: .ttlMs)
+            try container.encodeMilliseconds(timeToLive, forKey: .timeToLive)
             try container.encodeIfPresent(cacheScope, forKey: .cacheScope)
         }
     }
@@ -289,7 +291,7 @@ public enum ReadResourceDirectory: Method {
     public static let name = "resources/directory/read"
 
     /// The MIME type of a directory resource.
-    public static let directoryMimeType = "inode/directory"
+    public static let directoryMIMEType = "inode/directory"
 
     /// The parameters of `resources/directory/read`.
     public struct Parameters: Hashable, Codable, Sendable {
@@ -308,7 +310,7 @@ public enum ReadResourceDirectory: Method {
     /// The result of `resources/directory/read`.
     public struct Result: Hashable, Codable, Sendable {
         /// The directory's children on this page: files, and subdirectories
-        /// with the MIME type ``ReadResourceDirectory/directoryMimeType``.
+        /// with the MIME type ``ReadResourceDirectory/directoryMIMEType``.
         public var resources: [Resource]
         /// The cursor of the next page, or `nil` on the last page.
         public var nextCursor: String?

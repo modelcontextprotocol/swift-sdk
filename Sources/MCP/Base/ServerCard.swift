@@ -39,7 +39,7 @@ public struct ServerCard: Hashable, Codable, Sendable {
     /// A display name, in 1 to 100 characters.
     public var title: String?
     /// The server's homepage or documentation.
-    public var websiteUrl: String?
+    public var websiteURL: String?
     /// Where the source code is.
     public var repository: Repository?
     /// Icons for a user interface.
@@ -55,7 +55,7 @@ public struct ServerCard: Hashable, Codable, Sendable {
         version: String,
         description: String,
         title: String? = nil,
-        websiteUrl: String? = nil,
+        websiteURL: String? = nil,
         repository: Repository? = nil,
         icons: [Icon]? = nil,
         remotes: [Remote]? = nil,
@@ -66,7 +66,7 @@ public struct ServerCard: Hashable, Codable, Sendable {
         self.version = version
         self.description = description
         self.title = title
-        self.websiteUrl = websiteUrl
+        self.websiteURL = websiteURL
         self.repository = repository
         self.icons = icons
         self.remotes = remotes
@@ -93,14 +93,15 @@ public struct ServerCard: Hashable, Codable, Sendable {
             version: info.version,
             description: description ?? info.description ?? "",
             title: info.title,
-            websiteUrl: info.websiteUrl,
+            websiteURL: info.websiteURL,
             icons: info.icons,
             remotes: [Remote(type: .streamableHTTP, url: endpoint.absoluteString, supportedProtocolVersions: protocolVersions)])
     }
 
     private enum CodingKeys: String, CodingKey {
         case schema = "$schema"
-        case name, version, description, title, websiteUrl, repository, icons, remotes
+        case name, version, description, title, repository, icons, remotes
+        case websiteURL = "websiteUrl"
         case meta = "_meta"
     }
 }
@@ -410,8 +411,8 @@ extension ServerCard {
         if let title, !(1...100).contains(title.unicodeScalars.count) {
             problems.append("title must have 1 to 100 characters")
         }
-        if let websiteUrl, !Self.isAbsoluteURI(websiteUrl) {
-            problems.append("websiteUrl is not a URI: \(websiteUrl)")
+        if let websiteURL, !Self.isAbsoluteURI(websiteURL) {
+            problems.append("websiteUrl is not a URI: \(websiteURL)")
         }
         if let repository, !Self.isAbsoluteURI(repository.url) {
             problems.append("repository.url is not a URI: \(repository.url)")

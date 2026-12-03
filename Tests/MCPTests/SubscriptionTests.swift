@@ -334,7 +334,7 @@ struct SubscriptionTests {
         // U+00C5, and A with U+030A: equal as Swift strings, different on the wire.
         let (precomposed, decomposed) = ("test://\u{C5}", "test://A\u{30A}")
         let (kelvin, kelvinSign) = ("task-K", "task-\u{212A}")
-        let filter = SubscriptionFilter(resourceSubscriptions: [precomposed], taskIds: [kelvin])
+        let filter = SubscriptionFilter(resourceSubscriptions: [precomposed], taskIDs: [kelvin])
         #expect(SubscriptionEvent.resourceUpdated(uri: precomposed).matches(filter))
         #expect(!SubscriptionEvent.resourceUpdated(uri: decomposed).matches(filter))
         #expect(SubscriptionEvent.task(id: kelvin, snapshot: [:]).matches(filter))
@@ -356,7 +356,7 @@ struct SubscriptionTests {
             try await manager.store.insert(
                 TaskRecord(
                     id: id, owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
-                    status: .working, createdAt: Date(), ttlMs: nil, pollIntervalMs: 10))
+                    status: .working, createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10)))
         }
         let server = makeListenServer()
         await server.withTasks(manager)
@@ -376,10 +376,10 @@ struct SubscriptionTests {
 
         let (precomposed, decomposed) = ("file:///caf\u{E9}", "file:///cafe\u{301}")
         let subscription = try await client.listen(
-            .init(resourceSubscriptions: [precomposed, decomposed], taskIds: [signTask, kelvinTask]))
+            .init(resourceSubscriptions: [precomposed, decomposed], taskIDs: [signTask, kelvinTask]))
         let honoredURIs = try #require(subscription.notifications.resourceSubscriptions)
         #expect(honoredURIs.map(ExactString.init) == [ExactString(precomposed), ExactString(decomposed)])
-        let honoredTasks = try #require(subscription.notifications.taskIds)
+        let honoredTasks = try #require(subscription.notifications.taskIDs)
         #expect(honoredTasks.map(ExactString.init) == [ExactString(signTask), ExactString(kelvinTask)])
 
         try await server.notify(ResourceUpdatedNotification.message(.init(uri: precomposed)))
@@ -933,7 +933,7 @@ struct SubscriptionTests {
         }
         // The same limit applies to task IDs, separately.
         await #expect {
-            _ = try await client.listen(.init(taskIds: ["t1", "t2", "t3"]))
+            _ = try await client.listen(.init(taskIDs: ["t1", "t2", "t3"]))
         } throws: { error in
             (error as? MCPError)?.code == -32602
         }

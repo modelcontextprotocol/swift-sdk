@@ -146,7 +146,7 @@ The manager hands each change to each observer in order (one `AsyncStream` per o
 server observes once it created a v1 task or a listen stream names a v2 task, and stops on
 `stop()`. v1: the server that created the task sends `notifications/tasks/status` on its
 connection when the status changes (`sendsStatusNotifications`), without related-task
-metadata. v2: `SubscriptionFilter.taskIds`; the acknowledgement keeps the caller's own v2 tasks;
+metadata. v2: `SubscriptionFilter.taskIDs`; the acknowledgement keeps the caller's own v2 tasks;
 each change is a `SubscriptionEvent.task` with the detailed snapshot, sent as
 `notifications/tasks`.
 

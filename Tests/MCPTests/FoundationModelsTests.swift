@@ -1436,7 +1436,7 @@ import Testing
             #expect(try Client.LanguageModelTool(emptyDescTool, client: client).description == "")
 
             var appOnly = MCP.Tool(name: "app_only", description: "App", inputSchema: schema)
-            appOnly.ui = ToolUIMeta(resourceUri: "ui://app", visibility: [.app])
+            appOnly.ui = ToolUIMeta(resourceURI: "ui://app", visibility: [.app])
             let visibilityError = #expect(throws: MCPError.self) {
                 try Client.LanguageModelTool(appOnly, client: client)
             }
@@ -1450,7 +1450,7 @@ import Testing
         func endToEnd(configuration: Client.Configuration) async throws {
             let weather = FMWeatherTool()
             var viewOnly = try MCP.Tool(FMEchoTool())
-            viewOnly.ui = ToolUIMeta(resourceUri: "ui://echo", visibility: [.app])
+            viewOnly.ui = ToolUIMeta(resourceURI: "ui://echo", visibility: [.app])
             let unsupported = MCP.Tool(
                 name: "unsupported", description: nil,
                 inputSchema: ["type": "object", "properties": ["a": ["allOf": [["type": "string"], ["minLength": 1]]]]])

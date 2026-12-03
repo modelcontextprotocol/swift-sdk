@@ -367,7 +367,7 @@ struct MetaFieldsTests {
         },
         MetaWireCase("TaskSnapshot") {
             TaskSnapshot(
-                taskId: "t1",
+                taskID: "t1",
                 status: .working,
                 createdAt: "2026-01-01T00:00:00Z",
                 lastUpdatedAt: "2026-01-01T00:00:00Z",
@@ -375,16 +375,16 @@ struct MetaFieldsTests {
             )
         },
         MetaWireCase("GetTask.Parameters") {
-            GetTask.Parameters(taskId: "t1", meta: $0)
+            GetTask.Parameters(taskID: "t1", meta: $0)
         },
         MetaWireCase("UpdateTask.Parameters") {
-            UpdateTask.Parameters(taskId: "t1", inputResponses: [:], meta: $0)
+            UpdateTask.Parameters(taskID: "t1", inputResponses: [:], meta: $0)
         },
         MetaWireCase("CancelTask.Parameters") {
-            CancelTask.Parameters(taskId: "t1", meta: $0)
+            CancelTask.Parameters(taskID: "t1", meta: $0)
         },
         MetaWireCase("GetTaskPayload.Parameters") {
-            GetTaskPayload.Parameters(taskId: "t1", meta: $0)
+            GetTaskPayload.Parameters(taskID: "t1", meta: $0)
         },
         MetaWireCase("ListTasks.Result") {
             ListTasks.Result(tasks: [], meta: $0)
@@ -396,7 +396,7 @@ struct MetaFieldsTests {
             CreateElicitation.Parameters.URLParameters(
                 message: "Auth",
                 url: "https://example.com",
-                elicitationId: "e1",
+                elicitationID: "e1",
                 meta: $0
             )
         },
@@ -416,7 +416,7 @@ struct MetaFieldsTests {
             Sampling.ToolUseContent(id: "u1", name: "t", input: [:], meta: $0)
         },
         MetaWireCase("Sampling.ToolResultContent") {
-            Sampling.ToolResultContent(toolUseId: "u1", content: [.text("ok")], meta: $0)
+            Sampling.ToolResultContent(toolUseID: "u1", content: [.text("ok")], meta: $0)
         },
         MetaWireCase("CreateSamplingMessage.Parameters") {
             CreateSamplingMessage.Parameters(messages: [.user(.text("hi"))], maxTokens: 10, meta: $0)

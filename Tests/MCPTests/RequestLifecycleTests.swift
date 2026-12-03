@@ -285,7 +285,7 @@ struct RequestLifecycleTests {
             await answered.set()
         }
         try await client.connect(transport: clientEnd)
-        try await server.notify(CancelledNotification.message(.init(requestId: "unknown", reason: nil)))
+        try await server.notify(CancelledNotification.message(.init(requestID: "unknown", reason: nil)))
         #expect(await eventually { await answered.isSet })
         await client.disconnect()
         await server.stop()

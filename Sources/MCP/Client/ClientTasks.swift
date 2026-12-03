@@ -78,7 +78,7 @@ extension Client {
     /// A handle on the task that `snapshot` describes, for example the
     /// `task` of a `tools/call` result.
     public nonisolated func task(_ snapshot: TaskSnapshot) -> TaskHandle {
-        TaskHandle(id: snapshot.taskId, initial: snapshot, client: self)
+        TaskHandle(id: snapshot.taskID, initial: snapshot, client: self)
     }
 
     /// A handle on the task with identifier `id`, for example one created
@@ -91,14 +91,14 @@ extension Client {
     /// outcome, or the input the task waits for.
     public func getTask(_ id: String) async throws -> TaskSnapshot {
         try validateTasks(GetTask.name)
-        return try await send(GetTask.request(.init(taskId: id))).value
+        return try await send(GetTask.request(.init(taskID: id))).value
     }
 
     /// Answers some or all of a task's input requests, keyed as the task's
     /// `inputRequests` are (`tasks/update`, 2026-07-28).
     public func updateTask(_ id: String, inputResponses: [String: InputResponse]) async throws {
         try validateTasks(UpdateTask.name)
-        _ = try await send(UpdateTask.request(.init(taskId: id, inputResponses: inputResponses))).value
+        _ = try await send(UpdateTask.request(.init(taskID: id, inputResponses: inputResponses))).value
     }
 
     /// Waits for a task to finish and returns the result of its tool call
@@ -109,7 +109,7 @@ extension Client {
     ///   ``ResponseDecodingError`` when its result does not decode.
     public func taskResult(_ id: String) async throws -> CallTool.Result {
         try validateTasks(GetTaskPayload.name)
-        let payload = try await send(GetTaskPayload.request(.init(taskId: id))).value
+        let payload = try await send(GetTaskPayload.request(.init(taskID: id))).value
         return try decodeResponseResult(payload, as: CallTool.Result.self)
     }
 
@@ -128,7 +128,7 @@ extension Client {
     @discardableResult
     public func cancelTask(_ id: String) async throws -> TaskSnapshot? {
         try validateTasks(CancelTask.name)
-        return try await send(CancelTask.request(.init(taskId: id))).value.task
+        return try await send(CancelTask.request(.init(taskID: id))).value.task
     }
 
     /// In strict mode, throws -32601 when the server did not declare tasks.
@@ -184,7 +184,7 @@ extension Client {
                     break
                 }
                 do {
-                    try await waitForTask(handle.id, timeout: options.pollInterval(suggested: snapshot.pollIntervalMs))
+                    try await waitForTask(handle.id, timeout: options.pollInterval(suggested: snapshot.pollInterval))
                     snapshot = try await getTask(handle.id)
                 } catch {
                     abandon(handle.id, after: error)
@@ -219,7 +219,7 @@ extension Client {
                     try await updateTask(handle.id, inputResponses: responses)
                     answered.formUnion(responses.keys)
                 } else {
-                    try await waitForTask(handle.id, timeout: options.pollInterval(suggested: snapshot.pollIntervalMs))
+                    try await waitForTask(handle.id, timeout: options.pollInterval(suggested: snapshot.pollInterval))
                 }
                 snapshot = try await getTask(handle.id)
             } catch {

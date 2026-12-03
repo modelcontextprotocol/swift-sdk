@@ -286,7 +286,12 @@ public enum Sampling {
     /// Content representing the result of a tool execution
     public struct ToolResultContent: Hashable, Codable, Sendable {
         /// ID of the tool use this result corresponds to
-        public let toolUseId: String
+        public let toolUseID: String
+
+        /// Renamed to ``toolUseID``.
+        @available(*, unavailable, renamed: "toolUseID")
+        public var toolUseId: String { fatalError() }
+
         /// Content blocks from tool execution
         public let content: [ContentBlock]
         /// Structured data from tool execution
@@ -346,21 +351,34 @@ public enum Sampling {
 
         /// Creates tool result content.
         public init(
-            toolUseId: String,
+            toolUseID: String,
             content: [ContentBlock],
             structuredContent: [String: Value]? = nil,
             isError: Bool? = nil,
             meta: Metadata? = nil
         ) {
-            self.toolUseId = toolUseId
+            self.toolUseID = toolUseID
             self.content = content
             self.structuredContent = structuredContent
             self.isError = isError
             self.meta = meta
         }
 
+        /// Replaced by ``init(toolUseID:content:structuredContent:isError:meta:)``.
+        @available(*, unavailable, renamed: "init(toolUseID:content:structuredContent:isError:meta:)")
+        public init(
+            toolUseId: String,
+            content: [ContentBlock],
+            structuredContent: [String: Value]? = nil,
+            isError: Bool? = nil,
+            _meta: Metadata? = nil
+        ) {
+            fatalError()
+        }
+
         private enum CodingKeys: String, CodingKey {
-            case toolUseId, content, structuredContent, isError
+            case toolUseID = "toolUseId"
+            case content, structuredContent, isError
             case meta = "_meta"
         }
     }
@@ -393,7 +411,8 @@ extension Sampling.Message.Content.ContentBlock: Codable {
     private enum CodingKeys: String, CodingKey {
         case type, text, data, mimeType
         case id, name, input
-        case toolUseId, content, structuredContent, isError
+        case toolUseID = "toolUseId"
+        case content, structuredContent, isError
         case meta = "_meta"
     }
 
@@ -420,13 +439,13 @@ extension Sampling.Message.Content.ContentBlock: Codable {
             let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             self = .toolUse(Sampling.ToolUseContent(id: id, name: name, input: input, meta: meta))
         case "tool_result":
-            let toolUseId = try container.decode(String.self, forKey: .toolUseId)
+            let toolUseID = try container.decode(String.self, forKey: .toolUseID)
             let content = try container.decode([Sampling.ToolResultContent.ContentBlock].self, forKey: .content)
             let structuredContent = try container.decodeIfPresent([String: Value].self, forKey: .structuredContent)
             let isError = try container.decodeIfPresent(Bool.self, forKey: .isError)
             let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             self = .toolResult(Sampling.ToolResultContent(
-                toolUseId: toolUseId,
+                toolUseID: toolUseID,
                 content: content,
                 structuredContent: structuredContent,
                 isError: isError,
@@ -463,7 +482,7 @@ extension Sampling.Message.Content.ContentBlock: Codable {
             try container.encodeIfPresent(toolUse.meta, forKey: .meta)
         case .toolResult(let toolResult):
             try container.encode("tool_result", forKey: .type)
-            try container.encode(toolResult.toolUseId, forKey: .toolUseId)
+            try container.encode(toolResult.toolUseID, forKey: .toolUseID)
             try container.encode(toolResult.content, forKey: .content)
             try container.encodeIfPresent(toolResult.structuredContent, forKey: .structuredContent)
             try container.encodeIfPresent(toolResult.isError, forKey: .isError)
@@ -864,7 +883,7 @@ extension CreateSamplingMessage.Parameters {
             for block in blocks {
                 switch block {
                 case .toolUse(let use): uses.append(use.id)
-                case .toolResult(let result): results.append(result.toolUseId)
+                case .toolResult(let result): results.append(result.toolUseID)
                 case .unknown: break
                 default: others += 1
                 }
@@ -890,7 +909,7 @@ extension CreateSamplingMessage.Parameters {
             }
             let next = messages[index + 1]
             let answers = Set(next.content.asArray.compactMap { block -> String? in
-                if case .toolResult(let result) = block { return result.toolUseId }
+                if case .toolResult(let result) = block { return result.toolUseID }
                 return nil
             })
             if next.role != .user || answers.isEmpty {

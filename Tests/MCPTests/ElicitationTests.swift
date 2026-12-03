@@ -160,7 +160,7 @@ struct Elicitation2025_11_25Tests {
             .init(
                 message: "Please authenticate",
                 url: "https://example.com/auth",
-                elicitationId: "elicit-123"
+                elicitationID: "elicit-123"
             )
         )
 
@@ -191,7 +191,7 @@ struct Elicitation2025_11_25Tests {
         let decoder = JSONDecoder()
 
         let notification = ElicitationCompleteNotification.Parameters(
-            elicitationId: "elicit-456"
+            elicitationID: "elicit-456"
         )
 
         let data = try encoder.encode(notification)
@@ -329,7 +329,7 @@ struct ElicitationIntegrationTests {
             if case .url(let urlParams) = parameters {
                 #expect(urlParams.message == "Please authenticate")
                 #expect(urlParams.url == "https://example.com/auth")
-                #expect(urlParams.elicitationId.isEmpty == false)
+                #expect(urlParams.elicitationID.isEmpty == false)
                 #expect(urlParams.meta?["provider"]?.stringValue == "oauth")
 
                 // Return accepted response

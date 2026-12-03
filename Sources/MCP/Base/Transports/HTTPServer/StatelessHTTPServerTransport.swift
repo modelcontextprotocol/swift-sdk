@@ -628,7 +628,7 @@ public actor StatelessHTTPServerTransport: Transport {
         guard let exchange = exchanges.removeValue(forKey: internalID) else { return }
         exchange.outgoing.finish()
         let cancelled = CancelledNotification.message(
-            .init(requestId: internalID, reason: "Client disconnected"))
+            .init(requestID: internalID, reason: "Client disconnected"))
         if let data = try? JSONEncoder().encode(cancelled) {
             incomingContinuation.yield(data)
         }
@@ -654,7 +654,7 @@ public actor StatelessHTTPServerTransport: Transport {
         exchange.outgoing.yield(.cancelled)
         exchange.outgoing.finish()
         let cancelled = CancelledNotification.message(
-            .init(requestId: internalID, reason: "Cancelled by the client"))
+            .init(requestID: internalID, reason: "Cancelled by the client"))
         return try? JSONEncoder().encode(cancelled)
     }
 

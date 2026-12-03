@@ -17,8 +17,8 @@ public enum ServerDiscover: Method {
         public let instructions: String?
         /// Result metadata; carries `io.modelcontextprotocol/serverInfo`.
         public var meta: Metadata?
-        /// How long the result may be reused, in milliseconds (SEP-2549).
-        public var ttlMs: Int?
+        /// How long the result may be reused (SEP-2549).
+        public var timeToLive: Duration?
         /// Who may reuse the result (SEP-2549).
         public var cacheScope: CacheScope?
 
@@ -28,20 +28,21 @@ public enum ServerDiscover: Method {
             capabilities: Server.Capabilities,
             instructions: String? = nil,
             meta: Metadata? = nil,
-            ttlMs: Int? = nil,
+            timeToLive: Duration? = nil,
             cacheScope: CacheScope? = nil
         ) {
             self.supportedVersions = supportedVersions
             self.capabilities = capabilities
             self.instructions = instructions
             self.meta = meta
-            self.ttlMs = ttlMs
+            self.timeToLive = timeToLive
             self.cacheScope = cacheScope
         }
 
         private enum CodingKeys: String, CodingKey {
-            case supportedVersions, capabilities, instructions, ttlMs, cacheScope
+            case supportedVersions, capabilities, instructions, cacheScope
             case meta = "_meta"
+            case timeToLive = "ttlMs"
         }
 
         public init(from decoder: Decoder) throws {
@@ -50,8 +51,18 @@ public enum ServerDiscover: Method {
             capabilities = try container.decode(Server.Capabilities.self, forKey: .capabilities)
             instructions = try container.decodeIfPresent(String.self, forKey: .instructions)
             meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
-            ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
+            timeToLive = container.decodeDuration(forKey: .timeToLive)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(supportedVersions, forKey: .supportedVersions)
+            try container.encode(capabilities, forKey: .capabilities)
+            try container.encodeIfPresent(instructions, forKey: .instructions)
+            try container.encodeIfPresent(meta, forKey: .meta)
+            try container.encodeMilliseconds(timeToLive, forKey: .timeToLive)
+            try container.encodeIfPresent(cacheScope, forKey: .cacheScope)
         }
 
         /// The server that produced the result, from `_meta`.

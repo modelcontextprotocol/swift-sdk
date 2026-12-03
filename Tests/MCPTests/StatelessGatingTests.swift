@@ -292,7 +292,7 @@ struct StatelessGatingTests {
     func lenientDiscoverResult() throws {
         let json = #"{"supportedVersions":["2026-07-28"],"capabilities":{},"ttlMs":"x","cacheScope":"team"}"#
         let result = try JSONDecoder().decode(ServerDiscover.Result.self, from: Data(json.utf8))
-        #expect(result.ttlMs == nil)
+        #expect(result.timeToLive == nil)
         #expect(result.cacheScope == "team")
     }
 }
@@ -742,8 +742,8 @@ struct ServerConfigurationCodingTests {
     func roundTrips() throws {
         let configuration = Server.Configuration(
             strict: true, protocolVersions: Version.handshake,
-            cacheHints: ["tools/list": CacheHint(ttlMs: 1000, scope: .public)],
-            defaultCacheHint: CacheHint(ttlMs: 5, scope: .private))
+            cacheHints: ["tools/list": CacheHint(timeToLive: .seconds(1), scope: .public)],
+            defaultCacheHint: CacheHint(timeToLive: .milliseconds(5), scope: .private))
         let data = try JSONEncoder().encode(configuration)
         #expect(try JSONDecoder().decode(Server.Configuration.self, from: data) == configuration)
     }

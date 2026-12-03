@@ -104,7 +104,7 @@ struct ServerTests {
         #expect(result.serverInfo.version == "1.0")
         #expect(result.serverInfo.title == "Test Server")
         #expect(result.serverInfo.description == "A server used for testing")
-        #expect(result.serverInfo.websiteUrl == "https://example.com")
+        #expect(result.serverInfo.websiteURL == "https://example.com")
         #expect(result.serverInfo.icons == icons)
         #expect(result.instructions == "Use this server for tests")
 

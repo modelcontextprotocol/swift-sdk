@@ -39,8 +39,8 @@ func makeReportServer(tasks: TaskManager = TaskManager()) async -> Server {
 func makeTaskManager(authenticatedUser: @escaping @Sendable (HTTPRequest) -> String?) -> TaskManager {
     TaskManager(
         configuration: .init(
-            defaultTTL: .seconds(600),  // when the client asks for none
-            maximumTTL: .seconds(3600),  // a longer requested ttl is shortened
+            defaultTimeToLive: .seconds(600),  // when the client asks for none
+            maximumTimeToLive: .seconds(3600),  // a longer requested ttl is shortened
             pollInterval: .seconds(2),
             maxActiveTasks: 200,
             maxActiveTasksPerPrincipal: 10)
