@@ -56,7 +56,7 @@ public enum Elicitation {
             description: String? = nil,
             properties: [String: Value] = [:],
             required: [String]? = nil,
-            type: String = "object"
+            type: SchemaType = .object
         ) {
             fatalError()
         }
