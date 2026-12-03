@@ -64,7 +64,7 @@ swift-sdk/
 │   │   └── Authorization/             # OAuth 2.1 client support for `HTTPClientTransport`
 │   ├── Client/                        # `Client` actor; client features (sampling, elicitation, roots)
 │   ├── Server/                        # `Server` actor; server features (tools, resources, prompts, ...)
-│   ├── Extensions/                    # Extensions on Foundation types (e.g. `Data` data URL encoding)
+│   ├── Extensions/                    # Extensions on Foundation types (e.g. the base64 coding of binary fields)
 │   └── MCP.docc/                      # DocC catalog
 ├── Tests/MCPTests/                  # Swift Testing suites
 │   └── Helpers/                       # MockTransport, WireExchange (`expectWire`), RawPeer, ...

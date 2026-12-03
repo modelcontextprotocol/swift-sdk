@@ -177,6 +177,72 @@ struct TaskWireTests {
         #expect(try encoded(built).objectValue?["ttlMs"] == 1000)
     }
 
+    @Test("Task timing fields decode leniently in both generations", arguments: millisecondCases)
+    func lenientTimings(literal: String, expected: Int?) throws {
+        let v2 = try decoded(
+            TaskSnapshot.self,
+            #"{"taskId":"a","status":"working","createdAt":"x","ttlMs":\#(literal),"pollIntervalMs":\#(literal)}"#)
+        #expect(v2.generation == .v2)
+        #expect(v2.ttlMs == expected)
+        #expect(v2.pollIntervalMs == expected)
+        let v1 = try decoded(
+            TaskSnapshot.self,
+            #"{"taskId":"a","status":"working","createdAt":"x","ttl":\#(literal),"pollInterval":\#(literal)}"#)
+        #expect(v1.generation == .v1)
+        #expect(v1.ttlMs == expected)
+        #expect(v1.pollIntervalMs == expected)
+        #expect(try decoded(TaskMetadata.self, #"{"ttl":\#(literal)}"#).ttl == expected)
+        #expect(try decoded(TaskMetadata.self, "{}").ttl == nil)
+    }
+
+    @Test("Task payloads from other SDKs decode")
+    func otherSDKPayloads() throws {
+        // The result that creates a task at 2025-11-25, as the TypeScript SDK sends it.
+        let created = try decoded(
+            CallTool.Result.self,
+            #"{"task":{"taskId":"t","status":"working","createdAt":"2026-01-01T00:00:00Z","lastUpdatedAt":"2026-01-01T00:00:00Z","ttl":60000,"pollInterval":100}}"#
+        )
+        let task = try #require(created.task)
+        #expect(task.generation == .v1)
+        #expect(task.ttlMs == 60_000)
+        #expect(task.pollIntervalMs == 100)
+        // Floats from a dynamically typed peer, and null.
+        let float = try decoded(
+            TaskSnapshot.self,
+            #"{"taskId":"t","status":"working","createdAt":"x","ttlMs":300000.0,"pollIntervalMs":null}"#)
+        #expect(float.ttlMs == 300_000)
+        #expect(float.pollIntervalMs == nil)
+        let unlimited = try decoded(
+            TaskSnapshot.self, #"{"taskId":"t","status":"working","createdAt":"x","ttl":null,"pollInterval":5000.0}"#)
+        #expect(unlimited.generation == .v1)
+        #expect(unlimited.ttlMs == nil)
+        #expect(unlimited.pollIntervalMs == 5000)
+    }
+
+    @Test("Task timing fields encode as integers")
+    func timingGoldens() throws {
+        #expect(try wireString(TaskMetadata(ttl: 60_000)) == #"{"ttl":60000}"#)
+        #expect(try wireString(TaskMetadata()) == "{}")
+        #expect(
+            try wireString(record(ttlMs: 60_000).snapshot(detailed: false))
+                == #"{"createdAt":"2026-09-21T14:13:20.250Z","lastUpdatedAt":"2026-09-21T14:13:20.250Z","pollIntervalMs":500,"status":"working","taskId":"t1","ttlMs":60000}"#
+        )
+        #expect(
+            try wireString(record(Version.v2025_11_25, ttlMs: nil).snapshot(detailed: false))
+                == #"{"createdAt":"2026-09-21T14:13:20.250Z","lastUpdatedAt":"2026-09-21T14:13:20.250Z","pollInterval":500,"status":"working","taskId":"t1","ttl":null}"#
+        )
+    }
+
+    @Test("A stored task record keeps its keys")
+    func storedRecordKeys() throws {
+        let stored = try wireString(record())
+        #expect(
+            stored
+                == #"{"createdAt":811692800.25,"id":"t1","inputRequests":{},"lastUpdatedAt":811692800.25,"method":"tools/call","pollIntervalMs":500,"protocolVersion":"2026-07-28","status":"working","ttlMs":60000}"#
+        )
+        #expect(try decoded(TaskRecord.self, stored) == record())
+    }
+
     @Test("The result that creates a task: flat at 2026-07-28, nested at 2025-11-25")
     func createTaskResult() throws {
         let v2 = CallTool.Result.creating(record().snapshot(detailed: false))
@@ -257,7 +323,7 @@ struct TaskWireTests {
         #expect(!Version.profile(for: Version.v2026_07_28).usesTaskAugmentation)
     }
 
-    @Test("Timestamps, identifiers and durations")
+    @Test("Timestamps and identifiers")
     func helpers() {
         #expect(TaskTimestamp.string(from: Date(timeIntervalSince1970: 0)) == "1970-01-01T00:00:00.000Z")
         #expect(TaskTimestamp.date(from: "2026-09-21T14:13:20.250Z") == created)
@@ -266,9 +332,43 @@ struct TaskWireTests {
         let ids = Set((0..<100).map { _ in TaskIdentifier.make() })
         #expect(ids.count == 100)
         #expect(ids.allSatisfy { $0.count == 22 && !$0.contains("+") && !$0.contains("/") && !$0.contains("=") })
-        #expect(Duration.milliseconds(1500).wholeMilliseconds == 1500)
-        #expect(Duration.microseconds(1).wholeMilliseconds == 1)
-        #expect(Duration.zero.wholeMilliseconds == 0)
+    }
+
+    // Seconds since 1970, not `Date`s: on Linux `Date.description` traps for some of these
+    // dates, and Swift Testing prints each argument.
+    @Test(
+        "A stored date outside 1970 to 9999 is written as the nearer bound, and reads back",
+        arguments: [
+            (1_790_000_000.25, "2026-09-21T14:13:20.250Z", 1_790_000_000.25), (0, "1970-01-01T00:00:00.000Z", 0),
+            (253_402_300_799, "9999-12-31T23:59:59.000Z", 253_402_300_799),
+            (-1, "1970-01-01T00:00:00.000Z", 0), (-1e12, "1970-01-01T00:00:00.000Z", 0),
+            (-.infinity, "1970-01-01T00:00:00.000Z", 0), (.nan, "1970-01-01T00:00:00.000Z", 0),
+            (253_402_300_800, "9999-12-31T23:59:59.000Z", 253_402_300_799),
+            (.infinity, "9999-12-31T23:59:59.000Z", 253_402_300_799),
+        ] as [(TimeInterval, String, TimeInterval)])
+    func outOfRangeTimestamps(seconds: TimeInterval, expected: String, readBack: TimeInterval) throws {
+        let date = Date(timeIntervalSince1970: seconds)
+        let string = TaskTimestamp.string(from: date)
+        #expect(string == expected)
+        let parsed = try #require(TaskTimestamp.date(from: string))
+        #expect(abs(parsed.timeIntervalSince1970 - readBack) < 0.001)
+        let record = TaskRecord(
+            id: "t", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name, createdAt: date,
+            ttlMs: nil, pollIntervalMs: nil)
+        let snapshot = record.snapshot(detailed: true)
+        #expect(snapshot.createdAt == expected)
+        #expect(snapshot.lastUpdatedAt == expected)
+    }
+
+    @Test(
+        "A date just before the 2001 reference epoch clamps milliseconds to 999 instead of emitting .1000Z",
+        arguments: [-1e-17, -Double.leastNormalMagnitude, -Double.leastNonzeroMagnitude])
+    func subFemtosecondNegativeReferenceDate(intervalSinceReferenceDate: TimeInterval) throws {
+        let date = Date(timeIntervalSinceReferenceDate: intervalSinceReferenceDate)
+        let string = TaskTimestamp.string(from: date)
+        #expect(string == "2000-12-31T23:59:59.999Z")
+        let parsed = try #require(TaskTimestamp.date(from: string))
+        #expect(abs(parsed.timeIntervalSinceReferenceDate - (-0.001)) < 0.0005)
     }
 
     @Test("Mcp-Name carries the task id of tasks/get, tasks/update and tasks/cancel")
@@ -1324,6 +1424,8 @@ struct ClientTaskTests {
         #expect(options.pollInterval(suggested: 60_000) == .seconds(2))
         #expect(options.pollInterval(suggested: nil) == .milliseconds(700))
         #expect(options.pollInterval(suggested: 250) == .milliseconds(250))
+        #expect(options.pollInterval(suggested: Int.max) == options.maximumPollInterval)
+        #expect(options.pollInterval(suggested: 0) == options.minimumPollInterval)
 
         let configuration = Client.Configuration(tasks: options)
         let data = try JSONEncoder().encode(configuration)
@@ -1332,6 +1434,50 @@ struct ClientTaskTests {
         #expect(old.tasks == nil)
         let partial = try JSONDecoder().decode(Client.Configuration.Tasks.self, from: Data("{}".utf8))
         #expect(partial == .init())
+    }
+
+    @Test("Saved task options write durations in milliseconds")
+    func savedTaskOptions() throws {
+        #expect(
+            try wireString(Client.Configuration.Tasks())
+                == #"{"augmentation":"whenRequired","defaultPollIntervalMs":1000,"maximumPollIntervalMs":30000,"minimumPollIntervalMs":100}"#
+        )
+        let options = Client.Configuration.Tasks(
+            minimumPollInterval: .microseconds(2500), maximumPollInterval: .seconds(Int64.max),
+            defaultPollInterval: .seconds(-1), augmentation: .whenSupported, requestedTTL: .seconds(90))
+        let saved = try wireString(options)
+        #expect(
+            saved
+                == #"{"augmentation":"whenSupported","defaultPollIntervalMs":0,"maximumPollIntervalMs":\#(Int.max),"minimumPollIntervalMs":2,"requestedTimeToLiveMs":90000}"#
+        )
+        let loaded = try JSONDecoder().decode(Client.Configuration.Tasks.self, from: Data(saved.utf8))
+        #expect(loaded.minimumPollInterval == .milliseconds(2))
+        #expect(loaded.maximumPollInterval == .milliseconds(Int.max))
+        #expect(loaded.defaultPollInterval == .zero)
+        #expect(loaded.requestedTTL == .seconds(90))
+        let invalid = #"{"minimumPollIntervalMs":-5,"defaultPollIntervalMs":"soon","requestedTimeToLiveMs":null}"#
+        #expect(try JSONDecoder().decode(Client.Configuration.Tasks.self, from: Data(invalid.utf8)) == .init())
+    }
+
+    @Test("Task options saved with the old duration form still decode")
+    func oldTaskOptions() throws {
+        func old(_ duration: Duration) throws -> String {
+            String(decoding: try JSONEncoder().encode(duration), as: UTF8.self)
+        }
+        let saved = """
+            {"minimumPollInterval":\(try old(.milliseconds(5))),"maximumPollInterval":\(try old(.seconds(3))),\
+            "defaultPollInterval":\(try old(.milliseconds(1500))),"requestedTTL":\(try old(.seconds(60)))}
+            """
+        let options = try JSONDecoder().decode(Client.Configuration.Tasks.self, from: Data(saved.utf8))
+        #expect(
+            options
+                == .init(
+                    minimumPollInterval: .milliseconds(5), maximumPollInterval: .seconds(3),
+                    defaultPollInterval: .milliseconds(1500), requestedTTL: .seconds(60)))
+        // The millisecond key wins over the old one.
+        let both = Data(#"{"requestedTimeToLiveMs":1000,"requestedTTL":\#(try old(.seconds(60)))}"#.utf8)
+        #expect(try JSONDecoder().decode(Client.Configuration.Tasks.self, from: both).requestedTTL == .seconds(1))
+        #expect(!(try wireString(options).contains("requestedTTL")))
     }
 }
 
@@ -1778,6 +1924,31 @@ struct HandshakeClientTaskTests {
         try await manager.cancel(task.taskId)
         await #expect(throws: TaskCancelledError.self) { try await drive.value }
         #expect(ContinuousClock.now - start < .seconds(5))
+    }
+
+    @Test(
+        "A client asks for a task lifetime in whole milliseconds",
+        arguments: [
+            (Duration.seconds(Int64.max), String(Int.max)), (.microseconds(1500), "1"), (.seconds(-1), "0"),
+        ])
+    func requestedLifetime(requested: Duration, ttl: String) async throws {
+        let server = await makeTaskServer(manager: TaskManager())
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        try await server.start(transport: serverTransport)
+        let transport = FlakyTransport(clientTransport)
+        let client = Client(
+            name: "c", version: "1",
+            configuration: .init(protocolMode: .handshake, tasks: .init(requestedTTL: requested)))
+        try await client.connect(transport: transport)
+        defer { Task { await client.disconnect(); await server.stop() } }
+        _ = try await client.listTools()
+
+        #expect(try await client.startToolCall(name: "must").value.task != nil)
+        let call = try #require(
+            await transport.sent.last {
+                (try? JSONDecoder().decode(Value.self, from: Data($0.utf8)))?.objectValue?["method"] == "tools/call"
+            })
+        #expect(call.contains(#""task":{"ttl":\#(ttl)}"#))
     }
 
     @Test("A tool the client has not listed is called without a task")
@@ -2395,6 +2566,126 @@ struct TaskLifecycleEdgeTests {
         #expect(await manager.changeWaiterCount(short.id) == 0)
     }
 
+    @Test("Waiting on a task with the longest lifetime a client can ask for ends at its timeout")
+    func longestLifetimeWait() async throws {
+        let manager = TaskManager(configuration: .init(maximumTTL: nil))
+        let record = try #require(
+            try await manager.create(
+                context: Server.HandlerContext(id: 1, httpContext: nil), method: CallTool.name,
+                protocolVersion: Version.v2025_11_25, requestedTTL: Int.max, ttl: nil, pollInterval: nil))
+        #expect(record.ttlMs == Int.max)
+        try await manager.waitForChange(record.id, from: record, timeout: .milliseconds(1))
+        #expect(await manager.changeWaiterCount(record.id) == 0)
+    }
+
+    // Creation dates a `TaskStore` may return, from a corrupt row or another epoch unit:
+    // not finite, or finite but past the range of `Duration`. They are seconds since the
+    // reference date, not `Date`s: Swift Testing prints each argument, and on Linux
+    // `Date.description` traps for some of these dates.
+    @Test(
+        "Waiting on a stored task with a creation date out of range ends instead of trapping",
+        arguments: [
+            Double.infinity, -.infinity, .nan, 1e300, -1e300, 1e21,
+            Date.distantFuture.timeIntervalSinceReferenceDate,
+        ])
+    func outOfRangeCreationDateWait(createdAt: TimeInterval) async throws {
+        let store = InMemoryTaskStore()
+        let record = TaskRecord(
+            id: "foreign", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
+            createdAt: Date(timeIntervalSinceReferenceDate: createdAt), ttlMs: 60_000, pollIntervalMs: 50)
+        await store.insert(record)
+        let manager = TaskManager(store: store)
+        let start = ContinuousClock.now
+        try await manager.waitForChange(record.id, from: record, timeout: .milliseconds(100))
+        let elapsed = ContinuousClock.now - start
+        // Already-expired dates (`-.infinity`, `-1e300`) finish at once; `NaN` and future
+        // dates keep the timeout and wait for the poll interval instead of busy-spinning.
+        if createdAt.isNaN || createdAt > 0 {
+            #expect(elapsed >= .milliseconds(40))
+        }
+        #expect(elapsed < .seconds(5))
+    }
+
+    @Test(
+        "Waiting on a foreign task with a non-positive poll interval still sleeps",
+        arguments: [0, -5])
+    func foreignNonPositivePollIntervalSleeps(pollIntervalMs: Int) async throws {
+        let store = InMemoryTaskStore()
+        let record = TaskRecord(
+            id: "foreign", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
+            createdAt: Date(), ttlMs: 60_000, pollIntervalMs: pollIntervalMs)
+        await store.insert(record)
+        let manager = TaskManager(store: store, configuration: .init(pollInterval: .milliseconds(60)))
+        let start = ContinuousClock.now
+        try await manager.waitForChange(record.id, from: record, timeout: .milliseconds(200))
+        let elapsed = ContinuousClock.now - start
+        #expect(elapsed >= .milliseconds(45))
+        #expect(elapsed < .seconds(5))
+    }
+
+    @Test("Waiting on a foreign task with no poll interval clamps a non-positive configured interval")
+    func foreignZeroConfiguredPollIntervalSleeps() async throws {
+        let store = InMemoryTaskStore()
+        let record = TaskRecord(
+            id: "foreign", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
+            createdAt: Date(), ttlMs: 60_000, pollIntervalMs: nil)
+        await store.insert(record)
+        let manager = TaskManager(store: store, configuration: .init(pollInterval: .zero))
+        let start = ContinuousClock.now
+        for _ in 0..<20 {
+            try await manager.waitForChange(record.id, from: record, timeout: .milliseconds(200))
+        }
+        let elapsed = ContinuousClock.now - start
+        #expect(elapsed >= .milliseconds(15))
+        #expect(elapsed < .seconds(5))
+    }
+
+    @Test("TaskRecord change detection treats two NaN dates as unchanged")
+    func taskRecordIsUnchangedWithNaNDates() {
+        let nanDate = Date(timeIntervalSinceReferenceDate: .nan)
+        let base = TaskRecord(
+            id: "t", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
+            createdAt: nanDate, lastUpdatedAt: nanDate, ttlMs: 60_000, pollIntervalMs: 50)
+        #expect(base.isUnchanged(from: base))
+        var statusChanged = base
+        statusChanged.status = .completed
+        #expect(!statusChanged.isUnchanged(from: base))
+        var updatedDate = base
+        updatedDate.lastUpdatedAt = Date(timeIntervalSince1970: 0)
+        #expect(!updatedDate.isUnchanged(from: base))
+    }
+
+    // The clock starts before the task is created, so the task expires at least 200 ms
+    // after it, and a sleep never ends early: the lower bound holds under any load.
+    @Test("A wait on a task that runs here ends at its expiry, before a longer timeout")
+    func waitEndsAtExpiry() async throws {
+        let manager = TaskManager()
+        let start = ContinuousClock.now
+        let record = try #require(
+            try await manager.create(
+                context: Server.HandlerContext(id: 1, httpContext: nil), method: CallTool.name,
+                protocolVersion: Version.v2026_07_28, requestedTTL: nil, ttl: .milliseconds(200), pollInterval: nil))
+        try await manager.waitForChange(record.id, from: record, timeout: .seconds(30))
+        let elapsed = ContinuousClock.now - start
+        #expect(elapsed >= .milliseconds(150))
+        #expect(elapsed < .seconds(10))
+    }
+
+    @Test("A wait on a stored task that runs elsewhere ends at its expiry, before its poll interval")
+    func foreignWaitEndsAtExpiry() async throws {
+        let store = InMemoryTaskStore()
+        let start = ContinuousClock.now
+        let record = TaskRecord(
+            id: "foreign", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
+            createdAt: Date(), ttlMs: 200, pollIntervalMs: 60_000)
+        await store.insert(record)
+        let manager = TaskManager(store: store)
+        try await manager.waitForChange(record.id, from: record, timeout: .seconds(30))
+        let elapsed = ContinuousClock.now - start
+        #expect(elapsed >= .milliseconds(150))
+        #expect(elapsed < .seconds(10))
+    }
+
     @Test("tasks/result polls a task that runs in another process at its poll interval")
     func foreignTaskIsPolled() async throws {
         let store = CountingTaskStore()
@@ -2504,12 +2795,15 @@ struct TaskLifecycleEdgeTests {
 private actor FlakyTransport: TransportWrapper {
     nonisolated let wrapped: any Transport
     private var failing: String?
+    /// Every message sent, as JSON text.
+    private(set) var sent: [String] = []
 
     init(_ wrapped: any Transport) { self.wrapped = wrapped }
 
     func failNext(_ method: String) { failing = method }
 
     func send(_ data: Data, options: TransportSendOptions) async throws {
+        sent.append(String(decoding: data, as: UTF8.self))
         if let failing, (try? JSONDecoder().decode(Value.self, from: data))?.objectValue?["method"] == .string(failing) {
             self.failing = nil
             throw MCPError.transportError(POSIXError(.ECONNRESET))

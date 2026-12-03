@@ -99,12 +99,10 @@ public struct Skill: Hashable, Codable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         uri = try container.decode(String.self, forKey: .uri)
-        // As written: a `data:` URL in the frontmatter stays a string.
-        frontmatter = try container.decode([String: Value.Preserved].self, forKey: .frontmatter)
-            .mapValues(\.value)
+        frontmatter = try container.decode([String: Value].self, forKey: .frontmatter)
         if let manifest = try? container.decode([SkillResource].self, forKey: .resources) {
             resources = .manifest(manifest)
-        } else if let value = try container.decodeIfPresent(Value.Preserved.self, forKey: .resources)?.value {
+        } else if let value = try container.decodeIfPresent(Value.self, forKey: .resources) {
             resources = value == "dynamic" ? .dynamic : .unrecognized(value)
         } else {
             resources = .unrecognized(.null)
@@ -209,7 +207,7 @@ public enum ListSkills: Method {
             skills = try container.decode([Skill].self, forKey: .skills)
             nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor)
             _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-            ttlMs = container.decodeTTL(forKey: .ttlMs)
+            ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
 
@@ -267,7 +265,7 @@ public enum GetSkill: Method {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             skill = try container.decode(Skill.self, forKey: .skill)
             _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-            ttlMs = container.decodeTTL(forKey: .ttlMs)
+            ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
 

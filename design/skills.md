@@ -68,10 +68,9 @@ continuation, so neither the client actor nor a cooperative thread is held. The 
 bounded and happens on registration and on load only. `FuzzFrontmatter` parses arbitrary
 documents with both schemas.
 
-Comparison is JSON equality: numbers by value (`1` equals `1.0`), key order ignored, and a
-`data:` URL string equal to the `Value.data` it decodes to. Entries decode their frontmatter
-with strings as written (`Value.Preserved`), and handler results now become `Value`s the same
-way, so a server sends the frontmatter it parsed byte for byte.
+Comparison is JSON equality: numbers by value (`1` equals `1.0`), key order ignored, and
+strings as strings. `Value` keeps every string as written, `data:` URLs included, so a server
+sends the frontmatter it parsed byte for byte.
 
 ### Wire types (`Base/SkillTypes.swift`)
 

@@ -84,7 +84,6 @@ on one side and the `Value` cases on the other:
 | `.bool` | `.bool` |
 | `.int`, `.double` | `.number(Double)` |
 | `.string` | `.string` |
-| `.data(mimeType:_:)` | `.string`, as the `data:` URL it is encoded as on the wire |
 | `.array` | `.array` |
 | `.object` | `.structure(properties:orderedKeys:)` |
 

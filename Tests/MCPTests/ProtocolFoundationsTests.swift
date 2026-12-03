@@ -282,16 +282,14 @@ struct MCPErrorWireTests {
         #expect(items.first?["url"] as? String == uri)
     }
 
-    @Test("Server error data from a message decoder still holds data: URLs as data")
+    @Test("Server error data keeps data: URL strings")
     func testServerErrorDataURL() throws {
-        let decoder = JSONDecoder()
-        decoder.userInfo[.valuePreservesStrings] = true
-        let error = try decoder.decode(
+        let error = try JSONDecoder().decode(
             MCPError.self,
             from: Data(#"{"code":-32010,"message":"m","data":{"u":"data:,hi"}}"#.utf8))
-        #expect(
-            error == .serverError(
-                code: -32010, message: "m", data: ["u": .data(mimeType: "text/plain", Data("hi".utf8))]))
+        #expect(error == .serverError(code: -32010, message: "m", data: ["u": "data:,hi"]))
+        #expect(error.data == ["u": .string("data:,hi")])
+        #expect(try wireString(error) == #"{"code":-32010,"data":{"u":"data:,hi"},"message":"m"}"#)
     }
 }
 
@@ -385,13 +383,13 @@ struct EnvelopeMetaTests {
         #expect(content?.first?["text"] as? String == "data:,hello")
     }
 
-    @Test("A Value result still decodes data: URLs as data for the caller")
+    @Test("A Value result keeps data: URL strings for the caller")
     func testPendingValueResult() async throws {
         let result: Value = try await withCheckedThrowingContinuation { continuation in
             AnyPendingRequest(PendingRequest<Value>(continuation: continuation))
                 .resume(returning: Value.object(["u": .string("data:,hi")]))
         }
-        #expect(result == ["u": .data(mimeType: "text/plain", Data("hi".utf8))])
+        #expect(result == ["u": .string("data:,hi")])
     }
 
     @Test("Typed _meta accessors")
@@ -491,6 +489,158 @@ struct ResultTypeAndCacheTests {
         #expect(Value.object(["resultType": "input_required"]).resultType == .inputRequired)
         #expect(try JSONDecoder().decode(ResultType.self, from: JSONEncoder().encode(ResultType.inputRequired)) == .inputRequired)
         #expect(ResultType.complete.rawValue == "complete")
+    }
+
+    @Test("Millisecond fields decode leniently on every result", arguments: millisecondCases)
+    func testMillisecondsOnEveryResult(literal: String, expected: Int?) throws {
+        let skill = Skill(
+            uri: "skill://a/SKILL.md", frontmatter: ["name": "a", "description": "d"], resources: .dynamic)
+        let results: [any Codable & CacheableResult] = [
+            ListTools.Result(tools: []),
+            ListPrompts.Result(prompts: []),
+            ListResources.Result(resources: []),
+            ListResourceTemplates.Result(templates: []),
+            ReadResource.Result(contents: []),
+            ServerDiscover.Result(supportedVersions: [Version.v2026_07_28], capabilities: .init()),
+            ListSkills.Result(skills: [skill]),
+            GetSkill.Result(skill: skill),
+        ]
+        for result in results {
+            #expect(try cacheTTL(of: result, member: #""ttlMs":\#(literal)"#) == expected, "\(type(of: result))")
+            #expect(try cacheTTL(of: result, member: nil) == nil, "\(type(of: result))")
+        }
+    }
+
+    @Test("Cache hints encode as integers")
+    func testCacheHintsEncodeAsIntegers() throws {
+        #expect(
+            try wireString(ListTools.Result(tools: [], ttlMs: 0, cacheScope: .private))
+                == #"{"cacheScope":"private","tools":[],"ttlMs":0}"#)
+        #expect(
+            try wireString(ListTools.Result(tools: [], ttlMs: 60_000, cacheScope: .public))
+                == #"{"cacheScope":"public","tools":[],"ttlMs":60000}"#)
+        #expect(try wireString(ListTools.Result(tools: [])) == #"{"tools":[]}"#)
+    }
+
+    @Test("A configured cache hint keeps its keys")
+    func testConfiguredCacheHintKeys() throws {
+        #expect(try wireString(CacheHint(ttlMs: 60_000, scope: .public)) == #"{"scope":"public","ttlMs":60000}"#)
+        let saved = #"{"strict":false,"cacheHints":{"tools/list":{"ttlMs":1500,"scope":"public"}}}"#
+        let configuration = try JSONDecoder().decode(Server.Configuration.self, from: Data(saved.utf8))
+        #expect(configuration.cacheHints == [ListTools.name: CacheHint(ttlMs: 1500, scope: .public)])
+        #expect(try wireString(configuration).contains(#""cacheHints":{"tools/list":{"scope":"public","ttlMs":1500}}"#))
+        #expect(try wireString(configuration).contains(#""defaultCacheHint":{"scope":"private","ttlMs":0}"#))
+    }
+
+    @Test(
+        "Durations convert to whole milliseconds",
+        arguments: [
+            (Duration.zero, 0), (.milliseconds(1500), 1500), (.microseconds(1500), 1), (.microseconds(1), 1),
+            (.nanoseconds(1), 1), (.seconds(1) + .nanoseconds(999_999), 1000), (.milliseconds(-5), 0),
+            (.nanoseconds(-1), 0), (.seconds(-1), 0), (.seconds(Int64.max), Int.max), (.milliseconds(Int.max), Int.max),
+            (Duration(secondsComponent: Int64.max / 1000, attosecondsComponent: 808_000_000_000_000_000), Int.max),
+        ])
+    func testWholeMilliseconds(duration: Duration, expected: Int) {
+        #expect(duration.wholeMilliseconds == expected)
+    }
+
+    @Test("Milliseconds from the wire become durations")
+    func testDurationFromMilliseconds() {
+        #expect(Duration(wireMilliseconds: 0) == .zero)
+        #expect(Duration(wireMilliseconds: 1500) == .milliseconds(1500))
+        #expect(Duration(wireMilliseconds: Int.max).wholeMilliseconds == Int.max)
+    }
+
+    @Test("The Duration helpers write integers or null")
+    func testDurationHelpers() throws {
+        #expect(try wireString(DurationProbe(.milliseconds(1.5))) == #"{"t":1}"#)
+        #expect(try wireString(DurationProbe(.milliseconds(1.5), nullWhenAbsent: true)) == #"{"t":1}"#)
+        #expect(try wireString(DurationProbe(nil)) == "{}")
+        #expect(try wireString(DurationProbe(nil, nullWhenAbsent: true)) == #"{"t":null}"#)
+        #expect(try wireString(DurationProbe(.seconds(-1))) == #"{"t":0}"#)
+        #expect(try wireString(DurationProbe(.seconds(-1), nullWhenAbsent: true)) == #"{"t":0}"#)
+        #expect(try wireString(DurationProbe(.seconds(Int64.max))) == #"{"t":\#(Int.max)}"#)
+
+        let decoder = JSONDecoder()
+        #expect(try decoder.decode(DurationProbe.self, from: Data(#"{"t":1500.9}"#.utf8)).t == .milliseconds(1500))
+        #expect(try decoder.decode(DurationProbe.self, from: Data(#"{"t":0.4}"#.utf8)).t == .zero)
+        #expect(try decoder.decode(DurationProbe.self, from: Data(#"{"t":-1}"#.utf8)).t == nil)
+        #expect(try decoder.decode(DurationProbe.self, from: Data(#"{"t":null}"#.utf8)).t == nil)
+        #expect(try decoder.decode(DurationProbe.self, from: Data("{}".utf8)).t == nil)
+    }
+
+    // The watchOS simulator is 64-bit, so a 32-bit `Int` is compiled (arm64_32
+    // device build) but never run: `Int32` stands in for it.
+    @Test(
+        "Milliseconds past a 32-bit integer saturate it instead of reading as absent",
+        arguments: [
+            ("1500", 1500), ("1500.9", 1500), ("2147483647", .max), ("2147483648", .max), ("3000000000", .max),
+            ("3e9", .max), ("3000000000.5", .max), (String(Int64.max), .max), ("-1", nil), ("1e300", nil),
+            (String(UInt64(Int64.max) + 1), nil),
+        ] as [(String, Int32?)])
+    func testMillisecondsSaturate32Bits(json: String, expected: Int32?) throws {
+        let probe = try JSONDecoder().decode(Int32MillisecondsProbe.self, from: Data(#"{"t":\#(json)}"#.utf8))
+        #expect(probe.t == expected)
+    }
+}
+
+/// Millisecond values a peer may send, as JSON literals, with what the SDK
+/// reads: whole milliseconds, a fractional value rounded down, a value past
+/// `Int.max` (only on 32-bit platforms) clamped to it, and `nil` for anything
+/// that is not a non-negative number in `Int64`'s range.
+let millisecondCases: [(String, Int?)] = [
+    ("0", 0), ("1500", 1500), ("1500.9", 1500), ("0.4", 0), ("1.0", 1), ("1e3", 1000), ("60000.0", 60000),
+    (String(Int.max), Int.max), ("3000000000", Int(clamping: 3_000_000_000 as Int64)),
+    (String(Int64.max), Int(clamping: Int64.max)), ("-1", nil), ("-0.5", nil), ("1e300", nil),
+    (String(UInt64(Int64.max) + 1), nil), (#""5""#, nil), ("null", nil), ("true", nil), ("{}", nil),
+]
+
+/// The `ttlMs` that `result` decodes to with `member` added to its JSON, or
+/// with no `ttlMs` when `member` is `nil`.
+private func cacheTTL<Result: Codable & CacheableResult>(of result: Result, member: String?) throws -> Int? {
+    var json = try wireString(result)
+    if let member { json = "{\(member)," + json.dropFirst() }
+    return try JSONDecoder().decode(Result.self, from: Data(json.utf8)).ttlMs
+}
+
+/// Milliseconds under `t` read as an `Int32`, as `Int` reads on 32-bit platforms.
+private struct Int32MillisecondsProbe: Decodable {
+    var t: Int32?
+
+    private enum CodingKeys: String, CodingKey {
+        case t
+    }
+
+    init(from decoder: Decoder) throws {
+        t = try decoder.container(keyedBy: CodingKeys.self).decodeMilliseconds(Int32.self, forKey: .t)
+    }
+}
+
+/// One duration coded through the millisecond layer under `t`.
+private struct DurationProbe: Codable {
+    var t: Duration?
+    var nullWhenAbsent = false
+
+    init(_ t: Duration?, nullWhenAbsent: Bool = false) {
+        self.t = t
+        self.nullWhenAbsent = nullWhenAbsent
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case t
+    }
+
+    init(from decoder: Decoder) throws {
+        t = try decoder.container(keyedBy: CodingKeys.self).decodeDuration(forKey: .t)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        if nullWhenAbsent {
+            try container.encodeMillisecondsOrNull(t, forKey: .t)
+        } else {
+            try container.encodeMilliseconds(t, forKey: .t)
+        }
     }
 }
 

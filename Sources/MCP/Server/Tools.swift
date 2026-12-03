@@ -128,16 +128,22 @@ public struct Tool: Hashable, Codable, Sendable {
         self.execution = execution
     }
 
-    /// Content types that can be returned by a tool
+    /// Content types that can be returned by a tool.
     ///
     /// No other case is added in 1.x: a kind from a later revision is ``unknown(type:_:)``.
+    ///
+    /// Binary `image` and `audio` blocks decode `data` as standard RFC 4648 §4 base64 (accepting
+    /// ASCII whitespace and omitted trailing `=` padding). Per the MCP specification, non-standard
+    /// URL-safe base64 (`-`, `_`), invalid base64, or an embedded ``Resource/Content`` with both
+    /// or neither of `text` and `blob` throws `DecodingError.dataCorrupted` and fails decoding of
+    /// the containing result.
     public enum Content: Hashable, Codable, Sendable {
         /// Text content
         case text(text: String, annotations: Resource.Annotations? = nil, _meta: Metadata? = nil)
-        /// Image content
-        case image(data: String, mimeType: String, annotations: Resource.Annotations? = nil, _meta: Metadata? = nil)
-        /// Audio content
-        case audio(data: String, mimeType: String, annotations: Resource.Annotations? = nil, _meta: Metadata? = nil)
+        /// Image content: the image's bytes, sent base64-encoded in `data`, and its MIME type.
+        case image(_ data: Data, mimeType: String, annotations: Resource.Annotations? = nil, _meta: Metadata? = nil)
+        /// Audio content: the audio's bytes, sent base64-encoded in `data`, and its MIME type.
+        case audio(_ data: Data, mimeType: String, annotations: Resource.Annotations? = nil, _meta: Metadata? = nil)
         /// Embedded resource content (EmbeddedResource from spec)
         case resource(resource: Resource.Content, annotations: Resource.Annotations? = nil, _meta: Metadata? = nil)
         /// Resource link
@@ -153,6 +159,40 @@ public struct Tool: Hashable, Codable, Sendable {
         /// rounded. The bytes can differ: key order, whitespace, string escapes
         /// and number formatting may change.
         case unknown(type: String, Value)
+
+        /// Creates image content from a base64-encoded string.
+        ///
+        /// If `data` is not valid base64, this shim stores empty `Data()`.
+        @available(*, deprecated, message: "Pass Data directly with .image(_:mimeType:annotations:_meta:) instead")
+        public static func image(
+            data: String,
+            mimeType: String,
+            annotations: Resource.Annotations? = nil,
+            _meta: Metadata? = nil
+        ) -> Self {
+            .image(
+                Data(lenientBase64Encoded: data) ?? Data(),
+                mimeType: mimeType,
+                annotations: annotations,
+                _meta: _meta)
+        }
+
+        /// Creates audio content from a base64-encoded string.
+        ///
+        /// If `data` is not valid base64, this shim stores empty `Data()`.
+        @available(*, deprecated, message: "Pass Data directly with .audio(_:mimeType:annotations:_meta:) instead")
+        public static func audio(
+            data: String,
+            mimeType: String,
+            annotations: Resource.Annotations? = nil,
+            _meta: Metadata? = nil
+        ) -> Self {
+            .audio(
+                Data(lenientBase64Encoded: data) ?? Data(),
+                mimeType: mimeType,
+                annotations: annotations,
+                _meta: _meta)
+        }
 
         private enum CodingKeys: String, CodingKey {
             case type
@@ -182,17 +222,17 @@ public struct Tool: Hashable, Codable, Sendable {
                 let _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
                 self = .text(text: text, annotations: annotations, _meta: _meta)
             case "image":
-                let data = try container.decode(String.self, forKey: .data)
+                let data = try container.decodeBase64(forKey: .data)
                 let mimeType = try container.decode(String.self, forKey: .mimeType)
                 let annotations = try container.decodeIfPresent(Resource.Annotations.self, forKey: .annotations)
                 let _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-                self = .image(data: data, mimeType: mimeType, annotations: annotations, _meta: _meta)
+                self = .image(data, mimeType: mimeType, annotations: annotations, _meta: _meta)
             case "audio":
-                let data = try container.decode(String.self, forKey: .data)
+                let data = try container.decodeBase64(forKey: .data)
                 let mimeType = try container.decode(String.self, forKey: .mimeType)
                 let annotations = try container.decodeIfPresent(Resource.Annotations.self, forKey: .annotations)
                 let _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-                self = .audio(data: data, mimeType: mimeType, annotations: annotations, _meta: _meta)
+                self = .audio(data, mimeType: mimeType, annotations: annotations, _meta: _meta)
             case "resource":
                 let resourceContent = try container.decode(Resource.Content.self, forKey: .resource)
                 let annotations = try container.decodeIfPresent(Resource.Annotations.self, forKey: .annotations)
@@ -229,13 +269,13 @@ public struct Tool: Hashable, Codable, Sendable {
                 try container.encodeIfPresent(_meta, forKey: ._meta)
             case .image(let data, let mimeType, let annotations, let _meta):
                 try container.encode("image", forKey: .type)
-                try container.encode(data, forKey: .data)
+                try container.encodeBase64(data, forKey: .data)
                 try container.encode(mimeType, forKey: .mimeType)
                 try container.encodeIfPresent(annotations, forKey: .annotations)
                 try container.encodeIfPresent(_meta, forKey: ._meta)
             case .audio(let data, let mimeType, let annotations, let _meta):
                 try container.encode("audio", forKey: .type)
-                try container.encode(data, forKey: .data)
+                try container.encodeBase64(data, forKey: .data)
                 try container.encode(mimeType, forKey: .mimeType)
                 try container.encodeIfPresent(annotations, forKey: .annotations)
                 try container.encodeIfPresent(_meta, forKey: ._meta)
@@ -478,7 +518,7 @@ public enum ListTools: Method {
             tools = try container.decode([Tool].self, forKey: .tools)
             nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor)
             _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-            ttlMs = container.decodeTTL(forKey: .ttlMs)
+            ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
     }

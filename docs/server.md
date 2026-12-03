@@ -125,15 +125,15 @@ func registerToolList(on server: Server) async {
 
 There is one handler per method. A server with several tools switches on `params.name`. `params.arguments` is a `[String: Value]?`; read it with `stringValue`, `intValue`, `doubleValue`, `numberValue` (an integer or a double, as `Double`), `boolValue`, `arrayValue` and `objectValue`.
 
-A string argument that is a whole `data:` URL, such as `data:image/png;base64,iVBORw0K...`, arrives as `.data(mimeType:_:)`, not as `.string`. Its `stringValue` is `nil`. Read the MIME type and the bytes with `dataValue`. Both are what the client sent, and the SDK does not check that the bytes match the MIME type. Check the content and the size before you store, serve or decode them.
+A string argument is a `.string`, also a `data:` URL such as `data:image/png;base64,iVBORw0K...`. To read its bytes, parse it with `DataURL(_:)`, which returns `nil` for anything that isn't a `data:` URL. The MIME type and the bytes are what the client sent, and the SDK does not check that they match: check the content and the size before you store, serve or decode them. A `Codable` arguments type can declare a `DataURL` property, which decodes and validates the string.
 
-The rules for a `data:` URL (RFC 2397):
+`DataURL(_:)` follows RFC 2397, narrowly:
 
 - It starts with `data:` in lowercase.
-- Before the first `,`, it has an optional media type `type/subtype`, then an optional `;charset=`, then an optional `;base64`. The type, the subtype and the charset have no spaces, so prose such as `data: 3 rows, 2 columns` stays `.string`.
-- The payload after that `,` decodes: valid base64, or text where every `%` starts a `%XX` escape.
+- Before the first `,`, it has an optional media type `type/subtype`, then an optional `;charset=`, then an optional `;base64` (`charset` and `base64` in any ASCII case). The type, the subtype and the charset have no spaces, so prose such as `data: 3 rows, 2 columns` is not a `data:` URL.
+- The payload after that `,` decodes: base64 (whitespace and missing `=` padding are accepted), or text where every `%` starts a `%XX` escape.
 
-Other strings stay `.string`. The MIME type is `text/plain` for an empty media type. `;charset=` stays in the MIME type only for a `text/` or empty media type. To get a `data:` URL again, call `Data.dataURLEncoded(mimeType:)`. It returns the base64 form, not always the spelling the client sent: `data:,hi` becomes `data:text/plain;base64,aGk=`.
+The MIME type is `text/plain` for an empty media type, and keeps `;charset=` only for a `text/` or empty media type. Its type, subtype and parameter names are lowercase (ASCII only). `DataURL(data:mimeType:)` and the `mimeType` setter also remove ASCII whitespace at either end of the media type, around each `;` and around the first `=` of each parameter, so `text/html; charset=utf-8` becomes `text/html;charset=utf-8`; `DataURL(_:)` rejects whitespace in the URL header and normalizes case and the default `text/plain`. `DataURL(data:mimeType:).description` makes a `data:` URL in base64 form, so it is not always the spelling the client sent: `data:,hi` becomes `data:text/plain;base64,aGk=`.
 
 ```swift
 func registerToolCall(on server: Server) async {
@@ -167,16 +167,16 @@ func registerToolCall(on server: Server) async {
 | Case | Wire `type` | Use |
 | --- | --- | --- |
 | `.text(text:annotations:_meta:)` | `text` | Text for the model |
-| `.image(data:mimeType:annotations:_meta:)` | `image` | Base64-encoded image |
-| `.audio(data:mimeType:annotations:_meta:)` | `audio` | Base64-encoded audio |
-| `.resource(resource:annotations:_meta:)` | `resource` | An embedded resource, with its text or blob |
+| `.image(_:mimeType:annotations:_meta:)` | `image` | Image bytes, sent base64 |
+| `.audio(_:mimeType:annotations:_meta:)` | `audio` | Audio bytes, sent base64 |
+| `.resource(resource:annotations:_meta:)` | `resource` | An embedded resource, with its text or bytes |
 | `.resourceLink(uri:name:title:description:mimeType:annotations:)` | `resource_link` | A link the client may read with `resources/read` |
 
 ```swift
 func chartResult(png: Data) -> CallTool.Result {
     CallTool.Result(content: [
         .text(text: "Temperature over 24 hours"),
-        .image(data: png.base64EncodedString(), mimeType: "image/png"),
+        .image(png, mimeType: "image/png"),
         .resource(
             resource: .text("time,celsius\n00:00,12\n", uri: "weather://paris/today.csv", mimeType: "text/csv")),
         .resourceLink(
@@ -190,7 +190,7 @@ The factories with a `metadata:` label, such as `.text(_:metadata:)`, are deprec
 
 ### Structured content
 
-A tool with an `outputSchema` returns its data in `structuredContent`. `CallTool.Result(content:structuredContent:isError:_meta:)` takes any `Codable` value and throws if it cannot be encoded. It converts the value with `Value(_:)`, so a string field that is a whole `data:` URL is sent in base64 form: `data:,hi` becomes `data:text/plain;base64,aGk=`. A `Value` that you pass is kept as is. Send the same data as text too, for clients that read only `content`.
+A tool with an `outputSchema` returns its data in `structuredContent`. `CallTool.Result(content:structuredContent:isError:_meta:)` takes any `Codable` value and throws if it cannot be encoded. It converts the value with `Value(_:)`, which sends strings as written. A `Value` that you pass is kept as is. Send the same data as text too, for clients that read only `content`.
 
 ```swift
 struct Forecast: Codable, Sendable {
@@ -437,8 +437,8 @@ A message is `.user(_:)` or `.assistant(_:)` with one `Prompt.Message.Content`. 
 | Case | Wire `type` |
 | --- | --- |
 | `.text(text:)` | `text` |
-| `.image(data:mimeType:)` | `image` (base64) |
-| `.audio(data:mimeType:)` | `audio` (base64) |
+| `.image(_:mimeType:)` | `image` (bytes, sent base64) |
+| `.audio(_:mimeType:)` | `audio` (bytes, sent base64) |
 | `.resource(resource:annotations:_meta:)` | `resource` |
 | `.resourceLink(uri:name:title:description:mimeType:annotations:)` | `resource_link` |
 
@@ -447,7 +447,7 @@ func reviewMessages(diff: String, screenshot: Data) -> [Prompt.Message] {
     [
         .user(.text(text: "Review the change below.")),
         .user(.resource(resource: .text(diff, uri: "repo://changes/42.diff", mimeType: "text/x-diff"))),
-        .user(.image(data: screenshot.base64EncodedString(), mimeType: "image/png")),
+        .user(.image(screenshot, mimeType: "image/png")),
         .user(.resourceLink(uri: "repo://files/README.md", name: "README.md", mimeType: "text/markdown")),
     ]
 }
@@ -499,7 +499,7 @@ func registerResources(on server: Server) async {
 
 ### Binary resources
 
-`Resource.Content.text(_:uri:mimeType:_meta:)` sends `text`. `Resource.Content.binary(_:uri:mimeType:_meta:)` takes `Data` and sends it base64-encoded in `blob`. Clients decode `blob` themselves.
+`Resource.Content.text(_:uri:mimeType:_meta:)` sends `text`. `Resource.Content.binary(_:uri:mimeType:_meta:)` takes `Data` and sends it base64-encoded in `blob`. Clients get the bytes from `body`.
 
 ### Resource templates
 
@@ -660,7 +660,7 @@ The pieces:
 | `requestState` | A string the handler writes and reads as plaintext. The SDK seals it on the way out. |
 | `resultType` | `.inputRequired` on such results, `.complete` otherwise |
 
-A `data:` URL string in an answer arrives as `.data`, as in [tool arguments](#calling-tools): in the `content` of an elicitation, for example text that a user typed into a form, and in the `input` of a sampling tool use. The same applies to the results of `requestElicitation` and `requestSampling`.
+A `data:` URL string in an answer arrives as a `.string`, as in [tool arguments](#calling-tools): in the `content` of an elicitation, for example text that a user typed into a form, and in the `input` of a sampling tool use. The same applies to the results of `requestElicitation` and `requestSampling`.
 
 A result may carry `requestState` without input requests. The client then retries with the state and no responses, which lets a long operation continue in steps.
 

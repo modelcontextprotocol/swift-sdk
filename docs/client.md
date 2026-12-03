@@ -240,7 +240,7 @@ if let structured = result.structuredContent {
 }
 ```
 
-A string in `structuredContent`, in another `Value` field of a result, or in the `data` of an `MCPError` from the server, that is a whole `data:` URL arrives as `.data(mimeType:_:)`. The rules are the same as for [tool arguments](server.md#calling-tools). Read it with `dataValue`. When you encode the `Value` again, as above, it becomes a base64 `data:` URL: `data:,hi` becomes `data:text/plain;base64,aGk=`.
+Strings in `structuredContent`, in other `Value` fields of a result and in the `data` of an `MCPError` from the server arrive as sent, `data:` URLs included. Parse a `data:` URL with `DataURL(_:)`; the rules are in [tool arguments](server.md#calling-tools).
 
 ### Header parameters
 
@@ -364,7 +364,7 @@ for message in prompt.messages {
 }
 ```
 
-Resources: `listResources(cursor:)`, `listResourceTemplates(cursor:)` and `readResource(uri:)`. A `Resource.Content` holds `text` or a Base64 `blob`.
+Resources: `listResources(cursor:)`, `listResourceTemplates(cursor:)` and `readResource(uri:)`. A `Resource.Content` holds a `body`: `.text(String)` or `.blob(Data)`, decoded from base64. An item with neither `text` nor `blob`, with both, or with a `blob` that is not base64 fails the read with `ResponseDecodingError`; whitespace and missing `=` padding in base64 are accepted, as in image and audio `data`.
 
 ```swift
 let resources = try await client.listResources().resources
@@ -373,9 +373,10 @@ print(resources.map(\.uri), templates.map(\.uriTemplate))
 
 let contents = try await client.readResource(uri: "file:///notes.txt").contents
 for content in contents {
-    if let text = content.text {
+    switch content.body {
+    case .text(let text):
         print("\(content.uri): \(text)")
-    } else if let blob = content.blob, let data = Data(base64Encoded: blob) {
+    case .blob(let data):
         print("\(content.uri): \(data.count) bytes")
     }
 }

@@ -150,9 +150,7 @@ private struct MetaProbe: Decodable {
 /// keys already present in the encoded `_meta` win.
 private func mergingMeta<P: Codable>(_ meta: Metadata, into params: P) throws -> Value {
     var object: [String: Value]
-    // Through `Value`, but strings stay strings: a `data:` URL argument is
-    // sent as given.
-    switch try Value.preservingStrings(params) {
+    switch try Value(params) {
     case .object(let fields): object = fields
     case .null: object = [:]
     default:
@@ -226,7 +224,6 @@ extension AnyRequest {
     init<T: Method>(_ request: Request<T>) throws {
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
-        decoder.userInfo[.valuePreservesStrings] = true
 
         let data = try encoder.encode(request)
         self = try decoder.decode(AnyRequest.self, from: data)
@@ -276,8 +273,7 @@ final class TypedRequestHandler<M: Method>: RequestHandlerBox, @unchecked Sendab
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
 
-        // Create a concrete request from the type-erased one; here `data:`
-        // URL strings in `Value` fields become `.data`.
+        // Create a concrete request from the type-erased one.
         let data = try encoder.encode(request)
         let request: Request<M>
         do {
@@ -292,8 +288,7 @@ final class TypedRequestHandler<M: Method>: RequestHandlerBox, @unchecked Sendab
         // Convert result to AnyMethod response
         switch response.result {
         case .success(let result):
-            // Strings as written: the result is sent as the handler made it.
-            return Response(id: response.id, result: try Value.preservingStrings(result))
+            return Response(id: response.id, result: try Value(result))
         case .failure(let error):
             return Response(id: response.id, error: error)
         }
@@ -387,7 +382,7 @@ extension AnyResponse {
         case .success(let result):
             self = Response<AnyMethod>(
                 id: response.id,
-                result: .success(try Value.preservingStrings(result))
+                result: .success(try Value(result))
             )
         case .failure(let error):
             self = Response<AnyMethod>(

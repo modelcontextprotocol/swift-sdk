@@ -25,6 +25,18 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   `RequestContext` overload of `callTool`; `Client.initialize()` is removed.
 - `Client.connect(transport:)` returns `Client.ConnectionInfo`.
 - The deprecated `Tool.Content` short forms are removed.
+- Binary `image` and `audio` cases on `Tool.Content`, `Prompt.Message.Content`,
+  `Sampling.Message.Content.ContentBlock` and `Sampling.ToolResultContent.ContentBlock`, along
+  with `Sampling.Message.Content.image(_:mimeType:)` and `.audio(_:mimeType:)`, now take
+  unlabeled `Data` instead of a base64 `String` (`data:`). Deprecated `data: String` forwarding
+  factories remain for 0.12.1 construction call sites; pattern matches bind `Data`.
+- `Resource.Content` replaces its stored `text: String?` and `blob: String?` properties with
+  `body: Resource.Content.Body` (`.text(String)` or `.blob(Data)`). Deprecated `text` and `blob`
+  computed properties remain as forwarding shims.
+- `Value.data(mimeType:_:)` is removed: every JSON string, including `data:` URLs, decodes as
+  `Value.string`. Parse and format `data:` URLs explicitly with `DataURL`; deprecated
+  `Value.dataValue`, `Data.isDataURL(string:)`, `Data.parseDataURL(_:)` and
+  `Data.dataURLEncoded(mimeType:)` shims forward to `DataURL`.
 - `HTTPClientTransport` throws `transportError(HTTPStatusError)` and
   `transportError(OAuthAuthorizationError)` instead of `internalError` with a message.
 - `HTTPClientAuthorizer` is no longer class-bound (`Sendable`, not `AnyObject`):
@@ -148,6 +160,14 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 - `Server.requestSampling`, `requestElicitation`, and `listRoots` withdraw the request
   (`notifications/cancelled`) and throw `CancellationError` when their awaiting task is cancelled
   ([details](docs/migration.md#server-to-client-request-cancellation)).
+- Binary image/audio `data` and resource `blob` fields decode as standard RFC 4648 §4 base64
+  (accepting ASCII whitespace and omitted trailing `=` padding). Non-standard URL-safe base64
+  (`-`, `_`), invalid base64, or a `Resource.Content` item with both or neither of `text` and
+  `blob` fails decoding of the containing result with `DecodingError.dataCorrupted`.
+- `Client.Configuration` and `Client.Configuration.Tasks` encode durations as whole-millisecond
+  JSON keys (`discoveryTimeoutMs`, `minimumPollIntervalMs`, `maximumPollIntervalMs`,
+  `defaultPollIntervalMs`, `requestedTimeToLiveMs`) instead of Swift `Duration`'s `[high, low]`
+  attosecond form; the prerelease form under the old keys still decodes.
 
 ### Features
 
@@ -210,6 +230,8 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 - `ResourceSubscribe.Parameters.init(uri:)` and `ResourceUnsubscribe.Parameters.init(uri:)` are
   public, and `Client.subscribedResourceURIs` lists active handshake subscriptions in addition to
   2026-07-28 listen streams.
+- `DataURL`: explicit RFC 2397 `data:` URL value type (`Codable`, `Hashable`, `Sendable`) with
+  strict RFC 2045 token header validation and MIME type normalization.
 - From `main` after 0.12.1: `Server.init` takes `description`, `websiteUrl` and `icons`, sent in
   `serverInfo` and, at 2026-07-28, in the `_meta` server info of every result, with `data:` icon
   URLs as written (#258); `Value.numberValue` reads `.int` and `.double` as `Double` (#226); `Value.init(_:)`
@@ -310,9 +332,15 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 - A response the client cannot decode (an error `code` that is a string, no `jsonrpc`) fails the
   request it names with `internalError("The server sent an invalid response")` instead of leaving
   it to wait for its timeout, and the warning logs a sanitized prefix, not the whole message.
-- `Data.isDataURL(string:)` and `Data.parseDataURL(_:)` accept only an empty or `type/subtype`
-  media type made of RFC 2045 tokens (RFC 2397 §3), so text such as `data: 3 rows, 2 columns`
-  decodes as `Value.string`, not `.data`.
+- `DataURL` (and the deprecated `Data.isDataURL(string:)` and `Data.parseDataURL(_:)` shims)
+  accepts only an empty or `type/subtype` media type made of RFC 2045 tokens (RFC 2397 §3), so
+  prose such as `data: 3 rows, 2 columns` is rejected.
+- Outbound millisecond duration conversions (`ttl`, `ttlMs`, `pollInterval`, `pollIntervalMs`) clamp
+  negative durations to `0` and saturate at `Int.max` instead of trapping on overflow, while lenient
+  decoding returns `nil` for negative or out-of-range values and clamps values above `Int.max` on
+  32-bit platforms; `TaskRecord` and `CacheHint` pin their `CodingKeys`; task RFC 3339 timestamps
+  (`createdAt`, `lastUpdatedAt`) clamp store dates outside `1970-01-01T00:00:00Z...9999-12-31T23:59:59Z`
+  (and `NaN` to the epoch) so encoded timestamps are always valid four-digit-year dates.
 - `Server` answers a request whose `id` is already in flight with -32600 and runs no handler for
   it, also for a batch item, including a second item of one batch with the same `id`. Before, the
   duplicate replaced the first request's entry, so `notifications/cancelled` stopped the wrong
@@ -371,8 +399,8 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   cache, nor do the sessions the OAuth requests run in. `ServerCard.fetch(from:session:)` on
   Linux therefore no longer answers from the session's cache; `fetch(from:ifNoneMatch:session:)`
   revalidates a card the caller kept.
-- From `main` after 0.12.1: `Data.parseDataURL(_:)` reads `;base64` from the header only and
-  decodes any percent-escaped byte (#309, #310); `client_secret_basic` percent-encodes the client
+- From `main` after 0.12.1: `DataURL` (and the deprecated `Data.parseDataURL(_:)` shim) reads
+  `;base64` from the header only and decodes any percent-escaped byte (#309, #310); `client_secret_basic` percent-encodes the client
   credentials (RFC 6749 §2.3.1, #300); PKCE verifier characters are uniformly distributed (#303);
   `WWW-Authenticate` parameter values unescape every quoted pair, not only `\"` (#305);
   `NetworkTransport` without reconnection cancels its connection when the receive loop gives up,
@@ -408,3 +436,11 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   optional parameter, `.none` is `nil`, which is `auto`.
 - `Server.cancelRequest(_:reason:)`: cancel the task awaiting `requestSampling`,
   `requestElicitation`, or `listRoots` instead.
+- `Resource.Content.text` and `Resource.Content.blob`: switch on `body` (`.text(String)` or
+  `.blob(Data)`).
+- `Value.dataValue`, `Data.isDataURL(string:)`, `Data.parseDataURL(_:)` and
+  `Data.dataURLEncoded(mimeType:)`: use `DataURL`.
+- String-based `.image(data:mimeType:...)` and `.audio(data:mimeType:...)` factories on
+  `Tool.Content`, `Prompt.Message.Content`, `Sampling.Message.Content`,
+  `Sampling.Message.Content.ContentBlock` and `Sampling.ToolResultContent.ContentBlock`: pass
+  `Data` directly with `.image(_:mimeType:...)` or `.audio(_:mimeType:...)`.

@@ -61,7 +61,7 @@ extension Server {
             guard let uri = params["uri"]?.stringValue else { return nil }
             for source in sources {
                 if let result = try await source.read(uri) {
-                    return Response(id: request.id, result: try Value.preservingStrings(result))
+                    return Response(id: request.id, result: try Value(result))
                 }
             }
             return nil
@@ -105,7 +105,7 @@ extension Server {
             defer { earlierDone = earlierDone && current == .done }
             guard case .page(let cursor) = current, cursor == nil || earlierDone else { continue }
             let page = try await source.list(cursor)
-            let encoded = try Value.preservingStrings(page)
+            let encoded = try Value(page)
             resources += encoded.objectValue?["resources"]?.arrayValue ?? []
             if meta == nil { meta = encoded.objectValue?["_meta"] }
             pages.append(encoded.objectValue ?? [:])
@@ -188,12 +188,12 @@ struct ResourceListingCursor: Equatable {
     /// The position a cursor of ``encoded`` names; `nil` for any other string.
     init?(_ cursor: String) {
         guard cursor.hasPrefix(Self.prefix), let data = Data(base64Encoded: String(cursor.dropFirst(Self.prefix.count))),
-            let value = try? JSONDecoder().decode([String: Value.Preserved].self, from: data)
+            let value = try? JSONDecoder().decode([String: Value].self, from: data)
         else { return nil }
         let known = Set([Self.applicationKey] + BuiltInResourceSource.Key.allCases.map(\.rawValue))
         guard value.keys.allSatisfy(known.contains) else { return nil }
         func position(_ key: String) -> Position? {
-            switch value[key]?.value {
+            switch value[key] {
             case nil: return .done
             case .null?: return .page(nil)
             case .string(let cursor)?: return .page(cursor)

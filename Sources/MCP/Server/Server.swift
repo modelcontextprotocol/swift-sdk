@@ -328,13 +328,7 @@ public actor Server {
         e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return e
     }()
-    /// Decodes incoming messages with `data:` URL strings kept as strings;
-    /// handlers get `.data` from their own typed decode.
-    private let decoder: JSONDecoder = {
-        let decoder = JSONDecoder()
-        decoder.userInfo[.valuePreservesStrings] = true
-        return decoder
-    }()
+    private let decoder = JSONDecoder()
 
     /// The server name
     public nonisolated var name: String { serverInfo.name }
@@ -1348,7 +1342,7 @@ public actor Server {
             try? await connection.send(data)
         case .v2:
             guard listeners.values.contains(where: { $0.tasks.contains(ExactString(record.id)) }),
-                let snapshot = try? Value.preservingStrings(record.snapshot(detailed: true))
+                let snapshot = try? Value(record.snapshot(detailed: true))
             else { return }
             publish(.task(id: record.id, snapshot: snapshot), to: nil)
         }
@@ -1635,16 +1629,16 @@ public actor Server {
             return .roots(try await ask(ListRoots.request(_meta: meta)))
         case .unknown(let method, let params):
             return .unknown(
-                try await ask(Request<UnknownInputRequest>(method: method, params: params, _meta: meta)).value)
+                try await ask(Request<UnknownInputRequest>(method: method, params: params, _meta: meta)))
         }
     }
 
     /// A bridged input request of a method the SDK does not know: its
-    /// result is kept as received, with `data:` URL strings as written.
+    /// result is kept as received.
     private enum UnknownInputRequest: Method {
         static var name: String { "" }
         typealias Parameters = Value
-        typealias Result = Value.Preserved
+        typealias Result = Value
     }
 
     /// Sends one bridged request to the client. A client error fails the

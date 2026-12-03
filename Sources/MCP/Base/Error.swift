@@ -102,13 +102,13 @@ public enum MCPError: Swift.Error, Sendable {
         case .resourceNotFound(let uri, _):
             return ["uri": .string(uri)]
         case .missingRequiredClientCapabilities(let capabilities, _):
-            return ["requiredCapabilities": (try? Value.preservingStrings(capabilities)) ?? [:]]
+            return ["requiredCapabilities": (try? Value(capabilities)) ?? [:]]
         case .unsupportedProtocolVersion(let supported, let requested):
             var data: [String: Value] = ["supported": .array(supported.map { .string($0) })]
             if let requested { data["requested"] = .string(requested) }
             return .object(data)
         case .urlElicitationRequired(_, let elicitations):
-            let items = elicitations.map { (try? Value.preservingStrings($0)) ?? .null }
+            let items = elicitations.map { (try? Value($0)) ?? .null }
             return ["elicitations": .array(items)]
         case .connectionClosed:
             return nil
@@ -340,9 +340,6 @@ extension MCPError: Codable {
         }
         // A message equal to the case's own text for `message: nil` is `nil`.
         let customMessage: (String) -> String? = { text in message == text ? nil : message }
-        // An application sees `.data` for a `data:` URL in `data`, as in any
-        // other decoded `Value`.
-        let serverData = data?.decodingDataURLs
 
         switch code {
         case -32700:
@@ -358,7 +355,7 @@ extension MCPError: Codable {
             } else if code == -32602 {
                 self = .invalidParams(detailOrMessage("Invalid params"))
             } else {
-                self = .serverError(code: code, message: message, data: serverData)
+                self = .serverError(code: code, message: message, data: data)
             }
         case -32603:
             self = .internalError(detailOrMessage("Internal error"))
@@ -373,7 +370,7 @@ extension MCPError: Codable {
                 self = .missingRequiredClientCapabilities(
                     required, message: customMessage("Missing required client capabilities"))
             } else {
-                self = .serverError(code: code, message: message, data: serverData)
+                self = .serverError(code: code, message: message, data: data)
             }
         case -32022:
             let supported = fields?["supported"]?.arrayValue?.compactMap(\.stringValue) ?? []
@@ -393,12 +390,12 @@ extension MCPError: Codable {
             {
                 self = .urlElicitationRequired(message: message, elicitations: elicitations)
             } else {
-                self = .serverError(code: code, message: message, data: serverData)
+                self = .serverError(code: code, message: message, data: data)
             }
         default:
             // -32000 and -32001 are used by the SDK for local transport errors
             // only; on the wire they are implementation-defined server errors.
-            self = .serverError(code: code, message: message, data: serverData)
+            self = .serverError(code: code, message: message, data: data)
         }
     }
 }

@@ -331,17 +331,17 @@ array; the HTTP server transports answer an array with 400. The client sends bat
 
 ### `Value`
 
-`Value` is the dynamic JSON type: `null`, `bool`, `int`, `double`, `string`, `data`, `array`,
-`object`. It is used for tool arguments, schemas, error data, capability extensions and `_meta`
-fields. It has literal conformances, so `["type": "object"]` is a `Value`.
+`Value` is the dynamic JSON type: `null`, `bool`, `int`, `double`, `string`, `array`, `object`.
+It is used for tool arguments, schemas, error data, capability extensions and `_meta` fields. It
+has literal conformances, so `["type": "object"]` is a `Value`.
 
-Decoding tries `Bool`, then `Int`, then `Double`, then `String`. A string that is a `data:` URL
-decodes as `.data(mimeType:_:)`, which encodes as a base64 `data:` URL: `data:,hi` comes back as
-`data:text/plain;base64,aGk=`. The SDK's own hops through `Value` (the client and server message
-decoders, batch items, type-erased requests and responses, handler results, `_meta` accessors,
-error data) decode with `userInfo[.valuePreservesStrings]` or `Value.preservingStrings`, so a
-`data:` string is forwarded as written. The typed decode before a handler runs is a plain
-decode: a handler still sees `.data` in a `Value` field, such as a tool argument.
+Decoding tries `Bool`, then `Int`, then `Double`, then `String`. A string is always `.string`,
+as written, so every hop through `Value` (the message decoders, type-erased requests and
+responses, handler results, `_meta` accessors, error data) forwards it unchanged. MCP carries
+binary content in typed fields (image and audio `data`, a resource's `blob`); `DataURL` parses a
+`data:` URL string on request, and a `Codable` type can declare a `DataURL` property to decode
+and validate one. A number is an `Int` when it is whole and in range, else a `Double`, so a very
+large or very precise number can change value through `Value`.
 
 ### `_meta`
 

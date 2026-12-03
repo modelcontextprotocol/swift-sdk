@@ -123,7 +123,7 @@ import Foundation
                     case .audio(_, let mimeType, _, _):
                         others.append("[audio: \(mimeType)]")
                     case .resource(let resource, _, _):
-                        if let text = resource.text {
+                        if case .text(let text) = resource.body {
                             texts.append(text)
                         } else {
                             others.append("[resource: \(resource.uri)]")

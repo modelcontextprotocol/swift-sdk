@@ -34,14 +34,14 @@ struct SamplingTests {
 
         // Test image content
         let imageMessage: Sampling.Message = .assistant(
-            .image(data: "base64imagedata", mimeType: "image/png"))
+            .image(Data("image bytes".utf8), mimeType: "image/png"))
 
         let imageData = try encoder.encode(imageMessage)
         let decodedImageMessage = try decoder.decode(Sampling.Message.self, from: imageData)
 
         #expect(decodedImageMessage.role == .assistant)
         if case .single(.image(let data, let mimeType)) = decodedImageMessage.content {
-            #expect(data == "base64imagedata")
+            #expect(data == Data("image bytes".utf8))
             #expect(mimeType == "image/png")
         } else {
             #expect(Bool(false), "Expected image content")
@@ -241,12 +241,12 @@ struct SamplingTests {
 
         // Test image content JSON format
         let imageContent: Sampling.Message.Content = .image(
-            data: "base64data", mimeType: "image/png")
+            Data([0x89, 0x50, 0x4E, 0x47]), mimeType: "image/png")
         let imageData = try encoder.encode(imageContent)
         let imageJSON = String(data: imageData, encoding: .utf8)!
 
         #expect(imageJSON.contains("\"type\":\"image\""))
-        #expect(imageJSON.contains("\"data\":\"base64data\""))
+        #expect(imageJSON.contains("\"data\":\"iVBORw==\""))
         #expect(imageJSON.contains("\"mimeType\":\"image\\/png\""))
     }
 
@@ -297,10 +297,10 @@ struct SamplingTests {
 
         // Test with image content
         let imageMessage: Sampling.Message = .user(
-            .image(data: "base64data", mimeType: "image/png"))
+            .image(Data("image bytes".utf8), mimeType: "image/png"))
         #expect(imageMessage.role == .user)
         if case .single(.image(let data, let mimeType)) = imageMessage.content {
-            #expect(data == "base64data")
+            #expect(data == Data("image bytes".utf8))
             #expect(mimeType == "image/png")
         } else {
             #expect(Bool(false), "Expected image content")
@@ -457,7 +457,7 @@ struct SamplingTests {
         // Pattern 3: Mixed content types
         let mixedContent: [Sampling.Message] = [
             .user("Can you analyze this image?"),
-            .assistant(.image(data: "analysis_chart_data", mimeType: "image/png")),
+            .assistant(.image(Data("analysis_chart_data".utf8), mimeType: "image/png")),
             .user("What does it show?"),
             .assistant("The chart shows a clear upward trend in sales."),
         ]
@@ -632,8 +632,10 @@ struct SamplingIntegrationTests {
 
         let imageMessage: Sampling.Message = .user(
             .image(
-                data:
-                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==",
+                Data(
+                    base64Encoded:
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg=="
+                )!,
                 mimeType: "image/png"
             ))
 
@@ -669,7 +671,7 @@ struct SamplingIntegrationTests {
             stopReason: .maxTokens,
             role: .assistant,
             content: .image(
-                data: "generated_chart_base64_data_here",
+                Data("generated chart".utf8),
                 mimeType: "image/png"
             )
         )
@@ -1234,14 +1236,14 @@ struct Sampling2025_11_25Tests {
         let decoder = JSONDecoder()
 
         let audioMessage: Sampling.Message = .user(
-            .audio(data: "base64audiodata", mimeType: "audio/mp3"))
+            .audio(Data("audio bytes".utf8), mimeType: "audio/mp3"))
 
         let data = try encoder.encode(audioMessage)
         let decoded = try decoder.decode(Sampling.Message.self, from: data)
 
         #expect(decoded.role == .user)
         if case .single(.audio(let audioData, let mimeType)) = decoded.content {
-            #expect(audioData == "base64audiodata")
+            #expect(audioData == Data("audio bytes".utf8))
             #expect(mimeType == "audio/mp3")
         } else {
             #expect(Bool(false), "Expected audio content")
@@ -1273,9 +1275,9 @@ struct Sampling2025_11_25Tests {
 
         let blocks: [Sampling.Message.Content.ContentBlock] = [
             .text("Here's an image:"),
-            .image(data: "imagedata", mimeType: "image/png"),
+            .image(Data("image bytes".utf8), mimeType: "image/png"),
             .text("And some audio:"),
-            .audio(data: "audiodata", mimeType: "audio/mp3")
+            .audio(Data("audio bytes".utf8), mimeType: "audio/mp3")
         ]
 
         let content = Sampling.Message.Content.multiple(blocks)
@@ -1332,5 +1334,79 @@ struct Sampling2025_11_25Tests {
         let decoded = try decoder.decode(Client.Capabilities.self, from: data)
 
         #expect(decoded == capabilities)
+    }
+}
+
+@Suite("Sampling binary content")
+struct SamplingBinaryContentTests {
+    private let png = Data([0x89, 0x50, 0x4E, 0x47])
+    private let pngBlock = #"{"data":"iVBORw==","mimeType":"image/png","type":"image"}"#
+
+    private func message(_ json: String) throws -> Sampling.Message {
+        try JSONDecoder().decode(Sampling.Message.self, from: Data(json.utf8))
+    }
+
+    @Test("Sampling image and audio blocks encode base64 data")
+    func goldens() throws {
+        #expect(try wireString(Sampling.Message.user(.image(png, mimeType: "image/png"))) == #"{"content":\#(pngBlock),"role":"user"}"#)
+        let audio = Sampling.Message.Content.ContentBlock.audio(Data("RIFF".utf8), mimeType: "audio/wav")
+        #expect(try wireString(audio) == #"{"data":"UklGRg==","mimeType":"audio/wav","type":"audio"}"#)
+        let multiple = Sampling.Message.assistant(.multiple([.image(png, mimeType: "image/png"), audio]))
+        #expect(
+            try wireString(multiple)
+                == #"{"content":[\#(pngBlock),{"data":"UklGRg==","mimeType":"audio/wav","type":"audio"}],"role":"assistant"}"#)
+        let wrapped = #"{"role":"user","content":{"type":"image","data":"iVBO\nRw","mimeType":"image/png"}}"#
+        #expect(try message(wrapped).content == .image(png, mimeType: "image/png"))
+    }
+
+    @Test("A tool_result block carries image bytes as base64")
+    func toolResult() throws {
+        let result = Sampling.ToolResultContent(
+            toolUseId: "u1", content: [.image(png, mimeType: "image/png"), .audio(Data("RIFF".utf8), mimeType: "audio/wav")])
+        let block = Sampling.Message.Content.ContentBlock.toolResult(result)
+        let audioBlock = #"{"data":"UklGRg==","mimeType":"audio/wav","type":"audio"}"#
+        #expect(
+            try wireString(block)
+                == #"{"content":[\#(pngBlock),\#(audioBlock)],"toolUseId":"u1","type":"tool_result"}"#)
+        let decoded = try JSONDecoder().decode(Sampling.Message.Content.ContentBlock.self, from: Data(try wireString(block).utf8))
+        #expect(decoded == block)
+
+        let bad = #"{"type":"tool_result","toolUseId":"u1","content":[{"type":"audio","data":"%%%","mimeType":"audio/wav"}]}"#
+        let error = try #require(throws: DecodingError.self) {
+            try JSONDecoder().decode(Sampling.Message.Content.ContentBlock.self, from: Data(bad.utf8))
+        }
+        #expect(codingPath(of: error) == ["content", "0", "data"])
+    }
+
+    @Test("A bad image in a multi-block message reports the base64 error")
+    func badImageInArray() throws {
+        let json = #"{"role":"user","content":[{"type":"text","text":"a"},{"type":"image","data":"%%%","mimeType":"image/png"}]}"#
+        let error = try #require(throws: DecodingError.self) { try message(json) }
+        guard case .dataCorrupted = error else {
+            Issue.record("Expected dataCorrupted, got \(error)")
+            return
+        }
+        #expect(codingPath(of: error) == ["content", "1", "data"])
+    }
+
+    @Test("A content array with an invalid block reports that block's error")
+    func invalidBlockInArray() throws {
+        let json = #"{"role":"user","content":[{"type":"text","text":"a"},{"type":"tool_result"}]}"#
+        let error = try #require(throws: DecodingError.self) { try message(json) }
+        if case .typeMismatch = error { Issue.record("The array's error was replaced: \(error)") }
+        #expect(codingPath(of: error).prefix(2) == ["content", "1"])
+    }
+
+    @Test("A content array of one block reads as a single block")
+    func singleElementArray() throws {
+        #expect(try message(#"{"role":"user","content":[{"type":"text","text":"a"}]}"#).content == .single(.text("a")))
+        #expect(try message(#"{"role":"user","content":{"type":"text","text":"a"}}"#).content == .single(.text("a")))
+        #expect(try message(#"{"role":"user","content":[]}"#).content == .multiple([]))
+    }
+
+    @Test("The image(_:mimeType:) and audio(_:mimeType:) helpers make single blocks")
+    func helpers() {
+        #expect(Sampling.Message.Content.image(png, mimeType: "image/png") == .single(.image(png, mimeType: "image/png")))
+        #expect(Sampling.Message.Content.audio(png, mimeType: "audio/wav") == .single(.audio(png, mimeType: "audio/wav")))
     }
 }

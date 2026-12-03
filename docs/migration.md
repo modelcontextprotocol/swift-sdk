@@ -36,7 +36,8 @@ each change that breaks source code.
 | Peer result decoding | An undecodable result, including a server-to-client or task result, throws `ResponseDecodingError` with the expected type, raw result and decoding error. It is separate from `MCPError` | Catch this error to inspect a malformed result; use a `Method` with `Result == Value` for raw access |
 | `Client.connect(transport:)` | Returns `Client.ConnectionInfo`, whose `serverInfo` is optional | Unwrap `serverInfo` |
 | `Version.latest` | Renamed `Version.latestHandshake`; the old name is deprecated | Rename |
-| `Tool.Content` | `annotations` and `_meta` default to `nil`; the deprecated short forms are removed | Use `.text(text:)`, `.image(data:mimeType:)`, `.audio(data:mimeType:)` |
+| `Tool.Content`, `Prompt.Message.Content`, `Sampling` content blocks | `image` and `audio` take unlabeled `Data` instead of base64 `String`; `Tool.Content` `annotations` and `_meta` default to `nil` and the deprecated 0.12 short forms are removed; deprecated `data: String` construction shims remain | Pass `Data` with `.image(_:mimeType:)` / `.audio(_:mimeType:)`; update `case .image(let d, ...)` patterns to expect `Data` |
+| `Resource.Content` | `body: Resource.Content.Body` (`.text(String)` or `.blob(Data)`) replaces stored `text` and `blob`; deprecated `text` and `blob` accessors remain; items with both or neither fail decoding | Switch on `body` instead of reading `text` and `blob` |
 | `HTTPClientTransport` errors | HTTP statuses and OAuth failures are `transportError` with `HTTPStatusError` or `OAuthAuthorizationError`, not `internalError` with a message | Match the typed errors |
 | `Transport` protocol | `logger` is `nonisolated`; `send(_:options:)` with `TransportSendOptions` replaces `send(_:)`; `receive()` is `async`; `HTTPContextProviding` removed (`httpRequestContext(for:)` → `httpRequest(for:)`); `HTTPClientTransport.updateNegotiatedProtocolVersion(_:)` → `didNegotiate(protocolVersion:)` | Update custom transports; wrap transports with `TransportWrapper` |
 | HTTP request validation | `HTTPRequestValidationPipeline` and `validationPipeline:` removed; `validate` methods and `TokenValidator` are `async` | Pass `validators:` (defaulting to `defaultValidators`) and mark custom validators `async` |
@@ -64,7 +65,7 @@ each change that breaks source code.
 | HTTP redirects | `Authorization`, `Proxy-Authorization`, `Cookie`, and `Mcp-Session-Id` stay same-origin (also separated from `httpAdditionalHeaders`); non-HTTP(S), `https`→`http`, and remote↔loopback/unspecified hops are refused; credential-less `401`/`403` fails with `protectedResourceMismatch` | Configure the final origin as `endpoint`, or handle `protectedResourceMismatch` |
 | `StatelessHTTPServerTransport` with an `initializeHook` | Handshake requests other than `initialize` are refused with -32600 unless a `statelessRequestHook` is set | Set a `statelessRequestHook` |
 | Terminated stateful HTTP session | After a session ends and validation passes, requests without a session ID receive 400 instead of 404; requests with any session ID receive 404 | Route a new sessionless `initialize` to a new transport and `Server` |
-| `data:` URL strings | Arrive as sent instead of rewritten as base64 `data:` URLs; prose such as `data: 3 rows, 2 columns` is no longer a `data:` URL | Nothing |
+| `Value.data` and `data:` URLs | `Value.data` is removed (all JSON strings decode as `.string`); `DataURL` replaces the `Data` data-URL helpers (deprecated shims remain for `Value.dataValue`, `Data.isDataURL(string:)`, `Data.parseDataURL(_:)`, `Data.dataURLEncoded(mimeType:)`) | Remove `case .data` branches and parse strings explicitly with `DataURL(_:)` |
 | HTTP transports | New error bodies, status codes and streaming | See below |
 | `HTTPClientTransport` | Default per-host connection limit 64; POST streams resume per stream; SSE on Linux | Raise `httpMaximumConnectionsPerHost` in custom configurations |
 | `StdioTransport`, `NetworkTransport` | A received message longer than 16 MiB ends the receive stream with `internalError`; stdio read errors finish with `transportError` | Make sure the peer sends no message longer than 16 MiB; `StdioTransport` has no setting that raises the limit. For `NetworkTransport`, pass `maximumMessageLength:` (`Int.max` for no limit) |
@@ -396,22 +397,83 @@ func describeServer(_ client: Client, transport: any Transport) async throws -> 
 which every request carries in `_meta`, instead of changing
 `configuration.logLevel`.
 
-### `Tool.Content`
+### `Tool.Content`, `Prompt.Message.Content` and `Sampling` content blocks
 
-The `text`, `image` and `audio` cases have default values for `annotations`
-and `_meta`, so `.text(text: "Hello")` is the case itself. The deprecated
-helpers that took `metadata:` or unlabeled values (`.text(_:)`,
-`.text(text:metadata:)`, `.image(_:_:metadata:)`,
+The `Tool.Content` `text`, `image` and `audio` cases have default values for
+`annotations` and `_meta`, so `.text(text: "Hello")` is the case itself. The
+deprecated 0.12 helpers that took `metadata:` or unlabeled values
+(`.text(_:)`, `.text(text:metadata:)`, `.image(_:_:metadata:)`,
 `.image(data:mimeType:metadata:)`, `.audio(_:_:metadata:)`,
 `.audio(data:mimeType:metadata:)`) are removed: write `.text(text: "Hello")`,
 and `_meta:` where you passed `metadata:`.
+
+The `image` and `audio` cases of `Tool.Content`, `Prompt.Message.Content`,
+`Sampling.Message.Content.ContentBlock` and
+`Sampling.ToolResultContent.ContentBlock`, along with the convenience
+factories `Sampling.Message.Content.image(_:mimeType:)` and
+`.audio(_:mimeType:)`, now take unlabeled `Data` instead of a base64-encoded
+`String` (`data:`). Deprecated `data: String` static forwarding factories
+remain for 0.12.1 construction call sites (decoding leniently and falling back
+to empty `Data()` on invalid base64).
+
+> Warning: Positional patterns such as `case .image(let d, let mimeType, _, _)`
+> or `case .image(let d, let mimeType)` still compile, but `d` now binds `Data`
+> instead of a base64 `String`. Labeled patterns such as
+> `case .image(data: let s, ...)` fail to compile and should be updated to bind
+> `Data`.
+
+On the wire, `data` still encodes as standard padded base64 (RFC 4648 §4) and
+decodes leniently with respect to ASCII whitespace and omitted trailing `=`
+padding. Per the MCP specification, non-standard URL-safe base64 (`-`, `_`) or
+invalid base64 throws `DecodingError.dataCorrupted` and fails decoding of the
+containing message or result.
 
 ```swift
 /// `annotations` and `_meta` default to `nil`.
 let greeting: [Tool.Content] = [
     .text(text: "Hello"),
-    .image(data: "iVBORw0KGgo=", mimeType: "image/png"),
+    .image(Data([0x89, 0x50, 0x4E, 0x47]), mimeType: "image/png"),
 ]
+```
+
+### `Resource.Content`
+
+`Resource.Content` replaces its stored `text: String?` and `blob: String?`
+properties with `body: Resource.Content.Body` (`.text(String)` or
+`.blob(Data)`), and exposes `Resource.Content(uri:mimeType:body:_meta:)`
+alongside the `.text(...)` and `.binary(...)` factories. Deprecated `text` and
+`blob` computed properties remain as forwarding shims (`blob` encodes
+`.blob(Data)` as standard base64).
+
+Per the MCP specification, a resource contents item with both `text` and
+`blob`, with neither, or with a `blob` that is not standard RFC 4648 §4 base64
+(including URL-safe `-` and `_`) throws `DecodingError.dataCorrupted` and
+fails decoding of the containing result, including embedded resources.
+
+### `Value.data` and `DataURL`
+
+`Value.data(mimeType:_:)` is removed so `Value` represents only the JSON data
+model. Every JSON string, including `data:` URLs, now decodes as
+`Value.string` and arrives as sent rather than being rewritten as base64.
+Parse and format `data:` URLs explicitly with the new `DataURL` type
+(`Codable`, `Hashable`, `Sendable`).
+
+Deprecated 0.12.1 forwarding shims remain for `Value.dataValue`,
+`Data.isDataURL(string:)`, `Data.parseDataURL(_:)` and
+`Data.dataURLEncoded(mimeType:)`. Remove `case .data` branches from `switch`
+statements over `Value`, and switch callers to `DataURL`:
+
+```swift
+/// Reads the bytes of a `data:` URL argument, which is now a `.string`.
+func imageBytes(_ arguments: [String: Value]?) -> (mimeType: String, data: Data)? {
+    guard let string = arguments?["image"]?.stringValue, let url = DataURL(string) else { return nil }
+    return (url.mimeType, url.data)
+}
+
+/// Builds a `data:` URL from bytes.
+func dataURLString(_ data: Data, mimeType: String) -> String {
+    DataURL(data: data, mimeType: mimeType).description
+}
 ```
 
 ### HTTP client errors
@@ -812,9 +874,22 @@ these releases.
 
 `Server.Configuration` gained `protocolVersions`, `cacheHints` and
 `defaultCacheHint`; `Client.Configuration` gained `protocolMode`, `logLevel`,
-`discoveryTimeout`, `multiRoundTrip` and `maxContextInclusion`. A missing key decodes to the default
-of its initializer parameter, so JSON encoded by the previous release,
-`{"strict":true}`, still decodes.
+`discoveryTimeout`, `multiRoundTrip`, `tasks` and `maxContextInclusion`. A
+missing key decodes to the default of its initializer parameter, so JSON
+encoded by the previous release, `{"strict":true}`, still decodes.
+
+`Client.Configuration` and `Client.Configuration.Tasks` encode their durations
+as whole-millisecond JSON keys (`discoveryTimeoutMs`, `minimumPollIntervalMs`,
+`maximumPollIntervalMs`, `defaultPollIntervalMs` and `requestedTimeToLiveMs`)
+instead of Swift `Duration`'s `[high, low]` attosecond representation.
+`discoveryTimeoutMs: null` disables the timeout while an absent key keeps the
+10-second default. Configurations saved by a prerelease under the old keys
+(`discoveryTimeout`, `minimumPollInterval`, `maximumPollInterval`,
+`defaultPollInterval`, `requestedTTL`) still decode. `TaskRecord` and
+`CacheHint` pin their `CodingKeys`, and task RFC 3339 timestamps (`createdAt`,
+`lastUpdatedAt`) clamp store dates outside
+`1970-01-01T00:00:00Z...9999-12-31T23:59:59Z` (and `NaN` to the epoch) so
+encoded timestamps are always valid four-digit-year dates.
 
 ### Sampling handlers see `includeContext` capped at `none`
 
@@ -898,21 +973,16 @@ or a shorter `discoveryTimeout`.
 
 ### `data:` URL strings
 
-The SDK no longer rewrites a `data:` URL string when it passes a message
-through `Value`: the client and server message decoders, batches,
-type-erased requests and responses, handler results and `_meta` accessors
-keep the string as written. Error data that a server sends also keeps it,
-but a decoded `MCPError` holds `.data(mimeType:_:)` in its `data`. A text
-block, a URI or an icon `src` such as `data:,hi` arrives as sent; the
-previous release delivered `data:text/plain;base64,aGk=`. A `Value` field the
-application decodes, such as a tool argument or `structuredContent`, still
-holds `.data(mimeType:_:)` for such a string, which encodes as a base64
-`data:` URL.
+Because `Value.data` is removed (see [`Value.data` and `DataURL`](#valuedata-and-dataurl)),
+the SDK no longer parses or rewrites `data:` URL strings automatically anywhere
+— not in messages, tool arguments, `structuredContent`, `_meta`, or
+`MCPError.data`. A `data:` URL string such as `data:,hi` arrives verbatim as
+`Value.string` instead of being rewritten as `data:text/plain;base64,aGk=`.
 
-A string is a `data:` URL only when its media type is empty or
-`type/subtype` with RFC 2045 tokens, as RFC 2397 requires. Text such as
-`data: 3 rows, 2 columns` now stays `.string`, and `Data.isDataURL(string:)`
-and `Data.parseDataURL(_:)` refuse it.
+`DataURL` (and the deprecated `Data.isDataURL(string:)` and
+`Data.parseDataURL(_:)` shims) accepts a string as a `data:` URL only when its
+media type is empty or `type/subtype` made of RFC 2045 tokens (RFC 2397 §3),
+so prose such as `data: 3 rows, 2 columns` is rejected.
 
 ### Handlers
 
@@ -1351,11 +1421,12 @@ released `MCP` version now resolves.
 
 These commits on `main` (`a0ae212..234e412`) are part of 1.0.0:
 
-- `Data.parseDataURL(_:)` takes `;base64` from the header only:
-  `data:text/plain,hello;base64,world` is a text URL, where the previous
-  release returned `nil` (#309). A payload without `;base64` decodes every
-  percent-escaped byte, so `%FF` no longer makes it fail (#310). `Value`
-  decodes such strings as `.data(mimeType:_:)`.
+- `DataURL` (and the deprecated `Data.parseDataURL(_:)` shim) takes `;base64`
+  from the header only: `data:text/plain,hello;base64,world` is a text URL,
+  where the previous release returned `nil` (#309). A payload without
+  `;base64` decodes every percent-escaped byte, so `%FF` no longer makes it
+  fail (#310). Because `Value.data` is removed, `Value` keeps these strings as
+  `.string` until parsed with `DataURL(_:)`.
 - `client_secret_basic` percent-encodes the client ID and secret
   (`application/x-www-form-urlencoded`, RFC 6749 §2.3.1) before the Base64
   step; the previous release sent them verbatim, so a credential with `:`,
@@ -1449,4 +1520,5 @@ CODEOWNERS changed (#155, #294, #306, #308, #318, #320, #331, #333).
 | Replay store size | `StatefulHTTPServerTransport(eventStoreCapacity:)` | [protocol.md](protocol.md#transports) |
 | Server metadata | `Server.init(name:version:title:description:websiteUrl:icons:instructions:capabilities:configuration:requestStateProtection:)`: sent in the `initialize` result and, at 2026-07-28, in `_meta["io.modelcontextprotocol/serverInfo"]` of every result, with `data:` icon URLs as written | [server.md](server.md#creating-a-server) |
 | `Value` | `Value.numberValue` (`.int` or `.double` as `Double`); `Value.init(_:)` takes any `Encodable`, not only `Codable` | [server.md](server.md#calling-tools) |
+| `data:` URLs | `DataURL` (`init(_:)`, `init(data:mimeType:)`, `Codable`) | [server.md](server.md#calling-tools) |
 

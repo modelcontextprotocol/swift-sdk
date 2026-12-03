@@ -39,6 +39,14 @@ public struct TaskRecord: Hashable, Codable, Sendable {
     /// The error the request failed with once the task failed.
     public var error: MCPError?
 
+    // The keys of the stored form: a store may hold records written by an
+    // earlier release, so these raw values do not change when a property is
+    // renamed.
+    private enum CodingKeys: String, CodingKey {
+        case id, owner, protocolVersion, method, status, statusMessage, createdAt, lastUpdatedAt
+        case ttlMs, pollIntervalMs, inputRequests, result, error
+    }
+
     /// Creates a task record.
     public init(
         id: String,
@@ -88,6 +96,28 @@ public struct TaskRecord: Hashable, Codable, Sendable {
     /// Whether the outcome is a tool result that reports an error.
     var isToolError: Bool {
         result?.objectValue?["isError"] == .bool(true)
+    }
+
+    /// Whether this record has the same fields as `other`, treating two `NaN`
+    /// dates as equal so `waitForChange` does not see an unchanged corrupt
+    /// record as having changed on every poll.
+    func isUnchanged(from other: TaskRecord) -> Bool {
+        func sameDate(_ lhs: Date, _ rhs: Date) -> Bool {
+            lhs == rhs || (lhs.timeIntervalSinceReferenceDate.isNaN && rhs.timeIntervalSinceReferenceDate.isNaN)
+        }
+        return id.isExactly(other.id)
+            && owner.map(ExactString.init) == other.owner.map(ExactString.init)
+            && protocolVersion == other.protocolVersion
+            && method == other.method
+            && status == other.status
+            && statusMessage == other.statusMessage
+            && sameDate(createdAt, other.createdAt)
+            && sameDate(lastUpdatedAt, other.lastUpdatedAt)
+            && ttlMs == other.ttlMs
+            && pollIntervalMs == other.pollIntervalMs
+            && inputRequests == other.inputRequests
+            && result == other.result
+            && error == other.error
     }
 
     /// The task as its generation reports it. `detailed` adds the outcome
@@ -343,7 +373,7 @@ public actor TaskManager {
     /// application runs outside the task, and cancels the task's work. A
     /// task that already finished is unchanged.
     public func complete(_ id: String, with result: CallTool.Result) async throws {
-        let value = try Value.preservingStrings(result)
+        let value = try Value(result)
         work.removeValue(forKey: ExactString(id))?.cancel()
         await finish(id, .result(value))
     }
@@ -457,7 +487,7 @@ public actor TaskManager {
                 if result.isInputRequired || result.task != nil {
                     outcome = .error(.internalError("Server bug: a task's work returned input requests or a task"))
                 } else {
-                    outcome = .result(try Value.preservingStrings(result))
+                    outcome = .result(try Value(result))
                 }
             } catch is CancellationError {
                 outcome = .cancelled
@@ -567,19 +597,31 @@ public actor TaskManager {
     func waitForChange(_ id: String, from seen: TaskRecord, timeout: Duration) async throws {
         var timeout = timeout
         if let expiresAt = seen.expiresAt {
-            timeout = min(timeout, .milliseconds(max(0, Int(expiresAt.timeIntervalSinceNow * 1000))))
+            // A store may return any `Date`, and `.seconds(_:)` traps on one that is not
+            // finite or too far away, so only a time shorter than the timeout is converted.
+            // A NaN keeps the timeout.
+            let remaining = expiresAt.timeIntervalSinceNow
+            let (seconds, attoseconds) = timeout.components
+            if remaining <= 0 {
+                timeout = .zero
+            } else if remaining < Double(seconds) + Double(attoseconds) / 1e18 {
+                timeout = min(timeout, .seconds(remaining))
+            }
         }
         let key = ExactString(id)
         guard let current = active[key] else {
             // It may also have just finished here.
-            guard let stored = try await store.record(id: id), stored.id.isExactly(id), stored == seen else {
+            guard let stored = try await store.record(id: id), stored.id.isExactly(id), stored.isUnchanged(from: seen) else {
                 return
             }
-            let interval = Duration.milliseconds(seen.pollIntervalMs ?? configuration.pollInterval.wholeMilliseconds)
+            let intervalMs =
+                seen.pollIntervalMs.flatMap { $0 > 0 ? $0 : nil }
+                ?? max(1, configuration.pollInterval.wholeMilliseconds)
+            let interval = Duration(wireMilliseconds: intervalMs)
             try await Task.sleep(for: min(timeout, interval))
             return
         }
-        guard current == seen else { return }
+        guard current.isUnchanged(from: seen) else { return }
         nextToken += 1
         let token = nextToken
         let slot = ResponseSlot<Void>()
@@ -771,7 +813,7 @@ public actor TaskManager {
         }
         if fits { return response }
         // Decoding by shape may have picked another kind: read it as a result of the request's method.
-        if let value = try? Value.preservingStrings(response),
+        if let value = try? Value(response),
             let typed = try? InputResponse(method: request.method, result: value)
         {
             return typed

@@ -20,8 +20,8 @@ import MCP
 
 // MARK: - Test Data
 
-private let testImageBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="
-private let testAudioBase64 = "UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAAB9AAACABAAZGF0YQIAAAA="
+private let testImageData = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==")!
+private let testAudioData = Data(base64Encoded: "UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAAB9AAACABAAZGF0YQIAAAA=")!
 
 // MARK: - Server State
 
@@ -153,15 +153,15 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             let region = params.arguments?["region"]?.stringValue ?? ""
             return .init(content: [.text(text: "Region: \(region)")], isError: false)
         case "test_image_content":
-            return .init(content: [.image(data: testImageBase64, mimeType: "image/png")], isError: false)
+            return .init(content: [.image(testImageData, mimeType: "image/png")], isError: false)
         case "test_audio_content":
-            return .init(content: [.audio(data: testAudioBase64, mimeType: "audio/wav")], isError: false)
+            return .init(content: [.audio(testAudioData, mimeType: "audio/wav")], isError: false)
         case "test_embedded_resource":
             return .init(content: [.resource(resource: .text("This is an embedded resource content.", uri: "test://embedded-resource", mimeType: "text/plain"))], isError: false)
         case "test_multiple_content_types":
             return .init(content: [
                 .text(text: "Multiple content types test:"),
-                .image(data: testImageBase64, mimeType: "image/png"),
+                .image(testImageData, mimeType: "image/png"),
                 .resource(resource: .text("{\"test\":\"data\",\"value\":123}", uri: "test://mixed-content-resource", mimeType: "application/json"))], isError: false)
         case "test_error_handling":
             return .init(content: [.text(text: "An error occurred during tool execution")], isError: true)
@@ -437,10 +437,7 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
         case "test://static-text":
             return .init(contents: [.text("This is static text content for testing.", uri: params.uri, mimeType: "text/plain")])
         case "test://static-binary":
-            guard let imageData = Data(base64Encoded: testImageBase64) else {
-                return .init(contents: [.text("Failed to decode binary data", uri: params.uri)])
-            }
-            return .init(contents: [.binary(imageData, uri: params.uri, mimeType: "application/octet-stream")])
+            return .init(contents: [.binary(testImageData, uri: params.uri, mimeType: "application/octet-stream")])
         case "test://watched-resource":
             let content = await state.watchedResourceContent
             return .init(contents: [.text(content, uri: params.uri)])
@@ -494,7 +491,7 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             ])
         case "test_prompt_with_image":
             return .init(description: "Prompt with image", messages: [
-                .user(.image(data: testImageBase64, mimeType: "image/png")),
+                .user(.image(testImageData, mimeType: "image/png")),
                 .user(.text(text: "Please analyze the image above."))
             ])
         default:

@@ -104,6 +104,20 @@ struct StatelessServerTests {
         expectWire(reply[0], matches: try wireJSON(#"{"result":{"ttlMs":60000,"cacheScope":"public"}}"#))
     }
 
+    @Test("A negative configured cache hint is sent as 0")
+    func testNegativeCacheHint() async throws {
+        let configuration = Server.Configuration(cacheHints: [ListTools.name: CacheHint(ttlMs: -5, scope: .public)])
+        let wire = WireExchange(server: await makeServer(configuration: configuration))
+        try await wire.start()
+        defer { Task { await wire.stop() } }
+
+        let reply = try await wire.send(
+            #"{"jsonrpc":"2.0","id":5,"method":"tools/list","params":\#(statelessParams())}"#)
+        expectWire(reply[0], matches: try wireJSON(#"{"result":{"ttlMs":0,"cacheScope":"public"}}"#))
+        let sent = try #require(await wire.transport.sentData.last)
+        #expect(String(decoding: sent, as: UTF8.self).contains(#""ttlMs":0}"#))
+    }
+
     @Test("Missing or invalid _meta members are -32602")
     func testInvalidMeta() async throws {
         let wire = WireExchange(server: await makeServer())

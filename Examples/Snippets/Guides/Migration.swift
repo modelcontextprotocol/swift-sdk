@@ -119,8 +119,21 @@ func describeServer(_ client: Client, transport: any Transport) async throws -> 
 /// `annotations` and `_meta` default to `nil`.
 let greeting: [Tool.Content] = [
     .text(text: "Hello"),
-    .image(data: "iVBORw0KGgo=", mimeType: "image/png"),
+    .image(Data([0x89, 0x50, 0x4E, 0x47]), mimeType: "image/png"),
 ]
+// endsnippet
+
+// snippet: migration-data-url
+/// Reads the bytes of a `data:` URL argument, which is now a `.string`.
+func imageBytes(_ arguments: [String: Value]?) -> (mimeType: String, data: Data)? {
+    guard let string = arguments?["image"]?.stringValue, let url = DataURL(string) else { return nil }
+    return (url.mimeType, url.data)
+}
+
+/// Builds a `data:` URL from bytes.
+func dataURLString(_ data: Data, mimeType: String) -> String {
+    DataURL(data: data, mimeType: mimeType).description
+}
 // endsnippet
 
 // snippet: migration-http-errors

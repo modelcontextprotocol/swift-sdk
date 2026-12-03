@@ -95,11 +95,56 @@ struct WireGoldenTests {
         #expect(error?.expected == 1)
         #expect(error?.received == 0)
     }
+
+    @Test("resources/read sends a binary item as base64 in blob")
+    func testBinaryResource() async throws {
+        let server = Server(name: "golden", version: "1.0.0", capabilities: .init(resources: .init()))
+        await server.withMethodHandler(ReadResource.self) { _ in
+            .init(contents: [.binary(Data([0xFF, 0xFE, 0xFD, 0x00]), uri: "file:///b.bin")])
+        }
+        let wire = WireExchange(server: server)
+        try await wire.start()
+        defer { Task { await wire.stop() } }
+
+        let reply = try await wire.send(
+            #"{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"file:///b.bin"}}"#)
+        expectWire(
+            reply[0],
+            matches: try wireJSON(
+                #"{"jsonrpc":"2.0","id":1,"result":{"contents":[{"uri":"file:///b.bin","blob":"//79AA=="}]}}"#))
+        let item = try #require(reply[0].objectValue?["result"]?.objectValue?["contents"]?.arrayValue?.first)
+        expectWireLacks(item, "text", "mimeType")
+        let raw = String(decoding: try #require(await wire.transport.sentData.last), as: UTF8.self)
+        #expect(raw.contains(#""blob":"//79AA==""#))
+    }
+
+    @Test("tools/call sends image bytes as base64 data")
+    func testImageContent() async throws {
+        let server = Server(name: "golden", version: "1.0.0", capabilities: .init(tools: .init()))
+        await server.withMethodHandler(CallTool.self) { _ in
+            .init(content: [.image(Data([0x89, 0x50, 0x4E, 0x47]), mimeType: "image/png")])
+        }
+        let wire = WireExchange(server: server)
+        try await wire.start()
+        defer { Task { await wire.stop() } }
+
+        let reply = try await wire.send(
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t"}}"#)
+        expectWire(
+            reply[0],
+            matches: try wireJSON(
+                #"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"image","data":"iVBORw==","mimeType":"image/png"}]}}"#
+            ))
+        let block = try #require(reply[0].objectValue?["result"]?.objectValue?["content"]?.arrayValue?.first)
+        expectWireLacks(block, "annotations", "_meta")
+        let raw = String(decoding: try #require(await wire.transport.sentData.last), as: UTF8.self)
+        #expect(raw.contains(#""content":[{"data":"iVBORw==","mimeType":"image/png","type":"image"}]"#), "\(raw)")
+    }
 }
 
 @Suite("Data URL String Tests")
 struct DataURLStringTests {
-    /// The last message the server sent, parsed without turning `data:` URLs into data.
+    /// The last message the server sent, parsed with `JSONSerialization`.
     private func lastSent(_ wire: WireExchange) async throws -> Any {
         let data = try #require(await wire.transport.sentData.last)
         return try JSONSerialization.jsonObject(with: data)
@@ -135,22 +180,44 @@ struct DataURLStringTests {
         #expect(await seen.values == ["data:,abc", "data:,batch"])
     }
 
-    @Test("Value parameters still decode data: URLs as data for the handler")
-    func testHandlerValueSemantics() async throws {
+    /// Calls tool `t` with `string` as its `blob` argument, from a handler that
+    /// returns the argument in a text block and in `structuredContent`, and
+    /// checks the argument and the reply.
+    private func expectEcho(_ string: String, sourceLocation: SourceLocation = #_sourceLocation) async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         let seen = ValueRecorder()
         await server.withMethodHandler(CallTool.self) { params in
             await seen.record(params.arguments?["blob"])
-            return .init(content: [])
+            let text = params.arguments?["blob"]?.stringValue ?? ""
+            return .init(content: [.text(text: text)], structuredContent: ["blob": .string(text)])
         }
         let wire = WireExchange(server: server)
         try await wire.start()
         defer { Task { await wire.stop() } }
 
-        try await wire.send(
-            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"blob":"data:,x"}}}"#
+        let argument = try wireString(string)
+        let reply = try await wire.send(
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t","arguments":{"blob":\#(argument)}}}"#
         )
-        #expect(await seen.value == .data(mimeType: "text/plain", Data("x".utf8)))
+        #expect(await seen.value == .string(string), sourceLocation: sourceLocation)
+        expectWire(
+            reply[0],
+            matches: try wireJSON(
+                #"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":\#(argument)}],"structuredContent":{"blob":\#(argument)}}}"#
+            ), sourceLocation: sourceLocation)
+        let sent = String(decoding: try #require(await wire.transport.sentData.last), as: UTF8.self)
+        #expect(sent.contains(#""blob":\#(argument)"#), "\(sent)", sourceLocation: sourceLocation)
+    }
+
+    @Test("A data: URL tool argument reaches the handler as a string and goes back as written")
+    func testHandlerValueSemantics() async throws {
+        try await expectEcho("data:,x")
+        try await expectEcho("data:image/png;base64,iVBORw==")
+    }
+
+    @Test("Prose that starts with data: is a string")
+    func testProseStaysString() async throws {
+        try await expectEcho("data: 3 rows, 2 columns")
     }
 
     @Test("The client reads a data: URL text block as sent")
@@ -171,7 +238,7 @@ struct DataURLStringTests {
             return
         }
         #expect(text == "data:,hello")
-        #expect(result.structuredContent == .data(mimeType: "text/plain", Data("hi".utf8)))
+        #expect(result.structuredContent == .string("data:,hi"))
     }
 }
 

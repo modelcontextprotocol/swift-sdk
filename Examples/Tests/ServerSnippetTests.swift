@@ -133,11 +133,11 @@ struct ServerSnippetTests {
         #expect(try await client.listResources().resources.count == 2)
         #expect(try await client.listResourceTemplates().templates.first?.uriTemplate == "file:///project/{path}")
         let readme = try await client.readResource(uri: "file:///project/README.md").contents
-        #expect(readme.first?.text == "# Project\n")
+        #expect(readme.first?.body == .text("# Project\n"))
         let logo = try await client.readResource(uri: "file:///project/logo.png").contents
-        #expect(logo.first?.blob == Data([0x89, 0x50, 0x4E, 0x47]).base64EncodedString())
+        #expect(logo.first?.body == .blob(Data([0x89, 0x50, 0x4E, 0x47])))
         let file = try await client.readResource(uri: "file:///project/notes.txt").contents
-        #expect(file.first?.text == "Contents of notes.txt")
+        #expect(file.first?.body == .text("Contents of notes.txt"))
         do {
             _ = try await client.readResource(uri: "other://x")
             Issue.record("Expected resourceNotFound")

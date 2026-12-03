@@ -65,16 +65,23 @@ public enum Sampling {
             /// Multiple content blocks
             case multiple([ContentBlock])
 
-            /// Individual content blocks in messages
+            /// Individual content blocks in messages.
             ///
             /// No other case is added in 1.x: a kind from a later revision is ``unknown(type:_:)``.
+            ///
+            /// Binary `image` and `audio` blocks decode `data` as standard RFC 4648 §4 base64
+            /// (accepting ASCII whitespace and omitted trailing `=` padding). Per the MCP
+            /// specification, non-standard URL-safe base64 (`-`, `_`), invalid base64, or a nested
+            /// ``Resource/Content`` in a `tool_result` block with both or neither of `text` and
+            /// `blob` throws `DecodingError.dataCorrupted` and fails decoding of the containing
+            /// message or result.
             public enum ContentBlock: Hashable, Sendable {
                 /// Text content
                 case text(String)
-                /// Image content
-                case image(data: String, mimeType: String)
-                /// Audio content
-                case audio(data: String, mimeType: String)
+                /// Image content: the image's bytes, sent base64-encoded in `data`, and its MIME type.
+                case image(_ data: Data, mimeType: String)
+                /// Audio content: the audio's bytes, sent base64-encoded in `data`, and its MIME type.
+                case audio(_ data: Data, mimeType: String)
                 /// Tool use content
                 case toolUse(Sampling.ToolUseContent)
                 /// Tool result content
@@ -86,6 +93,22 @@ public enum Sampling {
                 /// rounded. The bytes can differ: key order, whitespace, string escapes
                 /// and number formatting may change.
                 case unknown(type: String, Value)
+
+                /// Creates image content from a base64-encoded string.
+                ///
+                /// If `data` is not valid base64, this shim stores empty `Data()`.
+                @available(*, deprecated, message: "Pass Data directly with .image(_:mimeType:) instead")
+                public static func image(data: String, mimeType: String) -> Self {
+                    .image(Data(lenientBase64Encoded: data) ?? Data(), mimeType: mimeType)
+                }
+
+                /// Creates audio content from a base64-encoded string.
+                ///
+                /// If `data` is not valid base64, this shim stores empty `Data()`.
+                @available(*, deprecated, message: "Pass Data directly with .audio(_:mimeType:) instead")
+                public static func audio(data: String, mimeType: String) -> Self {
+                    .audio(Data(lenientBase64Encoded: data) ?? Data(), mimeType: mimeType)
+                }
             }
 
             /// Returns true if this is a single content block
@@ -109,14 +132,30 @@ public enum Sampling {
                 .single(.text(text))
             }
 
-            /// Creates content from an image (convenience)
-            public static func image(data: String, mimeType: String) -> Content {
-                .single(.image(data: data, mimeType: mimeType))
+            /// Creates content from an image's bytes, sent base64-encoded.
+            public static func image(_ data: Data, mimeType: String) -> Content {
+                .single(.image(data, mimeType: mimeType))
             }
 
-            /// Creates content from audio (convenience)
+            /// Creates content from a base64-encoded image string.
+            ///
+            /// If `data` is not valid base64, this shim stores empty `Data()`.
+            @available(*, deprecated, message: "Pass Data directly with .image(_:mimeType:) instead")
+            public static func image(data: String, mimeType: String) -> Content {
+                .single(.image(Data(lenientBase64Encoded: data) ?? Data(), mimeType: mimeType))
+            }
+
+            /// Creates content from audio bytes, sent base64-encoded.
+            public static func audio(_ data: Data, mimeType: String) -> Content {
+                .single(.audio(data, mimeType: mimeType))
+            }
+
+            /// Creates content from a base64-encoded audio string.
+            ///
+            /// If `data` is not valid base64, this shim stores empty `Data()`.
+            @available(*, deprecated, message: "Pass Data directly with .audio(_:mimeType:) instead")
             public static func audio(data: String, mimeType: String) -> Content {
-                .single(.audio(data: data, mimeType: mimeType))
+                .single(.audio(Data(lenientBase64Encoded: data) ?? Data(), mimeType: mimeType))
             }
         }
     }
@@ -246,16 +285,22 @@ public enum Sampling {
         /// Optional metadata
         public var _meta: Metadata?
 
-        /// Individual content blocks in tool results
+        /// Individual content blocks in tool results.
         ///
         /// No other case is added in 1.x: a kind from a later revision is ``unknown(type:_:)``.
+        ///
+        /// Binary `image` and `audio` blocks decode `data` as standard RFC 4648 §4 base64
+        /// (accepting ASCII whitespace and omitted trailing `=` padding). Per the MCP
+        /// specification, non-standard URL-safe base64 (`-`, `_`), invalid base64, or an embedded
+        /// ``Resource/Content`` with both or neither of `text` and `blob` throws
+        /// `DecodingError.dataCorrupted` and fails decoding of the containing result.
         public enum ContentBlock: Hashable, Sendable {
             /// Text content
             case text(String)
-            /// Image content
-            case image(data: String, mimeType: String)
-            /// Audio content
-            case audio(data: String, mimeType: String)
+            /// Image content: the image's bytes, sent base64-encoded in `data`, and its MIME type.
+            case image(_ data: Data, mimeType: String)
+            /// Audio content: the audio's bytes, sent base64-encoded in `data`, and its MIME type.
+            case audio(_ data: Data, mimeType: String)
             /// Embedded resource content
             case resource(resource: Resource.Content, annotations: Resource.Annotations?, _meta: Metadata?)
             /// Resource link
@@ -267,6 +312,22 @@ public enum Sampling {
             /// rounded. The bytes can differ: key order, whitespace, string escapes
             /// and number formatting may change.
             case unknown(type: String, Value)
+
+            /// Creates image content from a base64-encoded string.
+            ///
+            /// If `data` is not valid base64, this shim stores empty `Data()`.
+            @available(*, deprecated, message: "Pass Data directly with .image(_:mimeType:) instead")
+            public static func image(data: String, mimeType: String) -> Self {
+                .image(Data(lenientBase64Encoded: data) ?? Data(), mimeType: mimeType)
+            }
+
+            /// Creates audio content from a base64-encoded string.
+            ///
+            /// If `data` is not valid base64, this shim stores empty `Data()`.
+            @available(*, deprecated, message: "Pass Data directly with .audio(_:mimeType:) instead")
+            public static func audio(data: String, mimeType: String) -> Self {
+                .audio(Data(lenientBase64Encoded: data) ?? Data(), mimeType: mimeType)
+            }
         }
 
         /// Creates tool result content.
@@ -324,13 +385,13 @@ extension Sampling.Message.Content.ContentBlock: Codable {
             let text = try container.decode(String.self, forKey: .text)
             self = .text(text)
         case "image":
-            let data = try container.decode(String.self, forKey: .data)
+            let data = try container.decodeBase64(forKey: .data)
             let mimeType = try container.decode(String.self, forKey: .mimeType)
-            self = .image(data: data, mimeType: mimeType)
+            self = .image(data, mimeType: mimeType)
         case "audio":
-            let data = try container.decode(String.self, forKey: .data)
+            let data = try container.decodeBase64(forKey: .data)
             let mimeType = try container.decode(String.self, forKey: .mimeType)
-            self = .audio(data: data, mimeType: mimeType)
+            self = .audio(data, mimeType: mimeType)
         case "tool_use":
             let id = try container.decode(String.self, forKey: .id)
             let name = try container.decode(String.self, forKey: .name)
@@ -367,11 +428,11 @@ extension Sampling.Message.Content.ContentBlock: Codable {
             try container.encode(text, forKey: .text)
         case .image(let data, let mimeType):
             try container.encode("image", forKey: .type)
-            try container.encode(data, forKey: .data)
+            try container.encodeBase64(data, forKey: .data)
             try container.encode(mimeType, forKey: .mimeType)
         case .audio(let data, let mimeType):
             try container.encode("audio", forKey: .type)
-            try container.encode(data, forKey: .data)
+            try container.encodeBase64(data, forKey: .data)
             try container.encode(mimeType, forKey: .mimeType)
         case .toolUse(let toolUse):
             try container.encode("tool_use", forKey: .type)
@@ -394,18 +455,18 @@ extension Sampling.Message.Content.ContentBlock: Codable {
 
 extension Sampling.Message.Content: Codable {
     public init(from decoder: Decoder) throws {
-        // Try to decode as an array first
-        if let blocks = try? [ContentBlock](from: decoder) {
-            // If it's a single-element array, unwrap it to single
-            if blocks.count == 1, let block = blocks.first {
-                self = .single(block)
-            } else {
-                self = .multiple(blocks)
+        // The `try?` only tests the JSON shape (an array or not), so an
+        // element's own error, such as data that is not base64, propagates.
+        if var container = try? decoder.unkeyedContainer() {
+            var blocks: [ContentBlock] = []
+            if let count = container.count { blocks.reserveCapacity(count) }
+            while !container.isAtEnd {
+                blocks.append(try container.decode(ContentBlock.self))
             }
+            // A single-element array reads as a single block.
+            self = blocks.count == 1 ? .single(blocks[0]) : .multiple(blocks)
         } else {
-            // Try to decode as a single block
-            let block = try ContentBlock(from: decoder)
-            self = .single(block)
+            self = .single(try ContentBlock(from: decoder))
         }
     }
 
@@ -452,13 +513,13 @@ extension Sampling.ToolResultContent.ContentBlock: Codable {
             let text = try container.decode(String.self, forKey: .text)
             self = .text(text)
         case "image":
-            let data = try container.decode(String.self, forKey: .data)
+            let data = try container.decodeBase64(forKey: .data)
             let mimeType = try container.decode(String.self, forKey: .mimeType)
-            self = .image(data: data, mimeType: mimeType)
+            self = .image(data, mimeType: mimeType)
         case "audio":
-            let data = try container.decode(String.self, forKey: .data)
+            let data = try container.decodeBase64(forKey: .data)
             let mimeType = try container.decode(String.self, forKey: .mimeType)
-            self = .audio(data: data, mimeType: mimeType)
+            self = .audio(data, mimeType: mimeType)
         case "resource":
             let resourceContent = try container.decode(Resource.Content.self, forKey: .resource)
             let annotations = try container.decodeIfPresent(Resource.Annotations.self, forKey: .annotations)
@@ -492,11 +553,11 @@ extension Sampling.ToolResultContent.ContentBlock: Codable {
             try container.encode(text, forKey: .text)
         case .image(let data, let mimeType):
             try container.encode("image", forKey: .type)
-            try container.encode(data, forKey: .data)
+            try container.encodeBase64(data, forKey: .data)
             try container.encode(mimeType, forKey: .mimeType)
         case .audio(let data, let mimeType):
             try container.encode("audio", forKey: .type)
-            try container.encode(data, forKey: .data)
+            try container.encodeBase64(data, forKey: .data)
             try container.encode(mimeType, forKey: .mimeType)
         case .resource(let resourceContent, let annotations, let _meta):
             try container.encode("resource", forKey: .type)

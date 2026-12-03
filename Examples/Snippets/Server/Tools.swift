@@ -54,7 +54,7 @@ func registerToolCall(on server: Server) async {
 func chartResult(png: Data) -> CallTool.Result {
     CallTool.Result(content: [
         .text(text: "Temperature over 24 hours"),
-        .image(data: png.base64EncodedString(), mimeType: "image/png"),
+        .image(png, mimeType: "image/png"),
         .resource(
             resource: .text("time,celsius\n00:00,12\n", uri: "weather://paris/today.csv", mimeType: "text/csv")),
         .resourceLink(

@@ -190,13 +190,13 @@ import Testing
             #expect(Value(GeneratedContent(value)) == value)
         }
 
-        @Test("An integral number becomes an int, data becomes its data URL")
+        @Test("An integral number becomes an int, and a data: URL string stays a string")
         @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
         func valueConversionEdges() throws {
             #expect(Value(GeneratedContent(Value.double(2))) == .int(2))
             #expect(Value(GeneratedContent(kind: .number(1e300))) == .double(1e300))
-            let data = Value.data(mimeType: "text/plain", Data("hi".utf8))
-            #expect(GeneratedContent(data).kind == .string(Data("hi".utf8).dataURLEncoded(mimeType: "text/plain")))
+            #expect(GeneratedContent(Value.string("data:,hi")).kind == .string("data:,hi"))
+            #expect(Value(GeneratedContent(Value.string("data:,hi"))) == .string("data:,hi"))
             let object = GeneratedContent(Value.object(["b": 1, "a": 2]))
             #expect(object.jsonString == #"{"a": 2, "b": 1}"#)
         }
@@ -520,7 +520,7 @@ import Testing
         /// ``normalized(_:)``.
         @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
         private func converted(_ schema: Value, name: String = "t") throws -> Value {
-            normalized(try Value.preservingStrings(GenerationSchema(jsonSchema: schema, name: name)))
+            normalized(try Value(GenerationSchema(jsonSchema: schema, name: name)))
         }
 
         /// The encoding of a generation schema without what changes between OS releases.
@@ -1386,7 +1386,7 @@ import Testing
         @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
         func generableRoundTrip(name: String) throws {
             let original = name == "FMNode" ? FMNode.generationSchema : FMWeatherQuery.generationSchema
-            let value = try Value.preservingStrings(original)
+            let value = try Value(original)
             #expect(try converted(value, name: name) == normalized(value))
         }
 
@@ -1397,11 +1397,11 @@ import Testing
         func resultTextAndDescriptions() throws {
             let result = CallTool.Result(content: [
                 .text(text: "First"),
-                .image(data: "aGk=", mimeType: "image/png"),
+                .image(Data("hi".utf8), mimeType: "image/png"),
                 .resource(resource: .text("Second", uri: "file:///a.txt")),
                 .resource(resource: .binary(Data("hi".utf8), uri: "file:///b.bin")),
                 .resourceLink(uri: "file:///c.txt", name: "c"),
-                .audio(data: "aGk=", mimeType: "audio/wav"),
+                .audio(Data("hi".utf8), mimeType: "audio/wav"),
                 .unknown(type: "custom", .object([:])),
             ])
             #expect(

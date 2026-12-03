@@ -110,19 +110,33 @@ public actor Client {
         }
 
         private enum CodingKeys: String, CodingKey {
-            case strict, protocolMode, logLevel, discoveryTimeout, multiRoundTrip, maxConcurrentServerRequests
+            case strict, protocolMode, logLevel, discoveryTimeoutMs, multiRoundTrip, maxConcurrentServerRequests
             case tasks, maxContextInclusion
+            // The `Duration` form of prereleases, still read.
+            case discoveryTimeout
         }
 
         /// Decodes a configuration; keys added after `strict` are optional.
+        ///
+        /// `discoveryTimeoutMs` holds ``discoveryTimeout`` in milliseconds:
+        /// `null` means no timeout, and an absent key or a value that is not
+        /// a non-negative number means the default, 10 seconds. A
+        /// configuration saved by a prerelease, with `discoveryTimeout` in
+        /// `Duration`'s own `Codable` form, still decodes.
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             strict = try container.decode(Bool.self, forKey: .strict)
             protocolMode = try container.decodeIfPresent(ProtocolMode.self, forKey: .protocolMode) ?? .automatic
             logLevel = try container.decodeIfPresent(LogLevel.self, forKey: .logLevel)
-            discoveryTimeout =
-                container.contains(.discoveryTimeout)
-                ? try container.decodeIfPresent(Duration.self, forKey: .discoveryTimeout) : .seconds(10)
+            if container.contains(.discoveryTimeoutMs) {
+                discoveryTimeout =
+                    try container.decodeNil(forKey: .discoveryTimeoutMs)
+                    ? nil : container.decodeDuration(forKey: .discoveryTimeoutMs) ?? .seconds(10)
+            } else if container.contains(.discoveryTimeout) {
+                discoveryTimeout = try container.decodeIfPresent(Duration.self, forKey: .discoveryTimeout)
+            } else {
+                discoveryTimeout = .seconds(10)
+            }
             multiRoundTrip = try container.decodeIfPresent(MultiRoundTrip.self, forKey: .multiRoundTrip) ?? .init()
             maxConcurrentServerRequests =
                 try container.decodeIfPresent(Int.self, forKey: .maxConcurrentServerRequests) ?? 4
@@ -131,12 +145,18 @@ public actor Client {
                 try container.decodeIfPresent(Sampling.ContextInclusion.self, forKey: .maxContextInclusion) ?? .none
         }
 
+        /// Encodes the configuration, with ``discoveryTimeout`` in whole
+        /// milliseconds under `discoveryTimeoutMs` (`null` for no timeout).
+        ///
+        /// A duration is rounded down to whole milliseconds, a positive one
+        /// shorter than a millisecond is written as 1, and a negative one as
+        /// 0.
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(strict, forKey: .strict)
             try container.encode(protocolMode, forKey: .protocolMode)
             try container.encodeIfPresent(logLevel, forKey: .logLevel)
-            try container.encode(discoveryTimeout, forKey: .discoveryTimeout)
+            try container.encodeMillisecondsOrNull(discoveryTimeout, forKey: .discoveryTimeoutMs)
             try container.encode(multiRoundTrip, forKey: .multiRoundTrip)
             try container.encode(maxConcurrentServerRequests, forKey: .maxConcurrentServerRequests)
             try container.encodeIfPresent(tasks, forKey: .tasks)
@@ -144,6 +164,12 @@ public actor Client {
         }
 
         /// How the client uses tasks.
+        ///
+        /// Its `Codable` form holds each duration in whole milliseconds:
+        /// `minimumPollIntervalMs`, `maximumPollIntervalMs`,
+        /// `defaultPollIntervalMs` and `requestedTimeToLiveMs`. A duration is
+        /// rounded down to whole milliseconds, a positive one shorter than a
+        /// millisecond is written as 1, and a negative one as 0.
         public struct Tasks: Hashable, Codable, Sendable {
             /// The shortest wait between two polls of a task, whatever the
             /// server suggests.
@@ -222,39 +248,46 @@ public actor Client {
             }
 
             private enum CodingKeys: String, CodingKey {
-                case minimumPollInterval, maximumPollInterval, defaultPollInterval, augmentation, requestedTTL
+                case minimumPollIntervalMs, maximumPollIntervalMs, defaultPollIntervalMs, augmentation
+                // Uses the 1.0 JSON key name ("requestedTimeToLiveMs"); the Swift property is `requestedTTL`.
+                case requestedTimeToLiveMs
+                // The `Duration` form of prereleases, still read.
+                case minimumPollInterval, maximumPollInterval, defaultPollInterval, requestedTTL
             }
 
             public func encode(to encoder: Encoder) throws {
                 var container = encoder.container(keyedBy: CodingKeys.self)
-                try container.encode(minimumPollInterval, forKey: .minimumPollInterval)
-                try container.encode(maximumPollInterval, forKey: .maximumPollInterval)
-                try container.encode(defaultPollInterval, forKey: .defaultPollInterval)
+                try container.encodeMilliseconds(minimumPollInterval, forKey: .minimumPollIntervalMs)
+                try container.encodeMilliseconds(maximumPollInterval, forKey: .maximumPollIntervalMs)
+                try container.encodeMilliseconds(defaultPollInterval, forKey: .defaultPollIntervalMs)
                 try container.encode(augmentation, forKey: .augmentation)
-                try container.encodeIfPresent(requestedTTL, forKey: .requestedTTL)
+                try container.encodeMilliseconds(requestedTTL, forKey: .requestedTimeToLiveMs)
             }
 
-            /// Decodes the options; missing keys take their defaults.
+            /// Decodes the options; missing keys, and durations that are not
+            /// non-negative numbers, take their defaults. Options saved by a
+            /// prerelease, with durations in `Duration`'s own `Codable` form
+            /// under the property names, still decode.
             public init(from decoder: Decoder) throws {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
                 let defaults = Tasks()
                 minimumPollInterval =
-                    try container.decodeIfPresent(Duration.self, forKey: .minimumPollInterval)
+                    try container.decodeDuration(forKey: .minimumPollIntervalMs, legacyKey: .minimumPollInterval)
                     ?? defaults.minimumPollInterval
                 maximumPollInterval =
-                    try container.decodeIfPresent(Duration.self, forKey: .maximumPollInterval)
+                    try container.decodeDuration(forKey: .maximumPollIntervalMs, legacyKey: .maximumPollInterval)
                     ?? defaults.maximumPollInterval
                 defaultPollInterval =
-                    try container.decodeIfPresent(Duration.self, forKey: .defaultPollInterval)
+                    try container.decodeDuration(forKey: .defaultPollIntervalMs, legacyKey: .defaultPollInterval)
                     ?? defaults.defaultPollInterval
                 augmentation =
                     try container.decodeIfPresent(Augmentation.self, forKey: .augmentation) ?? defaults.augmentation
-                requestedTTL = try container.decodeIfPresent(Duration.self, forKey: .requestedTTL)
+                requestedTTL = try container.decodeDuration(forKey: .requestedTimeToLiveMs, legacyKey: .requestedTTL)
             }
 
             /// The wait before the next poll, from the server's suggestion.
             func pollInterval(suggested milliseconds: Int?) -> Duration {
-                let suggested = milliseconds.map { Duration.milliseconds($0) } ?? defaultPollInterval
+                let suggested = milliseconds.map(Duration.init(wireMilliseconds:)) ?? defaultPollInterval
                 return min(max(suggested, minimumPollInterval), maximumPollInterval)
             }
         }
@@ -682,13 +715,7 @@ public actor Client {
     ]
     // Add reusable JSON encoder/decoder
     private let encoder = JSONEncoder()
-    /// Decodes incoming messages with `data:` URL strings kept as strings;
-    /// handlers get `.data` from their own typed decode.
-    private let decoder: JSONDecoder = {
-        let decoder = JSONDecoder()
-        decoder.userInfo[.valuePreservesStrings] = true
-        return decoder
-    }()
+    private let decoder = JSONDecoder()
 
     /// Creates a client with its implementation information, capabilities
     /// and configuration.

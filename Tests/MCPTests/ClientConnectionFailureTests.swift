@@ -255,6 +255,70 @@ struct ClientConfigurationCodingTests {
             #expect(try JSONDecoder().decode(Client.Configuration.self, from: data) == configuration)
         }
     }
+
+    @Test("A saved client configuration writes durations in milliseconds")
+    func savesMilliseconds() throws {
+        #expect(
+            try wireString(Client.Configuration())
+                == #"{"discoveryTimeoutMs":10000,"maxConcurrentServerRequests":4,"maxContextInclusion":"none","multiRoundTrip":{"isEnabled":true,"maxInputRequests":16,"maxRounds":10},"protocolMode":{"automatic":{}},"strict":false}"#
+        )
+        let withTasks = try wireString(Client.Configuration(tasks: .init()))
+        #expect(
+            withTasks.contains(
+                #""tasks":{"augmentation":"whenRequired","defaultPollIntervalMs":1000,"maximumPollIntervalMs":30000,"minimumPollIntervalMs":100}"#
+            ))
+        func saved(_ timeout: Duration?) throws -> String {
+            try wireString(Client.Configuration(discoveryTimeout: timeout))
+        }
+        #expect(try saved(.seconds(Int64.max)).contains(#""discoveryTimeoutMs":\#(Int.max)"#))
+        #expect(try saved(.seconds(-1)).contains(#""discoveryTimeoutMs":0"#))
+    }
+
+    @Test("discoveryTimeoutMs null means no timeout; absent means 10 seconds")
+    func discoveryTimeoutKey() throws {
+        func load(_ json: String) throws -> Duration? {
+            try JSONDecoder().decode(Client.Configuration.self, from: Data(json.utf8)).discoveryTimeout
+        }
+        #expect(try load(#"{"strict":false,"discoveryTimeoutMs":null}"#) == nil)
+        #expect(try load(#"{"strict":false}"#) == .seconds(10))
+        #expect(try load(#"{"strict":false,"discoveryTimeoutMs":2500}"#) == .milliseconds(2500))
+        #expect(try load(#"{"strict":false,"discoveryTimeoutMs":2500.9}"#) == .milliseconds(2500))
+        #expect(try load(#"{"strict":false,"discoveryTimeoutMs":0}"#) == .zero)
+        for invalid in ["-1", #""soon""#, "1e300", "{}"] {
+            #expect(try load(#"{"strict":false,"discoveryTimeoutMs":\#(invalid)}"#) == .seconds(10), "\(invalid)")
+        }
+        #expect(try wireString(Client.Configuration(discoveryTimeout: nil)).contains(#""discoveryTimeoutMs":null"#))
+    }
+
+    @Test("A configuration saved with the old duration form still decodes")
+    func decodesOldDurationForm() throws {
+        let old = String(decoding: try JSONEncoder().encode(Duration.seconds(2)), as: UTF8.self)
+        func load(_ json: String) throws -> Duration? {
+            try JSONDecoder().decode(Client.Configuration.self, from: Data(json.utf8)).discoveryTimeout
+        }
+        #expect(try load(#"{"strict":false,"discoveryTimeout":\#(old)}"#) == .seconds(2))
+        #expect(try load(#"{"strict":false,"discoveryTimeout":null}"#) == nil)
+        // The millisecond key wins over the old one, including explicit null.
+        #expect(
+            try load(#"{"strict":false,"discoveryTimeoutMs":500,"discoveryTimeout":\#(old)}"#) == .milliseconds(500))
+        #expect(try load(#"{"strict":false,"discoveryTimeoutMs":null,"discoveryTimeout":\#(old)}"#) == nil)
+        let alpha = Data(#"{"strict":false,"discoveryTimeout":\#(old)}"#.utf8)
+        let resaved = try wireString(JSONDecoder().decode(Client.Configuration.self, from: alpha))
+        #expect(resaved.contains(#""discoveryTimeoutMs":2000"#))
+        #expect(!resaved.contains(#""discoveryTimeout":"#))
+    }
+
+    @Test("A sub-millisecond duration is saved rounded down")
+    func roundsDown() throws {
+        let saved = try wireString(Client.Configuration(discoveryTimeout: .microseconds(2999)))
+        #expect(saved.contains(#""discoveryTimeoutMs":2,"#))
+        #expect(
+            try JSONDecoder().decode(Client.Configuration.self, from: Data(saved.utf8)).discoveryTimeout
+                == .milliseconds(2))
+        // A positive duration is never saved as zero.
+        let short = try wireString(Client.Configuration(discoveryTimeout: .nanoseconds(1)))
+        #expect(short.contains(#""discoveryTimeoutMs":1,"#))
+    }
 }
 
 @Suite("Outgoing message fields")
