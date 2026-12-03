@@ -43,7 +43,7 @@ func connectInMemory(
     mode: Client.ProtocolMode = .handshake,
     capabilities: Client.Capabilities = .init()
 ) async throws -> Client {
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     let client = Client(
         name: "test-client", version: "1.0.0", capabilities: capabilities,

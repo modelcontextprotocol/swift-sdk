@@ -19,7 +19,7 @@ func describeCaller() -> String {
 // snippet: http-context
 /// The bearer token of the HTTP request being handled, if any.
 func bearerToken() -> String? {
-    guard let header = Server.currentHandlerContext?.httpContext?.header(HTTPHeaderName.authorization),
+    guard let header = Server.currentHandlerContext?.httpContext?.value(forHeader: HTTPHeaderName.authorization),
         header.hasPrefix("Bearer ")
     else { return nil }
     return String(header.dropFirst("Bearer ".count))

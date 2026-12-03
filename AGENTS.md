@@ -346,7 +346,7 @@ struct ToolTests {
 - **Client/server behavior**: use a real pair over `InMemoryTransport`:
 
 ```swift
-let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 let server = Server(name: "test", version: "1.0", capabilities: .init(tools: .init()))
 await server.withMethodHandler(ListTools.self) { _ in .init(tools: []) }
 try await server.start(transport: serverTransport)

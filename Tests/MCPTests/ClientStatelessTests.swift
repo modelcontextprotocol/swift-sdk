@@ -27,7 +27,7 @@ private func makeStatelessServer(
 private func connectClient(
     _ server: Server, mode: Client.ProtocolMode, logLevel: LogLevel? = nil
 ) async throws -> (Client, Client.ConnectionInfo) {
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     let client = Client(
         name: "probe", version: "1.0",
@@ -77,7 +77,7 @@ struct ClientStatelessTests {
         await client.disconnect()
         await stateless.stop()
 
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let handshake = await makeStatelessServer(versions: Version.handshake)
         try await handshake.start(transport: serverTransport)
         defer { Task { await client.disconnect(); await handshake.stop() } }
@@ -160,7 +160,7 @@ struct ClientStatelessTests {
         try await client.setLoggingLevel(.error)
         #expect(try await client.listTools().tools.first?.name == "true|probe|error")
 
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await second.start(transport: serverTransport)
         try await client.connect(transport: clientTransport)
         #expect(await client.logLevel == .warning)
@@ -315,7 +315,7 @@ struct ClientCustomTransportHeaderTests {
             ])
         }
         await server.withMethodHandler(CallTool.self) { _ in .init(content: []) }
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let transport = HeaderForwardingTransport(clientTransport)
         let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
@@ -430,7 +430,7 @@ struct ClientDiscoveryNegotiationTests {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [MockURLProtocol.self]
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: false)
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
             try await transport.connect()
 
             let errorBody = Data(
@@ -456,7 +456,7 @@ struct ClientDiscoveryNegotiationTests {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [MockURLProtocol.self]
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: false)
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
             try await transport.connect()
             await transport.didNegotiate(protocolVersion: "2026-07-28")
 
@@ -477,7 +477,7 @@ struct ClientDiscoveryNegotiationTests {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [MockURLProtocol.self]
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: false)
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
             let recorder = HeaderRecorder()
 
             await MockURLProtocol.requestHandlerStorage.setHandler { [endpoint] request in
@@ -546,7 +546,7 @@ struct ClientDiscoveryNegotiationTests {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [MockURLProtocol.self]
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: false)
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
             try await transport.connect()
             await MockURLProtocol.requestHandlerStorage.setHandler { [endpoint] request in
                 #expect(request.value(forHTTPHeaderField: "Mcp-Method") == nil)

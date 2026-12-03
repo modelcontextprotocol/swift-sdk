@@ -47,7 +47,7 @@ func connectOverHTTP(endpoint: URL) async throws -> Client {
     // snippet: transport-http-client
     let transport = HTTPClientTransport(
         endpoint: endpoint,  // for example http://localhost:3000/mcp
-        streaming: true,  // open the GET stream on handshake connections
+        opensStandaloneStream: true,  // open the GET stream on handshake connections
         requestModifier: { request in
             request.setValue("example/1.0", forHTTPHeaderField: "User-Agent")
         })
@@ -73,7 +73,7 @@ actor SessionRouter {
     private var sessions: [String: (server: Server, transport: StatefulHTTPServerTransport)] = [:]
 
     func handle(_ request: HTTPRequest) async -> HTTPResponse {
-        if let id = request.header(HTTPHeaderName.sessionID) {
+        if let id = request.value(forHeader: HTTPHeaderName.sessionID) {
             guard let session = sessions[id] else {
                 return .error(statusCode: 404, .invalidRequest("Session not found"))
             }
@@ -180,7 +180,7 @@ func callToolHeaders() throws -> [String: String] {
 /// A client and server in one process.
 func connectInMemory() async throws -> (Client, Server) {
     // snippet: transport-in-memory
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     let server = Server(name: "example", version: "1.0.0")
     let client = Client(name: "example-client", version: "1.0.0")
     try await server.start(transport: serverTransport)
@@ -246,7 +246,7 @@ func registerDetachedWork(on server: Server) async {
         // Task-locals do not flow into detached tasks: capture first.
         let context = Server.currentHandlerContext
         let userAgent = await Task.detached {
-            context?.httpContext?.header("User-Agent") ?? "unknown"
+            context?.httpContext?.value(forHeader: "User-Agent") ?? "unknown"
         }.value
         return .init(content: [.text(text: userAgent)])
     }

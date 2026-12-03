@@ -1,12 +1,13 @@
 import Foundation
 import Logging
+import Synchronization
 
 /// An in-memory transport implementation for direct communication within the same process.
 ///
 /// - Example:
 ///   ```swift
 ///   // Create a connected pair of transports
-///   let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+///   let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 ///
 ///   // Use with client and server
 ///   let client = Client(name: "MyApp", version: "1.0.0")
@@ -16,6 +17,24 @@ import Logging
 ///   try await server.start(transport: serverTransport)
 ///   ```
 public actor InMemoryTransport: Transport {
+    /// Holds the paired transport so ``makePair(logger:)`` can wire both ends synchronously
+    /// while ``disconnect()`` and ``handlePeerDisconnection()`` still break the cycle.
+    private final class PeerLink: Sendable {
+        private let storage = Mutex<InMemoryTransport?>(nil)
+
+        var peer: InMemoryTransport? {
+            get { storage.withLock { $0 } }
+            set { storage.withLock { $0 = newValue } }
+        }
+
+        func take() -> InMemoryTransport? {
+            storage.withLock { peer in
+                defer { peer = nil }
+                return peer
+            }
+        }
+    }
+
     /// Logger instance for transport-related events
     public nonisolated let logger: Logger
 
@@ -23,7 +42,7 @@ public actor InMemoryTransport: Transport {
     /// Whether ``disconnect()`` ran or the peer disconnected: the transport
     /// cannot connect again.
     private var isClosed = false
-    private var pairedTransport: InMemoryTransport?
+    private nonisolated let link = PeerLink()
 
     /// The stream ``receive()`` returns. It buffers messages that arrive
     /// before anyone reads it.
@@ -34,12 +53,17 @@ public actor InMemoryTransport: Transport {
     ///
     /// - Parameter logger: Optional logger instance for transport events
     public init(logger: Logger? = nil) {
-        self.logger =
-            logger
-            ?? Logger(
-                label: "mcp.transport.in-memory",
-                factory: { _ in SwiftLogNoOpLogHandler() }
-            )
+        self.init(
+            resolvedLogger: logger
+                ?? Logger(
+                    label: "mcp.transport.in-memory",
+                    factory: { _ in SwiftLogNoOpLogHandler() }
+                )
+        )
+    }
+
+    private init(resolvedLogger: Logger) {
+        self.logger = resolvedLogger
         (messageStream, messageContinuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
     }
 
@@ -51,9 +75,9 @@ public actor InMemoryTransport: Transport {
     ///
     /// - Parameter logger: Optional logger instance shared by both transports
     /// - Returns: A tuple of (clientTransport, serverTransport) ready for use
-    public static func createConnectedPair(
+    public static func makePair(
         logger: Logger? = nil
-    ) async -> (client: InMemoryTransport, server: InMemoryTransport) {
+    ) -> (client: InMemoryTransport, server: InMemoryTransport) {
         let clientLogger: Logger
         let serverLogger: Logger
 
@@ -73,23 +97,21 @@ public actor InMemoryTransport: Transport {
             )
         }
 
-        let clientTransport = InMemoryTransport(logger: clientLogger)
-        let serverTransport = InMemoryTransport(logger: serverLogger)
+        let clientTransport = InMemoryTransport(resolvedLogger: clientLogger)
+        let serverTransport = InMemoryTransport(resolvedLogger: serverLogger)
 
-        // Perform pairing
-        await clientTransport.pair(with: serverTransport)
-        await serverTransport.pair(with: clientTransport)
+        clientTransport.link.peer = serverTransport
+        serverTransport.link.peer = clientTransport
 
         return (clientTransport, serverTransport)
     }
 
-    /// Pairs this transport with another for bidirectional communication
-    ///
-    /// - Parameter other: The transport to pair with
-    /// - Important: This method should typically not be called directly.
-    ///   Use `createConnectedPair()` instead.
-    private func pair(with other: InMemoryTransport) {
-        self.pairedTransport = other
+    /// Renamed to ``makePair(logger:)``.
+    @available(*, unavailable, renamed: "makePair(logger:)")
+    public static func createConnectedPair(
+        logger: Logger? = nil
+    ) async -> (client: InMemoryTransport, server: InMemoryTransport) {
+        fatalError()
     }
 
     /// Establishes connection with the transport
@@ -107,9 +129,9 @@ public actor InMemoryTransport: Transport {
             throw MCPError.internalError("Transport disconnected; create a new transport to reconnect")
         }
 
-        guard pairedTransport != nil else {
+        guard link.peer != nil else {
             throw MCPError.internalError(
-                "Transport not paired. Use createConnectedPair() to create paired transports.")
+                "Transport not paired. Use makePair() to create paired transports.")
         }
 
         isConnected = true
@@ -126,8 +148,7 @@ public actor InMemoryTransport: Transport {
         guard !isClosed else { return }
         isConnected = false
         isClosed = true
-        let paired = pairedTransport
-        pairedTransport = nil
+        let paired = link.take()
         messageContinuation.finish()
 
         // Notify paired transport of disconnection
@@ -141,7 +162,7 @@ public actor InMemoryTransport: Transport {
     /// Handles disconnection from the paired transport, also before this
     /// transport connected: the pair is closed for good.
     private func handlePeerDisconnection() {
-        pairedTransport = nil
+        link.peer = nil
         guard !isClosed else { return }
         messageContinuation.finish(throwing: MCPError.connectionClosed)
         isConnected = false
@@ -167,7 +188,7 @@ public actor InMemoryTransport: Transport {
             throw MCPError.internalError("Transport not connected")
         }
 
-        guard let paired = pairedTransport else {
+        guard let paired = link.peer else {
             throw MCPError.internalError("No paired transport")
         }
 

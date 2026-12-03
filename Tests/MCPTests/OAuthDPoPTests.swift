@@ -286,7 +286,7 @@ struct DPoPProofTests {
             return (HTTPURLResponse(url: endpoint, statusCode: 202, httpVersion: "HTTP/1.1", headerFields: [:])!, Data())
         }
         let transport = HTTPClientTransport(
-            endpoint: endpoint, configuration: configuration, streaming: false, authorizer: authorizer)
+            endpoint: endpoint, configuration: configuration, opensStandaloneStream: false, authorizer: authorizer)
         try await transport.connect()
         await #expect {
             try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
@@ -1059,7 +1059,7 @@ struct DPoPAuthorizerTests {
             }
             let authorizer = NonceAuthorizer()
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: false,
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false,
                 authorizer: authorizer)
             try await transport.connect()
             await #expect(throws: (any Error).self) {
@@ -1083,7 +1083,7 @@ struct DPoPAuthorizerTests {
             }
             let authorizer = NonceAuthorizer(maxAuthorizationAttempts: 1)
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: false,
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false,
                 authorizer: authorizer)
             try await transport.connect()
             await #expect(throws: (any Error).self) {
@@ -1103,7 +1103,7 @@ struct DPoPAuthorizerTests {
                     headerFields: count == 1 ? ["WWW-Authenticate": #"Bearer error="invalid_token""#] : [:])!
             }
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: false,
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false,
                 authorizer: ClassifyingAuthorizer(nonceRetry: true))
             try await transport.connect()
             try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
@@ -1120,7 +1120,7 @@ struct DPoPAuthorizerTests {
                         ? ["WWW-Authenticate": #"DPoP error="use_dpop_nonce""#, "DPoP-Nonce": "n"] : [:])!
             }
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: false,
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false,
                 authorizer: ClassifyingAuthorizer(nonceRetry: false))
             try await transport.connect()
             await #expect(throws: (any Error).self) {
@@ -1144,7 +1144,7 @@ struct DPoPAuthorizerTests {
             _ = try await authorizer.handleChallenge(
                 statusCode: 401, headers: headers401, endpoint: endpoint, session: .shared)
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: false,
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false,
                 authorizer: authorizer)
             try await transport.connect()
             try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
@@ -1172,7 +1172,7 @@ struct DPoPAuthorizerTests {
             }
             let authorizer = NonceAuthorizer(maxAuthorizationAttempts: 2)
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: false,
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false,
                 authorizer: authorizer)
             try await transport.connect()
             try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
@@ -1204,8 +1204,8 @@ struct DPoPAuthorizerTests {
             }
             let authorizer = NonceAuthorizer(maxAuthorizationAttempts: 1)
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: true,
-                sseInitializationTimeout: 0.01, authorizer: authorizer)
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: true,
+                sessionIDWaitTimeout: .milliseconds(10), authorizer: authorizer)
             try await transport.connect()
             // Without the retry the stream would open only on the next
             // reconnection, after the default 3 s retry interval.
@@ -1236,8 +1236,8 @@ struct DPoPAuthorizerTests {
                         headerFields: ["Content-Type": "text/event-stream"])!
             }
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: true,
-                sseInitializationTimeout: 0.01, authorizer: ClassifyingAuthorizer(nonceRetry: true))
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: true,
+                sessionIDWaitTimeout: .milliseconds(10), authorizer: ClassifyingAuthorizer(nonceRetry: true))
             try await transport.connect()
             // Without the retry the stream would open only on the next
             // reconnection, after the default 3 s retry interval.
@@ -1265,7 +1265,7 @@ struct DPoPAuthorizerTests {
             }
             let authorizer = RecordingAuthorizer()
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: false,
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false,
                 authorizer: authorizer,
                 requestModifier: { request in
                     request.url = URL(string: "https://mcp.example.com/mcp?tenant=a")!

@@ -85,11 +85,11 @@ actor Router {
     /// toward the limit, since the actor runs other requests at each await.
     private var pendingSessions = 0
     /// Answers GET /mcp/server-card.
-    nonisolated let card: ServerCardValidator
+    nonisolated let card: ServerCardResponder
 
     init(port: Int) throws {
         self.port = port
-        card = try ServerCardValidator(
+        card = try ServerCardResponder(
             card: ServerCard(
                 info: .init(name: serverName, version: serverVersion),
                 endpoint: URL(string: "http://127.0.0.1:\(port)/mcp")!,
@@ -99,7 +99,7 @@ actor Router {
         stateless = StatelessHTTPServerTransport(
             validators: [
                 OriginValidator.localhost(port: port),
-                AcceptHeaderValidator(mode: .jsonOnly),
+                AcceptHeaderValidator(mode: .requiresJSON),
                 ContentTypeValidator(),
                 ProtocolVersionValidator(),
             ])
@@ -117,7 +117,7 @@ actor Router {
             return await stateless.handleRequest(request)
         }
         // Handshake era: route by session.
-        if let id = request.header(HTTPHeaderName.sessionID) {
+        if let id = request.value(forHeader: HTTPHeaderName.sessionID) {
             guard let session = sessions[id] else {
                 return .error(statusCode: 404, .invalidRequest("Session not found"))
             }
@@ -142,7 +142,7 @@ actor Router {
         let transport = StatefulHTTPServerTransport(
             validators: [
                 OriginValidator.localhost(port: port),
-                AcceptHeaderValidator(mode: .sseRequired),
+                AcceptHeaderValidator(mode: .requiresEventStream),
                 ContentTypeValidator(),
                 ProtocolVersionValidator(),
                 SessionValidator(),

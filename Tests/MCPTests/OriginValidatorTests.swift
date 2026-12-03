@@ -5,7 +5,7 @@ import Testing
 
 @Suite("OriginValidator Tests")
 struct OriginValidatorTests {
-    private let context = HTTPValidationContext(httpMethod: "POST")
+    private let context = HTTPValidationContext(method: "POST")
 
     private func request(host: String, origin: String? = nil) -> HTTPRequest {
         var headers = ["Host": host]

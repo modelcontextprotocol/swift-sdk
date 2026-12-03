@@ -245,10 +245,10 @@ public struct OAuthAccessToken: Sendable, Codable {
     }
 }
 
-/// Token introspection result passed from the caller's token validator to ``BearerTokenValidator``.
+/// Token introspection result passed from the caller's token verifier to ``BearerTokenValidator``.
 ///
 /// The validator uses this to enforce expiry and audience checks before allowing a request through.
-/// Produce an instance in your ``BearerTokenValidator/TokenValidator`` closure after verifying
+/// Produce an instance in your ``BearerTokenValidator/TokenVerifier`` closure after verifying
 /// the token's signature and extracting its claims.
 public struct BearerTokenInfo: Sendable, Equatable {
     /// Audience values from the token (`aud` JWT claim or introspection response).
@@ -298,7 +298,7 @@ struct OAuthClientRegistrationResponse: Decodable {
 /// Use this type to construct the metadata document that MCP servers **MUST** serve
 /// at `/.well-known/oauth-protected-resource` per the MCP authorization specification.
 ///
-/// Pair with ``ProtectedResourceMetadataValidator`` to automatically serve this
+/// Pair with ``ProtectedResourceMetadataResponder`` to automatically serve this
 /// document in the server's validation pipeline.
 public struct OAuthProtectedResourceServerMetadata: Codable, Sendable {
     /// The canonical resource identifier (RFC 8707).

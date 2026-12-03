@@ -17,7 +17,7 @@ private func connect(
     configuration: Client.Configuration? = nil,
     configure: (Client) async -> Void = { _ in }
 ) async throws -> Client {
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     var config = configuration ?? Client.Configuration()
     config.protocolMode = mode
@@ -462,7 +462,7 @@ struct ServerSnippetTests {
     @Test("Lifecycle: initialize hook, cancelled serve, strict handshake-only server")
     func lifecycle() async throws {
         let blockedServer = makeServer()
-        let (blockedClientTransport, blockedServerTransport) = await InMemoryTransport.createConnectedPair()
+        let (blockedClientTransport, blockedServerTransport) = InMemoryTransport.makePair()
         let running = Task { try await serve(blockedServer, on: blockedServerTransport) }
         #expect(await eventually { await blockedServer.completionWaiterCount == 1 })
         let blocked = Client(
@@ -475,7 +475,7 @@ struct ServerSnippetTests {
         // so the client's sends fail. (With an initialize hook and no stateless hook the
         // server serves handshake clients only.)
         let server = makeServer()
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let serving = Task { try await serve(server, on: serverTransport) }
         #expect(await eventually { await server.completionWaiterCount == 1 })
         let connected = Client(name: "client", version: "1.0", configuration: .init(protocolMode: .handshake))
@@ -526,7 +526,7 @@ struct ServerSnippetTests {
 
     @Test("Tasks: a principal binds tasks to callers; an external job completes its task")
     func taskManagerAndExternalJob() async throws {
-        let manager = makeTaskManager { request in request.header("Authorization") }
+        let manager = makeTaskManager { request in request.value(forHeader: "Authorization") }
         #expect(manager.configuration.maximumActiveTasksPerPrincipal == 10)
         #expect(manager.bindsPrincipals)
         let context = Server.HandlerContext(

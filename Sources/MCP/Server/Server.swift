@@ -2806,7 +2806,7 @@ public actor Server {
         case .handshake where isSessionless:
             // No session: each request stands alone, and only its
             // `MCP-Protocol-Version` header says which revision it uses.
-            let header = httpContext?.header(HTTPHeaderName.protocolVersion)
+            let header = httpContext?.value(forHeader: HTTPHeaderName.protocolVersion)
             dispatchContext = HandlerContext(
                 id: request.id, httpContext: httpContext,
                 protocolVersion: header.flatMap { Version.handshake.contains($0) ? $0 : nil },
@@ -3060,7 +3060,7 @@ public actor Server {
             }) {
                 return .headerMismatch("\(repeated.fieldName) header appears more than once")
             }
-            return MCPRequestHeaders.validate(parameters, arguments: arguments, header: http.header)
+            return MCPRequestHeaders.validate(parameters, arguments: arguments, header: http.value(forHeader:))
                 .map { MCPError.headerMismatch($0) }
         case .invalid?:
             return .headerMismatch("The tool has an invalid \(MCPRequestHeaders.schemaKeyword) annotation")

@@ -9,7 +9,7 @@ client registration, RFC 7591, or a Client ID Metadata Document, CIMD), obtains 
 (RFC 7636) and a resource indicator (RFC 8707), and retries the request.
 
 The SDK implements the client side in `Sources/MCP/Base/Authorization/`. On the server side it
-provides HTTP validators: `ProtectedResourceMetadataValidator` serves PRM and
+provides HTTP validators: `ProtectedResourceMetadataResponder` serves PRM and
 `BearerTokenValidator` checks tokens with an `async` application closure, which may call an
 introspection endpoint (RFC 7662).
 

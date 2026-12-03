@@ -31,7 +31,7 @@ import Logging
 ///   `Authorization` header as exactly one request in flight with that id;
 ///   the cancelled request's HTTP response then ends without a JSON-RPC
 ///   response: 202 Accepted, or the end of its SSE stream.
-/// - At most ``maxBufferedMessages`` messages are buffered per request for a
+/// - At most ``maximumBufferedMessages`` messages are buffered per request for a
 ///   slow client; older notifications are dropped first, never the response.
 /// - An open SSE stream carries a `: keep-alive` comment every
 ///   `keepAliveInterval` (15 seconds by default), so that idle streams such
@@ -97,7 +97,7 @@ public actor StatelessHTTPServerTransport: Transport {
 
     /// The most messages buffered for one request while its client reads
     /// slowly. The oldest are dropped first; the response is always last.
-    public static let maxBufferedMessages = 1024
+    public static let maximumBufferedMessages = 1024
 
     /// In-flight requests keyed by the internal id given to the server,
     /// always a `.string` ID.
@@ -141,7 +141,7 @@ public actor StatelessHTTPServerTransport: Transport {
 
     /// The validators the transport runs when `init` is called without
     /// `validators:`, in order: `OriginValidator.localhost()`,
-    /// `AcceptHeaderValidator(mode: .jsonOnly)`, `ContentTypeValidator()` and
+    /// `AcceptHeaderValidator(mode: .requiresJSON)`, `ContentTypeValidator()` and
     /// `ProtocolVersionValidator()`.
     ///
     /// They check `Host` and `Origin` for a localhost server, the `Accept` header
@@ -149,7 +149,7 @@ public actor StatelessHTTPServerTransport: Transport {
     public static var defaultValidators: [any HTTPRequestValidator] {
         [
             OriginValidator.localhost(),
-            AcceptHeaderValidator(mode: .jsonOnly),
+            AcceptHeaderValidator(mode: .requiresJSON),
             ContentTypeValidator(),
             ProtocolVersionValidator(),
         ]
@@ -162,7 +162,7 @@ public actor StatelessHTTPServerTransport: Transport {
     ///     first that returns a response ends the request. Defaults to
     ///     ``defaultValidators``. Put an authentication validator such as
     ///     ``BearerTokenValidator`` early, after
-    ///     ``ProtectedResourceMetadataValidator``. The built-in validators
+    ///     ``ProtectedResourceMetadataResponder``. The built-in validators
     ///     other than ``BearerTokenValidator`` run without suspending. While
     ///     a validator suspends, the transport handles other requests; a
     ///     `notifications/cancelled` whose validators finish before those of
@@ -317,11 +317,11 @@ public actor StatelessHTTPServerTransport: Transport {
             return await handlePost(request)
         default:
             // Validators that answer a request themselves, such as
-            // ProtectedResourceMetadataValidator for the resource metadata
-            // document or ServerCardValidator (which also answers 304), run
+            // ProtectedResourceMetadataResponder for the resource metadata
+            // document or ServerCardResponder (which also answers 304), run
             // for every method. Anything else is 405.
             let context = HTTPValidationContext(
-                httpMethod: request.method.uppercased(), sessionID: nil,
+                method: request.method.uppercased(), sessionID: nil,
                 supportedProtocolVersions: Set(servedVersions))
             let response = await validation.validateInline(request, context: context)
             guard !terminated else { return Self.terminatedResponse }
@@ -371,9 +371,9 @@ public actor StatelessHTTPServerTransport: Transport {
         // Validators see the versions the server serves, so a version it
         // does not serve gets -32022 listing those, here or in the server.
         let context = HTTPValidationContext(
-            httpMethod: "POST",
+            method: "POST",
             sessionID: nil,
-            isInitializationRequest: messageKind.isInitializeRequest,
+            isInitializeRequest: messageKind.isInitializeRequest,
             supportedProtocolVersions: Set(servedVersions)
         )
 
@@ -432,7 +432,7 @@ public actor StatelessHTTPServerTransport: Transport {
                 return .error(statusCode: 400, mismatch, id: requestID)
             }
             if case .request(_, OpenSubscriptionStream.name) = messageKind,
-                !(request.header(HTTPHeaderName.accept) ?? "").contains(ContentType.sse)
+                !(request.value(forHeader: HTTPHeaderName.accept) ?? "").contains(ContentType.sse)
             {
                 return .error(
                     statusCode: 406,
@@ -460,7 +460,7 @@ public actor StatelessHTTPServerTransport: Transport {
                 )
             }
         } else if let metaVersion, !Version.handshake.contains(metaVersion) {
-            let header = request.header(HTTPHeaderName.protocolVersion) ?? "missing"
+            let header = request.value(forHeader: HTTPHeaderName.protocolVersion) ?? "missing"
             return .headerMismatch(
                 "\(HTTPHeaderName.protocolVersion) header (\(header)) does not match _meta version \(metaVersion)"
             )
@@ -483,7 +483,7 @@ public actor StatelessHTTPServerTransport: Transport {
     ) -> MCPError? {
         guard usesStandardHeaders(request), let method = fields.method else { return nil }
 
-        let methodHeader = request.header(MCPRequestHeaders.method)?
+        let methodHeader = request.value(forHeader: MCPRequestHeaders.method)?
             .trimmingCharacters(in: .whitespaces)
         guard let methodHeader else {
             return .headerMismatch("Missing \(MCPRequestHeaders.method) header")
@@ -499,7 +499,7 @@ public actor StatelessHTTPServerTransport: Transport {
         }
 
         guard let expected = fields.nameValue else { return nil }
-        guard let raw = request.header(MCPRequestHeaders.name) else {
+        guard let raw = request.value(forHeader: MCPRequestHeaders.name) else {
             return .headerMismatch("Missing \(MCPRequestHeaders.name) header")
         }
         // A resource URI may contain commas: only separate lines count.
@@ -525,11 +525,11 @@ public actor StatelessHTTPServerTransport: Transport {
         }
 
         let (outgoing, continuation) = AsyncStream<Outgoing>.makeStream(
-            bufferingPolicy: .bufferingNewest(Self.maxBufferedMessages))
+            bufferingPolicy: .bufferingNewest(Self.maximumBufferedMessages))
         exchanges[internalID] = Exchange(clientID: clientID, request: request, outgoing: continuation)
         incomingContinuation.yield(rewritten)
 
-        let acceptsSSE = (request.header(HTTPHeaderName.accept) ?? "").contains(ContentType.sse)
+        let acceptsSSE = (request.value(forHeader: HTTPHeaderName.accept) ?? "").contains(ContentType.sse)
         let logger = self.logger
         let keepAliveInterval = self.keepAliveInterval
         // The adapter cancels this task when the client goes away before the
@@ -581,7 +581,7 @@ public actor StatelessHTTPServerTransport: Transport {
                         }
                         if stream == nil {
                             let (sse, sseContinuation) = AsyncThrowingStream<Data, Swift.Error>
-                                .makeStream(bufferingPolicy: .bufferingNewest(Self.maxBufferedMessages))
+                                .makeStream(bufferingPolicy: .bufferingNewest(Self.maximumBufferedMessages))
                             let heartbeat = keepAliveInterval.map { interval in
                                 Task {
                                     while (try? await Task.sleep(for: interval)) != nil {
@@ -641,12 +641,12 @@ public actor StatelessHTTPServerTransport: Transport {
     /// clients apart, and the notification is not honored. A request that
     /// is cancelled is forgotten and its HTTP response ends.
     private func cancellation(_ body: Data, request: HTTPRequest) -> Data? {
-        guard let authorization = request.header(HTTPHeaderName.authorization),
+        guard let authorization = request.value(forHeader: HTTPHeaderName.authorization),
             let requestID = JSONRPCMessageFields.cancelledRequestID(in: body)
         else { return nil }
         let matches = exchanges.filter {
             $0.value.clientID == requestID
-                && $0.value.request.header(HTTPHeaderName.authorization) == authorization
+                && $0.value.request.value(forHeader: HTTPHeaderName.authorization) == authorization
         }
         guard matches.count == 1, let internalID = matches.first?.key,
             let exchange = exchanges.removeValue(forKey: internalID)

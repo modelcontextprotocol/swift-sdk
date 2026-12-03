@@ -42,7 +42,7 @@ suspend is validated again, and none reaches a terminated session.
 `Origin` that is not a loopback origin (403): the defense against DNS rebinding and cross-origin
 POSTs. A deployed server replaces it with its own hosts and origins. `AcceptHeaderValidator`, `ContentTypeValidator` and `ProtocolVersionValidator` reject what
 the transport would misread. The stateful transport adds `SessionValidator`. Authorization is
-opt-in: `BearerTokenValidator` and `ProtectedResourceMetadataValidator`.
+opt-in: `BearerTokenValidator` and `ProtectedResourceMetadataResponder`.
 
 **Era confusion.** A request with a 2026-07-28 `_meta` version cannot bypass `initializeHook` or
 `isStrict`. With a hook and no `statelessRequestHook`, stateless requests are refused with -32022, as
@@ -70,7 +70,7 @@ schema cannot be resolved. Tool schemas are cached per `tools/list` handler
 
 | What | Bound |
 |---|---|
-| Messages buffered per stateless exchange | `StatelessHTTPServerTransport.maxBufferedMessages` (1024) |
+| Messages buffered per stateless exchange | `StatelessHTTPServerTransport.maximumBufferedMessages` (1024) |
 | Replay store per stateful session | 1000 events and 16 MiB (`eventStoreCapacity`, `eventStoreByteCapacity`) |
 | Listen streams per server, URIs per stream | `maximumSubscriptionStreams` (1000), `maximumResourceSubscriptions` (256), 4096-byte URIs |
 | `x-mcp-header` annotations, schema depth | 64, 32 |

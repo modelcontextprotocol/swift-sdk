@@ -216,7 +216,7 @@ struct RequestHeadersTests {
         let schema: Value = ["type": "object", "properties": ["nested": subschema]]
         #expect(try MCPRequestHeaders.parameters(in: schema).isEmpty)
 
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "deep", version: "1", capabilities: .init(tools: .init()))
         await server.withMethodHandler(ListTools.self) { _ in
             .init(tools: [Tool(name: "deep", description: nil, inputSchema: schema)])
@@ -307,9 +307,9 @@ struct RepeatedRequestHeaderTests {
         backward["MCP-Method"] = "b"
         backward["mcp-method"] = "a"
         for headers in [forward, backward] {
-            #expect(HTTPRequest(method: "POST", headers: headers).header("Mcp-Method") == "b, a")
+            #expect(HTTPRequest(method: "POST", headers: headers).value(forHeader: "Mcp-Method") == "b, a")
         }
-        #expect(HTTPRequest(method: "POST", headers: ["Mcp-Method": "a"]).header("mcp-method") == "a")
+        #expect(HTTPRequest(method: "POST", headers: ["Mcp-Method": "a"]).value(forHeader: "mcp-method") == "a")
     }
 
     @Test("The headers of one request are served")
@@ -388,13 +388,13 @@ struct HeaderFieldLineTests {
             method: "POST",
             headerFields: [("Accept", "application/json"), ("X-Tag", "a"), ("x-tag", "b"), ("X-TAG", "c")])
         #expect(request.headers == ["Accept": "application/json", "X-Tag": "a, b, c"])
-        #expect(request.header("x-tag") == "a, b, c")
-        #expect(request.headerValues("X-Tag") == ["a", "b", "c"])
-        #expect(request.headerValues("Accept") == ["application/json"])
-        #expect(request.headerValues("Missing") == [])
+        #expect(request.value(forHeader: "x-tag") == "a, b, c")
+        #expect(request.values(forHeader: "X-Tag") == ["a", "b", "c"])
+        #expect(request.values(forHeader: "Accept") == ["application/json"])
+        #expect(request.values(forHeader: "Missing") == [])
 
         let dictionary = HTTPRequest(method: "POST", headers: ["X-Tag": "a, b"])
-        #expect(dictionary.headerValues("x-tag") == ["a, b"])
+        #expect(dictionary.values(forHeader: "x-tag") == ["a, b"])
     }
 
     @Test("One line of each header is served, including a name with a comma")

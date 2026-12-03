@@ -179,7 +179,7 @@ The client exits with status 0.
 
 ## In one process
 
-`InMemoryTransport.createConnectedPair()` connects a client and a server in the
+`InMemoryTransport.makePair()` connects a client and a server in the
 same process, without pipes. Tests use it; see [testing.md](testing.md).
 `makeGreetServer()` builds the server from above without starting it:
 
@@ -187,7 +187,7 @@ same process, without pipes. Tests use it; see [testing.md](testing.md).
 /// Connects a client to a server in the same process and calls `greet`.
 func greetInProcess() async throws -> String {
     let server = await makeGreetServer()
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
 
     let client = Client(name: "hello-client", version: "1.0.0")

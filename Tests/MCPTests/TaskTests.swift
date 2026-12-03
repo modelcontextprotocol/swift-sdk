@@ -34,7 +34,7 @@ struct TaskResultDecodingTests {
         let server = Server(name: "s", version: "1", capabilities: .init())
         let malformed = self.malformed
         await server.withMethodHandler(GetTaskPayload.self) { _ in malformed }
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(name: "c", version: "1", configuration: .handshake)
         try await client.connect(transport: clientTransport)
@@ -61,7 +61,7 @@ struct TaskResultDecodingTests {
                 taskID: params.taskID, status: .completed, createdAt: "now", lastUpdatedAt: "now",
                 result: malformed)
         }
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(
             name: "c", version: "1",
@@ -1260,7 +1260,7 @@ private func connectTaskClient(
     elicit: (@Sendable (String) async throws -> CreateElicitation.Result)? = nil
 ) async throws -> (Client, Server) {
     let server = await makeTaskServer(manager: manager, cancelled: cancelled, ran: ran)
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     let client = Client(
         name: "c", version: "1",
@@ -1397,7 +1397,7 @@ struct ClientTaskTests {
     func connectionClosedBetweenPolls() async throws {
         // The server suggests 10 s between polls.
         let server = await makeTaskServer(manager: TaskManager(configuration: .init(pollInterval: .seconds(10))))
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(
             name: "c", version: "1",
@@ -1870,7 +1870,7 @@ private func connectHandshakeClient(
     elicit: (@Sendable (String) async throws -> CreateElicitation.Result)? = nil
 ) async throws -> (Client, Server) {
     let server = await makeTaskServer(manager: manager)
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     let client = Client(
         name: "c", version: "1",
@@ -1981,7 +1981,7 @@ struct HandshakeClientTaskTests {
         ])
     func requestedLifetime(requested: Duration, ttl: String) async throws {
         let server = await makeTaskServer(manager: TaskManager())
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let transport = FlakyTransport(clientTransport)
         let client = Client(
@@ -2002,7 +2002,7 @@ struct HandshakeClientTaskTests {
     @Test("A tool the client has not listed is called without a task")
     func unlisted() async throws {
         let server = await makeTaskServer(manager: TaskManager())
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(
             name: "c", version: "1", configuration: .init(protocolMode: .handshake, tasks: .init()))
@@ -2028,7 +2028,7 @@ struct HandshakeClientTaskTests {
         await next.withMethodHandler(CallTool.self) { _ in
             try await Server.runAsTask { task in .init(content: [.text(text: task.isTask ? "task" : "inline")]) }
         }
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await next.start(transport: serverTransport)
         defer { Task { await next.stop() } }
         await client.disconnect()
@@ -2048,7 +2048,7 @@ struct TaskRevisionMatrixTests {
     func revision(version: String) async throws {
         let server = await makeTaskServer(
             manager: TaskManager(configuration: .init(pollInterval: .milliseconds(10))), versions: [version])
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let stateless = Version.stateless.contains(version)
         let client = Client(
@@ -2251,7 +2251,7 @@ struct LateTaskAnswerTests {
         "A tools/call cancelled before its answer arrives: a task in the late answer is cancelled",
         arguments: LatePeer.revisions)
     func clientCancelsOrphan(revision: String) async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await serverTransport.connect()
         let answers = LatePeer(revision: revision)
         let seen = Answers()
@@ -2308,7 +2308,7 @@ struct LateTaskAnswerTests {
         "A tools/call cancelled while its task answer is on the way: the task is cancelled",
         .timeLimit(.minutes(2)), arguments: LatePeer.revisions)
     func cancelRacesAnswer(revision: String) async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await serverTransport.connect()
         let answers = LatePeer(revision: revision)
         let race = CallRace()
@@ -2875,7 +2875,7 @@ struct ClientTaskEdgeTests {
     func transportErrorKeepsTask() async throws {
         let manager = TaskManager(configuration: .init(pollInterval: .milliseconds(10)))
         let server = await makeTaskServer(manager: manager)
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let transport = FlakyTransport(clientTransport)
         let client = Client(
@@ -2917,7 +2917,7 @@ struct ClientTaskEdgeTests {
                     taskID: params.name, status: params.name == "done" ? .completed : .failed, createdAt: stamp,
                     lastUpdatedAt: stamp))
         }
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(
             name: "c", version: "1",

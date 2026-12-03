@@ -8,7 +8,7 @@ import Testing
 
 private struct FixedSessionIDGenerator: SessionIDGenerator {
     let sessionID: String
-    func generateSessionID() -> String { sessionID }
+    func makeSessionID() -> String { sessionID }
 }
 
 private func makeInitializeBody(id: String = "1", protocolVersion: String = "2025-11-25") -> Data {
@@ -111,12 +111,12 @@ private let authResourceIdentifier = URL(string: "https://mcp.example.com/mcp")!
 
 private func makeAuthenticatedStatefulTransport(
     challengeScopes: Set<String>? = nil,
-    tokenValidator: @escaping BearerTokenValidator.TokenValidator
+    tokenVerifier: @escaping BearerTokenValidator.TokenVerifier
 ) -> StatefulHTTPServerTransport {
     let validator = BearerTokenValidator(
         resourceMetadataURL: authResourceMetadataURL,
         resourceIdentifier: authResourceIdentifier,
-        tokenValidator: tokenValidator,
+        tokenVerifier: tokenVerifier,
         challengeScopeProvider: { _, _ in challengeScopes }
     )
     return StatefulHTTPServerTransport(
@@ -1000,7 +1000,7 @@ struct StatefulHTTPServerTransportTests {
     func testDeleteDuringPostValidation() async throws {
         let gate = ValidationGate()
         let transport = StatefulHTTPServerTransport(validators: [
-            GateValidator(gate) { _, context in context.httpMethod == "POST" && !context.isInitializationRequest },
+            GateValidator(gate) { _, context in context.method == "POST" && !context.isInitializeRequest },
             SessionValidator(),
         ])
         let sessionID = try await initializeSession(transport: transport)
@@ -1026,7 +1026,7 @@ struct StatefulHTTPServerTransportTests {
     func testConcurrentInitializeValidation() async throws {
         let gate = ValidationGate()
         let transport = StatefulHTTPServerTransport(validators: [
-            GateValidator(gate) { _, context in context.isInitializationRequest },
+            GateValidator(gate) { _, context in context.isInitializeRequest },
             SessionValidator(),
         ])
         try await transport.connect()
@@ -1055,7 +1055,7 @@ struct StatefulHTTPServerTransportTests {
     func testRefusedInitializeDuringValidation() async throws {
         let gate = ValidationGate()
         let transport = StatefulHTTPServerTransport(validators: [
-            GateValidator(gate) { _, context in context.httpMethod == "POST" && !context.isInitializationRequest },
+            GateValidator(gate) { _, context in context.method == "POST" && !context.isInitializeRequest },
             SessionValidator(),
         ])
         try await transport.connect()
@@ -1785,7 +1785,7 @@ struct StatefulHTTPServerTransportTests {
     @Test("Bearer auth validator returns 403 insufficient_scope with scope challenge")
     func testBearerAuthValidatorInsufficientScopeReturns403() async throws {
         let transport = makeAuthenticatedStatefulTransport { token, _, context in
-            if context.isInitializationRequest, token == "init-token" {
+            if context.isInitializeRequest, token == "init-token" {
                 return .valid(BearerTokenInfo())
             }
             if token == "read-only-token" {
@@ -2218,6 +2218,35 @@ struct StatefulHTTPServerTransportTests {
         let resumed = await transport.handleRequest(makeGETRequest(sessionID: sessionID, lastEventID: primingID))
         #expect(resumed.statusCode == 200)
         #expect(await readToEnd(resumed)?.contains(#""tools""#) == true)
+        await transport.disconnect()
+    }
+
+    @Test("retryInterval Duration writes retry milliseconds in SSE priming events")
+    func testRetryIntervalDurationInPrimingEvent() async throws {
+        let transport = StatefulHTTPServerTransport(validators: [], retryInterval: .milliseconds(2500))
+        let sessionID = try await initializeSession(transport: transport)
+
+        let post = await transport.handleRequest(
+            makeStatefulPOSTRequest(body: makeRequestBody(id: "retry-test"), sessionID: sessionID))
+        guard case .stream(let postStream, _) = post else {
+            Issue.record("Expected .stream response for POST")
+            await transport.disconnect()
+            return
+        }
+        var postIterator = postStream.makeAsyncIterator()
+        let postPriming = String(decoding: try #require(try await postIterator.next()), as: UTF8.self)
+        #expect(postPriming.contains("retry: 2500\n"))
+
+        let get = await transport.handleRequest(makeGETRequest(sessionID: sessionID))
+        guard case .stream(let getStream, _) = get else {
+            Issue.record("Expected .stream response for GET")
+            await transport.disconnect()
+            return
+        }
+        var getIterator = getStream.makeAsyncIterator()
+        let getPriming = String(decoding: try #require(try await getIterator.next()), as: UTF8.self)
+        #expect(getPriming.contains("retry: 2500\n"))
+
         await transport.disconnect()
     }
 
@@ -2754,7 +2783,7 @@ struct ServerHandlerContextTests {
         // In-flight: context surfaces through the protocol lookup.
         let inFlight = await transport.httpRequest(for: .string("42"))
         #expect(inFlight != nil)
-        #expect(inFlight?.header("Authorization") == "Bearer token-xyz")
+        #expect(inFlight?.value(forHeader: "Authorization") == "Bearer token-xyz")
         #expect(inFlight?.path == "/mcp")
 
         // Drain the SSE stream in the background so the response routes cleanly.
@@ -2823,7 +2852,7 @@ struct ServerHandlerContextTests {
         let internalID = try await nextServerRequestID(transport)
         let inFlight = await transport.httpRequest(for: .string(internalID))
         #expect(inFlight != nil)
-        #expect(inFlight?.header("Authorization") == "Bearer stateless-token")
+        #expect(inFlight?.value(forHeader: "Authorization") == "Bearer stateless-token")
         #expect(inFlight?.path == "/mcp")
 
         // Send the response to unblock the waiter.
@@ -2867,7 +2896,7 @@ struct ServerHandlerContextTests {
         await server.withMethodHandler(CallTool.self) { _ in
             let ctx = Server.currentHandlerContext
             await captured.record(
-                auth: ctx?.httpContext?.header("Authorization"),
+                auth: ctx?.httpContext?.value(forHeader: "Authorization"),
                 path: ctx?.httpContext?.path,
                 id: ctx?.id
             )
@@ -3105,7 +3134,7 @@ struct HTTPRequestValidatorTests {
         let statefulOrigin = try #require(stateful.first as? OriginValidator)
         #expect(statefulOrigin.allowedHosts == localhost.allowedHosts)
         #expect(statefulOrigin.allowedOrigins == localhost.allowedOrigins)
-        #expect((stateful[1] as? AcceptHeaderValidator)?.mode == .sseRequired)
+        #expect((stateful[1] as? AcceptHeaderValidator)?.mode == .requiresEventStream)
 
         let stateless = StatelessHTTPServerTransport.defaultValidators
         #expect(
@@ -3115,7 +3144,7 @@ struct HTTPRequestValidatorTests {
         let statelessOrigin = try #require(stateless.first as? OriginValidator)
         #expect(statelessOrigin.allowedHosts == localhost.allowedHosts)
         #expect(statelessOrigin.allowedOrigins == localhost.allowedOrigins)
-        #expect((stateless[1] as? AcceptHeaderValidator)?.mode == .jsonOnly)
+        #expect((stateless[1] as? AcceptHeaderValidator)?.mode == .requiresJSON)
     }
 
     @Test(
@@ -3131,7 +3160,7 @@ struct HTTPRequestValidatorTests {
         ])
         let validation = Task {
             await pipeline.validate(
-                HTTPRequest(method: "POST", path: "/mcp"), context: HTTPValidationContext(httpMethod: "POST"))
+                HTTPRequest(method: "POST", path: "/mcp"), context: HTTPValidationContext(method: "POST"))
         }
         #expect(await eventually { await gate.arrivals == 1 })
         // The second validator waits for the first.
@@ -3158,7 +3187,7 @@ private actor SuspensionProbe {
     func otherJobRan(during validation: StandardValidationPipeline, request: HTTPRequest) async -> Bool {
         let mark = JobMark()
         let other = Task { self.run(mark) }
-        _ = await validation.validateInline(request, context: HTTPValidationContext(httpMethod: request.method))
+        _ = await validation.validateInline(request, context: HTTPValidationContext(method: request.method))
         let ran = mark.isSet
         await other.value
         return ran
@@ -3169,7 +3198,7 @@ private actor SuspensionProbe {
     func otherJobRan(duringPublicValidate validation: StandardValidationPipeline, request: HTTPRequest) async -> Bool {
         let mark = JobMark()
         let other = Task { self.run(mark) }
-        _ = await validation.validate(request, context: HTTPValidationContext(httpMethod: request.method))
+        _ = await validation.validate(request, context: HTTPValidationContext(method: request.method))
         let ran = mark.isSet
         await other.value
         return ran
@@ -3223,7 +3252,7 @@ struct SynchronousValidationTests {
         }
         let bearer = BearerTokenValidator(
             resourceMetadataURL: authResourceMetadataURL, resourceIdentifier: authResourceIdentifier,
-            tokenValidator: { _, _, _ in .valid(BearerTokenInfo()) })
+            tokenVerifier: { _, _, _ in .valid(BearerTokenInfo()) })
         let withBearer = StandardValidationPipeline(validators: [bearer])
         #expect(await probe.otherJobRan(during: withBearer, request: post) == true)
     }

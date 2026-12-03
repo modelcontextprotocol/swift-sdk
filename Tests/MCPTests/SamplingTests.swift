@@ -494,7 +494,7 @@ struct SamplingIntegrationTests {
     @Test
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testSamplingHandlerRegistration() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "SamplingHandlerTestServer",
@@ -541,7 +541,7 @@ struct SamplingIntegrationTests {
     @Test
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testServerSamplingRequestAPI() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "SamplingRequestTestServer",
@@ -712,7 +712,7 @@ struct SamplingIntegrationTests {
     @Test
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testSamplingErrorHandling() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "ErrorTestServer",
@@ -748,7 +748,7 @@ struct SamplingIntegrationTests {
     @Test("Strict mode succeeds when client declares sampling capability")
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testSamplingStrictCapabilitiesSuccess() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "StrictTestServer",
@@ -797,7 +797,7 @@ struct SamplingIntegrationTests {
     @Test("Strict mode fails when client doesn't declare sampling capability")
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testSamplingStrictCapabilitiesError() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "StrictTestServer",
@@ -831,7 +831,7 @@ struct SamplingIntegrationTests {
     @Test("Non-strict mode succeeds even without client capability declaration")
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testSamplingNonStrictCapabilities() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "NonStrictTestServer",
@@ -1003,7 +1003,7 @@ struct SamplingIntegrationTests {
     @Test("Cancelling the task awaiting requestSampling withdraws the request", .timeLimit(.minutes(1)))
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testCancellingRequestSamplingWithdrawsRequest() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "SamplingCancelServer", version: "1.0")
         let client = Client(
             name: "SamplingCancelClient", version: "1.0",
@@ -1041,7 +1041,7 @@ struct SamplingIntegrationTests {
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testCancellingRequestSamplingSendsCancelledNotification() async throws {
         let server = Server(name: "SamplingCancelServer", version: "1.0")
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let peer = RawPeer(clientEnd)
         try await peer.start()
@@ -1068,7 +1068,7 @@ struct SamplingIntegrationTests {
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testCancelledRequestSamplingIsNotSent() async throws {
         let server = Server(name: "SamplingCancelServer", version: "1.0")
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let peer = RawPeer(clientEnd)
         try await peer.start()
@@ -1119,7 +1119,7 @@ struct SamplingContextInclusionCapTests {
             }
             return .init(content: [.text(text: "done")])
         }
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
 
         let client = Client(

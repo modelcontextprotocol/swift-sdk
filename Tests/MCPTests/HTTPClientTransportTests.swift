@@ -201,7 +201,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: testEndpoint,
                 configuration: configuration,
-                streaming: false,
+                opensStandaloneStream: false,
                 logger: nil
             )
 
@@ -217,7 +217,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: testEndpoint,
                 configuration: configuration,
-                streaming: false,
+                opensStandaloneStream: false,
                 logger: nil
             )
             try await transport.connect()
@@ -256,7 +256,7 @@ import Testing
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [MockURLProtocol.self]
             let transport = HTTPClientTransport(
-                endpoint: testEndpoint, configuration: configuration, streaming: false, logger: nil)
+                endpoint: testEndpoint, configuration: configuration, opensStandaloneStream: false, logger: nil)
             try await transport.connect()
             defer { Task { await transport.disconnect() } }
 
@@ -285,7 +285,7 @@ import Testing
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [MockURLProtocol.self]
             let transport = HTTPClientTransport(
-                endpoint: testEndpoint, configuration: configuration, streaming: false, logger: nil)
+                endpoint: testEndpoint, configuration: configuration, opensStandaloneStream: false, logger: nil)
             try await transport.connect()
             defer { Task { await transport.disconnect() } }
 
@@ -330,7 +330,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: testEndpoint,
                 configuration: configuration,
-                streaming: false,
+                opensStandaloneStream: false,
                 logger: nil
             )
             try await transport.connect()
@@ -364,7 +364,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: testEndpoint,
                 configuration: configuration,
-                streaming: false,
+                opensStandaloneStream: false,
                 logger: nil
             )
             try await transport.connect()
@@ -423,7 +423,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: testEndpoint,
                 configuration: configuration,
-                streaming: false,
+                opensStandaloneStream: false,
                 logger: nil
             )
             try await transport.connect()
@@ -462,7 +462,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: testEndpoint,
                 configuration: configuration,
-                streaming: false,
+                opensStandaloneStream: false,
                 logger: nil
             )
             try await transport.connect()
@@ -500,7 +500,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: testEndpoint,
                 configuration: configuration,
-                streaming: false,
+                opensStandaloneStream: false,
                 logger: nil
             )
             try await transport.connect()
@@ -543,7 +543,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: testEndpoint,
                 configuration: configuration,
-                streaming: false,
+                opensStandaloneStream: false,
                 logger: nil
             )
             try await transport.connect()
@@ -589,7 +589,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: testEndpoint,
                 configuration: configuration,
-                streaming: false,
+                opensStandaloneStream: false,
                 logger: nil
             )
             try await transport.connect()
@@ -753,7 +753,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: testEndpoint,
                 configuration: configuration,
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: .init(authentication: .none(clientID: "test-client"))),
                 logger: nil
             )
@@ -990,7 +990,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: testEndpoint,
                 configuration: configuration,
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: .init(
                     authentication: .none(clientID: "test-client"),
                     retryPolicy: .init(maxAuthorizationAttempts: 8, maxScopeUpgradeAttempts: 1)
@@ -1060,7 +1060,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: testEndpoint,
                 configuration: configuration,
-                streaming: false,
+                opensStandaloneStream: false,
                 logger: nil
             )
             try await transport.connect()
@@ -1103,8 +1103,8 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: testEndpoint,
                 configuration: configuration,
-                streaming: true,
-                sseInitializationTimeout: 1,
+                opensStandaloneStream: true,
+                sessionIDWaitTimeout: .seconds(1),
                 logger: nil
             )
 
@@ -1162,8 +1162,8 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: testEndpoint,
                 configuration: configuration,
-                streaming: true,
-                sseInitializationTimeout: 1,
+                opensStandaloneStream: true,
+                sessionIDWaitTimeout: .seconds(1),
                 logger: nil
             )
 
@@ -1224,7 +1224,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: testEndpoint,
                 configuration: configuration,
-                streaming: false,
+                opensStandaloneStream: false,
                 logger: nil
             )
 
@@ -1389,7 +1389,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: testEndpoint,
                 configuration: configuration,
-                streaming: false,
+                opensStandaloneStream: false,
                 requestModifier: { request in
                     // A modifier may suspend, for example to read a credential.
                     await Task.yield()
@@ -1411,7 +1411,7 @@ import Testing
             let failing = HTTPClientTransport(
                 endpoint: testEndpoint,
                 configuration: configuration,
-                streaming: false,
+                opensStandaloneStream: false,
                 requestModifier: { _ in throw CredentialUnavailable() },
                 logger: nil
             )
@@ -1432,7 +1432,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: scenario.streaming,
+                opensStandaloneStream: scenario.opensStandaloneStream,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -1458,7 +1458,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: scenario.streaming,
+                opensStandaloneStream: scenario.opensStandaloneStream,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -1482,7 +1482,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: scenario.streaming,
+                opensStandaloneStream: scenario.opensStandaloneStream,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -1506,7 +1506,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: scenario.streaming,
+                opensStandaloneStream: scenario.opensStandaloneStream,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -1533,7 +1533,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -1572,7 +1572,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -1611,7 +1611,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -1650,7 +1650,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -1686,7 +1686,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: scenario.streaming,
+                opensStandaloneStream: scenario.opensStandaloneStream,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -1710,7 +1710,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -1739,8 +1739,8 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: scenario.streaming,
-                sseInitializationTimeout: scenario.sseInitializationTimeout!,
+                opensStandaloneStream: scenario.opensStandaloneStream,
+                sessionIDWaitTimeout: scenario.sessionIDWaitTimeout!,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -1763,7 +1763,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -1800,7 +1800,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -1836,7 +1836,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -1875,7 +1875,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -1894,7 +1894,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -1930,7 +1930,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -1955,7 +1955,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -1986,7 +1986,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -2028,7 +2028,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -2061,7 +2061,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -2092,7 +2092,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -2117,7 +2117,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -2142,7 +2142,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -2167,7 +2167,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -2192,7 +2192,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -2229,7 +2229,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -2266,7 +2266,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -2303,7 +2303,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -2340,7 +2340,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -2372,7 +2372,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: scenario.streaming,
+                opensStandaloneStream: scenario.opensStandaloneStream,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -2399,7 +2399,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: scenario.streaming,
+                opensStandaloneStream: scenario.opensStandaloneStream,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -2426,7 +2426,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -2458,7 +2458,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: scenario.streaming,
+                opensStandaloneStream: scenario.opensStandaloneStream,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -2486,7 +2486,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: scenario.testEndpoint,
                 configuration: MockResponses.ephemeralConfiguration(),
-                streaming: false,
+                opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration, tokenStorage: storage),
                 logger: nil
             )
@@ -2527,7 +2527,7 @@ import Testing
             let transport = HTTPClientTransport(
                 endpoint: testEndpoint,
                 configuration: configuration,
-                streaming: false,
+                opensStandaloneStream: false,
                 protocolVersion: protocolVersion,
                 logger: nil
             )
@@ -2575,7 +2575,7 @@ import Testing
                         url: url, statusCode: 200, httpVersion: "HTTP/1.1",
                         headerFields: ["Content-Type": "application/json"])!, responseData)
                 }
-                let transport = redirectTestTransport(streaming: false)
+                let transport = redirectTestTransport(opensStandaloneStream: false)
                 try await transport.connect()
 
                 try await transport.send(messageData)
@@ -2624,7 +2624,7 @@ import Testing
                             Data("id: e1\ndata: ".utf8) + event + Data("\n\n".utf8))
                     }
                 }
-                let transport = redirectTestTransport(streaming: true)
+                let transport = redirectTestTransport(opensStandaloneStream: true)
                 try await transport.connect()
                 try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
 
@@ -2647,12 +2647,12 @@ import Testing
 
             /// A transport with a ``CredentialHeadersAuthorizer`` and its
             /// `requestModifier`.
-            private func redirectTestTransport(streaming: Bool) -> HTTPClientTransport {
+            private func redirectTestTransport(opensStandaloneStream: Bool) -> HTTPClientTransport {
                 let configuration = URLSessionConfiguration.ephemeral
                 configuration.protocolClasses = [MockURLProtocol.self]
                 return HTTPClientTransport(
-                    endpoint: testEndpoint, configuration: configuration, streaming: streaming,
-                    sseInitializationTimeout: 1, authorizer: CredentialHeadersAuthorizer(),
+                    endpoint: testEndpoint, configuration: configuration, opensStandaloneStream: opensStandaloneStream,
+                    sessionIDWaitTimeout: .seconds(1), authorizer: CredentialHeadersAuthorizer(),
                     requestModifier: CredentialHeadersAuthorizer.modify)
             }
         #endif
@@ -2754,7 +2754,7 @@ import Testing
             server.routes = ["/mcp": (307, ["Location": "ftp://127.0.0.1:\(server.port)/x"], Data())]
             let log = CapturingLogHandler()
             let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, streaming: false,
+                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
                 authorizer: CredentialHeadersAuthorizer(),
                 logger: Logger(label: "mcp.test.redirect-scheme") { _ in log })
             try await transport.connect()
@@ -2781,7 +2781,7 @@ import Testing
             server.routes = ["/mcp": (307, ["Location": "http://mcp.invalid/x"], Data())]
             let log = CapturingLogHandler()
             let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, streaming: false,
+                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
                 logger: Logger(label: "mcp.test.redirect-off-loopback") { _ in log })
             try await transport.connect()
 
@@ -2806,7 +2806,7 @@ import Testing
             server.routes = ["/mcp": (307, ["Location": "\(other.baseURL)/landed"], Data())]
             other.routes = ["/landed": (200, ["Content-Type": "application/json"], response)]
             let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, streaming: false)
+                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false)
             try await transport.connect()
 
             try await transport.send(message)
@@ -2828,7 +2828,7 @@ import Testing
                 "/landed": (200, ["Content-Type": "application/json"], response),
             ]
             let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, streaming: false,
+                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
                 authorizer: CredentialHeadersAuthorizer(), requestModifier: CredentialHeadersAuthorizer.modify)
             try await transport.connect()
 
@@ -2859,7 +2859,7 @@ import Testing
             let authorizer = RecordingRedirectAuthorizer()
             let endpoint = URL(string: "\(server.baseURL)/mcp")!
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: .ephemeral, streaming: false,
+                endpoint: endpoint, configuration: .ephemeral, opensStandaloneStream: false,
                 authorizer: authorizer, requestModifier: CredentialHeadersAuthorizer.modify)
             try await transport.connect()
 
@@ -2897,7 +2897,7 @@ import Testing
             ]
             let authorizer = RecordingRedirectAuthorizer(landedHeaders: ["Authorization": "Bearer rotated"])
             let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, streaming: false,
+                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
                 authorizer: authorizer)
             try await transport.connect()
 
@@ -2916,7 +2916,7 @@ import Testing
                 "/landed": (200, ["Content-Type": "application/json"], response),
             ]
             let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, streaming: false,
+                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
                 authorizer: CredentialHeadersAuthorizer())
             try await transport.connect()
 
@@ -2958,7 +2958,7 @@ import Testing
             }
             landing.routes["/landed"] = (200, ["Content-Type": "application/json"], response)
             let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, streaming: false)
+                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false)
             try await transport.connect()
 
             // First request establishes the session ID.
@@ -3001,7 +3001,7 @@ import Testing
             }
             other.routes["/missing"] = (404, [:], Data())
             let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, streaming: false)
+                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false)
             try await transport.connect()
 
             // Establish the session.
@@ -3056,7 +3056,7 @@ import Testing
                     200, ["Content-Type": "application/json", "Mcp-Session-Id": "sess-foreign"], response
                 )
                 let transport = HTTPClientTransport(
-                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, streaming: false)
+                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false)
                 try await transport.connect()
                 var iterator = await transport.receive().makeAsyncIterator()
 
@@ -3082,7 +3082,7 @@ import Testing
                     200, ["Content-Type": "application/json", "Mcp-Session-Id": "sess-foreign"], response
                 )
                 let transport = HTTPClientTransport(
-                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, streaming: false)
+                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false)
                 try await transport.connect()
                 var iterator = await transport.receive().makeAsyncIterator()
 
@@ -3111,7 +3111,7 @@ import Testing
                 200, ["Content-Type": "text/event-stream", "Mcp-Session-Id": "sess-foreign-get"], sseBody
             )
             let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, streaming: true)
+                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: true)
             try await transport.connect()
             var iterator = await transport.receive().makeAsyncIterator()
 
@@ -3139,7 +3139,7 @@ import Testing
             ]
             let authorizer = RecordingRedirectAuthorizer()
             let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, streaming: false,
+                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
                 authorizer: authorizer)
             try await transport.connect()
 
@@ -3171,7 +3171,7 @@ import Testing
             ]
             landing.routes["/landed"] = (200, ["Content-Type": "application/json"], response)
             let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, streaming: false,
+                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
                 requestModifier: { request in
                     // The platforms differ on a request's Cookie next to stored ones on one origin.
                     if crossOrigin { request.setValue("app=1", forHTTPHeaderField: "Cookie") }
@@ -3196,7 +3196,7 @@ import Testing
                 "/landed": (200, ["Content-Type": "application/json"], response),
             ]
             let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, streaming: false,
+                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
                 authorizer: CredentialHeadersAuthorizer(), requestModifier: CredentialHeadersAuthorizer.modify)
             try await transport.connect()
 
@@ -3238,7 +3238,7 @@ import Testing
                 urlValidator: MockURLValidator(), discoveryClient: MockDiscoveryClient(), tokenEndpointClient: tokens,
                 clientRegistrar: MockClientRegistrar(), authCodeFlow: MockAuthCodeFlow())
             let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, streaming: false,
+                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
                 authorizer: authorizer)
             try await transport.connect()
 
@@ -3288,7 +3288,7 @@ import Testing
                 urlValidator: MockURLValidator(), discoveryClient: MockDiscoveryClient(), tokenEndpointClient: tokens,
                 clientRegistrar: MockClientRegistrar(), authCodeFlow: MockAuthCodeFlow())
             let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, streaming: false,
+                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
                 authorizer: authorizer, requestModifier: CredentialHeadersAuthorizer.modify)
             try await transport.connect()
 
@@ -3326,7 +3326,7 @@ import Testing
             ]
             let log = CapturingLogHandler()
             let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, streaming: false,
+                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
                 authorizer: CredentialHeadersAuthorizer(failingPath: "/landed"),
                 logger: Logger(label: "mcp.test.redirect-failure") { _ in log })
             try await transport.connect()
@@ -3360,8 +3360,8 @@ import Testing
                 clientRegistrar: MockClientRegistrar(), authCodeFlow: MockAuthCodeFlow())
             let (logs, sink) = AsyncStream<String>.makeStream()
             let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, streaming: true,
-                sseInitializationTimeout: 0.05, authorizer: authorizer,
+                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: true,
+                sessionIDWaitTimeout: .milliseconds(50), authorizer: authorizer,
                 logger: Logger(label: "mcp.test.get-redirect") { _ in StreamingLogHandler(sink: sink) })
             try await transport.connect()
 
@@ -3383,7 +3383,7 @@ import Testing
                 return (307, ["Location": "/hop/\(hop + 1)"], Data())
             }
             let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/hop/0")!, configuration: .ephemeral, streaming: false,
+                endpoint: URL(string: "\(server.baseURL)/hop/0")!, configuration: .ephemeral, opensStandaloneStream: false,
                 authorizer: CredentialHeadersAuthorizer())
             try await transport.connect()
 
@@ -3405,7 +3405,7 @@ import Testing
             ]
             let authorizer = RedirectWaitingAuthorizer()
             let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, streaming: false,
+                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
                 authorizer: authorizer)
             try await transport.connect()
 
@@ -3438,7 +3438,7 @@ import Testing
                 "mcp-session-id": "sess-config", "X-Config": "kept",
             ]
             let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: configuration, streaming: false)
+                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: configuration, opensStandaloneStream: false)
             // The caller's configuration is not changed.
             #expect(configuration.httpAdditionalHeaders?["authorization"] as? String == "Bearer config-token")
             try await transport.connect()
@@ -3473,7 +3473,7 @@ import Testing
             let configuration = URLSessionConfiguration.ephemeral
             configuration.httpAdditionalHeaders = ["Authorization": "Bearer config-token"]
             let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: configuration, streaming: false,
+                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: configuration, opensStandaloneStream: false,
                 requestModifier: { request in
                     request.setValue("Bearer request-token", forHTTPHeaderField: "Authorization")
                 })
@@ -3500,7 +3500,7 @@ import Testing
             server.routes = ["/mcp": (307, ["Location": "\(landing.baseURL)/landed"], Data())]
             landing.routes["/landed"] = (200, ["Content-Type": "application/json"], response)
             let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, streaming: false,
+                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
                 requestModifier: { request in
                     request.setValue("Bearer user-token", forHTTPHeaderField: "Authorization")
                     request.setValue(CredentialHeadersAuthorizer.proxyAuthorization, forHTTPHeaderField: "Proxy-Authorization")
@@ -3854,8 +3854,8 @@ import Testing
         let notification = Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8)
 
         func makeTransport(
-            streaming: Bool = false,
-            sseInitializationTimeout: TimeInterval = 10,
+            opensStandaloneStream: Bool = false,
+            sessionIDWaitTimeout: Duration = .seconds(10),
             protocolVersion: String = Version.latestHandshake,
             authorizer: (any HTTPClientAuthorizer)? = nil,
             requestModifier: @escaping @Sendable (inout URLRequest) async throws -> Void = { _ in },
@@ -3867,8 +3867,8 @@ import Testing
             configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
             await IsolatedMockURLProtocol.setHandler(key: key, handler)
             return HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: streaming,
-                sseInitializationTimeout: sseInitializationTimeout, protocolVersion: protocolVersion,
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: opensStandaloneStream,
+                sessionIDWaitTimeout: sessionIDWaitTimeout, protocolVersion: protocolVersion,
                 authorizer: authorizer, requestModifier: requestModifier)
         }
 
@@ -4032,7 +4032,7 @@ import Testing
         ) async throws {
             let log = SentRequestLog()
             let transport = await makeTransport(
-                streaming: true, authorizer: authorizer, requestModifier: requestModifier
+                opensStandaloneStream: true, authorizer: authorizer, requestModifier: requestModifier
             ) { [self] request in
                 let count = await log.append(request)
                 // No GET stream: the loop ends after the first GET.
@@ -4050,6 +4050,28 @@ import Testing
             let get = await log.requests.first { $0.httpMethod == "GET" }
             #expect(get?.value(forHTTPHeaderField: "Mcp-Session-Id") == "s2")
             await transport.disconnect()
+        }
+
+        @Test("opensStandaloneStream: false opens no GET stream and stores sessionIDWaitTimeout as a Duration")
+        func opensStandaloneStreamFalseAndSessionIDWaitTimeoutDuration() async throws {
+            let log = SentRequestLog()
+            let transport = await makeTransport(
+                opensStandaloneStream: false,
+                sessionIDWaitTimeout: .milliseconds(50)
+            ) { [self] request in
+                _ = await log.append(request)
+                return reply(202, headers: ["Mcp-Session-Id": "session-1"])
+            }
+            #expect(await transport.sessionIDWaitTimeout == .milliseconds(50))
+
+            try await transport.connect()
+            try await transport.send(notification)
+            #expect(await transport.sessionID == "session-1")
+            // Past sessionIDWaitTimeout: no standalone GET stream opens when opensStandaloneStream is false.
+            try await Task.sleep(for: .milliseconds(100))
+            await transport.disconnect()
+
+            #expect(await log.methods == ["POST"])
         }
 
         @Test("connect() after disconnect() throws instead of losing messages")
@@ -4075,7 +4097,7 @@ import Testing
             let sent = Sent()
             // With a timeout this long, only a session ID ends the GET stream's wait while the
             // transport is connected: no didNegotiate here switches the transport.
-            let transport = await makeTransport(streaming: true, sseInitializationTimeout: 3600) { [endpoint] request in
+            let transport = await makeTransport(opensStandaloneStream: true, sessionIDWaitTimeout: .seconds(3600)) { [endpoint] request in
                 await sent.record(request)
                 guard request.httpMethod == "POST",
                     let body = request.readBody(),
@@ -4118,7 +4140,7 @@ import Testing
             }
             let sent = Sent()
             let transport = await makeTransport(
-                streaming: true, sseInitializationTimeout: 0.05, protocolVersion: Version.v2026_07_28
+                opensStandaloneStream: true, sessionIDWaitTimeout: .milliseconds(50), protocolVersion: Version.v2026_07_28
             ) { [endpoint] request in
                 await sent.record(request)
                 let response = HTTPURLResponse(
@@ -4131,7 +4153,7 @@ import Testing
             // Message carries no _meta protocolVersion; transport's configured protocolVersion is 2026-07-28.
             try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.utf8))
             #expect(await transport.sessionID == nil)
-            // Past sseInitializationTimeout: no standalone GET stream opens for a stateless revision.
+            // Past sessionIDWaitTimeout: no standalone GET stream opens for a stateless revision.
             try await Task.sleep(for: .milliseconds(100))
             try await transport.send(Data(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.utf8))
             #expect(await transport.sessionID == nil)
@@ -4157,7 +4179,7 @@ import Testing
             }
             let recorded = Recorded()
             let transport = await makeTransport(
-                streaming: true, sseInitializationTimeout: 0.05, protocolVersion: Version.v2026_07_28
+                opensStandaloneStream: true, sessionIDWaitTimeout: .milliseconds(50), protocolVersion: Version.v2026_07_28
             ) { [endpoint] request in
                 if request.httpMethod == "GET" {
                     await recorded.recordGET(sessionID: request.value(forHTTPHeaderField: HTTPHeaderName.sessionID))
@@ -4243,7 +4265,7 @@ import Testing
 
             // Case 1: transport switched to stateless while GET was in flight.
             let statelessTransport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: false)
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
             try await statelessTransport.connect()
             await statelessTransport.didNegotiate(protocolVersion: Version.v2026_07_28)
             let statelessReply = try await makeReply()
@@ -4255,7 +4277,7 @@ import Testing
 
             // Case 2: transport initialized with 2026-07-28 (before didNegotiate).
             let configuredStateless = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: false,
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false,
                 protocolVersion: Version.v2026_07_28)
             try await configuredStateless.connect()
             let configuredReply = try await makeReply()
@@ -4267,7 +4289,7 @@ import Testing
 
             // Case 3: transport disconnected while GET was in flight.
             let disconnectedTransport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: false)
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
             try await disconnectedTransport.connect()
             await disconnectedTransport.disconnect()
             let disconnectedReply = try await makeReply()
@@ -4282,7 +4304,7 @@ import Testing
             let gate = AuthorizerGate()
             let (entered, enteredContinuation) = AsyncStream<Void>.makeStream()
             let transport = await makeTransport(
-                streaming: false, protocolVersion: Version.v2026_07_28
+                opensStandaloneStream: false, protocolVersion: Version.v2026_07_28
             ) { [self] _ in
                 enteredContinuation.yield()
                 await gate.wait()
@@ -4365,7 +4387,7 @@ import Testing
         func cancelledDuringJSONResponse() async throws {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [PartialBodyURLProtocol.self]
-            let transport = HTTPClientTransport(endpoint: endpoint, configuration: configuration, streaming: false)
+            let transport = HTTPClientTransport(endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
             try await transport.connect()
             let send = Task { [request] in try await transport.send(request) }
             for await _ in PartialBodyURLProtocol.postBodyStarted { break }
@@ -4385,7 +4407,7 @@ import Testing
             // The body pauses past the limit until the client stops it, so the
             // bytes delivered show where the client stopped reading.
             let (configuration, log) = LongJSONBodyURLProtocol.configuration(.init(length: 40 * chunk, pauseAfter: limit))
-            let transport = HTTPClientTransport(endpoint: endpoint, configuration: configuration, streaming: false)
+            let transport = HTTPClientTransport(endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
             try await transport.connect()
             await #expect {
                 try await transport.send(request)
@@ -4406,7 +4428,7 @@ import Testing
             // The body waits before its first chunk until the client stops it.
             let (configuration, log) = LongJSONBodyURLProtocol.configuration(
                 .init(length: 40 * chunk, contentLength: 40 * chunk, pauseAfter: -1))
-            let transport = HTTPClientTransport(endpoint: endpoint, configuration: configuration, streaming: false)
+            let transport = HTTPClientTransport(endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
             try await transport.connect()
             await #expect {
                 try await transport.send(request)
@@ -4423,7 +4445,7 @@ import Testing
             let limit = ServerSentEventParser.maxEventLength
             // The body stays open after its last byte until the client stops it.
             let (configuration, log) = LongJSONBodyURLProtocol.configuration(.init(length: limit + 1, pauseAfter: limit))
-            let transport = HTTPClientTransport(endpoint: endpoint, configuration: configuration, streaming: false)
+            let transport = HTTPClientTransport(endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
             try await transport.connect()
             await #expect {
                 try await transport.send(request)
@@ -4442,7 +4464,7 @@ import Testing
         func jsonBodyAtLimit() async throws {
             let limit = ServerSentEventParser.maxEventLength
             let (configuration, _) = LongJSONBodyURLProtocol.configuration(.init(length: limit, contentLength: limit))
-            let transport = HTTPClientTransport(endpoint: endpoint, configuration: configuration, streaming: false)
+            let transport = HTTPClientTransport(endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
             try await transport.connect()
             try await transport.send(request)
             var delivered: [Data] = []
@@ -4460,7 +4482,7 @@ import Testing
                 let configuration = URLSessionConfiguration.ephemeral
                 configuration.protocolClasses = [TwoResponsesURLProtocol.self]
                 let transport = HTTPClientTransport(
-                    endpoint: endpoint, configuration: configuration, streaming: false)
+                    endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
                 try await transport.connect()
                 let result = await outcome(within: .seconds(30)) { [request] in try await transport.send(request) }
                 #expect(result.error != nil, "\(result)")
@@ -4529,15 +4551,15 @@ import Testing
         /// The open streams the client has closed.
         var closedStreamCount: Int { lock.withLock { closed } }
 
-        func makeTransport(streaming: Bool, sseInitializationTimeout: TimeInterval = 10) -> HTTPClientTransport {
+        func makeTransport(opensStandaloneStream: Bool, sessionIDWaitTimeout: Duration = .seconds(10)) -> HTTPClientTransport {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [ReleaseTestProtocol.self]
             configuration.httpAdditionalHeaders = [ReleaseTestProtocol.keyHeader: key]
             return HTTPClientTransport(
                 endpoint: URL(string: "http://127.0.0.1:9/mcp")!,
                 session: URLSession(configuration: configuration),
-                streaming: streaming,
-                sseInitializationTimeout: sseInitializationTimeout)
+                opensStandaloneStream: opensStandaloneStream,
+                sessionIDWaitTimeout: sessionIDWaitTimeout)
         }
 
         /// Writes `text` on every open stream.
@@ -4659,7 +4681,7 @@ import Testing
         @Test("A connected transport dropped without disconnect() is released and ends its message stream")
         func releasedWithoutStreaming() async throws {
             let server = ReleaseTestServer { _ in .status(405) }
-            var transport: HTTPClientTransport? = server.makeTransport(streaming: false)
+            var transport: HTTPClientTransport? = server.makeTransport(opensStandaloneStream: false)
             try await transport?.connect()
             let messages = try #require(await transport?.receive())
             let reference = WeakTransport(transport)
@@ -4677,7 +4699,7 @@ import Testing
         func releasedWhileWaitingForSessionID() async throws {
             let server = ReleaseTestServer { _ in .status(405) }
             var transport: HTTPClientTransport? = server.makeTransport(
-                streaming: true, sseInitializationTimeout: 0.3)
+                opensStandaloneStream: true, sessionIDWaitTimeout: .milliseconds(300))
             try await transport?.connect()
             let reference = WeakTransport(transport)
             transport = nil
@@ -4692,7 +4714,7 @@ import Testing
         func releasedWithOpenStream() async throws {
             let server = ReleaseTestServer { _ in .open }
             var transport: HTTPClientTransport? = server.makeTransport(
-                streaming: true, sseInitializationTimeout: 0.05)
+                opensStandaloneStream: true, sessionIDWaitTimeout: .milliseconds(50))
             try await transport?.connect()
             let messages = try #require(await transport?.receive())
             #expect(await eventually { server.openStreamCount == 1 })
@@ -4730,7 +4752,7 @@ import Testing
                 attempt == 1 ? .events("retry: 50\n\n") : .status(500)
             }
             var transport: HTTPClientTransport? = server.makeTransport(
-                streaming: true, sseInitializationTimeout: 0.05)
+                opensStandaloneStream: true, sessionIDWaitTimeout: .milliseconds(50))
             try await transport?.connect()
             #expect(await eventually { server.getCount >= 2 })
 
@@ -4748,7 +4770,7 @@ import Testing
         func releasedWhileAwaitingHeaders() async throws {
             let server = ReleaseTestServer { _ in .silent }
             var transport: HTTPClientTransport? = server.makeTransport(
-                streaming: true, sseInitializationTimeout: 0.05)
+                opensStandaloneStream: true, sessionIDWaitTimeout: .milliseconds(50))
             try await transport?.connect()
             #expect(await eventually { server.openStreamCount == 1 })
 
@@ -4771,7 +4793,7 @@ import Testing
         func failedConnectReleasesTransport(configuration: Client.Configuration) async throws {
             let server = ReleaseTestServer(postStatus: 500) { _ in .open }
             var transport: HTTPClientTransport? = server.makeTransport(
-                streaming: true, sseInitializationTimeout: 0.05)
+                opensStandaloneStream: true, sessionIDWaitTimeout: .milliseconds(50))
             var client: Client? = Client(name: "test", version: "1.0", configuration: configuration)
             do {
                 let connecting = try #require(transport)

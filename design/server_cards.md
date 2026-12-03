@@ -25,7 +25,7 @@ clients.
 
 ## Serving
 
-`ServerCardValidator` (`HTTPServer/ServerCardValidator.swift`) validates the card when it is
+`ServerCardResponder` (`HTTPServer/ServerCardResponder.swift`) validates the card when it is
 created and answers `<endpointPath>/server-card`:
 
 | Request | Response |
@@ -41,17 +41,17 @@ Every answer has `Access-Control-Allow-Origin: *`, `Access-Control-Allow-Methods
 ETag`, as `discovery.md` requires. The ETag is the first 16 bytes of the SHA-256 of the encoded
 card. `If-None-Match` uses the weak comparison of RFC 9110 and accepts `*`.
 
-The validator does not check `Accept`: RFC 9110 lets a server ignore it, and a 406 would gain
+The responder does not check `Accept`: RFC 9110 lets a server ignore it, and a 406 would gain
 nothing for a document with one representation.
 
 An application calls `response(to:)` before its MCP endpoint. As an `HTTPRequestValidator` it
-also works first in a transport's pipeline, like `ProtectedResourceMetadataValidator`; for that,
+also works first in a transport's pipeline, like `ProtectedResourceMetadataResponder`; for that,
 `StatelessHTTPServerTransport` passes a validator's 304 for methods other than POST, and
 `StatefulHTTPServerTransport` runs the validators for methods other than GET, POST and DELETE
 (the preflight, HEAD), and returns their 2xx and 304 answers.
 
 A card that does not encode as JSON (a non-finite number in `_meta`) is refused when the
-validator is created, like one that breaks the format.
+responder is created, like one that breaks the format.
 
 `ServerCard(info:endpoint:protocolVersions:name:description:)` builds a card from
 `Server.Info`. `Server.Info.name` is often not reverse-DNS, and `Server.init` sets no

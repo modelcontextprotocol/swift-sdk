@@ -24,15 +24,15 @@ actor HTTPApp {
         /// Session timeout in seconds.
         var sessionTimeout: TimeInterval
 
-        /// SSE retry interval in milliseconds for priming events.
-        var retryInterval: Int?
+        /// SSE retry interval for priming events.
+        var retryInterval: Duration?
 
         init(
             host: String = "127.0.0.1",
             port: Int = 3000,
             endpoint: String = "/mcp",
             sessionTimeout: TimeInterval = 3600,
-            retryInterval: Int? = nil
+            retryInterval: Duration? = nil
         ) {
             self.host = host
             self.port = port
@@ -161,7 +161,7 @@ actor HTTPApp {
     /// - POST requests with an `initialize` body create a new session.
     /// - All other requests without a session return an error.
     func handleHTTPRequest(_ request: HTTPRequest) async -> HTTPResponse {
-        let sessionID = request.header(HTTPHeaderName.sessionID)
+        let sessionID = request.value(forHeader: HTTPHeaderName.sessionID)
 
         // 2026-07-28 and later: no session; one shared server.
         if sessionID == nil, request.statelessProtocolVersion != nil {
@@ -238,7 +238,7 @@ actor HTTPApp {
 
     private struct FixedSessionIDGenerator: SessionIDGenerator {
         let sessionID: String
-        func generateSessionID() -> String { sessionID }
+        func makeSessionID() -> String { sessionID }
     }
 
     private func createSessionAndHandle(_ request: HTTPRequest) async -> HTTPResponse {

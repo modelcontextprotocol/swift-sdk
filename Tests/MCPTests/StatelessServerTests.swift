@@ -368,7 +368,7 @@ struct StatelessHTTPTests {
     private func start(_ server: Server) async throws -> StatelessHTTPServerTransport {
         let transport = StatelessHTTPServerTransport(
             validators: [
-                AcceptHeaderValidator(mode: .jsonOnly), ContentTypeValidator(), ProtocolVersionValidator(),
+                AcceptHeaderValidator(mode: .requiresJSON), ContentTypeValidator(), ProtocolVersionValidator(),
             ])
         try await server.start(transport: transport)
         return transport
@@ -566,7 +566,7 @@ struct StatelessHTTPTests {
         let server = await makeServer()
         await server.withMethodHandler(CallTool.self) { [weak server] _ in
             try await server?.notify(ToolListChangedNotification.message()) {
-                $0.httpContext?.header("X-Tenant") == "a"
+                $0.httpContext?.value(forHeader: "X-Tenant") == "a"
             }
             return .init(content: [.text(text: "done", annotations: nil, meta: nil)])
         }
@@ -992,7 +992,7 @@ struct StatelessHTTPTests {
             name: "listen", version: "1.0", capabilities: .init(tools: .init(listChanged: true)))
         let transport = StatelessHTTPServerTransport(
             validators: [
-                AcceptHeaderValidator(mode: .jsonOnly), ContentTypeValidator(), ProtocolVersionValidator(),
+                AcceptHeaderValidator(mode: .requiresJSON), ContentTypeValidator(), ProtocolVersionValidator(),
             ],
             keepAliveInterval: .milliseconds(20))
         try await server.start(transport: transport)
@@ -1055,7 +1055,7 @@ struct ParameterHeaderLookupTests {
     private func start(_ server: Server) async throws -> StatelessHTTPServerTransport {
         let transport = StatelessHTTPServerTransport(
             validators: [
-                AcceptHeaderValidator(mode: .jsonOnly), ContentTypeValidator(), ProtocolVersionValidator(),
+                AcceptHeaderValidator(mode: .requiresJSON), ContentTypeValidator(), ProtocolVersionValidator(),
             ])
         try await server.start(transport: transport)
         return transport
@@ -1118,7 +1118,7 @@ struct ParameterHeaderLookupTests {
         let route = Tool(name: "route", description: nil, inputSchema: routeSchema)
         // Only caller b sees `route`.
         await server.withMethodHandler(ListTools.self) { _ in
-            .init(tools: Server.currentHandlerContext?.httpContext?.header("X-User") == "b" ? [route] : [])
+            .init(tools: Server.currentHandlerContext?.httpContext?.value(forHeader: "X-User") == "b" ? [route] : [])
         }
         await server.withMethodHandler(CallTool.self) { params in
             .init(content: [.text(text: params.name)])
@@ -1184,7 +1184,7 @@ struct ParameterHeaderLookupTests {
         let server = await server(counter: counter)
         let transport = StatelessHTTPServerTransport(
             validators: [
-                AcceptHeaderValidator(mode: .jsonOnly), ContentTypeValidator(), ProtocolVersionValidator(),
+                AcceptHeaderValidator(mode: .requiresJSON), ContentTypeValidator(), ProtocolVersionValidator(),
             ])
         try await server.start(
             transport: transport, initializeHook: { _, _ in },
@@ -1201,7 +1201,7 @@ struct ParameterHeaderLookupTests {
 struct HTTPValidationContextTests {
     @Test("By default a context serves the handshake revisions only")
     func defaultsToHandshake() throws {
-        let context = HTTPValidationContext(httpMethod: "POST", sessionID: "s")
+        let context = HTTPValidationContext(method: "POST", sessionID: "s")
         #expect(context.supportedProtocolVersions == Set(Version.handshake))
         let request = HTTPRequest(
             method: "POST", headers: ["MCP-Protocol-Version": Version.v2026_07_28], body: Data("{}".utf8), path: "/mcp")

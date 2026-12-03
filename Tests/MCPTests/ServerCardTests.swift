@@ -234,8 +234,8 @@ struct ServerCardFormatTests {
 }
 
 @Suite("Server Cards: serving")
-struct ServerCardValidatorTests {
-    private let validator = try! ServerCardValidator(card: validCard, endpointPath: "/mcp/")
+struct ServerCardResponderTests {
+    private let responder = try! ServerCardResponder(card: validCard, endpointPath: "/mcp/")
 
     private func request(_ method: String = "GET", path: String = "/mcp/server-card", headers: [String: String] = [:])
         -> HTTPRequest
@@ -245,7 +245,7 @@ struct ServerCardValidatorTests {
 
     @Test("GET answers the card with its media type, an ETag, caching and CORS headers")
     func get() throws {
-        let response = try #require(validator.response(to: request()))
+        let response = try #require(responder.response(to: request()))
         #expect(response.statusCode == 200)
         #expect(response.headers[HTTPHeaderName.contentType] == ServerCard.mediaType)
         #expect(response.headers[HTTPHeaderName.cacheControl] == "public, max-age=3600")
@@ -254,41 +254,53 @@ struct ServerCardValidatorTests {
         let etag = try #require(response.headers[HTTPHeaderName.etag])
         #expect(etag.hasPrefix("\"") && etag.hasSuffix("\""))
         #expect(try JSONDecoder().decode(ServerCard.self, from: try #require(response.bodyData)) == validCard)
-        #expect(validator.path == "/mcp/server-card")
+        #expect(responder.path == "/mcp/server-card")
+    }
+
+    @Test("maxAge formats Cache-Control max-age from Duration")
+    func cacheControlMaxAge() throws {
+        let sixtySeconds = try ServerCardResponder(card: validCard, endpointPath: "/mcp/", maxAge: .seconds(60))
+        #expect(sixtySeconds.response(to: request())?.headers[HTTPHeaderName.cacheControl] == "public, max-age=60")
+
+        let fractional = try ServerCardResponder(card: validCard, endpointPath: "/mcp/", maxAge: .milliseconds(1500))
+        #expect(fractional.response(to: request())?.headers[HTTPHeaderName.cacheControl] == "public, max-age=1")
+
+        let negative = try ServerCardResponder(card: validCard, endpointPath: "/mcp/", maxAge: .seconds(-1))
+        #expect(negative.response(to: request())?.headers[HTTPHeaderName.cacheControl] == "public, max-age=0")
     }
 
     @Test("If-None-Match with the ETag answers 304 without a body")
     func revalidation() throws {
-        let etag = try #require(validator.response(to: request())?.headers[HTTPHeaderName.etag])
+        let etag = try #require(responder.response(to: request())?.headers[HTTPHeaderName.etag])
         for header in [etag, "W/\(etag)", "\"other\", \(etag)", "*"] {
-            let response = try #require(validator.response(to: request(headers: ["If-None-Match": header])))
+            let response = try #require(responder.response(to: request(headers: ["If-None-Match": header])))
             #expect(response.statusCode == 304, "\(header)")
             #expect(response.bodyData?.isEmpty != false)
             #expect(response.headers[HTTPHeaderName.etag] == etag)
         }
-        #expect(validator.response(to: request(headers: ["if-none-match": "\"other\""]))?.statusCode == 200)
+        #expect(responder.response(to: request(headers: ["if-none-match": "\"other\""]))?.statusCode == 200)
     }
 
     @Test("OPTIONS is a CORS preflight; other methods are 405; other paths are not answered")
     func methodsAndPaths() {
-        let preflight = validator.response(to: request("OPTIONS"))
+        let preflight = responder.response(to: request("OPTIONS"))
         #expect(preflight?.statusCode == 204)
         #expect(preflight?.headers["Access-Control-Allow-Methods"] == "GET")
         #expect(preflight?.headers["Access-Control-Allow-Headers"] == "Content-Type, If-None-Match")
-        let head = validator.response(to: request("HEAD"))
+        let head = responder.response(to: request("HEAD"))
         #expect(head?.statusCode == 200 && head?.bodyData?.isEmpty != false)
-        #expect(head?.headers["Content-Length"] == validator.response(to: request())?.bodyData.map { String($0.count) })
-        #expect(head?.headers[HTTPHeaderName.etag] == validator.response(to: request())?.headers[HTTPHeaderName.etag])
-        #expect(validator.response(to: request("POST"))?.statusCode == 405)
-        #expect(validator.response(to: request(path: "/mcp")) == nil)
-        #expect(validator.response(to: request(path: "/mcp/server-card/x")) == nil)
+        #expect(head?.headers["Content-Length"] == responder.response(to: request())?.bodyData.map { String($0.count) })
+        #expect(head?.headers[HTTPHeaderName.etag] == responder.response(to: request())?.headers[HTTPHeaderName.etag])
+        #expect(responder.response(to: request("POST"))?.statusCode == 405)
+        #expect(responder.response(to: request(path: "/mcp")) == nil)
+        #expect(responder.response(to: request(path: "/mcp/server-card/x")) == nil)
     }
 
     @Test("A card that does not follow the format is refused")
     func invalidCard() {
         var card = validCard
         card.name = "weather"
-        #expect(throws: ServerCardError.self) { _ = try ServerCardValidator(card: card) }
+        #expect(throws: ServerCardError.self) { _ = try ServerCardResponder(card: card) }
     }
 
     @Test("A card that does not encode is refused instead of served empty")
@@ -297,14 +309,14 @@ struct ServerCardValidatorTests {
         var meta = Metadata()
         meta.fields["ratio"] = .double(.infinity)
         card.meta = meta
-        #expect { _ = try ServerCardValidator(card: card) } throws: {
+        #expect { _ = try ServerCardResponder(card: card) } throws: {
             ($0 as? ServerCardError)?.reason == .invalidCard
         }
     }
 
-    @Test("Both HTTP server transports pass the validator's answers")
+    @Test("Both HTTP server transports pass the responder's answers")
     func transports() async throws {
-        let stateless = StatelessHTTPServerTransport(validators: [validator])
+        let stateless = StatelessHTTPServerTransport(validators: [responder])
         let etag = try #require(await stateless.handleRequest(request()).headers[HTTPHeaderName.etag])
         #expect(await stateless.handleRequest(request()).statusCode == 200)
         #expect(await stateless.handleRequest(request(headers: ["If-None-Match": etag])).statusCode == 304)
@@ -312,7 +324,7 @@ struct ServerCardValidatorTests {
         #expect(await stateless.handleRequest(request("HEAD")).statusCode == 200)
         #expect(await stateless.handleRequest(request("HEAD", headers: ["If-None-Match": etag])).statusCode == 304)
 
-        let stateful = StatefulHTTPServerTransport(validators: [validator])
+        let stateful = StatefulHTTPServerTransport(validators: [responder])
         #expect(await stateful.handleRequest(request()).statusCode == 200)
         #expect(await stateful.handleRequest(request(headers: ["If-None-Match": etag])).statusCode == 304)
         #expect(await stateful.handleRequest(request("OPTIONS")).statusCode == 204)

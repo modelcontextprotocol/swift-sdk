@@ -256,7 +256,7 @@ struct ElicitationIntegrationTests {
 
     @Test("Form-based elicitation flow")
     func testFormElicitationFlow() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "FormTestServer",
@@ -321,7 +321,7 @@ struct ElicitationIntegrationTests {
 
     @Test("URL-based elicitation flow")
     func testURLElicitationFlow() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "URLTestServer",
@@ -375,7 +375,7 @@ struct ElicitationIntegrationTests {
 
     @Test("Declined elicitation")
     func testDeclinedElicitation() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "DeclineTestServer",
@@ -411,7 +411,7 @@ struct ElicitationIntegrationTests {
 
     @Test("Elicitation without handler fails")
     func testElicitationWithoutHandlerFails() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "ErrorTestServer",
@@ -441,7 +441,7 @@ struct ElicitationIntegrationTests {
 
     @Test("Strict mode succeeds when client declares elicitation capability")
     func testElicitationStrictCapabilitiesSuccess() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "StrictTestServer",
@@ -482,7 +482,7 @@ struct ElicitationIntegrationTests {
 
     @Test("Strict mode fails when client doesn't declare elicitation capability")
     func testElicitationStrictCapabilitiesError() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "StrictTestServer",
@@ -515,7 +515,7 @@ struct ElicitationIntegrationTests {
 
     @Test("Non-strict mode succeeds even without client capability declaration")
     func testElicitationNonStrictCapabilities() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "NonStrictTestServer",
@@ -599,7 +599,7 @@ struct ElicitationIntegrationTests {
 
     @Test("Multiple elicitation requests in sequence")
     func testSequentialElicitations() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "SequentialTestServer",
@@ -649,7 +649,7 @@ struct ElicitationIntegrationTests {
         "Cancelling the task awaiting requestElicitation withdraws the request",
         .timeLimit(.minutes(1)), arguments: [false, true])
     func testCancellingRequestElicitationWithdrawsRequest(url: Bool) async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "ElicitationCancelServer", version: "1.0")
         let client = Client(
             name: "ElicitationCancelClient", version: "1.0",
@@ -693,7 +693,7 @@ struct ElicitationIntegrationTests {
         "Cancelling a tool call whose handler awaits requestElicitation cancels the client's elicitation",
         .timeLimit(.minutes(1)))
     func testCancellingToolCallWithdrawsElicitation() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "ElicitationCancelServer", version: "1.0", capabilities: .init(tools: .init()))
         let toolCancelled = Flag()
         await server.withMethodHandler(CallTool.self) { [weak server] _ in

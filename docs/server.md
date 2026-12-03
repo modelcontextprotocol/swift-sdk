@@ -1101,17 +1101,17 @@ A Server Card is a public JSON document that describes a server before a client 
 ```swift
 /// The card of a server whose endpoint is https://mcp.example.com/mcp. The
 /// name is in reverse-DNS format, and the server uses the same name.
-func makeServerCard() throws -> ServerCardValidator {
+func makeServerCard() throws -> ServerCardResponder {
     let card = ServerCard(
         info: Server.Info(name: "com.example/weather", version: "1.2.0", title: "Weather"),
         endpoint: URL(string: "https://mcp.example.com/mcp")!,
         protocolVersions: Server.Configuration.default.protocolVersions,
         description: "Current weather for a city.")
-    return try ServerCardValidator(card: card, endpointPath: "/mcp")
+    return try ServerCardResponder(card: card, endpointPath: "/mcp")
 }
 
 /// Answers card requests before the MCP endpoint.
-func route(_ request: HTTPRequest, card: ServerCardValidator, mcp: StatelessHTTPServerTransport) async
+func route(_ request: HTTPRequest, card: ServerCardResponder, mcp: StatelessHTTPServerTransport) async
     -> HTTPResponse
 {
     if let response = card.response(to: request) { return response }
@@ -1120,10 +1120,10 @@ func route(_ request: HTTPRequest, card: ServerCardValidator, mcp: StatelessHTTP
 ```
 
 - `ServerCard(info:endpoint:protocolVersions:name:description:)` takes the identity from `Server.Info` and adds one Streamable HTTP remote. A card needs a name in reverse-DNS format with one `/`, such as `com.example/weather`, and a description of 1 to 100 characters. Give the server the same name: a client compares the card with the `serverInfo` it gets when it connects.
-- `ServerCardValidator` checks the card when you create it. It answers GET `<endpointPath>/server-card` with `application/mcp-server-card+json`, an `ETag`, `Cache-Control: public, max-age=3600` (`maxAge:`) and `Access-Control-Allow-Origin: *`. A GET with an `If-None-Match` that matches the `ETag` gets 304 and no body, `HEAD` gets the headers (with `Content-Length`), `OPTIONS` gets 204 for a CORS preflight, and other methods get 405.
-- Call `response(to:)` before the MCP endpoint, as the snippet does. When the card's path reaches a transport, put the validator first in its pipeline instead.
+- `ServerCardResponder` checks the card when you create it. It answers GET `<endpointPath>/server-card` with `application/mcp-server-card+json`, an `ETag`, `Cache-Control: public, max-age=3600` (`maxAge:`) and `Access-Control-Allow-Origin: *`. A GET with an `If-None-Match` that matches the `ETag` gets 304 and no body, `HEAD` gets the headers (with `Content-Length`), `OPTIONS` gets 204 for a CORS preflight, and other methods get 405.
+- Call `response(to:)` before the MCP endpoint, as the snippet does. When the card's path reaches a transport, put the responder first in its pipeline instead.
 - A card is public: put no credentials, internal hosts or user data in it, and serve it over https.
-- To publish a changed card, create a new validator.
+- To publish a changed card, create a new responder.
 
 ## MCP Apps
 
@@ -1407,12 +1407,12 @@ func describeCaller() -> String {
 
 ### HTTP context
 
-`httpContext` is the originating `HTTPRequest` (method, headers, body, path), from the transport's `httpRequest(for:)`. `StatefulHTTPServerTransport` and `StatelessHTTPServerTransport` return it; `StdioTransport` and `InMemoryTransport` return `nil`. `HTTPRequest.header(_:)` looks headers up case-insensitively and joins repeated ones; `headerValues(_:)` returns the value of each field line.
+`httpContext` is the originating `HTTPRequest` (method, headers, body, path), from the transport's `httpRequest(for:)`. `StatefulHTTPServerTransport` and `StatelessHTTPServerTransport` return it; `StdioTransport` and `InMemoryTransport` return `nil`. `HTTPRequest.value(forHeader:)` looks headers up case-insensitively and joins repeated ones; `values(forHeader:)` returns the value of each field line.
 
 ```swift
 /// The bearer token of the HTTP request being handled, if any.
 func bearerToken() -> String? {
-    guard let header = Server.currentHandlerContext?.httpContext?.header(HTTPHeaderName.authorization),
+    guard let header = Server.currentHandlerContext?.httpContext?.value(forHeader: HTTPHeaderName.authorization),
         header.hasPrefix("Bearer ")
     else { return nil }
     return String(header.dropFirst("Bearer ".count))

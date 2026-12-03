@@ -59,7 +59,7 @@ struct StreamRequestIDTests {
     /// sends itself precedes the ping's.
     private func replies(to line: String, expected: Int = 1) async throws -> [Value] {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         try await clientEnd.connect()
         let stream = await clientEnd.receive()
@@ -205,7 +205,7 @@ struct StreamRequestIDTests {
     @available(*, deprecated, message: "listRoots is deprecated by SEP-2577")
     func batchedResponseResumesRequest(withMethod: Bool) async throws {
         let server = await makeServer()
-        let (peer, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (peer, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         try await peer.connect()
         var messages = await peer.receive().makeAsyncIterator()
@@ -262,7 +262,7 @@ struct StreamRequestIDTests {
     @available(*, deprecated, message: "listRoots is deprecated by SEP-2577")
     func unreadableAnswerFailsRequest(_ template: String, batched: Bool) async throws {
         let server = await makeServer()
-        let (peer, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (peer, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         try await peer.connect()
         var messages = await peer.receive().makeAsyncIterator()

@@ -428,7 +428,7 @@ struct ClientReceiveLoopTerminationTests {
 
     @Test("An in-memory peer disconnecting fails the request in flight")
     func inMemoryPeerDisconnectFailsInFlightRequest() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await serverTransport.connect()
 
         // Answers initialize, reads notifications/initialized and the ping,

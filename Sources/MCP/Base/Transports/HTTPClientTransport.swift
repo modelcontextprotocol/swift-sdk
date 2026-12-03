@@ -21,8 +21,8 @@ import Logging
 /// - Automatic reconnection for dropped SSE streams with resumability support
 ///
 /// The transport supports two modes:
-/// - Regular HTTP (`streaming=false`): Simple request/response pattern
-/// - Streaming HTTP with SSE (`streaming=true`): Enables server-to-client push messages
+/// - Regular HTTP (`opensStandaloneStream: false`): Simple request/response pattern
+/// - Streaming HTTP with SSE (`opensStandaloneStream: true`): Enables server-to-client push messages
 ///
 /// ``disconnect()`` ends the connection at once. A transport dropped without
 /// it is still released, and then stops its GET stream and invalidates its
@@ -99,9 +99,9 @@ public actor HTTPClientTransport: Transport {
     public private(set) var sessionID: String?
 
     /// The negotiated protocol version to send in MCP-Protocol-Version header
-    public var protocolVersion: String?
+    public private(set) var protocolVersion: String?
 
-    private let streaming: Bool
+    private let opensStandaloneStream: Bool
     private var streamingTask: Task<Void, Never>?
     /// Streams response bodies on swift-corelibs-foundation.
     let streamingSession: StreamingSession
@@ -109,8 +109,12 @@ public actor HTTPClientTransport: Transport {
     /// Logger instance for transport-related events
     public nonisolated let logger: Logger
 
-    /// Maximum time to wait for a session ID before proceeding with SSE connection
-    public let sseInitializationTimeout: TimeInterval
+    /// Maximum time to wait for a session ID before opening the standalone SSE stream.
+    public let sessionIDWaitTimeout: Duration
+
+    /// Replaced by ``sessionIDWaitTimeout``.
+    @available(*, unavailable, message: "Use sessionIDWaitTimeout, a Duration")
+    public var sseInitializationTimeout: TimeInterval { fatalError() }
 
     /// Changes each request before it is sent.
     private let requestModifier: @Sendable (inout URLRequest) async throws -> Void
@@ -223,8 +227,8 @@ public actor HTTPClientTransport: Transport {
     ///     requests that doesn't set that header itself, so a redirect treats them
     ///     as the request's own; `configuration` is not changed. The requests of
     ///     the authorizer, such as token requests, don't get them.
-    ///   - streaming: Whether to enable SSE streaming mode (default: true)
-    ///   - sseInitializationTimeout: Maximum time to wait for session ID before proceeding with SSE (default: 10 seconds)
+    ///   - opensStandaloneStream: Whether to open a standalone SSE GET stream for server-initiated messages (default: true)
+    ///   - sessionIDWaitTimeout: Maximum time to wait for a session ID before opening the standalone SSE stream (default: 10 seconds)
     ///   - protocolVersion: The MCP protocol version to use (default: "2025-11-25")
     ///   - authorizer: Optional ``HTTPClientAuthorizer`` for automatic token acquisition and retries.
     ///     With one, the transport requires `endpoint` to be `https`, or `http` on a
@@ -251,8 +255,8 @@ public actor HTTPClientTransport: Transport {
     public init(
         endpoint: URL,
         configuration: URLSessionConfiguration = HTTPClientTransport.defaultConfiguration,
-        streaming: Bool = true,
-        sseInitializationTimeout: TimeInterval = 10,
+        opensStandaloneStream: Bool = true,
+        sessionIDWaitTimeout: Duration = .seconds(10),
         protocolVersion: String = Version.latestHandshake,
         authorizer: (any HTTPClientAuthorizer)? = nil,
         requestModifier: @escaping @Sendable (inout URLRequest) async throws -> Void = { _ in },
@@ -268,13 +272,31 @@ public actor HTTPClientTransport: Transport {
             endpoint: endpoint,
             session: URLSession(configuration: configuration),
             configurationCredentials: credentials,
-            streaming: streaming,
-            sseInitializationTimeout: sseInitializationTimeout,
+            opensStandaloneStream: opensStandaloneStream,
+            sessionIDWaitTimeout: sessionIDWaitTimeout,
             protocolVersion: protocolVersion,
             authorizer: authorizer,
             requestModifier: requestModifier,
             logger: logger
         )
+    }
+
+    /// Replaced by ``init(endpoint:configuration:opensStandaloneStream:sessionIDWaitTimeout:protocolVersion:authorizer:requestModifier:logger:)``.
+    @available(
+        *, unavailable,
+        message: "Use init(endpoint:configuration:opensStandaloneStream:sessionIDWaitTimeout:protocolVersion:authorizer:requestModifier:logger:); sessionIDWaitTimeout is a Duration, and requestModifier changes an inout URLRequest"
+    )
+    public init(
+        endpoint: URL,
+        configuration: URLSessionConfiguration = HTTPClientTransport.defaultConfiguration,
+        streaming: Bool = true,
+        sseInitializationTimeout: TimeInterval = 10,
+        protocolVersion: String = Version.latestHandshake,
+        authorizer: (any HTTPClientAuthorizer)? = nil,
+        requestModifier: (@Sendable (URLRequest) -> URLRequest)? = nil,
+        logger: Logger? = nil
+    ) {
+        fatalError()
     }
 
     /// A transport on `session`. Its configuration's `httpAdditionalHeaders`
@@ -285,8 +307,8 @@ public actor HTTPClientTransport: Transport {
         endpoint: URL,
         session: URLSession,
         configurationCredentials: [String: String] = [:],
-        streaming: Bool = false,
-        sseInitializationTimeout: TimeInterval = 10,
+        opensStandaloneStream: Bool = false,
+        sessionIDWaitTimeout: Duration = .seconds(10),
         protocolVersion: String = Version.latestHandshake,
         authorizer: (any HTTPClientAuthorizer)? = nil,
         requestModifier: @escaping @Sendable (inout URLRequest) async throws -> Void = { _ in },
@@ -304,8 +326,8 @@ public actor HTTPClientTransport: Transport {
         self.streamingSession = StreamingSession(
             configuration: session.configuration,
             redirects: HTTPClientRedirects(authorize: Self.redirectAuthorization(authorizer), logger: logger))
-        self.streaming = streaming
-        self.sseInitializationTimeout = sseInitializationTimeout
+        self.opensStandaloneStream = opensStandaloneStream
+        self.sessionIDWaitTimeout = sessionIDWaitTimeout
         self.protocolVersion = protocolVersion
         self.requestModifier = requestModifier
         self.authorizer = authorizer
@@ -334,9 +356,9 @@ public actor HTTPClientTransport: Transport {
         func signal() { end(timedOut: false) }
 
         /// Waits for ``signal()`` for at most `timeout`.
-        func wait(timeout: TimeInterval) async -> Outcome {
+        func wait(timeout: Duration) async -> Outcome {
             let timer = Task { [self] in
-                try await Task.sleep(for: .seconds(timeout))
+                try await Task.sleep(for: timeout)
                 end(timedOut: true)
             }
             defer { timer.cancel() }
@@ -384,9 +406,9 @@ public actor HTTPClientTransport: Transport {
 
     /// Establishes connection with the transport.
     ///
-    /// With `streaming`, this starts the standalone GET stream; it opens
+    /// With `opensStandaloneStream`, this starts the standalone GET stream; it opens
     /// once the server has assigned a session ID, or after
-    /// ``sseInitializationTimeout``. Call ``disconnect()`` to end the
+    /// ``sessionIDWaitTimeout``. Call ``disconnect()`` to end the
     /// connection. A transport dropped without it is still released, and its
     /// GET stream stops then.
     ///
@@ -414,13 +436,13 @@ public actor HTTPClientTransport: Transport {
         !isStateless && (protocolVersion.map { Version.profile(for: $0).usesSessions } ?? true)
     }
 
-    /// Starts the standalone GET stream task when `streaming` is enabled and the
+    /// Starts the standalone GET stream task when `opensStandaloneStream` is enabled and the
     /// current protocol revision uses sessions.
     private func startStreamingIfNeeded() {
-        guard streaming, isConnected, usesSessions, streamingTask == nil else { return }
+        guard opensStandaloneStream, isConnected, usesSessions, streamingTask == nil else { return }
         let reference = WeakReference(self)
         let signal = sessionIDSignal
-        let timeout = sseInitializationTimeout
+        let timeout = sessionIDWaitTimeout
         let logger = logger
         streamingTask = Task {
             await HTTPClientTransport.listenForServerEvents(
@@ -1136,16 +1158,16 @@ public actor HTTPClientTransport: Transport {
     /// next event, so a transport dropped without ``disconnect()`` is
     /// released; the loop then ends.
     private static func listenForServerEvents(
-        _ reference: WeakReference, sessionIDSignal: SessionIDSignal, timeout: TimeInterval, logger: Logger
+        _ reference: WeakReference, sessionIDSignal: SessionIDSignal, timeout: Duration, logger: Logger
     ) async {
         guard let initial = await reference.transport?.listenState() else { return }
 
         if !initial.hasSessionID {
-            logger.debug("⏳ Waiting for session ID to be set (timeout: \(timeout)s)...")
+            logger.debug("⏳ Waiting for session ID to be set (timeout: \(timeout))...")
 
             let startTime = Date()
             if await sessionIDSignal.wait(timeout: timeout) == .timedOut {
-                logger.warning("⏱️ Timeout waiting for session ID (\(timeout)s). SSE stream will proceed anyway.")
+                logger.warning("⏱️ Timeout waiting for session ID (\(timeout)). SSE stream will proceed anyway.")
             } else if await reference.transport?.sessionID != nil {
                 let elapsed = Date().timeIntervalSince(startTime)
                 logger.debug("✓ Session ID received after \(Int(elapsed * 1000))ms, proceeding with SSE connection")

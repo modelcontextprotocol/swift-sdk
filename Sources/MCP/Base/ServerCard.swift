@@ -17,7 +17,7 @@ import Foundation
 /// disagree (``mismatches(with:)``).
 ///
 /// - Server: build a card with ``init(info:endpoint:protocolVersions:name:description:)``
-///   and serve it with ``ServerCardValidator``.
+///   and serve it with ``ServerCardResponder``.
 /// - Client: get a card with ``fetch(from:session:)``. Find its URL in an AI
 ///   Catalog, or use ``url(forEndpoint:)`` for the recommended location.
 public struct ServerCard: Hashable, Codable, Sendable {

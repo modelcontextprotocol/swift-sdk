@@ -281,7 +281,7 @@ struct CompletionTests {
 
     @Test("Client complete for prompt argument")
     func testClientCompleteForPrompt() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
         let server = Server(
@@ -334,7 +334,7 @@ struct CompletionTests {
 
     @Test("Client complete for resource argument")
     func testClientCompleteForResource() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
         let server = Server(
@@ -384,7 +384,7 @@ struct CompletionTests {
 
     @Test("Client complete with resolved arguments")
     func testClientCompleteWithContext() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
         let server = Server(
@@ -431,7 +431,7 @@ struct CompletionTests {
 
     @Test("Client complete fails without completions capability")
     func testClientCompleteFailsWithoutCapability() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let client = Client(name: "TestClient", version: "1.0", configuration: .strictHandshake)
         let server = Server(
@@ -462,7 +462,7 @@ struct CompletionTests {
 
     @Test("Empty completion values")
     func testEmptyCompletionValues() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
         let server = Server(
@@ -502,7 +502,7 @@ struct CompletionTests {
 
     @Test("Maximum completion values (100 items)")
     func testMaximumCompletionValues() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
         let server = Server(
@@ -545,7 +545,7 @@ struct CompletionTests {
 
     @Test("Fuzzy matching completion scenario")
     func testFuzzyMatchingScenario() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
         let server = Server(
@@ -605,7 +605,7 @@ struct CompletionTests {
 
     @Test("Client complete at 2026-07-28 with the default mode")
     func testClientCompleteStateless() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let client = Client(name: "TestClient", version: "1.0")
         let server = Server(
@@ -643,7 +643,7 @@ struct CompletionTests {
 
     @Test("Client complete returns Complete.Result preserving _meta")
     func testClientCompletePreservesMeta() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
         let server = Server(

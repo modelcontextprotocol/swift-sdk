@@ -18,7 +18,7 @@ import Testing
         private static let eras: [Client.ProtocolMode] = [.handshake, .automatic]
 
         private func connect(_ server: Server, mode: Client.ProtocolMode) async throws -> Client {
-            let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
             try await server.start(transport: serverTransport)
             let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: mode))
             try await client.connect(transport: clientTransport)

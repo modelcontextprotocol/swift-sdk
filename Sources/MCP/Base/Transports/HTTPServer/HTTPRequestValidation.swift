@@ -17,7 +17,7 @@ import Foundation
 ///     let keys: KeyStore  // an actor
 ///
 ///     func validate(_ request: HTTPRequest, context: HTTPValidationContext) async -> HTTPResponse? {
-///         guard let key = request.header("X-API-Key"), await keys.contains(key) else {
+///         guard let key = request.value(forHeader: "X-API-Key"), await keys.contains(key) else {
 ///             return .error(statusCode: 401, .invalidRequest("Missing or unknown API key"))
 ///         }
 ///         return nil
@@ -26,7 +26,7 @@ import Foundation
 ///
 /// let transport = StatefulHTTPServerTransport(validators: [
 ///     OriginValidator.localhost(),
-///     AcceptHeaderValidator(mode: .sseRequired),
+///     AcceptHeaderValidator(mode: .requiresEventStream),
 ///     ContentTypeValidator(),
 ///     ProtocolVersionValidator(),
 ///     APIKeyValidator(keys: keys),
@@ -39,7 +39,7 @@ public protocol HTTPRequestValidator: Sendable {
     /// A synchronous implementation satisfies this requirement. The transport awaits
     /// validators in order; while one suspends, the transport can handle other requests.
     /// The built-in validators other than ``BearerTokenValidator``, which awaits its
-    /// token validator, run without suspending.
+    /// token verifier, run without suspending.
     ///
     /// - Parameters:
     ///   - request: The HTTP request.
@@ -54,13 +54,13 @@ public protocol HTTPRequestValidator: Sendable {
 /// Context provided to validators for making validation decisions.
 public struct HTTPValidationContext: Sendable {
     /// The HTTP method of the request (GET, POST, DELETE).
-    public let httpMethod: String
+    public let method: String
 
     /// The current session ID, if any (nil in stateless mode or before initialization).
     public let sessionID: String?
 
     /// Whether the request body contains an `initialize` JSON-RPC request.
-    public let isInitializationRequest: Bool
+    public let isInitializeRequest: Bool
 
     /// The set of protocol versions this server supports.
     public let supportedProtocolVersions: Set<String>
@@ -69,15 +69,34 @@ public struct HTTPValidationContext: Sendable {
     /// handshake revisions, which session-based transports serve; a
     /// stateless transport passes `Version.stateless` too.
     public init(
+        method: String,
+        sessionID: String? = nil,
+        isInitializeRequest: Bool = false,
+        supportedProtocolVersions: Set<String> = Set(Version.handshake)
+    ) {
+        self.method = method
+        self.sessionID = sessionID
+        self.isInitializeRequest = isInitializeRequest
+        self.supportedProtocolVersions = supportedProtocolVersions
+    }
+
+    /// Renamed to ``method``.
+    @available(*, unavailable, renamed: "method")
+    public var httpMethod: String { fatalError() }
+
+    /// Renamed to ``isInitializeRequest``.
+    @available(*, unavailable, renamed: "isInitializeRequest")
+    public var isInitializationRequest: Bool { fatalError() }
+
+    /// Renamed to ``init(method:sessionID:isInitializeRequest:supportedProtocolVersions:)``.
+    @available(*, unavailable, renamed: "init(method:sessionID:isInitializeRequest:supportedProtocolVersions:)")
+    public init(
         httpMethod: String,
         sessionID: String? = nil,
         isInitializationRequest: Bool = false,
         supportedProtocolVersions: Set<String> = Set(Version.handshake)
     ) {
-        self.httpMethod = httpMethod
-        self.sessionID = sessionID
-        self.isInitializationRequest = isInitializationRequest
-        self.supportedProtocolVersions = supportedProtocolVersions
+        fatalError()
     }
 }
 
@@ -94,9 +113,17 @@ public struct AcceptHeaderValidator: HTTPRequestValidator {
     /// Frozen: no case is added in 1.x (the two response modes of the HTTP transports).
     public enum Mode: Sendable {
         /// POST requires both `application/json` and `text/event-stream`.
-        case sseRequired
+        case requiresEventStream
         /// POST only requires `application/json`.
-        case jsonOnly
+        case requiresJSON
+
+        /// Renamed to ``requiresEventStream``.
+        @available(*, unavailable, renamed: "requiresEventStream")
+        public static var sseRequired: Mode { fatalError() }
+
+        /// Renamed to ``requiresJSON``.
+        @available(*, unavailable, renamed: "requiresJSON")
+        public static var jsonOnly: Mode { fatalError() }
     }
 
     /// The content types POST requests must accept.
@@ -109,7 +136,7 @@ public struct AcceptHeaderValidator: HTTPRequestValidator {
 
     /// Returns 406 when the `Accept` header lacks a required content type.
     public func validate(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
-        let accept = request.header(HTTPHeaderName.accept) ?? ""
+        let accept = request.value(forHeader: HTTPHeaderName.accept) ?? ""
         let acceptTypes = accept.split(separator: ",").map {
             $0.trimmingCharacters(in: .whitespaces)
         }
@@ -117,10 +144,10 @@ public struct AcceptHeaderValidator: HTTPRequestValidator {
         let hasJSON = acceptTypes.contains { $0.hasPrefix(ContentType.json) }
         let hasSSE = acceptTypes.contains { $0.hasPrefix(ContentType.sse) }
 
-        switch context.httpMethod {
+        switch context.method {
         case "POST":
             switch mode {
-            case .sseRequired:
+            case .requiresEventStream:
                 guard hasJSON, hasSSE else {
                     return .error(
                         statusCode: 406,
@@ -130,7 +157,7 @@ public struct AcceptHeaderValidator: HTTPRequestValidator {
                         sessionID: context.sessionID
                     )
                 }
-            case .jsonOnly:
+            case .requiresJSON:
                 guard hasJSON else {
                     return .error(
                         statusCode: 406,
@@ -168,9 +195,9 @@ public struct ContentTypeValidator: HTTPRequestValidator {
 
     /// Returns 415 when a POST request's media type is not `application/json`.
     public func validate(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
-        guard context.httpMethod == "POST" else { return nil }
+        guard context.method == "POST" else { return nil }
 
-        let contentType = request.header(HTTPHeaderName.contentType) ?? ""
+        let contentType = request.value(forHeader: HTTPHeaderName.contentType) ?? ""
         let mainType = contentType.split(separator: ";").first?
             .trimmingCharacters(in: .whitespaces) ?? ""
 
@@ -207,11 +234,11 @@ public struct ProtocolVersionValidator: HTTPRequestValidator {
     /// names a revision that defines that error (2026-07-28 and later).
     public func validate(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
         // Skip for initialization requests (version is in the body, not the header)
-        guard !context.isInitializationRequest else { return nil }
+        guard !context.isInitializeRequest else { return nil }
 
         // Skip for non-POST methods (GET/DELETE don't carry protocol version)
         // Actually, per spec, all subsequent requests should include it
-        guard let version = request.header(HTTPHeaderName.protocolVersion) else {
+        guard let version = request.value(forHeader: HTTPHeaderName.protocolVersion) else {
             // Per spec: if not received, assume default version
             return nil
         }
@@ -221,7 +248,7 @@ public struct ProtocolVersionValidator: HTTPRequestValidator {
         // that define HeaderMismatch it is a header failure, not an
         // unsupported version.
         if request.isRepeated(HTTPHeaderName.protocolVersion) {
-            let versions = request.headerValues(HTTPHeaderName.protocolVersion)
+            let versions = request.values(forHeader: HTTPHeaderName.protocolVersion)
                 .flatMap { $0.split(separator: ",", omittingEmptySubsequences: false) }
                 .map { $0.trimmingCharacters(in: .whitespaces) }
             if versions.contains(where: { Version.profile(for: $0).usesStandardHeaders }) {
@@ -262,7 +289,7 @@ public struct SessionValidator: HTTPRequestValidator {
     /// when the session ID does not match.
     public func validate(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
         // Skip validation for initialization requests
-        guard !context.isInitializationRequest else { return nil }
+        guard !context.isInitializeRequest else { return nil }
 
         // Non-initialization requests require an established session.
         guard let expectedSessionID = context.sessionID else {
@@ -273,7 +300,7 @@ public struct SessionValidator: HTTPRequestValidator {
             )
         }
 
-        let requestSessionID = request.header(HTTPHeaderName.sessionID)
+        let requestSessionID = request.value(forHeader: HTTPHeaderName.sessionID)
 
         guard let requestSessionID else {
             return .error(
@@ -359,7 +386,7 @@ public struct OriginValidator: HTTPRequestValidator {
         guard enabled else { return nil }
 
         // Validate Host header
-        if let host = request.header(HTTPHeaderName.host) {
+        if let host = request.value(forHeader: HTTPHeaderName.host) {
             let hostAllowed = allowedHosts.contains { pattern in
                 matchesPattern(host, pattern: pattern)
             }
@@ -373,7 +400,7 @@ public struct OriginValidator: HTTPRequestValidator {
         }
 
         // Validate Origin header (only if present — non-browser clients won't send it)
-        if let origin = request.header(HTTPHeaderName.origin) {
+        if let origin = request.value(forHeader: HTTPHeaderName.origin) {
             let originAllowed = allowedOrigins.contains { pattern in
                 matchesPattern(origin, pattern: pattern)
             }
@@ -411,7 +438,7 @@ public struct OriginValidator: HTTPRequestValidator {
     }
 }
 
-// MARK: - Protected Resource Metadata Validator
+// MARK: - Protected Resource Metadata Responder
 
 /// Serves the RFC 9728 Protected Resource Metadata document for discovery.
 ///
@@ -419,26 +446,26 @@ public struct OriginValidator: HTTPRequestValidator {
 /// Metadata at `/.well-known/oauth-protected-resource` so that clients can discover
 /// authorization server endpoints automatically.
 ///
-/// Place this validator **before** ``BearerTokenValidator`` in a transport's validators so
+/// Place this responder **before** ``BearerTokenValidator`` in a transport's validators so
 /// that unauthenticated metadata discovery requests succeed.
 ///
 /// ```swift
-/// let prmValidator = ProtectedResourceMetadataValidator(
+/// let prmResponder = ProtectedResourceMetadataResponder(
 ///     metadata: OAuthProtectedResourceServerMetadata(
 ///         resource: "https://api.example.com",
 ///         authorizationServers: [URL(string: "https://auth.example.com")!]
 ///     )
 /// )
 /// let transport = StatefulHTTPServerTransport(validators: [
-///     prmValidator,
+///     prmResponder,
 ///     bearerTokenValidator,
 ///     // ...
 /// ])
 /// ```
-public struct ProtectedResourceMetadataValidator: HTTPRequestValidator {
+public struct ProtectedResourceMetadataResponder: HTTPRequestValidator {
     private let encodedMetadata: Data
 
-    /// Creates a validator that serves the given metadata.
+    /// Creates a responder that serves the given metadata.
     public init(metadata: OAuthProtectedResourceServerMetadata) {
         self.encodedMetadata = (try? JSONEncoder().encode(metadata)) ?? Data()
     }
@@ -447,7 +474,7 @@ public struct ProtectedResourceMetadataValidator: HTTPRequestValidator {
     /// `/.well-known/oauth-protected-resource` or a path below it, and `nil`
     /// for any other request.
     public func validate(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
-        guard context.httpMethod == "GET",
+        guard context.method == "GET",
             let path = request.path,
             path == OAuthWellKnownPath.protectedResource
                 || path.hasPrefix("\(OAuthWellKnownPath.protectedResource)/")
@@ -458,53 +485,15 @@ public struct ProtectedResourceMetadataValidator: HTTPRequestValidator {
     }
 }
 
+/// Renamed to ``ProtectedResourceMetadataResponder``.
+@available(*, unavailable, renamed: "ProtectedResourceMetadataResponder")
+public typealias ProtectedResourceMetadataValidator = ProtectedResourceMetadataResponder
+
 // MARK: - OAuth Bearer Validator
 
-/// Result produced by ``BearerTokenValidator/TokenValidator`` when validating an access
-/// token.
-///
-/// Create one with a static member, such as ``valid(_:)``. New results can appear in a minor
-/// release.
-public struct BearerTokenValidationResult: Sendable, Equatable {
-    enum Outcome: Sendable, Equatable {
-        case valid(BearerTokenInfo)
-        case insufficientScope(requiredScopes: Set<String>, errorDescription: String?)
-        case invalidToken(errorDescription: String?)
-        case malformedRequest(errorDescription: String?)
-    }
-
-    let outcome: Outcome
-
-    /// The claims of a ``valid(_:)`` result; `nil` for every other result.
-    public var tokenInfo: BearerTokenInfo? {
-        if case .valid(let info) = outcome { return info }
-        return nil
-    }
-
-    /// Access token is valid for this request, with its extracted claims.
-    ///
-    /// Supply a ``BearerTokenInfo`` with `audience` and `expiresAt` populated so that
-    /// ``BearerTokenValidator`` can enforce expiry and audience checks automatically.
-    /// Pass `BearerTokenInfo()` (all `nil`) to delegate all enforcement to the caller.
-    public static func valid(_ info: BearerTokenInfo) -> Self {
-        Self(outcome: .valid(info))
-    }
-
-    /// Access token is missing required privileges, and new scopes are required.
-    public static func insufficientScope(requiredScopes: Set<String>, errorDescription: String? = nil) -> Self {
-        Self(outcome: .insufficientScope(requiredScopes: requiredScopes, errorDescription: errorDescription))
-    }
-
-    /// Access token is invalid or expired.
-    public static func invalidToken(errorDescription: String? = nil) -> Self {
-        Self(outcome: .invalidToken(errorDescription: errorDescription))
-    }
-
-    /// Authorization request is malformed.
-    public static func malformedRequest(errorDescription: String? = nil) -> Self {
-        Self(outcome: .malformedRequest(errorDescription: errorDescription))
-    }
-}
+/// Renamed to ``BearerTokenValidator/Result``.
+@available(*, unavailable, renamed: "BearerTokenValidator.Result")
+public typealias BearerTokenValidationResult = BearerTokenValidator.Result
 
 /// Validates OAuth 2.1 Bearer authorization for protected MCP HTTP endpoints.
 ///
@@ -524,13 +513,13 @@ public struct BearerTokenValidationResult: Sendable, Equatable {
 /// Failure to validate the audience allows token substitution attacks where a token intended
 /// for a different resource is replayed against your server.
 ///
-/// Your ``TokenValidator`` closure **MUST** verify the audience. Example:
+/// Your ``TokenVerifier`` closure **MUST** verify the audience. Example:
 ///
 /// ```swift
 /// let validator = BearerTokenValidator(
 ///     resourceMetadataURL: metadataURL,
 ///     resourceIdentifier: URL(string: "https://api.example.com")!,
-///     tokenValidator: { token, request, context in
+///     tokenVerifier: { token, request, context in
 ///         guard let claims = await verifier.verifyAndDecode(token) else {
 ///             return .invalidToken(errorDescription: "Token verification failed")
 ///         }
@@ -543,19 +532,68 @@ public struct BearerTokenValidationResult: Sendable, Equatable {
 /// )
 /// ```
 public struct BearerTokenValidator: HTTPRequestValidator {
-    /// Validates a bearer token and returns token info for audience and expiry enforcement.
+    /// Result produced by ``TokenVerifier`` when verifying an access token.
+    ///
+    /// Create one with a static member, such as ``valid(_:)``. New results can appear in a minor
+    /// release.
+    public struct Result: Sendable, Equatable {
+        enum Outcome: Sendable, Equatable {
+            case valid(BearerTokenInfo)
+            case insufficientScope(requiredScopes: Set<String>, errorDescription: String?)
+            case invalidToken(errorDescription: String?)
+            case malformedRequest(errorDescription: String?)
+        }
+
+        let outcome: Outcome
+
+        /// The claims of a ``valid(_:)`` result; `nil` for every other result.
+        public var tokenInfo: BearerTokenInfo? {
+            if case .valid(let info) = outcome { return info }
+            return nil
+        }
+
+        /// Access token is valid for this request, with its extracted claims.
+        ///
+        /// Supply a ``BearerTokenInfo`` with `audience` and `expiresAt` populated so that
+        /// ``BearerTokenValidator`` can enforce expiry and audience checks automatically.
+        /// Pass `BearerTokenInfo()` (all `nil`) to delegate all enforcement to the caller.
+        public static func valid(_ info: BearerTokenInfo) -> Self {
+            Self(outcome: .valid(info))
+        }
+
+        /// Access token is missing required privileges, and new scopes are required.
+        public static func insufficientScope(requiredScopes: Set<String>, errorDescription: String? = nil) -> Self {
+            Self(outcome: .insufficientScope(requiredScopes: requiredScopes, errorDescription: errorDescription))
+        }
+
+        /// Access token is invalid or expired.
+        public static func invalidToken(errorDescription: String? = nil) -> Self {
+            Self(outcome: .invalidToken(errorDescription: errorDescription))
+        }
+
+        /// Authorization request is malformed.
+        public static func malformedRequest(errorDescription: String? = nil) -> Self {
+            Self(outcome: .malformedRequest(errorDescription: errorDescription))
+        }
+    }
+
+    /// Verifies a bearer token and returns token info for audience and expiry enforcement.
     ///
     /// The closure may suspend: it can verify a JWT with keys it fetches, or ask the
     /// authorization server's introspection endpoint (RFC 7662). While it suspends, the
     /// transport handles other requests. It must check the token's audience, and map a
     /// failed verification or introspection call to a result, usually
-    /// ``BearerTokenValidationResult/invalidToken(errorDescription:)``. A synchronous
+    /// ``Result/invalidToken(errorDescription:)``. A synchronous
     /// closure also converts to this type.
-    public typealias TokenValidator = @Sendable (
+    public typealias TokenVerifier = @Sendable (
         _ token: String,
         _ request: HTTPRequest,
         _ context: HTTPValidationContext
-    ) async -> BearerTokenValidationResult
+    ) async -> Result
+
+    /// Renamed to ``TokenVerifier``.
+    @available(*, unavailable, renamed: "TokenVerifier")
+    public typealias TokenValidator = TokenVerifier
 
     /// Closure that returns the scopes to advertise in `WWW-Authenticate` challenge headers.
     ///
@@ -579,7 +617,7 @@ public struct BearerTokenValidator: HTTPRequestValidator {
     public let resourceMetadataURL: URL
     /// The canonical URI of this resource server, matched against token audiences.
     public let resourceIdentifier: URL
-    private let tokenValidator: TokenValidator
+    private let tokenVerifier: TokenVerifier
     private let challengeScopeProvider: ChallengeScopeProvider?
     private let requiresAuthentication: RequirementPredicate
     private let metadataDiscovery: any OAuthMetadataDiscovering
@@ -591,7 +629,7 @@ public struct BearerTokenValidator: HTTPRequestValidator {
     ///     `resource_metadata` parameter, pointing to the RFC 9728 Protected Resource Metadata document.
     ///   - resourceIdentifier: The canonical URI of this resource server. Used to validate the
     ///     `aud` claim in tokens that supply audience information via ``BearerTokenInfo``.
-    ///   - tokenValidator: Validates the Bearer token and returns ``BearerTokenInfo`` with
+    ///   - tokenVerifier: Verifies the Bearer token and returns ``BearerTokenInfo`` with
     ///     claims for SDK-side expiry and audience enforcement.
     ///   - challengeScopeProvider: Optional closure supplying scopes to include in challenge headers.
     ///   - requiresAuthentication: Predicate controlling which requests require a Bearer token.
@@ -600,17 +638,33 @@ public struct BearerTokenValidator: HTTPRequestValidator {
     public init(
         resourceMetadataURL: URL,
         resourceIdentifier: URL,
-        tokenValidator: @escaping TokenValidator,
+        tokenVerifier: @escaping TokenVerifier,
         challengeScopeProvider: ChallengeScopeProvider? = nil,
         requiresAuthentication: @escaping RequirementPredicate = { _, _ in true },
         metadataDiscovery: any OAuthMetadataDiscovering = DefaultOAuthMetadataDiscovery()
     ) {
         self.resourceMetadataURL = resourceMetadataURL
         self.resourceIdentifier = resourceIdentifier
-        self.tokenValidator = tokenValidator
+        self.tokenVerifier = tokenVerifier
         self.challengeScopeProvider = challengeScopeProvider
         self.requiresAuthentication = requiresAuthentication
         self.metadataDiscovery = metadataDiscovery
+    }
+
+    /// Renamed to ``init(resourceMetadataURL:resourceIdentifier:tokenVerifier:challengeScopeProvider:requiresAuthentication:metadataDiscovery:)``.
+    @available(
+        *, unavailable,
+        renamed: "init(resourceMetadataURL:resourceIdentifier:tokenVerifier:challengeScopeProvider:requiresAuthentication:metadataDiscovery:)"
+    )
+    public init(
+        resourceMetadataURL: URL,
+        resourceIdentifier: URL,
+        tokenValidator: @escaping TokenVerifier,
+        challengeScopeProvider: ChallengeScopeProvider? = nil,
+        requiresAuthentication: @escaping RequirementPredicate = { _, _ in true },
+        metadataDiscovery: any OAuthMetadataDiscovering = DefaultOAuthMetadataDiscovery()
+    ) {
+        fatalError()
     }
 
     /// Checks the Bearer token of a request that requires authentication.
@@ -620,12 +674,12 @@ public struct BearerTokenValidator: HTTPRequestValidator {
     /// for an invalid, expired or wrong-audience token, 403 for insufficient
     /// scope, and 400 with an `error="invalid_request"` challenge for a
     /// malformed Bearer `Authorization` header (RFC 6750 §3.1). Awaits the
-    /// token validator.
+    /// token verifier.
     public func validate(_ request: HTTPRequest, context: HTTPValidationContext) async -> HTTPResponse? {
         guard requiresAuthentication(request, context) else { return nil }
 
         let parsedToken: String
-        switch bearerCredentials(in: request.header(HTTPHeaderName.authorization)) {
+        switch bearerCredentials(in: request.value(forHeader: HTTPHeaderName.authorization)) {
         case .token(let token):
             parsedToken = token
         case .none:
@@ -643,7 +697,7 @@ public struct BearerTokenValidator: HTTPRequestValidator {
                 sessionID: context.sessionID)
         }
 
-        switch await tokenValidator(parsedToken, request, context).outcome {
+        switch await tokenVerifier(parsedToken, request, context).outcome {
         case .valid(let info):
             // Expiry check
             if let exp = info.expiresAt, exp <= Date() {
@@ -909,13 +963,13 @@ extension OriginValidator: SynchronousRequestValidator {
     }
 }
 
-extension ProtectedResourceMetadataValidator: SynchronousRequestValidator {
+extension ProtectedResourceMetadataResponder: SynchronousRequestValidator {
     func validateSynchronously(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
         validate(request, context: context)
     }
 }
 
-extension ServerCardValidator: SynchronousRequestValidator {
+extension ServerCardResponder: SynchronousRequestValidator {
     func validateSynchronously(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
         response(to: request)
     }

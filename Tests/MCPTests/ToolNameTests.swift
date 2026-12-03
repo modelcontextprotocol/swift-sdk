@@ -109,7 +109,7 @@ struct ToolNameWarningTests {
     ])
     func listed(mode: Client.ProtocolMode) async throws {
         let log = CapturingLogHandler()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair(
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair(
             logger: Logger(label: "test") { _ in log })
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         let names = listed
@@ -144,7 +144,7 @@ struct ToolNameWarningTests {
         // At 2026-07-28, or over a second `initialize` after the restart.
         let client = Client(name: "c", version: "1", configuration: handshake ? .handshake : .default)
         for round in 1...2 {
-            let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair(
+            let (clientEnd, serverEnd) = InMemoryTransport.makePair(
                 logger: Logger(label: "test") { _ in log })
             try await server.start(transport: serverEnd)
             try await client.connect(transport: clientEnd)

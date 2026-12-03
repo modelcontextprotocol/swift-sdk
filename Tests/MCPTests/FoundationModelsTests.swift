@@ -1480,7 +1480,7 @@ import Testing
             let tools = [try MCP.Tool(weather), viewOnly, unsupported, nullableSearch]
             let recorder = ArgumentRecorder()
 
-            let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
             let server = Server(name: "test", version: "1.0", capabilities: .init(tools: .init()))
             await server.withMethodHandler(ListTools.self) { _ in .init(tools: tools) }
             await server.withMethodHandler(CallTool.self) { params in
@@ -1551,7 +1551,7 @@ import Testing
             // 1. Multi-page listing ending with an empty cursor.
             do {
                 let counter = PageCounter()
-                let (ct, st) = await InMemoryTransport.createConnectedPair()
+                let (ct, st) = InMemoryTransport.makePair()
                 let server = Server(name: "test", version: "1.0", capabilities: .init(tools: .init()))
                 await server.withMethodHandler(ListTools.self) { params in
                     _ = await counter.record(params.cursor)
@@ -1573,7 +1573,7 @@ import Testing
             // 2. Repeated cursor stops immediately without duplicating tools.
             do {
                 let counter = PageCounter()
-                let (ct, st) = await InMemoryTransport.createConnectedPair()
+                let (ct, st) = InMemoryTransport.makePair()
                 let server = Server(name: "test", version: "1.0", capabilities: .init(tools: .init()))
                 await server.withMethodHandler(ListTools.self) { params in
                     _ = await counter.record(params.cursor)
@@ -1592,7 +1592,7 @@ import Testing
             // 3. Unique cursors stop at `Client.maxListingPages` (100).
             do {
                 let counter = PageCounter()
-                let (ct, st) = await InMemoryTransport.createConnectedPair()
+                let (ct, st) = InMemoryTransport.makePair()
                 let server = Server(name: "test", version: "1.0", capabilities: .init(tools: .init()))
                 await server.withMethodHandler(ListTools.self) { params in
                     let n = await counter.record(params.cursor)

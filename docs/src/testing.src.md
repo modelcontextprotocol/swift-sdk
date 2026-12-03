@@ -9,7 +9,7 @@ and use Swift Testing.
 
 ## In-memory pairs
 
-`InMemoryTransport.createConnectedPair()` returns two paired transports, one
+`InMemoryTransport.makePair()` returns two paired transports, one
 for the client and one for the server. Messages go directly from one actor to
 the other, in order. A helper that starts a server and connects a client:
 
@@ -24,7 +24,7 @@ A test with it:
 - `client.disconnect()` ends the server's message loop: the server's transport
   finishes with `MCPError.connectionClosed`. `server.stop()` also closes open
   `subscriptions/listen` streams.
-- Pass a `Logger` to `createConnectedPair(logger:)` to see the messages'
+- Pass a `Logger` to `makePair(logger:)` to see the messages'
   sizes in the test output; see [troubleshooting.md](troubleshooting.md#transport-loggers).
 - Each test should build its own server: a `Server` accepts `initialize` only
   once.

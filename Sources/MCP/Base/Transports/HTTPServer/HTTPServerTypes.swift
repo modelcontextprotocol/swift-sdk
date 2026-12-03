@@ -11,7 +11,13 @@ import Foundation
 /// A default implementation using UUID is provided via ``UUIDSessionIDGenerator``.
 public protocol SessionIDGenerator: Sendable {
     /// Generates a new unique session identifier.
-    func generateSessionID() -> String
+    func makeSessionID() -> String
+}
+
+extension SessionIDGenerator {
+    /// Renamed to ``makeSessionID()``.
+    @available(*, unavailable, renamed: "makeSessionID()")
+    public func generateSessionID() -> String { fatalError() }
 }
 
 /// Default session ID generator that produces UUID strings.
@@ -23,7 +29,7 @@ public struct UUIDSessionIDGenerator: SessionIDGenerator {
     public init() {}
 
     /// Returns a new random UUID string.
-    public func generateSessionID() -> String {
+    public func makeSessionID() -> String {
         UUID().uuidString
     }
 }
@@ -79,7 +85,7 @@ public struct HTTPRequest: Sendable {
     /// received.
     ///
     /// Names are compared case-insensitively (RFC 9110 §5.1). ``headers``
-    /// joins the values of repeated lines; ``headerValues(_:)`` returns
+    /// joins the values of repeated lines; ``values(forHeader:)`` returns
     /// each line's value. A SwiftNIO adapter passes `Array(head.headers)`.
     ///
     /// - Parameters:
@@ -109,12 +115,16 @@ public struct HTTPRequest: Sendable {
     /// Keys that differ only in case are one field (RFC 9110 §5.1): their
     /// values are joined with `", "` in the order of their keys, so the
     /// result does not depend on the dictionary's order.
-    public func header(_ name: String) -> String? {
+    public func value(forHeader name: String) -> String? {
         let lowercased = name.lowercased()
         let matches = headers.filter { $0.key.lowercased() == lowercased }
         guard matches.count > 1 else { return matches.first?.value }
         return matches.sorted { $0.key < $1.key }.map(\.value).joined(separator: ", ")
     }
+
+    /// Renamed to ``value(forHeader:)``.
+    @available(*, unavailable, renamed: "value(forHeader:)")
+    public func header(_ name: String) -> String? { fatalError() }
 
     /// The value of each field line named `name`, compared
     /// case-insensitively, in the order received; empty when there is none.
@@ -122,7 +132,7 @@ public struct HTTPRequest: Sendable {
     /// For a request built from a dictionary, the value of each key that
     /// matches, in the order of the keys: a value the adapter joined from
     /// several lines counts once.
-    public func headerValues(_ name: String) -> [String] {
+    public func values(forHeader name: String) -> [String] {
         let lowercased = name.lowercased()
         if let fieldLines {
             return fieldLines.filter { $0.name.lowercased() == lowercased }.map(\.value)
@@ -134,7 +144,7 @@ public struct HTTPRequest: Sendable {
     /// on several field lines, or, for a header whose values never contain
     /// a comma, as a comma-joined value.
     func isRepeated(_ name: String, valuesMayContainCommas: Bool = false) -> Bool {
-        let values = headerValues(name)
+        let values = values(forHeader: name)
         if values.count > 1 { return true }
         return !valuesMayContainCommas && values.first?.contains(",") == true
     }
@@ -146,7 +156,7 @@ public struct HTTPRequest: Sendable {
     /// ``StatelessHTTPServerTransport``; anything else to the session-based
     /// transport.
     public var statelessProtocolVersion: String? {
-        guard let version = header(HTTPHeaderName.protocolVersion)?
+        guard let version = value(forHeader: HTTPHeaderName.protocolVersion)?
             .trimmingCharacters(in: .whitespaces), !version.isEmpty,
             !Version.handshake.contains(version)
         else { return nil }

@@ -61,7 +61,7 @@ struct UnknownKindTests {
 
     @Test("A tool can return an unknown block, and the client receives it")
     func endToEnd() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         let body: Value = ["type": "hologram", "uri": "holo://1"]
         await server.withMethodHandler(CallTool.self) { _ in
@@ -158,7 +158,7 @@ struct UnknownKindTests {
 
     @Test("A tool's unknown block with a data: URL string reaches the client as written")
     func unknownBlockDataURLEndToEnd() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         let body: Value = ["type": "hologram", "src": "data:,hi"]
         await server.withMethodHandler(CallTool.self) { _ in

@@ -27,7 +27,7 @@ private func firstText(_ content: [Tool.Content]) -> String? {
 /// Sends one raw JSON-RPC message to `server` and returns the first message
 /// it sends back.
 private func rawExchange(_ server: Server, _ json: String) async throws -> Value {
-    let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+    let (clientEnd, serverEnd) = InMemoryTransport.makePair()
     try await server.start(transport: serverEnd)
     try await clientEnd.connect()
     let replies = await clientEnd.receive()
@@ -110,7 +110,7 @@ struct GuidesSnippetTests {
     @Test("Automatic mode connects statelessly to a default server")
     func automaticConnects() async throws {
         let server = await eraServer(bothEras)
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let (client, version, stateless) = try await connectAutomatically(over: clientEnd)
         #expect(version == Version.v2026_07_28)
@@ -123,7 +123,7 @@ struct GuidesSnippetTests {
     @Test("Automatic mode falls back to initialize on a handshake-only server")
     func automaticFallsBack() async throws {
         let server = await eraServer(handshakeOnly)
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let (client, version, stateless) = try await connectAutomatically(over: clientEnd)
         #expect(version == Version.v2025_11_25)
@@ -135,7 +135,7 @@ struct GuidesSnippetTests {
     @Test("Pinned mode fails on a handshake-only server")
     func pinnedFails() async throws {
         let server = await eraServer(handshakeOnly)
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = Client(name: "c", version: "1", configuration: pinnedMode)
         await #expect(throws: MCPError.unsupportedProtocolVersion(
@@ -149,7 +149,7 @@ struct GuidesSnippetTests {
     @Test("Pinned mode fails when the server does not serve the version")
     func pinnedDoesNotRetry() async throws {
         let server = await eraServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = Client(name: "c", version: "1", configuration: .init(protocolMode: .stateless(version: "2099-01-01")))
         do {
@@ -167,7 +167,7 @@ struct GuidesSnippetTests {
     @Test("Handshake mode stays on initialize with any server")
     func handshakeModeStays() async throws {
         let server = await eraServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = Client(name: "c", version: "1", configuration: handshakeMode)
         #expect(try await client.connect(transport: clientEnd).protocolVersion == Version.v2025_11_25)
@@ -188,7 +188,7 @@ struct GuidesSnippetTests {
     @Test("A stateless-only server refuses initialize")
     func statelessOnlyServer() async throws {
         let refusing = await eraServer(statelessOnly)
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await refusing.start(transport: serverEnd)
         let legacy = Client(name: "c", version: "1", configuration: handshakeMode)
         await #expect(throws: MCPError.unsupportedProtocolVersion(
@@ -270,7 +270,7 @@ struct GuidesSnippetTests {
     func migratedEndpoints() async throws {
         let server = makeHandshakeOnlyServer()
         await server.withMethodHandler(ListTools.self) { _ in .init(tools: []) }
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = makeHandshakeClient()
         #expect(try await client.connect(transport: clientEnd).protocolVersion == Version.v2025_11_25)
@@ -278,7 +278,7 @@ struct GuidesSnippetTests {
         await server.stop()
 
         let both = await eraServer()
-        let (bothClientEnd, bothServerEnd) = await InMemoryTransport.createConnectedPair()
+        let (bothClientEnd, bothServerEnd) = InMemoryTransport.makePair()
         try await both.start(transport: bothServerEnd)
         let handshake = makeHandshakeClient()
         #expect(try await handshake.connect(transport: bothClientEnd).protocolVersion == Version.v2025_11_25)
@@ -384,7 +384,7 @@ struct GuidesSnippetTests {
     @Test("WireLog records the discovery")
     func wireLog() async throws {
         let server = await makeCalculatorServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let log = WireLog(clientEnd, logger: makeDebugLogger())
         let client = Client(name: "c", version: "1")
@@ -395,12 +395,12 @@ struct GuidesSnippetTests {
         #expect(lines.contains { $0.hasPrefix("receive: ") && $0.contains("supportedVersions") })
         await client.disconnect()
         await server.stop()
-        _ = await makeLoggedTransports()
+        _ = makeLoggedTransports()
     }
 
     @Test("WireLog's receive() returns one stream")
     func wireLogReceivesOnce() async throws {
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         let log = WireLog(clientEnd, logger: makeDebugLogger())
         let first = await log.receive()
         _ = await log.receive()
@@ -475,7 +475,7 @@ struct GuidesSnippetTests {
     func eraNeutralInput(mode: Client.ProtocolMode) async throws {
         let server = Server(name: "files", version: "1", capabilities: .init(tools: .init()))
         await registerConfirmTool(on: server)
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = Client(
             name: "c", version: "1", capabilities: .init(elicitation: .init()),

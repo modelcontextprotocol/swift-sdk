@@ -58,7 +58,7 @@ private func connect(
 ) async throws -> (Client, Server) {
     let server = Server(name: "s", version: "1", capabilities: .init(resources: .init()))
     if declare { await server.withSkills(catalog) }
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     let client = Client(name: "c", version: "1", configuration: configuration)
     try await client.connect(transport: clientTransport)
@@ -333,7 +333,7 @@ struct SkillClientTests {
             item["uri"] = .string(params.uri)
             return ["contents": [.object(item)]]
         }
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(name: "c", version: "1")
         try await client.connect(transport: clientTransport)

@@ -708,13 +708,13 @@ struct StatelessTransportExchangeTests {
         var chunks: [String] = []
         for try await chunk in stream { chunks.append(String(decoding: chunk, as: UTF8.self)) }
         // Two bounded stages: the request's queue and the response stream.
-        #expect(chunks.count <= 2 * StatelessHTTPServerTransport.maxBufferedMessages + 1)
+        #expect(chunks.count <= 2 * StatelessHTTPServerTransport.maximumBufferedMessages + 1)
         #expect(chunks.last?.contains(#""result""#) == true)
     }
 
     @Test("A GET answered by a validator is served; any other GET is 405")
     func getRunsAnsweringValidators() async throws {
-        let prm = ProtectedResourceMetadataValidator(
+        let prm = ProtectedResourceMetadataResponder(
             metadata: OAuthProtectedResourceServerMetadata(
                 resource: "https://mcp.example.com/mcp",
                 authorizationServers: [URL(string: "https://as.example.com")!]))

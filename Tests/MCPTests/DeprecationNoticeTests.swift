@@ -25,7 +25,7 @@ struct DeprecationNoticeTests {
         try await DeprecationNotices.$current.withValue(DeprecationNotices()) {
             for index in 0..<count {
                 let logger = quietFirst && index == 0 ? nil : Logger(label: "test") { _ in log }
-                let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair(logger: logger)
+                let (clientEnd, serverEnd) = InMemoryTransport.makePair(logger: logger)
                 let server = Server(name: "s", version: "1", capabilities: serverCapabilities)
                 await server.withMethodHandler(CallTool.self) { _ in .init(content: []) }
                 try await server.start(transport: serverEnd)

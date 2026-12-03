@@ -537,7 +537,7 @@ struct PromptIntegrationTests {
 
     @Test("List prompts with empty results")
     func testListPromptsEmpty() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "PromptTestServer",
@@ -571,7 +571,7 @@ struct PromptIntegrationTests {
 
     @Test("List prompts with multiple results")
     func testListPromptsWithResults() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "PromptTestServer",
@@ -626,7 +626,7 @@ struct PromptIntegrationTests {
 
     @Test("Get prompt with messages")
     func testGetPrompt() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "PromptTestServer",
@@ -674,7 +674,7 @@ struct PromptIntegrationTests {
 
     @Test("Get prompt with mixed content types")
     func testGetPromptMixedContent() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "PromptTestServer",
@@ -720,7 +720,7 @@ struct PromptIntegrationTests {
 
     @Test("Prompt with resource content")
     func testPromptWithResourceContent() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "PromptTestServer",
@@ -769,7 +769,7 @@ struct PromptIntegrationTests {
 
     @Test("List prompts with pagination")
     func testListPromptsWithPagination() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "PromptTestServer",
@@ -830,7 +830,7 @@ struct PromptIntegrationTests {
 
     @Test("Prompt without capability fails")
     func testPromptWithoutCapabilityFails() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         // Server WITHOUT prompts capability
         let server = Server(
@@ -858,7 +858,7 @@ struct PromptIntegrationTests {
 
     @Test("Strict mode succeeds when server declares prompts capability")
     func testPromptStrictCapabilitiesSuccess() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "StrictPromptTestServer",
@@ -897,7 +897,7 @@ struct PromptIntegrationTests {
 
     @Test("Strict mode fails when server doesn't declare prompts capability")
     func testPromptStrictCapabilitiesError() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         // Server WITHOUT prompts capability in strict mode
         let server = Server(
@@ -927,7 +927,7 @@ struct PromptIntegrationTests {
 
     @Test("Non-strict mode succeeds even without server capability declaration")
     func testPromptNonStrictCapabilities() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         // Server WITHOUT prompts capability in non-strict mode
         let server = Server(

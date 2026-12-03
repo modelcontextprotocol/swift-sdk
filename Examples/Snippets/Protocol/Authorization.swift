@@ -149,7 +149,7 @@ func protectedValidators() -> [any HTTPRequestValidator] {
     let resource = URL(string: "https://mcp.example.com/mcp")!
     let metadataURL = URL(string: "https://mcp.example.com/.well-known/oauth-protected-resource")!
 
-    let metadata = ProtectedResourceMetadataValidator(
+    let metadata = ProtectedResourceMetadataResponder(
         metadata: OAuthProtectedResourceServerMetadata(
             resource: resource.absoluteString,
             authorizationServers: [URL(string: "https://auth.example.com")!],
@@ -158,7 +158,7 @@ func protectedValidators() -> [any HTTPRequestValidator] {
     let bearer = BearerTokenValidator(
         resourceMetadataURL: metadataURL,
         resourceIdentifier: resource,
-        tokenValidator: { token, request, context in
+        tokenVerifier: { token, request, context in
             // The closure may suspend; the transport serves other requests meanwhile.
             guard let claims = await introspectToken(token) else {
                 return .invalidToken(errorDescription: "Unknown token")
@@ -175,7 +175,7 @@ func protectedValidators() -> [any HTTPRequestValidator] {
         metadata,  // before the bearer check: discovery is unauthenticated
         bearer,
         OriginValidator(allowedHosts: ["mcp.example.com"], allowedOrigins: ["https://app.example.com"]),
-        AcceptHeaderValidator(mode: .sseRequired),
+        AcceptHeaderValidator(mode: .requiresEventStream),
         ContentTypeValidator(),
         ProtocolVersionValidator(),
         SessionValidator(),
@@ -197,7 +197,7 @@ func registerUserAwareTool(on server: Server) async {
     // snippet: security-session-binding
     await server.withMethodHandler(CallTool.self) { params in
         // The pipeline has already validated the token for this request.
-        guard let authorization = Server.currentHandlerContext?.httpContext?.header("Authorization"),
+        guard let authorization = Server.currentHandlerContext?.httpContext?.value(forHeader: "Authorization"),
             let claims = verifyToken(String(authorization.dropFirst("Bearer ".count)))
         else {
             throw MCPError.invalidRequest("Unauthenticated")
@@ -216,7 +216,7 @@ func serverWithSharedRequestStateKey(key: Data) throws -> Server {
         requestStateProtection: try RequestStateProtection(
             keys: [key],  // at least 32 random bytes, shared by every instance
             principal: { context in  // bind state to the authenticated user
-                context.httpContext?.header("Authorization")
+                context.httpContext?.value(forHeader: "Authorization")
                     .flatMap { verifyToken(String($0.dropFirst("Bearer ".count)))?.subject }
             }))
     // endsnippet

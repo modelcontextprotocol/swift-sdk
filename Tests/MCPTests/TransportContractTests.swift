@@ -47,7 +47,7 @@ private struct TransportFixture: Sendable {
     static func make(_ kind: TransportKind) async throws -> TransportFixture {
         switch kind {
         case .inMemory:
-            let (transport, peer) = await InMemoryTransport.createConnectedPair()
+            let (transport, peer) = InMemoryTransport.makePair()
             return TransportFixture(
                 transport: transport,
                 deliver: { message in
@@ -76,7 +76,7 @@ private struct TransportFixture: Sendable {
                 configuration.protocolClasses = [IsolatedMockURLProtocol.self]
                 configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
                 let endpoint = URL(string: "http://127.0.0.1:9/mcp")!
-                let transport = HTTPClientTransport(endpoint: endpoint, configuration: configuration, streaming: false)
+                let transport = HTTPClientTransport(endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
                 return TransportFixture(
                     transport: transport,
                     deliver: { message in

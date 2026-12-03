@@ -552,18 +552,18 @@ struct MCPHTTPServer {
                 host: "127.0.0.1",
                 port: port,
                 endpoint: "/mcp",
-                retryInterval: 1000
+                retryInterval: .milliseconds(1000)
             ),
             validators: [
                 OriginValidator.localhost(port: port),
-                AcceptHeaderValidator(mode: .sseRequired),
+                AcceptHeaderValidator(mode: .requiresEventStream),
                 ContentTypeValidator(),
                 ProtocolVersionValidator(),
                 SessionValidator(),
             ],
             statelessValidators: [
                 OriginValidator.localhost(port: port),
-                AcceptHeaderValidator(mode: .jsonOnly),
+                AcceptHeaderValidator(mode: .requiresJSON),
                 ContentTypeValidator(),
                 ProtocolVersionValidator(),
             ],

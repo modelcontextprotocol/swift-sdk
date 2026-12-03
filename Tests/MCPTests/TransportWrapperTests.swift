@@ -183,7 +183,7 @@ private func expectInnerResults(_ results: HookResults, sourceLocation: SourceLo
     #expect(results.abandoned, sourceLocation: sourceLocation)
     #expect(results.authorizationEnd == RecordingInner.authorizationEnded, sourceLocation: sourceLocation)
     #expect(results.request?.path == RecordingInner.request.path, sourceLocation: sourceLocation)
-    #expect(results.request?.header("X-Inner") == "1", sourceLocation: sourceLocation)
+    #expect(results.request?.value(forHeader: "X-Inner") == "1", sourceLocation: sourceLocation)
 }
 
 @Suite("Transport wrapper forwarding")
@@ -270,7 +270,7 @@ struct TransportWrapperForwardingTests {
     func concreteCallsReachWitnesses() async throws {
         // An `async` call on the concrete type picks the `async` default when the
         // implementation is synchronous, so the SDK's implementations are `async`.
-        let client = HTTPClientTransport(endpoint: URL(string: "http://127.0.0.1:9/mcp")!, streaming: false)
+        let client = HTTPClientTransport(endpoint: URL(string: "http://127.0.0.1:9/mcp")!, opensStandaloneStream: false)
         await client.didNegotiate(protocolVersion: "2026-07-28")
         #expect(await client.protocolVersion == "2026-07-28")
         #expect(await client.abandonRequest(.number(1)))
@@ -321,7 +321,8 @@ struct TransportWrapperForwardingTests {
             let host = WrappedServerProtocol.host(.stateless)
             // With a timeout this long, only a session ID can open the GET stream before
             // didNegotiate stops it.
-            let transport = WrappedServerProtocol.transport(host: host, streaming: true, sseInitializationTimeout: 3600)
+            let transport = WrappedServerProtocol.transport(
+                host: host, opensStandaloneStream: true, sessionIDWaitTimeout: .seconds(3600))
             let wrapper = SessionIDAtNegotiation(transport)
             let client = Client(name: "c", version: "1")
             let result = try await client.connect(transport: wrapper)
@@ -350,7 +351,7 @@ struct TransportWrapperForwardingTests {
                 let host = WrappedServerProtocol.host(.sessionless)
                 let start = ContinuousClock.now
                 let transport = WrappedServerProtocol.transport(
-                    host: host, streaming: true, sseInitializationTimeout: Self.seconds(timeout))
+                    host: host, opensStandaloneStream: true, sessionIDWaitTimeout: timeout)
                 let client = Client(name: "c", version: "1")
                 let result = try await client.connect(transport: PassThrough(transport))
                 guard ContinuousClock.now < start + timeout else {
@@ -373,11 +374,6 @@ struct TransportWrapperForwardingTests {
                 return
             }
             Issue.record("connect outlasted every session ID timeout")
-        }
-
-        /// `duration` in seconds.
-        static func seconds(_ duration: Duration) -> TimeInterval {
-            TimeInterval(duration.components.seconds) + TimeInterval(duration.components.attoseconds) / 1e18
         }
 
         @Test("Cancelling a stateless request closes the wrapped transport's POST")
@@ -451,7 +447,7 @@ struct TransportWrapperForwardingTests {
             let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
             let captured = CapturedAuthorization()
             await server.withMethodHandler(CallTool.self) { _ in
-                await captured.set(Server.currentHandlerContext?.httpContext?.header("Authorization"))
+                await captured.set(Server.currentHandlerContext?.httpContext?.value(forHeader: "Authorization"))
                 return CallTool.Result(content: [.text(text: "ok")])
             }
             try await server.start(transport: PassThrough(transport))
@@ -594,14 +590,15 @@ struct TransportWrapperForwardingTests {
         static func host(_ kind: Kind) -> String { "\(UUID().uuidString).\(kind.rawValue).test" }
 
         static func transport(
-            host: String, streaming: Bool = false, sseInitializationTimeout: TimeInterval = 10,
+            host: String, opensStandaloneStream: Bool = false, sessionIDWaitTimeout: Duration = .seconds(10),
             protocolVersion: String = Version.latestHandshake, authorizer: (any HTTPClientAuthorizer)? = nil
         ) -> HTTPClientTransport {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [WrappedServerProtocol.self]
             return HTTPClientTransport(
-                endpoint: URL(string: "https://\(host)/mcp")!, configuration: configuration, streaming: streaming,
-                sseInitializationTimeout: sseInitializationTimeout, protocolVersion: protocolVersion,
+                endpoint: URL(string: "https://\(host)/mcp")!, configuration: configuration,
+                opensStandaloneStream: opensStandaloneStream,
+                sessionIDWaitTimeout: sessionIDWaitTimeout, protocolVersion: protocolVersion,
                 authorizer: authorizer)
         }
 

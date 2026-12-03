@@ -25,7 +25,7 @@ func makeLifecycleServer(configuration: Server.Configuration = .default) async -
 
 /// Connects with the `initialize` handshake. Returns the negotiated version.
 func connectWithHandshake(server: Server) async throws -> String {
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     // snippet: lifecycle-handshake
     let client = Client(
@@ -56,7 +56,7 @@ func connectAutomatically(server: Server) async throws -> String {
     // snippet: lifecycle-automatic
     let client = Client(name: "example-client", version: "1.0.0")  // protocolMode: .automatic
 
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     let result = try await client.connect(transport: clientTransport)
 
@@ -102,7 +102,7 @@ func connectToHandshakeOnlyServer() async throws -> [String] {
     let server = Server(
         name: "legacy", version: "1.0.0",
         configuration: .init(protocolVersions: Version.handshake))
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     defer { Task { await server.stop() } }
     // snippet: lifecycle-unsupported-version

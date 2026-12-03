@@ -46,21 +46,21 @@ struct OpenTypeTests {
 
     @Test("Bearer validation results compare by outcome")
     func bearerResults() {
-        #expect(BearerTokenValidationResult.invalidToken() == .invalidToken(errorDescription: nil))
-        #expect(BearerTokenValidationResult.invalidToken() != .malformedRequest())
+        #expect(BearerTokenValidator.Result.invalidToken() == .invalidToken(errorDescription: nil))
+        #expect(BearerTokenValidator.Result.invalidToken() != .malformedRequest())
         #expect(
-            BearerTokenValidationResult.insufficientScope(requiredScopes: ["a"])
+            BearerTokenValidator.Result.insufficientScope(requiredScopes: ["a"])
                 != .insufficientScope(requiredScopes: ["b"]))
-        #expect(BearerTokenValidationResult.valid(BearerTokenInfo()) == .valid(BearerTokenInfo()))
+        #expect(BearerTokenValidator.Result.valid(BearerTokenInfo()) == .valid(BearerTokenInfo()))
     }
 
     @Test("A valid bearer result exposes its token info, other results none")
     func bearerTokenInfo() {
         let info = BearerTokenInfo(audience: ["https://api.example.com"], scopes: ["read"])
-        #expect(BearerTokenValidationResult.valid(info).tokenInfo == info)
-        #expect(BearerTokenValidationResult.invalidToken().tokenInfo == nil)
-        #expect(BearerTokenValidationResult.insufficientScope(requiredScopes: ["write"]).tokenInfo == nil)
-        #expect(BearerTokenValidationResult.malformedRequest().tokenInfo == nil)
+        #expect(BearerTokenValidator.Result.valid(info).tokenInfo == info)
+        #expect(BearerTokenValidator.Result.invalidToken().tokenInfo == nil)
+        #expect(BearerTokenValidator.Result.insufficientScope(requiredScopes: ["write"]).tokenInfo == nil)
+        #expect(BearerTokenValidator.Result.malformedRequest().tokenInfo == nil)
     }
 
     @Test("A mode the SDK does not know round-trips")

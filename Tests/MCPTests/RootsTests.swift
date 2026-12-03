@@ -251,7 +251,7 @@ struct RootsTests {
     @Test("Server listRoots with client that has roots capability")
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func testServerListRootsWithCapableClient() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "test-server",
@@ -294,7 +294,7 @@ struct RootsTests {
     @Test("Server listRoots fails when client lacks roots capability (strict mode)")
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func testServerListRootsFailsWithoutCapability() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "test-server",
@@ -326,7 +326,7 @@ struct RootsTests {
     @Test("Server listRoots succeeds when client lacks capability (non-strict mode)")
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func testServerListRootsNonStrictMode() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "test-server",
@@ -363,7 +363,7 @@ struct RootsTests {
     @Test("Client sends roots list changed notification")
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func testClientSendsRootsListChangedNotification() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "test-server",
@@ -403,7 +403,7 @@ struct RootsTests {
     @Test("Server listRoots fails when client has no handler registered")
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func testServerListRootsFailsWithoutHandler() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "test-server",
@@ -439,7 +439,7 @@ struct RootsTests {
     @Test("Multiple roots requests work correctly")
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func testMultipleRootsRequests() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
             name: "test-server",
@@ -487,7 +487,7 @@ struct RootsTests {
     @Test("Cancelling the task awaiting listRoots withdraws the request", .timeLimit(.minutes(1)))
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func testCancellingListRootsWithdrawsRequest() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "test-server", version: "1.0.0")
         let client = Client(
             name: "test-client", version: "1.0.0",

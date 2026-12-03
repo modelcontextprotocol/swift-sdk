@@ -21,7 +21,7 @@ func cancelSlowCall(protocolMode: Client.ProtocolMode = .handshake) async throws
     // endsnippet
     let client = Client(
         name: "example-client", version: "1.0.0", configuration: .init(protocolMode: protocolMode))
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     try await client.connect(transport: clientTransport)
 
@@ -71,7 +71,7 @@ func reportProgress() async throws -> [String] {
     }
     // endsnippet
     let client = Client(name: "example-client", version: "1.0.0")
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     try await client.connect(transport: clientTransport)
 

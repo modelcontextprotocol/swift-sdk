@@ -16,7 +16,7 @@ private func makeListenServer(
 private func connect(
     _ server: Server, mode: Client.ProtocolMode = .automatic
 ) async throws -> Client {
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: mode))
     try await client.connect(transport: clientTransport)
@@ -205,7 +205,7 @@ struct SubscriptionTests {
     private func rawListen(_ server: Server) async throws -> (
         InMemoryTransport, AsyncThrowingStream<Data, Swift.Error>.AsyncIterator
     ) {
-        let (peer, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (peer, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         try await peer.connect()
         var messages = await peer.receive().makeAsyncIterator()
@@ -360,7 +360,7 @@ struct SubscriptionTests {
         }
         let server = makeListenServer()
         await server.withTasks(manager)
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(
             name: "probe", version: "1.0",
@@ -395,7 +395,7 @@ struct SubscriptionTests {
     @Test("Client 2026-07-28 resource subscriptions track canonically equivalent URIs separately")
     func testClientResourceSubscriptionsMatchExactly() async throws {
         let server = makeListenServer()
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
         defer { Task { await client.disconnect(); await server.stop() } }
@@ -457,7 +457,7 @@ struct SubscriptionTests {
     @Test("Handlers for list changes open a background listen stream")
     func testAutomaticListChangeStream() async throws {
         let server = makeListenServer()
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
         defer { Task { await client.disconnect(); await server.stop() } }

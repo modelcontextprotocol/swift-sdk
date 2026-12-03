@@ -189,7 +189,7 @@ struct NotificationTests {
         let decodedStruct = try JSONDecoder().decode(Message<StructNote>.self, from: structWire.data(using: .utf8)!)
         #expect(decodedStruct == StructNote.message())
 
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "test-server", version: "1.0")
         try await server.start(transport: serverTransport)
 

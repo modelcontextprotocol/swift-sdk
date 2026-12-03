@@ -211,7 +211,7 @@ struct ServerTests {
         func connect(_ name: String) async throws -> Client {
             let server = Server(name: "TestServer", version: "1.0")
             await servers.add(server)
-            let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
             try await server.start(transport: serverTransport) { clientInfo, _ in
                 await seen.add(clientInfo.name)
                 if clientInfo.name == "BlockedClient" {
@@ -242,7 +242,7 @@ struct ServerTests {
 
     @Test("JSON-RPC batch processing")
     func testJSONRPCBatchProcessing() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "TestServer", version: "1.0")
 
         // Connect the client's end; server.start connects the server's.
@@ -324,7 +324,7 @@ struct ServerDefaultHandlerTests {
         do {
             let server = Server(name: "s", version: "1", capabilities: .init(logging: .init(), tools: .init()))
             await server.withMethodHandler(ListTools.self) { _ in .init(tools: []) }
-            let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
             try await server.start(transport: serverTransport)
             let client = Client(name: "c", version: "1", configuration: .handshake)
             try await client.connect(transport: clientTransport)
@@ -351,7 +351,7 @@ struct ServerDefaultHandlerTests {
             pinged.continuation.yield()
             return Empty()
         }
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(name: "c", version: "1", configuration: .handshake)
         try await client.connect(transport: clientTransport)
@@ -373,7 +373,7 @@ struct ServerDefaultHandlerTests {
             try await server.log(level: .warning, data: "shown")
             return .init(content: [])
         }
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(name: "c", version: "1", configuration: .handshake)
         let received = AsyncStream<String>.makeStream()
@@ -416,7 +416,7 @@ struct ServerDefaultHandlerTests {
         await server.withMethodHandler(KelvinRun.self) { _ in Empty() }
         let notes = AsyncStream<String>.makeStream()
         await server.onNotification(KelvinNote.self) { message in notes.continuation.yield(message.params.tag) }
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(name: "c", version: "1", configuration: .handshake)
         try await client.connect(transport: clientTransport)
@@ -447,7 +447,7 @@ struct ServerLifecycleTests {
         let server = Server(name: "s", version: "1")
         let log = LogCollector()
         for round in 0..<3 {
-            let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair(
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair(
                 logger: Logger(label: "mcp.test.lifecycle") { _ in log })
             let peer = RawPeer(clientTransport)
             try await peer.start()
@@ -478,7 +478,7 @@ struct ServerLifecycleTests {
             }
             return .init(content: [])
         }
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let peer = RawPeer(clientTransport)
         try await peer.start()
         try await server.start(transport: serverTransport)
@@ -514,7 +514,7 @@ struct ServerLifecycleTests {
             configuration: .handshake)
         for client in [first, second] {
             let isSecond = client === second
-            let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
             try await server.start(transport: serverTransport)
             // Before the fix the second `initialize` got -32600 "Server is
             // already initialized".
@@ -544,7 +544,7 @@ struct ServerLifecycleTests {
         try await first.waitUntilContextIsHeld()
         await server.stop()
 
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let peer = RawPeer(clientTransport)
         try await peer.start()
         try await server.start(transport: serverTransport)
@@ -740,7 +740,7 @@ struct ServerCompletionTests {
 
     @Test("stop() over an InMemoryTransport makes a waiter return")
     func stopOverInMemoryReturns() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "s", version: "1")
         try await server.start(transport: serverTransport)
         let waiting = Task { try await server.waitUntilFinished() }
@@ -754,7 +754,7 @@ struct ServerCompletionTests {
 
     @Test("An InMemoryTransport's peer disconnecting makes waitUntilFinished return")
     func inMemoryPeerDisconnectReturns() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "s", version: "1")
         try await server.start(transport: serverTransport)
 
@@ -847,7 +847,7 @@ struct ServerCompletionTests {
     func cancelledRunPatternWaitsForStop() async throws {
         let server = Server(
             name: "s", version: "1", capabilities: .init(tools: .init(listChanged: true)))
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(name: "c", version: "1", configuration: .init(protocolMode: .automatic))
         await client.onNotification(ToolListChangedNotification.self) { _ in }
@@ -1205,7 +1205,7 @@ struct ServerCompletionTests {
         await server.withMethodHandler(ListTools.self) { _ in .init(tools: []) }
 
         // Run 1: complete a handshake over InMemoryTransport, then close the client end.
-        let (clientTransport1, serverTransport1) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport1, serverTransport1) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport1)
         let client1 = Client(name: "c1", version: "1", configuration: .handshake)
         _ = try await client1.connect(transport: clientTransport1)
@@ -1216,7 +1216,7 @@ struct ServerCompletionTests {
 
         // Run 2: restart without calling stop(). A handshake request before `initialize`
         // must be rejected rather than reusing run 1's initialized state.
-        let (clientTransport2, serverTransport2) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport2, serverTransport2) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport2)
         try await clientTransport2.connect()
         let responses = await clientTransport2.receive()

@@ -8,7 +8,7 @@ import Testing
 struct CancellationTests {
     @Test("Client sends CancelledNotification")
     func testClientSendsCancellation() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
         let server = Server(
@@ -82,7 +82,7 @@ struct CancellationTests {
 
     @Test("RequestHandle structure")
     func testRequestHandleStructure() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
         let server = Server(
@@ -112,7 +112,7 @@ struct CancellationTests {
 
     @Test("callTool with RequestHandle overload")
     func testCallToolWithRequestHandle() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
         let server = Server(
@@ -151,7 +151,7 @@ struct CancellationTests {
 
     @Test("Cancel callTool using RequestHandle overload")
     func testCancelCallToolWithRequestHandle() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
         let server = Server(
@@ -199,7 +199,7 @@ struct CancellationTests {
 
     @Test("CancelledNotification prevents response")
     func testCancellationPreventsResponse() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
         let server = Server(
@@ -294,7 +294,7 @@ struct CancellationTests {
             }
             return CallTool.Result(content: [.text(text: params.name, annotations: nil, meta: nil)])
         }
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let peer = RawPeer(clientEnd)
         try await peer.start()
@@ -320,7 +320,7 @@ struct CancellationTests {
     /// A raw peer, initialized at 2025-11-25, of `server` started on an
     /// in-memory pair.
     private func connect(_ server: Server) async throws -> RawPeer {
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let peer = RawPeer(clientEnd)
         try await peer.start()
@@ -623,7 +623,7 @@ struct CancellationTests {
         "Withdrawal sends notifications/cancelled before the awaiting handler resumes",
         .timeLimit(.minutes(1)))
     func testWithdrawalSendsBeforeHandlerResumes() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let gated = GatedSendTransport(serverTransport, gatingMethod: CancelledNotification.name)
         defer { Task { await gated.release() } }
 
@@ -686,7 +686,7 @@ struct CancellationTests {
         "Cancelling during an in-flight request send waits until the send finishes before sending notifications/cancelled",
         .timeLimit(.minutes(1)))
     func testWithdrawalWaitsForInFlightRequestSend() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let gated = GatedSendTransport(serverTransport, gatingMethod: CreateElicitation.name)
         defer { Task { await gated.release() } }
 
@@ -732,7 +732,7 @@ struct CancellationTests {
         "Cancelling during a failing in-flight request send sends no notifications/cancelled",
         .timeLimit(.minutes(1)))
     func testWithdrawalSkippedWhenInFlightRequestSendFails() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let gated = GatedSendTransport(serverTransport, gatingMethod: CreateElicitation.name)
         defer { Task { await gated.release() } }
 
@@ -767,7 +767,7 @@ struct CancellationTests {
         "Server.stop() during a withdrawn in-flight send resumes the caller once and sends no cancellation",
         .timeLimit(.minutes(1)))
     func testStopDuringWithdrawnInFlightSend() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let gated = GatedSendTransport(serverTransport, gatingMethod: CreateElicitation.name)
         defer { Task { await gated.release() } }
 
@@ -804,7 +804,7 @@ struct CancellationTests {
         "Cancelling between Server.send and registration never sends the request or a cancellation",
         .timeLimit(.minutes(1)))
     func testCancellationBetweenSendAndRegistrationSendsNothing() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let recorder = RecordingTransport(serverTransport)
         let server = Server(name: "s", version: "1")
         let client = Client(
@@ -848,7 +848,7 @@ struct CancellationTests {
         "Cancelling after the client has already answered returns the answer and sends no cancellation",
         .timeLimit(.minutes(1)))
     func testCancellationAfterClientAnsweredReturnsAnswerWithoutWithdrawal() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let recorder = RecordingTransport(serverTransport)
         let server = Server(name: "s", version: "1")
         let client = Client(
@@ -933,7 +933,7 @@ struct CancellationTests {
         let reusedID: ID = .string("reused-id")
 
         // Run 1: pause the send on gated1, then stop() the server.
-        let (clientTransport1, serverTransport1) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport1, serverTransport1) = InMemoryTransport.makePair()
         let gated1 = GatedSendTransport(serverTransport1, gatingMethod: CreateElicitation.name)
         defer { Task { await gated1.release() } }
         let client1 = Client(
@@ -953,7 +953,7 @@ struct CancellationTests {
         await client1.disconnect()
 
         // Run 2: restart the same server and send a new request reusing the same ID.
-        let (clientTransport2, serverTransport2) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport2, serverTransport2) = InMemoryTransport.makePair()
         let client2 = Client(
             name: "c2", version: "1",
             capabilities: .init(elicitation: .init()), configuration: .handshake)

@@ -125,7 +125,7 @@ private func connect(
     _ server: Server, mode: Client.ProtocolMode, capabilities: Client.Capabilities,
     samplings: Counter = Counter()
 ) async throws -> Client {
-    let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+    let (clientEnd, serverEnd) = InMemoryTransport.makePair()
     try await server.start(transport: serverEnd)
     let client = Client(
         name: "c", version: "1", capabilities: capabilities, configuration: .init(protocolMode: mode))
@@ -544,7 +544,7 @@ private struct ScriptedServer {
 
     @available(*, deprecated, message: "Uses the deprecated sampling API (SEP-2577)")
     static func connect(capabilities: Client.Capabilities) async throws -> ScriptedServer {
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await serverEnd.connect()
         var incoming = await serverEnd.receive().makeAsyncIterator()
         let samplings = Counter()

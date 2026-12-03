@@ -9,7 +9,7 @@ struct InMemoryTransportTests {
 
     @Test("Create connected pair")
     func testCreateConnectedPair() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         // Verify both transports can be connected
         try await clientTransport.connect()
@@ -32,7 +32,7 @@ struct InMemoryTransportTests {
             if case .internalError(let message) = error {
                 #expect(
                     message
-                        == "Transport not paired. Use createConnectedPair() to create paired transports."
+                        == "Transport not paired. Use makePair() to create paired transports."
                 )
             } else {
                 #expect(Bool(false), "Expected MCPError.internalError")
@@ -42,7 +42,7 @@ struct InMemoryTransportTests {
 
     @Test("A second connect() throws")
     func testMultipleConnectCalls() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         try await clientTransport.connect()
         await #expect(throws: MCPError.internalError("Transport already connected")) {
@@ -56,7 +56,7 @@ struct InMemoryTransportTests {
 
     @Test("Send and receive messages")
     func testSendAndReceiveMessages() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         try await clientTransport.connect()
         try await serverTransport.connect()
@@ -97,7 +97,7 @@ struct InMemoryTransportTests {
 
     @Test("Bidirectional communication")
     func testBidirectionalCommunication() async throws {
-        let (transport1, transport2) = await InMemoryTransport.createConnectedPair()
+        let (transport1, transport2) = InMemoryTransport.makePair()
 
         try await transport1.connect()
         try await transport2.connect()
@@ -154,7 +154,7 @@ struct InMemoryTransportTests {
 
     @Test("Send without connection throws error")
     func testSendWithoutConnection() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         // Try to send without connecting
         do {
@@ -175,7 +175,7 @@ struct InMemoryTransportTests {
 
     @Test("Disconnect stops message stream")
     func testDisconnectStopsMessageStream() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         try await clientTransport.connect()
         try await serverTransport.connect()
@@ -208,7 +208,7 @@ struct InMemoryTransportTests {
 
     @Test("Peer disconnection handling")
     func testPeerDisconnectionHandling() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         try await clientTransport.connect()
         try await serverTransport.connect()
@@ -236,7 +236,7 @@ struct InMemoryTransportTests {
 
     @Test("A peer that disconnects before this side connects closes it")
     func testPeerDisconnectsBeforeConnect() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         try await serverTransport.connect()
         await serverTransport.disconnect()
@@ -260,7 +260,7 @@ struct InMemoryTransportTests {
         weak var weakServer: InMemoryTransport?
 
         do {
-            let (client, server) = await InMemoryTransport.createConnectedPair()
+            let (client, server) = InMemoryTransport.makePair()
             weakClient = client
             weakServer = server
             try await client.connect()
@@ -272,7 +272,7 @@ struct InMemoryTransportTests {
 
         // Also when disconnected before either side connects.
         do {
-            let (client, server) = await InMemoryTransport.createConnectedPair()
+            let (client, server) = InMemoryTransport.makePair()
             weakClient = client
             weakServer = server
             await server.disconnect()
@@ -283,7 +283,7 @@ struct InMemoryTransportTests {
 
     @Test("Multiple disconnects are safe")
     func testMultipleDisconnects() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         try await clientTransport.connect()
         try await serverTransport.connect()
@@ -299,7 +299,7 @@ struct InMemoryTransportTests {
 
     @Test("Message queueing before stream creation")
     func testMessageQueueingBeforeStreamCreation() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         try await clientTransport.connect()
         try await serverTransport.connect()
@@ -334,7 +334,7 @@ struct InMemoryTransportTests {
 
     @Test("Receive after disconnect returns completed stream")
     func testReceiveAfterDisconnect() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         try await clientTransport.connect()
         try await serverTransport.connect()
@@ -359,7 +359,7 @@ struct InMemoryTransportTests {
 
     @Test("Large message handling")
     func testLargeMessageHandling() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         try await clientTransport.connect()
         try await serverTransport.connect()
@@ -389,7 +389,7 @@ struct InMemoryTransportTests {
 
     @Test("Concurrent send operations")
     func testConcurrentSendOperations() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         try await clientTransport.connect()
         try await serverTransport.connect()
@@ -436,7 +436,7 @@ struct InMemoryTransportTests {
         // Create a custom logger (in real tests, you might use a test logger that captures output)
         let logger = Logger(label: "test.in-memory.transport")
 
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair(
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair(
             logger: logger)
 
         // Verify loggers are set correctly - when a custom logger is provided, it's used for both
@@ -451,5 +451,39 @@ struct InMemoryTransportTests {
 
         await clientTransport.disconnect()
         await serverTransport.disconnect()
+    }
+
+    @Test("makePair() is synchronous, passes messages both ways, and peer disconnect finishes receive stream")
+    func testMakePairSynchronousBidirectionalAndPeerDisconnect() async throws {
+        // Assigning to a non-async closure verifies makePair() is synchronous.
+        let makeSynchronousPair: () -> (client: InMemoryTransport, server: InMemoryTransport) = {
+            InMemoryTransport.makePair()
+        }
+        let (clientTransport, serverTransport) = makeSynchronousPair()
+
+        try await clientTransport.connect()
+        try await serverTransport.connect()
+
+        let clientStream = await clientTransport.receive()
+        let serverStream = await serverTransport.receive()
+        var clientIterator = clientStream.makeAsyncIterator()
+        var serverIterator = serverStream.makeAsyncIterator()
+
+        let clientMessage = Data("from-client".utf8)
+        let serverMessage = Data("from-server".utf8)
+        try await clientTransport.send(clientMessage)
+        try await serverTransport.send(serverMessage)
+
+        #expect(try await serverIterator.next() == clientMessage)
+        #expect(try await clientIterator.next() == serverMessage)
+
+        await clientTransport.disconnect()
+
+        let peerStreamEnded = await outcome(within: .seconds(5)) {
+            var remaining = serverStream.makeAsyncIterator()
+            _ = try await remaining.next()
+        }
+        #expect(!peerStreamEnded.didTimeOut)
+        #expect(peerStreamEnded.mcpError == .connectionClosed)
     }
 }

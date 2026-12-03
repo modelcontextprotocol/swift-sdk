@@ -854,7 +854,7 @@ final class Connection: @unchecked Sendable {
                 log.logLevel = level
                 logger = log
             }
-            transport = HTTPClientTransport(endpoint: url, streaming: true, logger: logger)
+            transport = HTTPClientTransport(endpoint: url, opensStandaloneStream: true, logger: logger)
             return
         }
         #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)

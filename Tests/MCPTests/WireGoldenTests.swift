@@ -222,7 +222,7 @@ struct DataURLStringTests {
 
     @Test("The client reads a data: URL text block as sent")
     func testClientKeepsDataURLStrings() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         await server.withMethodHandler(CallTool.self) { _ in
             .init(content: [.text(text: "data:,hello")], structuredContent: .string("data:,hi"))

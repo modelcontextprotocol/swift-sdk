@@ -73,7 +73,7 @@ struct RequestLifecycleTests {
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func cancelRightAfterSend() async throws {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let recorder = RecordingTransport(clientEnd)
         let client = Client(name: "c", version: "1", configuration: .handshake)
@@ -106,7 +106,7 @@ struct RequestLifecycleTests {
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func notificationHandlerAwaitsRequest() async throws {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = Client(name: "c", version: "1", configuration: .handshake)
         let listed = Flag()
@@ -126,7 +126,7 @@ struct RequestLifecycleTests {
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func requestHandlerAwaitsRequest() async throws {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = Client(
             name: "c", version: "1", capabilities: .init(sampling: .init()), configuration: .handshake)
@@ -144,7 +144,7 @@ struct RequestLifecycleTests {
     @Test("The server cancels its request: the client handler stops and does not answer")
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func serverCancelsItsRequest() async throws {
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await serverEnd.connect()
         let replies = await serverEnd.receive()
         let client = Client(
@@ -191,7 +191,7 @@ struct RequestLifecycleTests {
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func progressBeforeResponse() async throws {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = Client(name: "c", version: "1", configuration: .handshake)
         let handled = Flag()
@@ -215,7 +215,7 @@ struct RequestLifecycleTests {
             }
             return .init(content: [.text(text: params.name)])
         }
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = Client(name: "c", version: "1", configuration: .handshake)
         let entered = Flag()
@@ -250,7 +250,7 @@ struct RequestLifecycleTests {
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func handlerAwaitsOtherRequest() async throws {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = Client(name: "c", version: "1", configuration: .handshake)
         let finished = Flag()
@@ -276,7 +276,7 @@ struct RequestLifecycleTests {
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func cancelledHandlerMayAwait() async throws {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = Client(name: "c", version: "1", configuration: .handshake)
         let answered = Flag()
@@ -293,7 +293,7 @@ struct RequestLifecycleTests {
 
     @Test("Cancelling the task that awaits a request cancels the request")
     func cancellingTheTaskCancels() async throws {
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await serverEnd.connect()
         var incoming = await serverEnd.receive().makeAsyncIterator()
         let client = Client(name: "c", version: "1", configuration: .handshake)
@@ -339,7 +339,7 @@ struct RequestLifecycleTests {
             }
             return .init(content: [])
         }
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let recorder = RecordingTransport(clientEnd)
         let client = Client(name: "c", version: "1", capabilities: .init(elicitation: .init()))
@@ -365,7 +365,7 @@ struct RequestLifecycleTests {
     @Test("A connect replaced during discovery does not initialize the new connection")
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func connectReplacedDuringDiscovery() async throws {
-        let (firstEnd, silentEnd) = await InMemoryTransport.createConnectedPair()
+        let (firstEnd, silentEnd) = InMemoryTransport.makePair()
         try await silentEnd.connect()
         var probes = await silentEnd.receive().makeAsyncIterator()
         let client = Client(name: "c", version: "1")
@@ -375,7 +375,7 @@ struct RequestLifecycleTests {
 
         // The first discovery fails with the release of its connection.
         let server = await makeServer()
-        let (secondEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (secondEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let recorder = RecordingTransport(secondEnd)
         try await client.connect(transport: recorder)
@@ -403,7 +403,7 @@ struct ServerToClientLimitTests {
     private func connect(
         _ client: Client
     ) async throws -> (InMemoryTransport, AsyncThrowingStream<Data, Swift.Error>.Iterator) {
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await serverEnd.connect()
         var incoming = await serverEnd.receive().makeAsyncIterator()
         let connecting = Task { try await client.connect(transport: clientEnd) }
@@ -557,7 +557,7 @@ struct ServerToClientLimitTests {
     ) async throws -> (Client, StallingSendTransport, InMemoryTransport, AsyncThrowingStream<Data, Swift.Error>.Iterator)
     {
         let client = Client(name: "c", version: "1", capabilities: capabilities, configuration: configuration)
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         let stalling = StallingSendTransport(clientEnd, logger: logger, unblockOnDisconnect: unblockOnDisconnect)
         try await serverEnd.connect()
         var incoming = await serverEnd.receive().makeAsyncIterator()
@@ -576,7 +576,7 @@ struct ServerToClientLimitTests {
     /// Connects a 2026-07-28 stateless client through a `StallingSendTransport`.
     private func connectedStatelessStalling() async throws -> (Client, StallingSendTransport, InMemoryTransport) {
         let client = Client(name: "c", version: "1")
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         let stalling = StallingSendTransport(clientEnd)
         try await serverEnd.connect()
         var incoming = await serverEnd.receive().makeAsyncIterator()
@@ -963,7 +963,7 @@ struct ServerToClientLimitTests {
     @Test("A custom Ping handler can reconnect without cancelling itself")
     func customPingHandlerCanReconnectWithoutSelfCancellation() async throws {
         let (client, firstServer, _) = try await connected()
-        let (secondClientEnd, secondServer) = await InMemoryTransport.createConnectedPair()
+        let (secondClientEnd, secondServer) = InMemoryTransport.makePair()
         try await secondServer.connect()
         let reconnected = Flag()
         let responder = Task<Value, any Swift.Error> {
@@ -1092,7 +1092,7 @@ struct BatchTests {
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func statelessBatch() async throws {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = Client(name: "c", version: "1", capabilities: .init(elicitation: .init()))
         await client.withElicitationHandler { _ in .init(action: .accept, content: [:]) }
@@ -1115,7 +1115,7 @@ struct BatchTests {
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func handshakeBatch() async throws {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let recorder = RecordingTransport(clientEnd)
         let client = Client(name: "c", version: "1", configuration: .handshake)
@@ -1140,7 +1140,7 @@ struct BatchTests {
     func throwingBody() async throws {
         struct Stop: Error {}
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = Client(name: "c", version: "1", configuration: .handshake)
         try await client.connect(transport: clientEnd)
@@ -1211,7 +1211,7 @@ struct BatchTests {
         await server.withMethodHandler(GetPrompt.self) { _ in
             .init(description: "A greeting", messages: [.user("Hello")])
         }
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = Client(name: "c", version: "1", configuration: .handshake)
         try await client.connect(transport: clientEnd)
@@ -1280,7 +1280,7 @@ struct BatchTests {
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func returnsBodyValue() async throws {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = Client(name: "c", version: "1", configuration: .handshake)
         try await client.connect(transport: clientEnd)
@@ -1331,7 +1331,7 @@ struct BatchTests {
     @Test("The body of withBatch runs on the calling actor")
     func bodyRunsOnCaller() async throws {
         let server = Server(name: "s", version: "1")
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = Client(name: "c", version: "1", configuration: .handshake)
         try await client.connect(transport: clientEnd)
@@ -1369,7 +1369,7 @@ struct BatchTests {
         let escaped: Client.Batch
         do {
             let server = Server(name: "s", version: "1")
-            let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+            let (clientEnd, serverEnd) = InMemoryTransport.makePair()
             try await server.start(transport: serverEnd)
             let client = Client(name: "c", version: "1", configuration: .handshake)
             try await client.connect(transport: clientEnd)
@@ -1386,7 +1386,7 @@ struct BatchTests {
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func childTaskAdds() async throws {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let recorder = RecordingTransport(clientEnd)
         let client = Client(name: "c", version: "1", configuration: .handshake)
@@ -1414,12 +1414,12 @@ struct BatchTests {
     @Test("A batch whose body returns normally after a reconnect fails with connectionClosed and sends nothing")
     func normalReturnAfterReconnect() async throws {
         let firstServer = Server(name: "s1", version: "1")
-        let (firstClientEnd, firstServerEnd) = await InMemoryTransport.createConnectedPair()
+        let (firstClientEnd, firstServerEnd) = InMemoryTransport.makePair()
         try await firstServer.start(transport: firstServerEnd)
         let firstRecorder = RecordingTransport(firstClientEnd)
 
         let secondServer = Server(name: "s2", version: "1")
-        let (secondClientEnd, secondServerEnd) = await InMemoryTransport.createConnectedPair()
+        let (secondClientEnd, secondServerEnd) = InMemoryTransport.makePair()
         try await secondServer.start(transport: secondServerEnd)
         let secondRecorder = RecordingTransport(secondClientEnd)
 
@@ -1449,7 +1449,7 @@ struct BatchTests {
 
     @Test("Batch.add returns a RequestHandle whose value resolves and cancelling its waiter cancels the request")
     func batchAddReturnsRequestHandleAndCancels() async throws {
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await serverEnd.connect()
         var incoming = await serverEnd.receive().makeAsyncIterator()
         let client = Client(name: "c", version: "1", configuration: .handshake)
@@ -1524,7 +1524,7 @@ struct ServerReplyTests {
     /// Sends raw lines to a started server; returns what it sent back once
     /// a reply arrived and a short time after.
     private func exchange(_ server: Server, _ lines: [String]) async throws -> [Value] {
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         try await clientEnd.connect()
         let replies = await clientEnd.receive()
@@ -1577,7 +1577,7 @@ struct ServerReplyTests {
             }
             return .init(content: [])
         }
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = Client(name: "c", version: "1", configuration: .init(protocolMode: .automatic))
         try await client.connect(transport: clientEnd)
@@ -1594,7 +1594,7 @@ struct ServerReplyTests {
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func unreadableMessage(_ body: String, _ expectedCode: Int, _ expectedID: Value) async throws {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         let peer = RawPeer(clientEnd)
         try await server.start(transport: serverEnd)
         try await peer.start()
@@ -1800,7 +1800,7 @@ struct ServerReplyTests {
             transport: hookedTransport, initializeHook: { _, _ in },
             statelessRequestHook: { clientInfo, _ in
                 #expect(clientInfo == nil)
-                guard Server.currentHandlerContext?.httpContext?.header("Authorization") == "Bearer ok" else {
+                guard Server.currentHandlerContext?.httpContext?.value(forHeader: "Authorization") == "Bearer ok" else {
                     throw MCPError.invalidRequest("Not authorized")
                 }
             })

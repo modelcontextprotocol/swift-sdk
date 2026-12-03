@@ -207,7 +207,7 @@ struct LoggingTests {
     @Test("Client setLoggingLevel sends correct request")
     @available(*, deprecated, message: "Tests the deprecated logging API (SEP-2577)")
     func testClientSetLoggingLevel() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
         let server = Server(
@@ -249,7 +249,7 @@ struct LoggingTests {
     @Test("Client setLoggingLevel fails without logging capability")
     @available(*, deprecated, message: "Tests the deprecated logging API (SEP-2577)")
     func testClientSetLoggingLevelFailsWithoutCapability() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let client = Client(name: "TestClient", version: "1.0", configuration: .strictHandshake)
         let server = Server(
@@ -278,7 +278,7 @@ struct LoggingTests {
     @Test("Server log method sends notification")
     @available(*, deprecated, message: "Tests the deprecated logging API (SEP-2577)")
     func testServerLogMethod() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
         let server = Server(
@@ -340,7 +340,7 @@ struct LoggingTests {
             let code: Int
         }
 
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
         let server = Server(
@@ -405,7 +405,7 @@ struct LoggingTests {
     @Test("Server log without logger name")
     @available(*, deprecated, message: "Tests the deprecated logging API (SEP-2577)")
     func testServerLogWithoutLoggerName() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
         let server = Server(
@@ -456,7 +456,7 @@ struct LoggingTests {
     @Test("Multiple log levels sent correctly")
     @available(*, deprecated, message: "Tests the deprecated logging API (SEP-2577)")
     func testMultipleLogLevels() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
         let server = Server(

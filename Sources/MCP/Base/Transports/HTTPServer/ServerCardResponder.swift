@@ -15,16 +15,16 @@ import Foundation
 ///
 /// A card is public: it must not contain credentials or private endpoints.
 /// Answer card requests before the MCP endpoint, with ``response(to:)``,
-/// or put the validator first in the pipeline of a transport that sees the
-/// card's path, as ``ProtectedResourceMetadataValidator``.
+/// or put the responder first in the pipeline of a transport that sees the
+/// card's path, as ``ProtectedResourceMetadataResponder``.
 ///
 /// ```swift
-/// let card = try ServerCardValidator(
+/// let card = try ServerCardResponder(
 ///     card: ServerCard(info: info, endpoint: endpoint, protocolVersions: Version.supported),
 ///     endpointPath: "/mcp")
 /// if let response = card.response(to: request) { return response }
 /// ```
-public struct ServerCardValidator: HTTPRequestValidator {
+public struct ServerCardResponder: HTTPRequestValidator {
     /// The path the card is served at: `<endpointPath>/server-card`.
     public let path: String
 
@@ -32,15 +32,16 @@ public struct ServerCardValidator: HTTPRequestValidator {
     private let etag: String
     private let cacheControl: String
 
-    /// Creates a validator that serves `card`.
+    /// Creates a responder that serves `card`.
     ///
     /// - Parameters:
     ///   - card: The card. It must follow the format.
     ///   - endpointPath: The path of the MCP endpoint, such as `/mcp`.
-    ///   - maxAge: How long clients and caches may keep the card, in seconds.
+    ///   - maxAge: How long clients and caches may keep the card. Sent as whole seconds,
+    ///     clamped to at least 0. Defaults to 1 hour.
     /// - Throws: ``ServerCardError`` when the card does not follow the format,
     ///   or does not encode as JSON (a non-finite number in `_meta`).
-    public init(card: ServerCard, endpointPath: String = "/mcp", maxAge: Int = 3600) throws {
+    public init(card: ServerCard, endpointPath: String = "/mcp", maxAge: Duration = .seconds(3600)) throws {
         try card.validate()
         var base = endpointPath
         while base.hasSuffix("/") { base.removeLast() }
@@ -54,7 +55,8 @@ public struct ServerCardValidator: HTTPRequestValidator {
         }
         let digest = SHA256.hash(data: body).prefix(16).map { String(format: "%02x", $0) }.joined()
         etag = "\"\(digest)\""
-        cacheControl = "public, max-age=\(max(maxAge, 0))"
+        let maxAgeSeconds = maxAge <= .zero ? 0 : Int(clamping: maxAge.components.seconds)
+        cacheControl = "public, max-age=\(maxAgeSeconds)"
     }
 
     /// The response to a request for the card's path, or `nil` for another path.
@@ -71,7 +73,7 @@ public struct ServerCardValidator: HTTPRequestValidator {
             var headers = cors
             headers[HTTPHeaderName.etag] = etag
             headers[HTTPHeaderName.cacheControl] = cacheControl
-            if let tags = request.header(HTTPHeaderName.ifNoneMatch), Self.matches(tags, etag) {
+            if let tags = request.value(forHeader: HTTPHeaderName.ifNoneMatch), Self.matches(tags, etag) {
                 return .data(Data(), statusCode: 304, headers: headers)
             }
             headers[HTTPHeaderName.contentType] = ServerCard.mediaType

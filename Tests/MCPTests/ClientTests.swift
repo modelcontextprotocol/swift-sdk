@@ -776,7 +776,7 @@ struct ClientTests {
 
     @Test("At 2026-07-28 a strict client refuses subscribe: false and opens no listen stream")
     func strictStatelessSubscriptionRefused() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "s", version: "1", capabilities: .init(resources: .init(subscribe: false)))
         await server.withMethodHandler(ListResources.self) { _ in .init(resources: []) }
         try await server.start(transport: serverTransport)
@@ -849,7 +849,7 @@ struct ClientUndecodableResponseTests {
 
     @Test("A malformed result keeps its raw value and decoding error")
     func malformedResult() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "s", version: "1", capabilities: .init())
         await server.withMethodHandler(ServerResult.self) { _ in ["count": "not a number"] }
         try await server.start(transport: serverTransport)

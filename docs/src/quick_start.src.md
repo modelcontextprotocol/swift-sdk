@@ -98,7 +98,7 @@ The client exits with status 0.
 
 ## In one process
 
-`InMemoryTransport.createConnectedPair()` connects a client and a server in the
+`InMemoryTransport.makePair()` connects a client and a server in the
 same process, without pipes. Tests use it; see [testing.md](testing.md).
 `makeGreetServer()` builds the server from above without starting it:
 

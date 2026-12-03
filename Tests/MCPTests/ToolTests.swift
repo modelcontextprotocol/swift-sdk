@@ -471,7 +471,7 @@ struct ToolTests {
         await server.withMethodHandler(RawResult<CallTool>.self) { _ in
             ["content": [["type": "image", "data": "%%%", "mimeType": "image/png"]]]
         }
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(name: "c", version: "1")
         try await client.connect(transport: clientTransport)

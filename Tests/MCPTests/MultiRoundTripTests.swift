@@ -85,7 +85,7 @@ private func connect(
     multiRoundTrip: Client.Configuration.MultiRoundTripOptions = .init(),
     configure: (Client) async -> Void = { _ in }
 ) async throws -> Client {
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     let client = Client(
         name: "probe", version: "1.0", capabilities: capabilities,
@@ -459,7 +459,7 @@ struct MultiRoundTripTests {
     func testUnknownModeCapability() async throws {
         // A client without elicitation is told to declare it, with no sub-capability.
         let server = await makeUnknownModeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         try await clientEnd.connect()
         var incoming = await clientEnd.receive().makeAsyncIterator()
@@ -869,7 +869,7 @@ struct MultiRoundTripTests {
         .timeLimit(.minutes(2)))
     func testBridgeCancelledBeforeAsking() async throws {
         let (server, progress) = await makeLateAskingServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let peer = RawPeer(clientEnd)
         try await peer.start()
@@ -896,7 +896,7 @@ struct MultiRoundTripTests {
         .timeLimit(.minutes(2)))
     func testBridgeWithdrawWhileSending() async throws {
         let (server, progress) = await makeLateAskingServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let peer = RawPeer(clientEnd)
         try await peer.start()
@@ -942,7 +942,7 @@ struct MultiRoundTripTests {
     @Test("A batched call that needs bridged input does not block the connection")
     func testBatchedBridge() async throws {
         let server = await makeRoundTripServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         try await clientEnd.connect()
         defer { Task { await clientEnd.disconnect(); await server.stop() } }

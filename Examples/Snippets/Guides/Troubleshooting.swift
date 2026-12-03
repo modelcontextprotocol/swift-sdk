@@ -13,10 +13,10 @@ func makeDebugLogger(label: String = "mcp") -> Logger {
     return logger
 }
 
-func makeLoggedTransports() async -> (StdioTransport, InMemoryTransport, InMemoryTransport) {
+func makeLoggedTransports() -> (StdioTransport, InMemoryTransport, InMemoryTransport) {
     let logger = makeDebugLogger()
     let stdio = StdioTransport(logger: logger)
-    let (client, server) = await InMemoryTransport.createConnectedPair(logger: logger)
+    let (client, server) = InMemoryTransport.makePair(logger: logger)
     return (stdio, client, server)
 }
 // endsnippet

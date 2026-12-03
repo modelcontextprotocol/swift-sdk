@@ -48,7 +48,7 @@ private struct Connection {
         restarting previous: Connection? = nil, configuration: Client.Configuration = .handshake
     ) async throws -> Connection {
         let log = previous?.log ?? CapturingLogHandler()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair(
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair(
             logger: Logger(label: "test") { _ in log })
         let server = previous?.server ?? Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         let connection = Connection(
@@ -201,7 +201,7 @@ struct RequestAssociationTests {
     @Test("A server that serves no handshake revision throws before any request")
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func statelessOnlyServer() async throws {
-        let (_, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (_, serverEnd) = InMemoryTransport.makePair()
         let server = Server(
             name: "s", version: "1", capabilities: .init(),
             configuration: .init(protocolVersions: Version.stateless))

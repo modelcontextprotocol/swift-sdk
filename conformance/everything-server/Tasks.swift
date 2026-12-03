@@ -7,7 +7,7 @@ import MCP
 /// 2025-11-25 clients list their tasks. Callers without a session (stdio,
 /// 2026-07-28) share one principal: a caller without one gets no tasks.
 let conformanceTasks = TaskManager(configuration: .init(pollInterval: .milliseconds(500))) { context in
-    context.httpContext?.header(HTTPHeaderName.sessionID) ?? "sessionless"
+    context.httpContext?.value(forHeader: HTTPHeaderName.sessionID) ?? "sessionless"
 }
 
 private func schema(_ properties: [String: Value] = [:]) -> Value {

@@ -190,12 +190,12 @@ What the transport sends depends on the era of each message:
 | `MCP-Protocol-Version` | negotiated version, after `initialize` | from the message's `_meta` |
 | `Mcp-Session-Id` | the ID the server returned on `initialize` | never; `didNegotiate(protocolVersion:)` drops it |
 | `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*` | not sent | sent (see [request headers](#request-headers-sep-2243)) |
-| GET stream | opened when `streaming` is `true` | closed and never opened |
+| GET stream | opened when `opensStandaloneStream` is `true` | closed and never opened |
 | `Last-Event-ID` resumption | on the GET stream and on POST response streams | not used: a response stream that ends early fails its request |
 
 The client switches the transport when the connection opens: `Client` calls the transport's `didNegotiate(protocolVersion:)` after `initialize` and after `server/discover`. At 2026-07-28 the transport then drops the session ID and the GET stream.
 
-On handshake connections with `streaming: true`, the transport waits up to `sseInitializationTimeout` (10 s) for a session ID, then opens the GET stream for server-initiated messages. When the stream ends it reconnects after the server's SSE `retry:` interval (3000 ms by default) and sends `Last-Event-ID` with the last event ID it saw. A 405 on GET stops the stream, and so does a 404 on a GET that carried the session ID: the stream is not reopened, and the session ID is kept. The next request carries it, receives the server's 404, drops the session and reports `isSessionExpired`. A line, or the data of one event, over 16 MiB ends the stream, and the next GET opens a fresh stream without `Last-Event-ID`, since a replay would repeat the event; that event is lost.
+On handshake connections with `opensStandaloneStream: true`, the transport waits up to `sessionIDWaitTimeout` (10 s) for a session ID, then opens the GET stream for server-initiated messages. When the stream ends it reconnects after the server's SSE `retry:` interval (3000 ms by default) and sends `Last-Event-ID` with the last event ID it saw. A 405 on GET stops the stream, and so does a 404 on a GET that carried the session ID: the stream is not reopened, and the session ID is kept. The next request carries it, receives the server's 404, drops the session and reports `isSessionExpired`. A line, or the data of one event, over 16 MiB ends the stream, and the next GET opens a fresh stream without `Last-Event-ID`, since a replay would repeat the event; that event is lost.
 
 `disconnect()` ends the connection at once: it stops the GET stream, cancels the POSTs in flight and finishes the message stream. A transport dropped without `disconnect()` is still released, and then stops its GET stream and invalidates its URL sessions; a `send` still running keeps the transport alive until it finishes or its task is cancelled. A `Client` connected through it keeps it alive until `Client.disconnect()` or until the connection closes (see [Disconnecting](client.md#disconnecting)).
 
@@ -229,7 +229,7 @@ To add headers to every request (an API key, a user agent), pass `requestModifie
 
 Requests whose `MCP-Protocol-Version` is a stateless revision get 400 with -32022 and `data.supported` set to the handshake revisions, so a client in `.automatic` mode falls back to `initialize`.
 
-The default validators, `StatefulHTTPServerTransport.defaultValidators`, are `OriginValidator.localhost()`, `AcceptHeaderValidator(mode: .sseRequired)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`, `SessionValidator()`. Pass `validators:` to replace them, for example to add authentication or allow other hosts. The transport runs them in order, and the first that returns a response ends the request. A validator may suspend (`validate` is `async`), but the built-in ones other than `BearerTokenValidator` run without suspending, so with them each request is handled without other requests in between. While a validator suspends, the transport handles other requests: it validates a request again when its session is created, or dropped by a refused `initialize`, meanwhile, and answers a request whose session ended meanwhile as one on a terminated session. A `notifications/cancelled` whose validators finish before those of the request it cancels is ignored. `sessionIDGenerator:` replaces the UUID generator; IDs must be visible ASCII (0x21-0x7E) or the transport answers 500. `retryInterval:` sets the SSE `retry:` field of the priming event; priming events are sent at 2025-03-26 through 2025-11-25.
+The default validators, `StatefulHTTPServerTransport.defaultValidators`, are `OriginValidator.localhost()`, `AcceptHeaderValidator(mode: .requiresEventStream)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`, `SessionValidator()`. Pass `validators:` to replace them, for example to add authentication or allow other hosts. The transport runs them in order, and the first that returns a response ends the request. A validator may suspend (`validate` is `async`), but the built-in ones other than `BearerTokenValidator` run without suspending, so with them each request is handled without other requests in between. While a validator suspends, the transport handles other requests: it validates a request again when its session is created, or dropped by a refused `initialize`, meanwhile, and answers a request whose session ended meanwhile as one on a terminated session. A `notifications/cancelled` whose validators finish before those of the request it cancels is ignored. `sessionIDGenerator:` replaces the UUID generator; IDs must be visible ASCII (0x21-0x7E) or the transport answers 500. `retryInterval:` sets the SSE `retry:` field of the priming event; priming events are sent at 2025-03-26 through 2025-11-25.
 
 Your HTTP layer keeps one transport and one `Server` per session and routes by `Mcp-Session-Id`. The snippet leaves out what a deployed router needs: create a session only for a POST `initialize`, cap the number of sessions, and close idle ones, as [`Examples/http-server/main.swift`](../Examples/http-server/main.swift) does:
 
@@ -263,7 +263,7 @@ Validation errors:
 - At 2026-07-28 JSON-RPC errors get an HTTP status: 404 for -32601; 400 for -32600, -32602, -32020, -32021 and -32022; 200 otherwise.
 - After `disconnect()` every request gets 404, also one whose validators were still running; a request in flight at that moment gets 503.
 
-The default validators, `StatelessHTTPServerTransport.defaultValidators`, are `OriginValidator.localhost()`, `AcceptHeaderValidator(mode: .jsonOnly)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`; pass `validators:` to replace them. The transport accepts the versions in `Version.stateless + Version.handshake`; the `Server` then applies its own `protocolVersions`.
+The default validators, `StatelessHTTPServerTransport.defaultValidators`, are `OriginValidator.localhost()`, `AcceptHeaderValidator(mode: .requiresJSON)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`; pass `validators:` to replace them. The transport accepts the versions in `Version.stateless + Version.handshake`; the `Server` then applies its own `protocolVersions`.
 
 A 2026-07-28 request over HTTP needs these headers and `_meta` keys:
 
@@ -312,7 +312,7 @@ On the server, `StatelessHTTPServerTransport` checks `Mcp-Method` and `Mcp-Name`
 
 ### In-memory
 
-`InMemoryTransport.createConnectedPair()` returns two paired transports. Messages go directly from one actor to the other. Use it for tests (see [testing.md](testing.md)) and for embedding a server in an app.
+`InMemoryTransport.makePair()` returns two paired transports. Messages go directly from one actor to the other. Use it for tests (see [testing.md](testing.md)) and for embedding a server in an app.
 
 %include Examples/Snippets/Protocol/Transports.swift transport-in-memory
 
@@ -550,12 +550,12 @@ With `dpop` set, tokens are sender-constrained (RFC 9449, SEP-1932): the authori
 
 A protected server puts two validators in front of its transport's other validators:
 
-- `ProtectedResourceMetadataValidator` answers GET `/.well-known/oauth-protected-resource` (and paths below it) with an `OAuthProtectedResourceServerMetadata` document. Put it first, so discovery needs no token.
-- `BearerTokenValidator` requires `Authorization: Bearer`. Your `tokenValidator` closure verifies the token (signature, introspection) and returns a `BearerTokenValidationResult`. The closure is `async`: it can call an introspection endpoint (RFC 7662) or fetch signing keys without blocking a thread, and the transport handles other requests while it waits. It does not throw: map a failed call to a result, usually `.invalidToken`. With `.valid(BearerTokenInfo)` the validator also rejects an `expiresAt` in the past and an `audience` that does not match `resourceIdentifier`; set both fields. Pass `requiresAuthentication:` to exempt requests.
+- `ProtectedResourceMetadataResponder` answers GET `/.well-known/oauth-protected-resource` (and paths below it) with an `OAuthProtectedResourceServerMetadata` document. Put it first, so discovery needs no token.
+- `BearerTokenValidator` requires `Authorization: Bearer`. Your `tokenVerifier` closure verifies the token (signature, introspection) and returns a `BearerTokenValidator.Result`. The closure is `async`: it can call an introspection endpoint (RFC 7662) or fetch signing keys without blocking a thread, and the transport handles other requests while it waits. It does not throw: map a failed call to a result, usually `.invalidToken`. With `.valid(BearerTokenInfo)` the validator also rejects an `expiresAt` in the past and an `audience` that does not match `resourceIdentifier`; set both fields. Pass `requiresAuthentication:` to exempt requests.
 
 %include Examples/Snippets/Protocol/Authorization.swift auth-server-pipeline
 
-Pass the validators to the transport. The stateless transport takes the same validators; use `AcceptHeaderValidator(mode: .jsonOnly)` and leave out `SessionValidator`. To reuse a group of validators as one, wrap them in `StandardValidationPipeline(validators:)`, itself a validator.
+Pass the validators to the transport. The stateless transport takes the same validators; use `AcceptHeaderValidator(mode: .requiresJSON)` and leave out `SessionValidator`. To reuse a group of validators as one, wrap them in `StandardValidationPipeline(validators:)`, itself a validator.
 
 %include Examples/Snippets/Protocol/Authorization.swift auth-server-transport
 
@@ -585,7 +585,7 @@ A proxy server that uses one static client ID at a third-party authorization ser
 
 A server must accept only tokens issued for itself and must not forward client tokens to other services.
 
-- `BearerTokenValidator` rejects tokens whose `BearerTokenInfo.audience` does not match `resourceIdentifier`. It skips the check when `audience` is `nil` (opaque tokens): then your `tokenValidator` must check the audience, for example through introspection.
+- `BearerTokenValidator` rejects tokens whose `BearerTokenInfo.audience` does not match `resourceIdentifier`. It skips the check when `audience` is `nil` (opaque tokens): then your `tokenVerifier` must check the audience, for example through introspection.
 - The SDK never forwards a token. Do not copy the `Authorization` header into calls to other services; get a separate token for them.
 
 %include Examples/Snippets/Protocol/Authorization.swift security-session-binding

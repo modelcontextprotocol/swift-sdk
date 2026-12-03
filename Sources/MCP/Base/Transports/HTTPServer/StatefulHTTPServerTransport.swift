@@ -36,7 +36,7 @@ public actor StatefulHTTPServerTransport: Transport {
 
     private let sessionIDGenerator: any SessionIDGenerator
     private let validation: StandardValidationPipeline
-    private let retryInterval: Int?
+    private let retryInterval: Duration?
 
     // MARK: - State
 
@@ -184,7 +184,7 @@ public actor StatefulHTTPServerTransport: Transport {
 
     /// The validators the transport runs when `init` is called without
     /// `validators:`, in order: `OriginValidator.localhost()`,
-    /// `AcceptHeaderValidator(mode: .sseRequired)`, `ContentTypeValidator()`,
+    /// `AcceptHeaderValidator(mode: .requiresEventStream)`, `ContentTypeValidator()`,
     /// `ProtocolVersionValidator()` and `SessionValidator()`.
     ///
     /// They check `Host` and `Origin` for a localhost server, the `Accept` header
@@ -193,7 +193,7 @@ public actor StatefulHTTPServerTransport: Transport {
     public static var defaultValidators: [any HTTPRequestValidator] {
         [
             OriginValidator.localhost(),
-            AcceptHeaderValidator(mode: .sseRequired),
+            AcceptHeaderValidator(mode: .requiresEventStream),
             ContentTypeValidator(),
             ProtocolVersionValidator(),
             SessionValidator(),
@@ -219,7 +219,7 @@ public actor StatefulHTTPServerTransport: Transport {
     ///     the answer of a terminated session. A `notifications/cancelled`
     ///     whose validators finish before those of the request it cancels
     ///     is ignored.
-    ///   - retryInterval: Retry interval in milliseconds for SSE priming events.
+    ///   - retryInterval: Retry interval for SSE priming events, sent as whole milliseconds.
     ///     Controls how long clients wait before attempting to reconnect.
     ///   - eventStoreCapacity: The most SSE events kept for `Last-Event-ID`
     ///     replay in this session. When it, or `eventStoreByteCapacity`, is
@@ -233,7 +233,7 @@ public actor StatefulHTTPServerTransport: Transport {
     public init(
         sessionIDGenerator: any SessionIDGenerator = UUIDSessionIDGenerator(),
         validators: [any HTTPRequestValidator] = defaultValidators,
-        retryInterval: Int? = nil,
+        retryInterval: Duration? = nil,
         eventStoreCapacity: Int = 1000,
         eventStoreByteCapacity: Int = 16 << 20,
         logger: Logger? = nil
@@ -254,9 +254,22 @@ public actor StatefulHTTPServerTransport: Transport {
     }
 
     /// Replaced by ``init(sessionIDGenerator:validators:retryInterval:eventStoreCapacity:eventStoreByteCapacity:logger:)``.
+    @available(*, unavailable, message: "Pass retryInterval as a Duration, for example .milliseconds(3000)")
+    public init(
+        sessionIDGenerator: any SessionIDGenerator = UUIDSessionIDGenerator(),
+        validators: [any HTTPRequestValidator] = defaultValidators,
+        retryInterval: Int?,
+        eventStoreCapacity: Int = 1000,
+        eventStoreByteCapacity: Int = 16 << 20,
+        logger: Logger? = nil
+    ) {
+        fatalError()
+    }
+
+    /// Replaced by ``init(sessionIDGenerator:validators:retryInterval:eventStoreCapacity:eventStoreByteCapacity:logger:)``.
     @available(
         *, unavailable,
-        message: "Use init(sessionIDGenerator:validators:retryInterval:logger:); pass validators directly or omit validators: for defaults"
+        message: "Use init(sessionIDGenerator:validators:retryInterval:logger:); pass validators directly or omit validators: for defaults; retryInterval is a Duration"
     )
     public init(
         sessionIDGenerator: any SessionIDGenerator = UUIDSessionIDGenerator(),
@@ -373,7 +386,7 @@ public actor StatefulHTTPServerTransport: Transport {
         if terminated {
             let response = await validate(request) {
                 HTTPValidationContext(
-                    httpMethod: request.method.uppercased(), sessionID: sessionID,
+                    method: request.method.uppercased(), sessionID: sessionID,
                     supportedProtocolVersions: Set(Version.handshake))
             }
             return terminatedResponse(to: request, validated: response)
@@ -388,11 +401,11 @@ public actor StatefulHTTPServerTransport: Transport {
             return await handleDelete(request)
         default:
             // Validators that answer a request themselves, such as
-            // ServerCardValidator for a CORS preflight or a HEAD (200 or
+            // ServerCardResponder for a CORS preflight or a HEAD (200 or
             // 304), run for every method.
             let response = await validate(request) {
                 HTTPValidationContext(
-                    httpMethod: request.method.uppercased(), sessionID: sessionID,
+                    method: request.method.uppercased(), sessionID: sessionID,
                     supportedProtocolVersions: Set(Version.handshake))
             }
             guard !terminated else { return terminatedResponse(to: request, validated: response) }
@@ -445,7 +458,7 @@ public actor StatefulHTTPServerTransport: Transport {
         if let response {
             return withoutSessionHeader(response)
         }
-        let requestedSessionID = request.header(HTTPHeaderName.sessionID)
+        let requestedSessionID = request.value(forHeader: HTTPHeaderName.sessionID)
         let isTerminatedSession = sessionID != nil && requestedSessionID == sessionID
         let hasEndedSession = sessionID != nil && requestedSessionID != nil
         return .error(
@@ -492,7 +505,7 @@ public actor StatefulHTTPServerTransport: Transport {
         {
             let errorResponse = await validate(request) {
                 HTTPValidationContext(
-                    httpMethod: "POST", sessionID: nil, isInitializationRequest: true,
+                    method: "POST", sessionID: nil, isInitializeRequest: true,
                     supportedProtocolVersions: Set(Version.handshake))
             }
             guard !terminated else { return terminatedResponse(to: request, validated: errorResponse) }
@@ -500,7 +513,7 @@ public actor StatefulHTTPServerTransport: Transport {
                 return errorResponse
             }
             // Echo the session ID only to a client that already holds it.
-            let knownSession = request.header(HTTPHeaderName.sessionID) == sessionID ? sessionID : nil
+            let knownSession = request.value(forHeader: HTTPHeaderName.sessionID) == sessionID ? sessionID : nil
             return .error(
                 statusCode: 400,
                 .unsupportedProtocolVersion(supported: Version.handshake, requested: version),
@@ -511,9 +524,9 @@ public actor StatefulHTTPServerTransport: Transport {
 
         let errorResponse = await validate(request) {
             HTTPValidationContext(
-                httpMethod: "POST",
+                method: "POST",
                 sessionID: sessionID,
-                isInitializationRequest: messageKind.isInitializeRequest,
+                isInitializeRequest: messageKind.isInitializeRequest,
                 supportedProtocolVersions: Set(Version.handshake)
             )
         }
@@ -580,7 +593,7 @@ public actor StatefulHTTPServerTransport: Transport {
         }
 
         // Generate session ID
-        let newSessionID = sessionIDGenerator.generateSessionID()
+        let newSessionID = sessionIDGenerator.makeSessionID()
 
         // Validate session ID contains only visible ASCII (0x21-0x7E)
         guard isValidSessionID(newSessionID) else {
@@ -644,9 +657,9 @@ public actor StatefulHTTPServerTransport: Transport {
         // GET is never an initialization request.
         let errorResponse = await validate(request) {
             HTTPValidationContext(
-                httpMethod: "GET",
+                method: "GET",
                 sessionID: sessionID,
-                isInitializationRequest: false,
+                isInitializeRequest: false,
                 supportedProtocolVersions: Set(Version.handshake)
             )
         }
@@ -657,7 +670,7 @@ public actor StatefulHTTPServerTransport: Transport {
         }
 
         // Handle resumability: check for Last-Event-ID header
-        if let lastEventID = request.header(HTTPHeaderName.lastEventID) {
+        if let lastEventID = request.value(forHeader: HTTPHeaderName.lastEventID) {
             return handleResumeRequest(lastEventID: lastEventID, request: request)
         }
 
@@ -675,7 +688,7 @@ public actor StatefulHTTPServerTransport: Transport {
         register(sseContinuation, for: .standalone)
 
         // Extract protocol version for priming event
-        let protocolVersion = request.header(HTTPHeaderName.protocolVersion) ?? Version.latestHandshake
+        let protocolVersion = request.value(forHeader: HTTPHeaderName.protocolVersion) ?? Version.latestHandshake
 
         // Send priming event
         sendPrimingEvent(
@@ -698,9 +711,9 @@ public actor StatefulHTTPServerTransport: Transport {
     private func handleDelete(_ request: HTTPRequest) async -> HTTPResponse {
         let errorResponse = await validate(request) {
             HTTPValidationContext(
-                httpMethod: "DELETE",
+                method: "DELETE",
                 sessionID: sessionID,
-                isInitializationRequest: false,
+                isInitializeRequest: false,
                 supportedProtocolVersions: Set(Version.handshake)
             )
         }
@@ -847,7 +860,7 @@ public actor StatefulHTTPServerTransport: Transport {
         register(sseContinuation, for: replay.stream)
 
         // Send a new priming event so the client can resume again if disconnected
-        let protocolVersion = request.header(HTTPHeaderName.protocolVersion) ?? Version.latestHandshake
+        let protocolVersion = request.value(forHeader: HTTPHeaderName.protocolVersion) ?? Version.latestHandshake
         sendPrimingEvent(
             on: replay.stream,
             continuation: sseContinuation,
@@ -945,7 +958,7 @@ public actor StatefulHTTPServerTransport: Transport {
         guard Version.profile(for: protocolVersion).allowsPrimingEvents else { return }
 
         let primingEventID = unstoredEventID(on: stream)
-        let primingEvent = SSEEvent.priming(id: primingEventID, retry: retryInterval)
+        let primingEvent = SSEEvent.priming(id: primingEventID, retry: retryInterval?.wholeMilliseconds)
         continuation.yield(primingEvent.formatted())
     }
 
@@ -961,7 +974,7 @@ public actor StatefulHTTPServerTransport: Transport {
             return min(version, Version.negotiate(clientRequestedVersion: version))
         }
         // For other requests, use the header
-        return request.header(HTTPHeaderName.protocolVersion) ?? Version.latestHandshake
+        return request.value(forHeader: HTTPHeaderName.protocolVersion) ?? Version.latestHandshake
     }
 
     // MARK: - Session Helpers

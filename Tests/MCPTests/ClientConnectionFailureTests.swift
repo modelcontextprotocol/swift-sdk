@@ -370,7 +370,7 @@ struct OutgoingMessageTests {
             configuration.protocolClasses = [IsolatedMockURLProtocol.self]
             configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
             await IsolatedMockURLProtocol.setHandler(key: key, handler)
-            return HTTPClientTransport(endpoint: endpoint, configuration: configuration, streaming: false)
+            return HTTPClientTransport(endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
         }
 
         func reply(_ status: Int, _ body: String, session: String? = nil) -> (HTTPURLResponse, Data) {
@@ -593,7 +593,7 @@ struct OutgoingMessageTests {
             configuration.protocolClasses = [UnansweredDiscoverProtocol.self]
             let transport = HTTPClientTransport(
                 endpoint: URL(string: "http://127.0.0.1:9/mcp")!, configuration: configuration,
-                streaming: false)
+                opensStandaloneStream: false)
             let client = Client(
                 name: "probe", version: "1.0",
                 configuration: .init(protocolMode: .automatic, discoveryTimeout: .milliseconds(100)))
@@ -967,7 +967,7 @@ struct OutgoingMessageTests {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [ChallengedDiscoverProtocol.self]
             return HTTPClientTransport(
-                endpoint: URL(string: "https://\(host)/mcp")!, configuration: configuration, streaming: false,
+                endpoint: URL(string: "https://\(host)/mcp")!, configuration: configuration, opensStandaloneStream: false,
                 authorizer: authorizer, requestModifier: requestModifier)
         }
 

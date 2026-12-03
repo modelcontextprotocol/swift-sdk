@@ -12,7 +12,7 @@ func listenForToolChanges() async throws -> SubscriptionFilter {
     // endsnippet
     await server.withMethodHandler(ListTools.self) { _ in .init(tools: []) }
     let client = Client(name: "example-client", version: "1.0.0")
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     try await client.connect(transport: clientTransport)
 
@@ -56,7 +56,7 @@ func listenToPublicResources() async throws -> [String] {
     let client = Client(
         name: "example-client", version: "1.0.0",
         configuration: .init(protocolMode: .automatic))
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     try await client.connect(transport: clientTransport)
     let subscription = try await client.listen(for: .init(resourceSubscriptions: ["public://a", "private://b"]))

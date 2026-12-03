@@ -962,12 +962,12 @@ struct OAuthAuthorizationTests {
     private let testResourceIdentifier = URL(string: "https://api.example.com")!
 
     private func makeBearerValidator(
-        tokenValidator: @escaping BearerTokenValidator.TokenValidator
+        tokenVerifier: @escaping BearerTokenValidator.TokenVerifier
     ) -> BearerTokenValidator {
         BearerTokenValidator(
             resourceMetadataURL: testResourceMetadataURL,
             resourceIdentifier: testResourceIdentifier,
-            tokenValidator: tokenValidator
+            tokenVerifier: tokenVerifier
         )
     }
 
@@ -980,7 +980,7 @@ struct OAuthAuthorizationTests {
     }
 
     private func makeContext() -> HTTPValidationContext {
-        HTTPValidationContext(httpMethod: "POST", isInitializationRequest: false)
+        HTTPValidationContext(method: "POST", isInitializeRequest: false)
     }
 
     @Test("BearerTokenValidator allows valid token with nil audience (opaque token)")

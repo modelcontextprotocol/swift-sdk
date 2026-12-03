@@ -40,7 +40,7 @@ import Testing
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [IsolatedMockURLProtocol.self]
             configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
-            return (HTTPClientTransport(endpoint: endpoint, configuration: configuration, streaming: false), key)
+            return (HTTPClientTransport(endpoint: endpoint, configuration: configuration, opensStandaloneStream: false), key)
         }
 
         /// The first `count` messages the transport delivers.
@@ -353,7 +353,7 @@ import Testing
             configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
             let logger = Logger(label: "mcp.test.resumption") { _ in CancelOnEventIDLogHandler(eventID: "last") }
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: false, logger: logger)
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false, logger: logger)
             let requests = Requests()
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 await requests.append(request)

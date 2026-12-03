@@ -174,7 +174,7 @@ private func makeDemoServer(
 
 /// Starts `server` and returns the client end of an in-memory pair.
 private func start(_ server: Server) async throws -> any Transport {
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     return clientTransport
 }

@@ -535,7 +535,7 @@ struct AppClientTests {
         let server = Server(name: "s", version: "1", capabilities: .init(resources: .init(), tools: .init()))
         await customize(server)
         if !views.isEmpty { await server.withAppResources(views) }
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(name: "c", version: "1", capabilities: capabilities, configuration: configuration)
         try await client.connect(transport: clientTransport)

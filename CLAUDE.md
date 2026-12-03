@@ -290,7 +290,7 @@ regenerates `Tests/MCPTests/Generated/FrontmatterCorpus.swift` from the harness 
 Outside the protocol (`design/server_cards.md`), pinned to `modelcontextprotocol/ext-server-card`
 at `526201bb`. `Base/ServerCard.swift`: `ServerCard` (the document, `validate()`, `fetch`,
 `url(forEndpoint:)`, `Remote.url(resolving:)`, `mismatches(with:)`), `ServerCardError`.
-`HTTPServer/ServerCardValidator.swift` answers `<endpoint>/server-card` (ETag, 304, HEAD,
+`HTTPServer/ServerCardResponder.swift` answers `<endpoint>/server-card` (ETag, 304, HEAD,
 CORS preflight); the stateless transport passes its 304, the stateful one runs validators for
 other methods. `scripts/server-card-examples.mjs` regenerates
 `Tests/MCPTests/Generated/ServerCardExamples.swift`. `Examples/http-server` serves a card.

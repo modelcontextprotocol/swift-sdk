@@ -364,7 +364,7 @@ import MCP
         }
 
         print("\n2. Exported over MCP Server and called by an MCP Client (such as OpenCode):")
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = try await toolset.makeMCPServer()
         try await server.start(transport: serverTransport)
 

@@ -24,10 +24,10 @@ func makeDebugLogger(label: String = "mcp") -> Logger {
     return logger
 }
 
-func makeLoggedTransports() async -> (StdioTransport, InMemoryTransport, InMemoryTransport) {
+func makeLoggedTransports() -> (StdioTransport, InMemoryTransport, InMemoryTransport) {
     let logger = makeDebugLogger()
     let stdio = StdioTransport(logger: logger)
-    let (client, server) = await InMemoryTransport.createConnectedPair(logger: logger)
+    let (client, server) = InMemoryTransport.makePair(logger: logger)
     return (stdio, client, server)
 }
 ```
@@ -285,7 +285,7 @@ Server transports:
 | 503 | stateful | A POST, GET or DELETE whose session was created, or dropped by a refused `initialize`, during each of three runs of its validators. |
 
 The stateless transport's default validators are `OriginValidator.localhost()`,
-`AcceptHeaderValidator(mode: .jsonOnly)`, `ContentTypeValidator()` and
+`AcceptHeaderValidator(mode: .requiresJSON)`, `ContentTypeValidator()` and
 `ProtocolVersionValidator()`. Behind a proxy or on a public host, pass
 `validators:` with `OriginValidator(allowedHosts:allowedOrigins:)` listing the
 public host names and the browser origins you allow. A server behind a proxy
@@ -451,7 +451,7 @@ Other causes of requests that do not complete:
   decode those lines and logs `Unexpected message received by client` at
   `warning`.
 - `URLSessionConfiguration.timeoutIntervalForRequest` bounds HTTP requests,
-  and `HTTPClientTransport(sseInitializationTimeout:)` (10 seconds) bounds the
+  and `HTTPClientTransport(sessionIDWaitTimeout:)` (10 seconds) bounds the
   wait for a session ID before the GET stream opens.
 - A custom `URLSessionConfiguration` with the system's per-host connection
   limit (6 on Apple platforms). At 2025-11-25 over HTTP/1.1, concurrent calls

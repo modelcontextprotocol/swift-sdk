@@ -17,8 +17,8 @@ import Testing
         let messageData: Data
         let expectedResponseData: Data?
         let expectedCallCounts: [URL: Int]
-        let streaming: Bool
-        let sseInitializationTimeout: TimeInterval?
+        let opensStandaloneStream: Bool
+        let sessionIDWaitTimeout: Duration?
         let expectedErrorSubstring: String?
         let unexpectedErrorSubstrings: [String]
         let secondMessageData: Data?
@@ -30,8 +30,8 @@ import Testing
             messageData: Data,
             expectedResponseData: Data? = nil,
             expectedCallCounts: [URL: Int] = [:],
-            streaming: Bool = false,
-            sseInitializationTimeout: TimeInterval? = nil,
+            opensStandaloneStream: Bool = false,
+            sessionIDWaitTimeout: Duration? = nil,
             expectedErrorSubstring: String? = nil,
             unexpectedErrorSubstrings: [String] = [],
             secondMessageData: Data? = nil,
@@ -42,8 +42,8 @@ import Testing
             self.messageData = messageData
             self.expectedResponseData = expectedResponseData
             self.expectedCallCounts = expectedCallCounts
-            self.streaming = streaming
-            self.sseInitializationTimeout = sseInitializationTimeout
+            self.opensStandaloneStream = opensStandaloneStream
+            self.sessionIDWaitTimeout = sessionIDWaitTimeout
             self.expectedErrorSubstring = expectedErrorSubstring
             self.unexpectedErrorSubstrings = unexpectedErrorSubstrings
             self.secondMessageData = secondMessageData
@@ -950,8 +950,8 @@ import Testing
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":41}"#.data(
                     using: .utf8)!,
                 expectedResponseData: expectedEventPayload,
-                streaming: true,
-                sseInitializationTimeout: 1
+                opensStandaloneStream: true,
+                sessionIDWaitTimeout: .seconds(1)
             )
         }
 
