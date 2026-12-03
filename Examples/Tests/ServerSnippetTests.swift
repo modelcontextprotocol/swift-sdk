@@ -32,7 +32,7 @@ private func text(_ content: [Tool.Content]) -> String? {
     return nil
 }
 
-private func code(of body: () async throws -> Void) async -> Int? {
+private func code(of body: () async throws -> Void) async -> MCPError.Code? {
     do {
         try await body()
         return nil

@@ -95,8 +95,17 @@ struct MCPErrorWireTests {
     func testImplementationDefinedCodes() throws {
         for code in [-32000, -32001] {
             let decoded = try decode(MCPError.self, ["code": code, "message": "custom"])
-            #expect(decoded == .serverError(code: code, message: "custom"))
+            #expect(decoded == .serverError(code: MCPError.Code(rawValue: code), message: "custom"))
         }
+    }
+
+    @Test("An unknown error code round-trips byte for byte")
+    func testUnknownCodeRoundTrip() throws {
+        let wire = #"{"code":-31999,"message":"x"}"#
+        let decoded = try JSONDecoder().decode(MCPError.self, from: Data(wire.utf8))
+        #expect(decoded == .serverError(code: -31999, message: "x"))
+        #expect(decoded.code == -31999)
+        #expect(try wireString(decoded) == wire)
     }
 
     @Test("-32021 without readable requiredCapabilities keeps its data")
@@ -122,12 +131,22 @@ struct MCPErrorWireTests {
     func testURLElicitationRequired() throws {
         let error = MCPError.urlElicitationRequired(
             message: "Sign in",
-            elicitations: [.init(elicitationId: "e1", url: "https://example.com", message: "m")])
+            elicitations: [.init(elicitationID: "e1", url: "https://example.com", message: "m")])
         #expect(try decode(MCPError.self, json(error)) == error)
 
         let empty = try decode(
             MCPError.self, ["code": -32042, "message": "Sign in", "data": ["elicitations": [Any]()]])
         #expect(empty == .urlElicitationRequired(message: "Sign in", elicitations: []))
+    }
+
+    @Test("URLElicitationInfo encodes wire keys with mode url and round-trips")
+    func testURLElicitationInfoWireGolden() throws {
+        let info = URLElicitationInfo(elicitationID: "e", url: "u", message: "m")
+        let wire = try wireString(info)
+        #expect(wire == #"{"elicitationId":"e","message":"m","mode":"url","url":"u"}"#)
+        let decoded = try JSONDecoder().decode(URLElicitationInfo.self, from: Data(wire.utf8))
+        #expect(decoded == info)
+        #expect(decoded.elicitationID == "e")
     }
 
     @Test("-32042 without an elicitations array keeps its data")
@@ -211,7 +230,7 @@ struct MCPErrorWireTests {
                 "code": -32042, "message": "Sign in", "data": try json(data),
             ])
             #expect(error == .serverError(code: -32042, message: "Sign in", data: data))
-            #expect(error.errorCode == .urlElicitationRequired)
+            #expect(error.code == .urlElicitationRequired)
             #expect(error.recoverySuggestion == "Visit https://example.com/connect to complete the required authentication or input")
             let encoded = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(error))
             expectWire(encoded, matches: ["code": -32042, "message": "Sign in", "data": data])
@@ -226,7 +245,9 @@ struct MCPErrorWireTests {
         let error = try decode(MCPError.self, [
             "code": -32042, "message": "Sign in", "data": try json(data),
         ])
-        #expect(error == .serverError(code: -32042, message: "Sign in", data: data))
+        #expect(error == .serverError(code: .urlElicitationRequired, message: "Sign in", data: data))
+        #expect(error.code == .urlElicitationRequired)
+        #expect(error.data == data)
         #expect(error.recoverySuggestion == "Complete the required URL-based elicitation")
         let encoded = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(error))
         expectWire(encoded, matches: ["code": -32042, "message": "Sign in", "data": data])
@@ -276,7 +297,7 @@ struct MCPErrorWireTests {
         #expect((required["experimental"] as? [String: Any])?["x"] as? String == uri)
 
         let elicitation = MCPError.urlElicitationRequired(
-            message: "m", elicitations: [.init(elicitationId: "e", url: uri, message: "m")])
+            message: "m", elicitations: [.init(elicitationID: "e", url: uri, message: "m")])
         let items = try #require(
             (json(elicitation)["data"] as? [String: Any])?["elicitations"] as? [[String: Any]])
         #expect(items.first?["url"] as? String == uri)

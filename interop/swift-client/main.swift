@@ -725,7 +725,7 @@ extension Battery {
             return text(result.content)
         }
         await check("task-required-refused") {
-            let expected = era == .stateless ? -32021 : -32601
+            let expected: MCPError.Code = era == .stateless ? -32021 : -32601
             do {
                 let result = try await plain.callTool(name: "failing_job")
                 throw Failure("returned \(text(result.content))")

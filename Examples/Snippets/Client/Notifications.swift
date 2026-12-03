@@ -188,7 +188,7 @@ func describe(_ error: Error) -> String {
     guard let error = error as? MCPError else {
         return "not an MCP error: \(error)"  // for example CancellationError
     }
-    if error.errorCode == .urlElicitationRequired {
+    if error.code == .urlElicitationRequired {
         let urls = error.data?.objectValue?["elicitations"]?.arrayValue?.compactMap { item in
             guard let fields = item.objectValue,
                 fields["mode"]?.stringValue == "url",

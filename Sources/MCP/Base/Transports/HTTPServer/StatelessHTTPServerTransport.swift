@@ -664,7 +664,7 @@ public actor StatelessHTTPServerTransport: Transport {
         if let code = errorCode {
             if isStateless {
                 status = JSONRPCErrorStatus.statusCode(for: code)
-            } else if code == MCPError.unsupportedProtocolVersion(supported: []).code {
+            } else if code == MCPError.unsupportedProtocolVersion(supported: []).code.rawValue {
                 status = 400
             }
         }

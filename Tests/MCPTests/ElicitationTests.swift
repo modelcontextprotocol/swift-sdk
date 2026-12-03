@@ -234,7 +234,7 @@ struct Elicitation2025_11_25Tests {
         let decoder = JSONDecoder()
 
         let elicitationInfo = URLElicitationInfo(
-            elicitationId: "elicit-789",
+            elicitationID: "elicit-789",
             url: "https://example.com/verify",
             message: "Please verify your identity"
         )

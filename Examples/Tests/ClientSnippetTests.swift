@@ -123,7 +123,7 @@ private func makeDemoServer(
                 message: "Connect your calendar",
                 elicitations: [
                     URLElicitationInfo(
-                        elicitationId: "calendar", url: "https://example.com/connect", message: "Sign in")
+                        elicitationID: "calendar", url: "https://example.com/connect", message: "Sign in")
                 ])
         case "slow":
             try await Task.sleep(for: .seconds(30))

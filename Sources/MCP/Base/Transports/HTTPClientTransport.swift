@@ -1674,7 +1674,7 @@ public actor HTTPClientTransport: Transport {
         else { return }
         let error: [String: Any] = [
             "jsonrpc": "2.0", "id": id,
-            "error": ["code": MCPError.internalError(nil).code, "message": reason],
+            "error": ["code": MCPError.internalError(nil).code.rawValue, "message": reason],
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: error) else { return }
         logger.warning("\(reason)")

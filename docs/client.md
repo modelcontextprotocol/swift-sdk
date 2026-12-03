@@ -517,7 +517,7 @@ The result's `action` is `.accept`, `.decline` or `.cancel`. Only a form `.accep
 
 ### URL elicitation required
 
-On 2025-11-25 connections, a server can refuse a request until the user completes URL elicitations. It answers with -32042 and `data.elicitations`. The SDK decodes it as `urlElicitationRequired` only when `data` contains an `elicitations` array and no other fields, and every item has `mode: "url"` and exactly the fields represented by `URLElicitationInfo` (`mode`, `elicitationId`, `url`, `message`). Otherwise, including missing fields or extra fields such as `_meta` or `task`, it decodes as `serverError` so the data remains available. Match `errorCode` to handle both cases. The SDK neither opens the URLs nor retries.
+On 2025-11-25 connections, a server can refuse a request until the user completes URL elicitations. It answers with -32042 and `data.elicitations`. The SDK decodes it as `urlElicitationRequired` only when `data` contains an `elicitations` array and no other fields, and every item has `mode: "url"` and only the wire fields `URLElicitationInfo` decodes (`mode`, `elicitationId`, `url`, `message`). Otherwise, including missing fields or extra fields such as `_meta` or `task`, it decodes as `serverError` so the data remains available. Match `code` to handle both cases. The SDK neither opens the URLs nor retries.
 
 ```swift
 var pending: [URLElicitationInfo] = []
@@ -528,7 +528,7 @@ await client.onNotification(ElicitationCompleteNotification.self) { message in
 do {
     let content = try await client.callTool(name: "connect-calendar").content
     print(content)
-} catch let error as MCPError where error.errorCode == .urlElicitationRequired {
+} catch let error as MCPError where error.code == .urlElicitationRequired {
     print(error.localizedDescription)
     for item in error.data?.objectValue?["elicitations"]?.arrayValue ?? [] {
         guard let fields = item.objectValue,
@@ -537,9 +537,9 @@ do {
             let url = fields["url"]?.stringValue,
             let message = fields["message"]?.stringValue
         else { continue }
-        let elicitation = URLElicitationInfo(elicitationId: id, url: url, message: message)
+        let elicitation = URLElicitationInfo(elicitationID: id, url: url, message: message)
         // Ask the user, then open elicitation.url in a browser.
-        print(elicitation.elicitationId, elicitation.url)
+        print(elicitation.elicitationID, elicitation.url)
         pending.append(elicitation)
     }
 }
@@ -1047,7 +1047,7 @@ func describe(_ error: Error) -> String {
     guard let error = error as? MCPError else {
         return "not an MCP error: \(error)"  // for example CancellationError
     }
-    if error.errorCode == .urlElicitationRequired {
+    if error.code == .urlElicitationRequired {
         let urls = error.data?.objectValue?["elicitations"]?.arrayValue?.compactMap { item in
             guard let fields = item.objectValue,
                 fields["mode"]?.stringValue == "url",

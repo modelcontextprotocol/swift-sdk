@@ -1,22 +1,63 @@
 import Foundation
 
-/// Information about a required URL elicitation
-public struct URLElicitationInfo: Codable, Hashable, Sendable {
-    /// Elicitation mode (must be "url")
-    public var mode: String
-    /// Unique identifier for this elicitation
-    public var elicitationId: String
-    /// URL for the user to visit
+/// Information about a required URL elicitation.
+public struct URLElicitationInfo: Hashable, Sendable {
+    /// Unique identifier for this elicitation.
+    public var elicitationID: String
+    /// URL for the user to visit.
     public var url: String
-    /// Message describing the elicitation
+    /// Message describing the elicitation.
     public var message: String
 
     /// Creates the information for a required URL elicitation.
-    public init(mode: String = "url", elicitationId: String, url: String, message: String) {
-        self.mode = mode
-        self.elicitationId = elicitationId
+    public init(elicitationID: String, url: String, message: String) {
+        self.elicitationID = elicitationID
         self.url = url
         self.message = message
+    }
+
+    /// Removed in 1.0: a URL elicitation's mode is always `"url"`.
+    @available(*, unavailable, message: "A URL elicitation's mode is always \"url\"")
+    public var mode: String { fatalError() }
+
+    /// Renamed to ``elicitationID``.
+    @available(*, unavailable, renamed: "elicitationID")
+    public var elicitationId: String { fatalError() }
+
+    /// Replaced by ``init(elicitationID:url:message:)``.
+    @available(*, unavailable, message: "Use init(elicitationID:url:message:)")
+    public init(mode: String = "url", elicitationId: String, url: String, message: String) {
+        fatalError()
+    }
+}
+
+extension URLElicitationInfo: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case mode
+        case elicitationID = "elicitationId"
+        case url
+        case message
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let mode = try container.decode(String.self, forKey: .mode)
+        guard mode == "url" else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .mode, in: container,
+                debugDescription: "Expected URL elicitation mode \"url\", got \"\(mode)\"")
+        }
+        self.elicitationID = try container.decode(String.self, forKey: .elicitationID)
+        self.url = try container.decode(String.self, forKey: .url)
+        self.message = try container.decode(String.self, forKey: .message)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode("url", forKey: .mode)
+        try container.encode(elicitationID, forKey: .elicitationID)
+        try container.encode(url, forKey: .url)
+        try container.encode(message, forKey: .message)
     }
 }
 
@@ -26,7 +67,7 @@ public struct URLElicitationInfo: Codable, Hashable, Sendable {
 /// including a code a later revision adds, is a ``serverError(code:message:data:)``.
 /// A received -32021 with unreadable capabilities or -32042 with data that
 /// cannot fit ``urlElicitationRequired(message:elicitations:)`` also uses
-/// `serverError`; ``errorCode`` and the constants of ``Code`` identify it.
+/// `serverError`; the constants of ``Code`` identify it.
 public enum MCPError: Swift.Error, Sendable {
     // Standard JSON-RPC 2.0 errors (-32700 to -32603). The string, if any,
     // is sent as `data.detail`.
@@ -44,7 +85,7 @@ public enum MCPError: Swift.Error, Sendable {
 
     /// An implementation-defined error, a received -32021 with unreadable
     /// capabilities, or a received -32042 whose data cannot fit its typed case.
-    case serverError(code: Int, message: String, data: Value? = nil)
+    case serverError(code: Code, message: String, data: Value? = nil)
 
     // MCP specific errors
 
@@ -68,22 +109,22 @@ public enum MCPError: Swift.Error, Sendable {
     /// The transport failed with this error: -32001, with its description as `data.error`.
     case transportError(Swift.Error)
 
-    /// The JSON-RPC 2.0 error code
-    public var code: Int {
+    /// The JSON-RPC 2.0 error code.
+    public var code: Code {
         switch self {
-        case .parseError: return -32700
-        case .invalidRequest: return -32600
-        case .methodNotFound: return -32601
-        case .invalidParams: return -32602
-        case .internalError: return -32603
+        case .parseError: return .parseError
+        case .invalidRequest: return .invalidRequest
+        case .methodNotFound: return .methodNotFound
+        case .invalidParams: return .invalidParams
+        case .internalError: return .internalError
         case .serverError(let code, _, _): return code
-        case .resourceNotFound: return -32602
-        case .headerMismatch: return -32020
-        case .missingRequiredClientCapabilities: return -32021
-        case .unsupportedProtocolVersion: return -32022
-        case .urlElicitationRequired: return -32042
-        case .connectionClosed: return -32000
-        case .transportError: return -32001
+        case .resourceNotFound: return .invalidParams
+        case .headerMismatch: return .headerMismatch
+        case .missingRequiredClientCapabilities: return .missingRequiredClientCapabilities
+        case .unsupportedProtocolVersion: return .unsupportedProtocolVersion
+        case .urlElicitationRequired: return .urlElicitationRequired
+        case .connectionClosed: return .connectionClosed
+        case .transportError: return .transportError
         }
     }
 
@@ -202,7 +243,7 @@ extension MCPError: LocalizedError {
                 return "Visit \(first.url) to complete the required authentication or input"
             }
             return "Complete the required URL-based elicitation"
-        case .serverError(let code, _, let data) where code == -32042:
+        case .serverError(let code, _, let data) where code == .urlElicitationRequired:
             let first = data?.objectValue?["elicitations"]?.arrayValue?.first {
                 $0.objectValue?["mode"]?.stringValue == "url"
                     && $0.objectValue?["elicitationId"]?.stringValue != nil
@@ -241,7 +282,11 @@ extension MCPError: CustomDebugStringConvertible {
 extension MCPError {
     /// A JSON-RPC error code. A later revision's codes are added as constants in a minor
     /// release, not as cases of ``MCPError``.
-    public struct Code: RawRepresentable, Hashable, Sendable, CustomStringConvertible,
+    ///
+    /// Comparable by `rawValue`, so a switch on ``MCPError/code`` can match a range such as
+    /// `-32099 ... -32000` (JSON-RPC 2.0 §5.1 reserves -32768 to -32000; -32099 to -32000 are
+    /// implementation-defined server errors). The only `Comparable` open type in the SDK.
+    public struct Code: RawRepresentable, Hashable, Comparable, Sendable, CustomStringConvertible,
         ExpressibleByIntegerLiteral
     {
         public let rawValue: Int
@@ -255,6 +300,11 @@ extension MCPError {
         }
 
         public var description: String { String(rawValue) }
+
+        /// Orders codes by their numeric ``rawValue``.
+        public static func < (lhs: Code, rhs: Code) -> Bool {
+            lhs.rawValue < rhs.rawValue
+        }
 
         /// Invalid JSON: -32700.
         public static let parseError: Code = -32700
@@ -282,9 +332,6 @@ extension MCPError {
         public static let urlElicitationRequired: Code = -32042
     }
 
-    /// The error's ``code`` as a ``Code``.
-    public var errorCode: Code { Code(rawValue: code) }
-
     /// Removed in 1.0: transports handle `EAGAIN` internally.
     @available(*, unavailable, message: "Transports handle EAGAIN internally; Client and Server no longer retry receive() after it")
     public static func isResourceTemporarilyUnavailable(_ error: Swift.Error) -> Bool {
@@ -296,7 +343,7 @@ extension MCPError.Code {
     /// Whether `error` is an ``MCPError`` with code `code`, so that
     /// `catch MCPError.Code.unsupportedProtocolVersion` matches by code.
     public static func ~= (code: Self, error: any Swift.Error) -> Bool {
-        (error as? MCPError)?.errorCode == code
+        (error as? MCPError)?.code == code
     }
 }
 
@@ -319,7 +366,7 @@ extension MCPError: Codable {
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(code, forKey: .code)
+        try container.encode(code.rawValue, forKey: .code)
         try container.encode(wireMessage, forKey: .message)
         try container.encodeIfPresent(data, forKey: .data)
     }
@@ -361,7 +408,7 @@ extension MCPError: Codable {
             } else if code == -32602 {
                 self = .invalidParams(detailOrMessage("Invalid params"))
             } else {
-                self = .serverError(code: code, message: message, data: data)
+                self = .serverError(code: Code(rawValue: code), message: message, data: data)
             }
         case -32603:
             self = .internalError(detailOrMessage("Internal error"))
@@ -376,7 +423,7 @@ extension MCPError: Codable {
                 self = .missingRequiredClientCapabilities(
                     required, message: customMessage("Missing required client capabilities"))
             } else {
-                self = .serverError(code: code, message: message, data: data)
+                self = .serverError(code: Code(rawValue: code), message: message, data: data)
             }
         case -32022:
             let supported = fields?["supported"]?.arrayValue?.compactMap(\.stringValue) ?? []
@@ -390,18 +437,17 @@ extension MCPError: Codable {
                 let original = try? encoder.encode(items),
                 let elicitations = try? JSONDecoder().decode(
                     [URLElicitationInfo].self, from: original),
-                elicitations.allSatisfy({ $0.mode == "url" }),
                 let roundTrip = try? encoder.encode(elicitations),
                 roundTrip == original
             {
                 self = .urlElicitationRequired(message: message, elicitations: elicitations)
             } else {
-                self = .serverError(code: code, message: message, data: data)
+                self = .serverError(code: Code(rawValue: code), message: message, data: data)
             }
         default:
             // -32000 and -32001 are used by the SDK for local transport errors
             // only; on the wire they are implementation-defined server errors.
-            self = .serverError(code: code, message: message, data: data)
+            self = .serverError(code: Code(rawValue: code), message: message, data: data)
         }
     }
 }

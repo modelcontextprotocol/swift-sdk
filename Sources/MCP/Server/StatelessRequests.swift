@@ -82,7 +82,7 @@ enum StatelessRequests {
     static func missingProtocolVersion(served: [String]) -> MCPError {
         let detail = "params._meta[\"\(MetaKey.protocolVersion)\"] is required"
         return .serverError(
-            code: MCPError.Code.invalidParams.rawValue, message: "Invalid params: \(detail)",
+            code: .invalidParams, message: "Invalid params: \(detail)",
             data: ["detail": .string(detail), "supported": .array(served.map { .string($0) })])
     }
 

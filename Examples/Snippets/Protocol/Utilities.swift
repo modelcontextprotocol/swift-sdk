@@ -105,7 +105,7 @@ func registerResourceNotFound(on server: Server) async {
 }
 
 /// Reads a missing resource and classifies the error. Returns the error code, or nil on success.
-func classifyError(_ client: Client) async -> Int? {
+func classifyError(_ client: Client) async -> MCPError.Code? {
     // snippet: errors-client
     do {
         _ = try await client.readResource(uri: "file:///missing")

@@ -1230,7 +1230,7 @@ struct ServerCompletionTests {
             await server.stop()
             return
         }
-        #expect(error.code == MCPError.Code.invalidRequest.rawValue)
+        #expect(error.code == .invalidRequest)
 
         await clientTransport2.disconnect()
         await server.stop()
