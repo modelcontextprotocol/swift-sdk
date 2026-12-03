@@ -240,15 +240,33 @@ public actor Server {
         /// ``Server/serveTasks(with:)`` sets it for 2025-11-25 clients; at
         /// 2026-07-28 tasks are the `io.modelcontextprotocol/tasks` extension.
         public struct Tasks: Hashable, Codable, Sendable {
+            /// Marker capability indicating the server serves `tasks/list`.
+            public struct List: Hashable, Codable, Sendable {
+                /// Creates the `tasks/list` capability marker.
+                public init() {}
+            }
+
+            /// Marker capability indicating the server serves `tasks/cancel`.
+            public struct Cancel: Hashable, Codable, Sendable {
+                /// Creates the `tasks/cancel` capability marker.
+                public init() {}
+            }
+
             /// The requests that may run as tasks.
             public struct Requests: Hashable, Codable, Sendable {
                 /// Tool requests that may run as tasks.
                 public struct Tools: Hashable, Codable, Sendable {
+                    /// Marker capability indicating `tools/call` may run as a task.
+                    public struct Call: Hashable, Codable, Sendable {
+                        /// Creates the `tools/call` task capability marker.
+                        public init() {}
+                    }
+
                     /// Present when `tools/call` may run as a task.
-                    public var call: [String: Value]?
+                    public var call: Call?
 
                     /// Creates the tool requests that may run as tasks.
-                    public init(call: [String: Value]? = nil) {
+                    public init(call: Call? = nil) {
                         self.call = call
                     }
                 }
@@ -263,15 +281,15 @@ public actor Server {
             }
 
             /// Present when the server serves `tasks/list`.
-            public var list: [String: Value]?
+            public var list: List?
             /// Present when the server serves `tasks/cancel`.
-            public var cancel: [String: Value]?
+            public var cancel: Cancel?
             /// The requests that may run as tasks.
             public var requests: Requests?
 
             /// Creates the `tasks` capability.
             public init(
-                list: [String: Value]? = nil, cancel: [String: Value]? = nil, requests: Requests? = nil
+                list: List? = nil, cancel: Cancel? = nil, requests: Requests? = nil
             ) {
                 self.list = list
                 self.cancel = cancel
@@ -300,6 +318,20 @@ public actor Server {
         /// Protocol extensions supported by the server, keyed by extension
         /// identifier, with extension-defined settings (SEP-2133).
         public var extensions: [String: Value]?
+        /// The skills extension settings (`io.modelcontextprotocol/skills`), stored in ``extensions``.
+        public var skills: SkillsExtensionSettings? {
+            get { SkillsExtensionSettings(extensions: extensions) }
+            set {
+                if let newValue {
+                    var updated = extensions ?? [:]
+                    updated[ExtensionID.skills] = newValue.value
+                    extensions = updated
+                } else {
+                    extensions?.removeValue(forKey: ExtensionID.skills)
+                    if extensions?.isEmpty == true { extensions = nil }
+                }
+            }
+        }
 
         /// Creates server capabilities.
         public init(
@@ -1005,7 +1037,7 @@ public actor Server {
     ///
     /// Handlers for `tools/call`, `prompts/get` and `resources/read` may
     /// return an input-required result (SEP-2322), made with
-    /// `inputRequired(_:requestState:meta:)`. At 2026-07-28 it goes to the
+    /// `inputRequired(_:meta:)`. At 2026-07-28 it goes to the
     /// client, which retries with the responses. For earlier clients the
     /// server sends the input requests itself and calls the handler again
     /// with the responses, calling it at most 10 times, so one handler serves both.
@@ -1356,8 +1388,8 @@ public actor Server {
             if advertised.tasks == nil {
                 // `list` only with principals: unbound tasks must not be listed.
                 advertised.tasks = .init(
-                    list: manager.bindsPrincipals ? [:] : nil, cancel: [:],
-                    requests: .init(tools: .init(call: [:])))
+                    list: manager.bindsPrincipals ? .init() : nil, cancel: .init(),
+                    requests: .init(tools: .init(call: .init())))
             }
         case nil:
             advertised.tasks = nil
@@ -1389,9 +1421,7 @@ public actor Server {
                 key: .skills, lists: listInResources,
                 read: { uri, context in try await catalog.readResource(uri: uri, context: context) },
                 list: { cursor, context in try await catalog.listResources(cursor: cursor, context: context) }))
-        var extensions = capabilities.extensions ?? [:]
-        extensions[ExtensionID.skills] = SkillsExtensionSettings(directoryRead: catalog.supportsDirectoryRead ? true : nil).value
-        capabilities.extensions = extensions
+        capabilities.skills = SkillsExtensionSettings(directoryRead: catalog.supportsDirectoryRead ? true : nil)
         registerDefault(ListSkills.self) { params, context in
             try await catalog.listSkills(cursor: params.cursor, context: context)
         }

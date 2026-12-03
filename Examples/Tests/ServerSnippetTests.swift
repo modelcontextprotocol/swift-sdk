@@ -290,7 +290,13 @@ struct ServerSnippetTests {
                 server, mode: .automatic, capabilities: .init(elicitation: .init()),
                 configuration: .init(multiRoundTrip: .init(isEnabled: false)))
             let first = try await client.send(CallTool.request(.init(name: "deploy"))).value
-            let token = try #require(first.requestState)
+            guard case .requests(_, let state) = first.inputRequirement else {
+                Issue.record("Expected input-required requests, got \(String(describing: first.inputRequirement))")
+                await client.disconnect()
+                await server.stop()
+                continue
+            }
+            let token = try #require(state)
             #expect(expectedToken(token))
             let second = try await client.send(
                 CallTool.request(

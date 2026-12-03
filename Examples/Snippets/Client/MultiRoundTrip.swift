@@ -48,27 +48,32 @@ func deployManually(transport: any Transport) async throws -> CallTool.Result {
     var params = CallTool.Parameters(name: "deploy", arguments: ["env": "prod"])
     var result = try await client.send(CallTool.request(params)).value
     var rounds = 0
-    while result.resultType == .inputRequired {
+    while let requirement = result.inputRequirement {
         rounds += 1
         guard rounds <= 5 else { throw MCPError.internalError("too many rounds") }
         var responses: [String: InputResponse] = [:]
-        for (key, request) in result.inputRequests ?? [:] {
-            switch request {
-            case .elicitation(let params): responses[key] = .elicitation(await askUser(params))
-            case .sampling(let params): responses[key] = .sampling(try await runModel(params))
-            case .listRoots: responses[key] = .roots(.init(roots: []))
-            case .unknown(let method, _): throw MCPError.methodNotFound(method)
+        let requestState: String?
+        switch requirement {
+        case .requests(let requests, let state):
+            requestState = state
+            for (key, request) in requests {
+                switch request {
+                case .elicitation(let params): responses[key] = .elicitation(await askUser(params))
+                case .sampling(let params): responses[key] = .sampling(try await runModel(params))
+                case .listRoots: responses[key] = .roots(.init(roots: []))
+                case .unknown(let method, _): throw MCPError.methodNotFound(method)
+                }
             }
-        }
-        if responses.isEmpty {
+        case .requestState(let state):
             // Only requestState: the server is not done yet. Wait before retrying.
+            requestState = state
             try await Task.sleep(for: .milliseconds(100))
         }
         // Same name and arguments, the responses, and the state echoed verbatim.
         params = CallTool.Parameters(
             name: params.name, arguments: params.arguments,
             inputResponses: responses.isEmpty ? nil : responses,
-            requestState: result.requestState)
+            requestState: requestState)
         result = try await client.send(CallTool.request(params)).value
     }
     // endsnippet

@@ -110,9 +110,9 @@ enum StatelessRequests {
         case Complete.name:
             return capabilities.completions != nil
         case ListSkills.name, GetSkill.name:
-            return SkillsExtensionSettings(extensions: capabilities.extensions) != nil
+            return capabilities.skills != nil
         case ReadResourceDirectory.name:
-            return SkillsExtensionSettings(extensions: capabilities.extensions)?.directoryRead == true
+            return capabilities.skills?.directoryRead == true
         default:
             return true
         }

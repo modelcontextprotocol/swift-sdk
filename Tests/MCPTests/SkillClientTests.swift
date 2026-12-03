@@ -80,7 +80,7 @@ struct SkillClientTests {
         let catalog = InMemorySkillCatalog([try pdfPackage()], pageSize: 1)
         let (client, server) = try await connect(catalog)
         defer { Task { await client.disconnect(); await server.stop() } }
-        #expect(await client.serverSkills == SkillsExtensionSettings(directoryRead: true))
+        #expect(await client.connectionInfo?.capabilities.skills == SkillsExtensionSettings(directoryRead: true))
         var skills: [Skill] = []
         var skillCursor: String?
         repeat {
@@ -396,7 +396,7 @@ struct SkillClientTests {
     func undeclared() async throws {
         let (client, server) = try await connect(InMemorySkillCatalog(), declare: false)
         defer { Task { await client.disconnect(); await server.stop() } }
-        #expect(await client.serverSkills == nil)
+        #expect(await client.connectionInfo?.capabilities.skills == nil)
         await #expect(throws: MCPError.self) { try await client.listSkills() }
         await #expect(throws: MCPError.self) { try await client.getSkill(uri: "skill://pdf/SKILL.md") }
 
@@ -409,7 +409,7 @@ struct SkillClientTests {
         }
         let (plain, other) = try await connect(Plain())
         defer { Task { await plain.disconnect(); await other.stop() } }
-        #expect(await plain.serverSkills == SkillsExtensionSettings())
+        #expect(await plain.connectionInfo?.capabilities.skills == SkillsExtensionSettings())
         await #expect(throws: MCPError.self) { try await plain.readResourceDirectory(uri: "skill://pdf") }
         #expect(try await plain.listSkills().skills.isEmpty)
     }
@@ -453,5 +453,36 @@ struct SkillClientTests {
         let nested: SkillDirectoryContents = try loaded.contents(ofDirectory: "references/nested")
         #expect(nested.files.map(\.uri) == ["skill://pdf/references/nested/DETAIL.md"])
         #expect(nested.directories.isEmpty)
+    }
+
+    @Test("Server.Capabilities.skills round-trips through extensions[ExtensionID.skills]")
+    func capabilitiesSkillsAccessor() throws {
+        var capabilities = Server.Capabilities()
+        #expect(capabilities.skills == nil)
+        #expect(capabilities.extensions == nil)
+
+        capabilities.skills = SkillsExtensionSettings(directoryRead: true)
+        #expect(capabilities.skills == SkillsExtensionSettings(directoryRead: true))
+        #expect(capabilities.extensions == [ExtensionID.skills: ["directoryRead": true]])
+
+        let encoded = try JSONEncoder().encode(capabilities)
+        let decoded = try JSONDecoder().decode(Server.Capabilities.self, from: encoded)
+        #expect(decoded == capabilities)
+        #expect(decoded.skills == SkillsExtensionSettings(directoryRead: true))
+
+        // Clearing skills when it is the only extension clears extensions to nil.
+        capabilities.skills = nil
+        #expect(capabilities.skills == nil)
+        #expect(capabilities.extensions == nil)
+
+        // Preserves sibling extensions when setting and clearing skills.
+        capabilities.extensions = [ExtensionID.tasks: [:]]
+        capabilities.skills = SkillsExtensionSettings()
+        #expect(capabilities.skills == SkillsExtensionSettings())
+        #expect(capabilities.extensions == [ExtensionID.tasks: [:], ExtensionID.skills: [:]])
+
+        capabilities.skills = nil
+        #expect(capabilities.skills == nil)
+        #expect(capabilities.extensions == [ExtensionID.tasks: [:]])
     }
 }

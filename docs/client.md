@@ -593,7 +593,7 @@ let content = try await client.callTool(name: "deploy", arguments: ["env": "prod
 
 ### Manual loop
 
-With the loop disabled, inspect `resultType`, fulfill `inputRequests` and retry:
+With the loop disabled, inspect `inputRequirement`, fulfill any requests and retry:
 
 ```swift
 let client = Client(
@@ -605,27 +605,32 @@ try await client.connect(transport: transport)
 var params = CallTool.Parameters(name: "deploy", arguments: ["env": "prod"])
 var result = try await client.send(CallTool.request(params)).value
 var rounds = 0
-while result.resultType == .inputRequired {
+while let requirement = result.inputRequirement {
     rounds += 1
     guard rounds <= 5 else { throw MCPError.internalError("too many rounds") }
     var responses: [String: InputResponse] = [:]
-    for (key, request) in result.inputRequests ?? [:] {
-        switch request {
-        case .elicitation(let params): responses[key] = .elicitation(await askUser(params))
-        case .sampling(let params): responses[key] = .sampling(try await runModel(params))
-        case .listRoots: responses[key] = .roots(.init(roots: []))
-        case .unknown(let method, _): throw MCPError.methodNotFound(method)
+    let requestState: String?
+    switch requirement {
+    case .requests(let requests, let state):
+        requestState = state
+        for (key, request) in requests {
+            switch request {
+            case .elicitation(let params): responses[key] = .elicitation(await askUser(params))
+            case .sampling(let params): responses[key] = .sampling(try await runModel(params))
+            case .listRoots: responses[key] = .roots(.init(roots: []))
+            case .unknown(let method, _): throw MCPError.methodNotFound(method)
+            }
         }
-    }
-    if responses.isEmpty {
+    case .requestState(let state):
         // Only requestState: the server is not done yet. Wait before retrying.
+        requestState = state
         try await Task.sleep(for: .milliseconds(100))
     }
     // Same name and arguments, the responses, and the state echoed verbatim.
     params = CallTool.Parameters(
         name: params.name, arguments: params.arguments,
         inputResponses: responses.isEmpty ? nil : responses,
-        requestState: result.requestState)
+        requestState: requestState)
     result = try await client.send(CallTool.request(params)).value
 }
 ```
@@ -754,7 +759,7 @@ func answerRefund(_ client: Client) async throws -> String? {
 | `readResourceDirectory(uri:cursor:)` | `resources/directory/read` | Only when the server declares `directoryRead` |
 | `loadSkill(_:options:)`, `loadSkill(uri:options:)` | `resources/read` of `SKILL.md` | Verified; see below |
 
-Each throws -32601 without a request when the server does not declare the extension (`serverSkills` is `nil`), or `directoryRead` for directory reads.
+Each throws -32601 without a request when the server does not declare the extension (`connectionInfo?.capabilities.skills` is `nil`), or `directoryRead` for directory reads.
 
 `loadSkill` reads the skill's `SKILL.md`, and nothing else, then checks it against the entry: its length against `size`, its SHA-256 against `digest`, and its YAML frontmatter, field by field, against the entry's `frontmatter`. The `LoadedSkill` it returns holds the entry and the verified content. `read(path:)` resolves a path against the skill's root, fetches the file and verifies it the same way; a file the entry does not list, or a path that leaves the skill, is refused without a request. For a dynamic skill, `read(uri:)` refuses a URI outside the root, or with a `.` or `..` segment (`%2e%2e` too). `contents(ofDirectory:)` lists a directory from the entry. Nothing is fetched on connection or on listing.
 

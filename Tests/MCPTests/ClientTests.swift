@@ -1175,9 +1175,9 @@ struct ClientHandlerNameTests {
                 if params.inputResponses?["confirm"] != nil {
                     return .init(content: [.text("done")])
                 }
-                return .inputRequired([
+                return .inputRequired(.requests([
                     "confirm": .elicitation(message: "Confirm?")
-                ])
+                ]))
             }
             try await server.start(transport: serverTransport)
             defer { Task { await server.stop() } }

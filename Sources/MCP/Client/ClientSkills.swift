@@ -245,13 +245,8 @@ extension Client {
         }
     }
 
-    /// The skills extension settings the server declared, or `nil`.
-    public var serverSkills: SkillsExtensionSettings? {
-        SkillsExtensionSettings(extensions: serverCapabilities?.extensions)
-    }
-
     private func requireSkills(_ method: String) throws -> SkillsExtensionSettings {
-        guard let settings = serverSkills else {
+        guard let settings = serverCapabilities?.skills else {
             throw MCPError.methodNotFound("\(method): the server does not declare \(ExtensionID.skills)")
         }
         return settings

@@ -1,5 +1,6 @@
 import Testing
 
+import struct Foundation.Date
 import class Foundation.JSONDecoder
 import class Foundation.JSONEncoder
 import class Foundation.JSONSerialization
@@ -368,22 +369,22 @@ struct MetaFieldsTests {
             TaskSnapshot(
                 taskID: "t1",
                 status: .working,
-                createdAt: "2026-01-01T00:00:00Z",
-                lastUpdatedAt: "2026-01-01T00:00:00Z",
+                createdAt: Date(timeIntervalSince1970: 1_767_225_600),
+                lastUpdatedAt: Date(timeIntervalSince1970: 1_767_225_600),
                 meta: $0
             )
         },
-        MetaWireCase("GetTask.Parameters") {
-            GetTask.Parameters(taskID: "t1", meta: $0)
+        MetaWireCase("Request<GetTask>", isEnvelope: true) {
+            GetTask.request(.init(taskID: "t1"), id: .number(1), meta: $0)
         },
-        MetaWireCase("UpdateTask.Parameters") {
-            UpdateTask.Parameters(taskID: "t1", inputResponses: [:], meta: $0)
+        MetaWireCase("Request<UpdateTask>", isEnvelope: true) {
+            UpdateTask.request(.init(taskID: "t1", inputResponses: [:]), id: .number(1), meta: $0)
         },
-        MetaWireCase("CancelTask.Parameters") {
-            CancelTask.Parameters(taskID: "t1", meta: $0)
+        MetaWireCase("Request<CancelTask>", isEnvelope: true) {
+            CancelTask.request(.init(taskID: "t1"), id: .number(1), meta: $0)
         },
-        MetaWireCase("GetTaskPayload.Parameters") {
-            GetTaskPayload.Parameters(taskID: "t1", meta: $0)
+        MetaWireCase("Request<GetTaskPayload>", isEnvelope: true) {
+            GetTaskPayload.request(.init(taskID: "t1"), id: .number(1), meta: $0)
         },
         MetaWireCase("ListTasks.Result") {
             ListTasks.Result(tasks: [], meta: $0)

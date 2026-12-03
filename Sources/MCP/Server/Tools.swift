@@ -54,7 +54,7 @@ public struct Tool: Hashable, Codable, Sendable {
     ///
     ///         Clients should never make tool use decisions based on `ToolAnnotations`
     ///         received from untrusted servers.
-    public struct Annotations: Hashable, Codable, Sendable, ExpressibleByNilLiteral {
+    public struct Annotations: Hashable, Codable, Sendable {
         /// A human-readable title for the tool
         public var title: String?
 
@@ -105,9 +105,6 @@ public struct Tool: Hashable, Codable, Sendable {
             self.idempotentHint = idempotentHint
             self.openWorldHint = openWorldHint
         }
-
-        /// Initialize an empty annotations object
-        public init(nilLiteral: ()) {}
     }
 
     /// Annotations that provide display-facing and operational information
@@ -119,7 +116,7 @@ public struct Tool: Hashable, Codable, Sendable {
         title: String? = nil,
         description: String?,
         inputSchema: Value,
-        annotations: Annotations = nil,
+        annotations: Annotations = .init(),
         outputSchema: Value? = nil,
         icons: [Icon]? = nil,
         meta: Metadata? = nil,
@@ -457,7 +454,7 @@ public enum CallTool: Method {
     }
 
     /// The result of a tool call: its content; at 2026-07-28, a request for
-    /// more input (see `inputRequired(_:requestState:meta:)`); or the task
+    /// more input (see ``inputRequired(_:meta:)``); or the task
     /// that runs the call (see ``task``).
     public struct Result: Hashable, Codable, Sendable {
         /// The unstructured content of the result.
@@ -478,13 +475,8 @@ public enum CallTool: Method {
             set { fatalError() }
         }
 
-        /// Requests the client must fulfill before the call can finish,
-        /// keyed by names the server chooses (SEP-2322).
-        public var inputRequests: [String: InputRequest]?
-
-        /// Opaque state the client echoes on the next round. The server
-        /// SDK seals it before it leaves the server.
-        public var requestState: String?
+        /// What the server asks the client for before the call can finish (SEP-2322).
+        public var inputRequirement: InputRequirement?
 
         /// The task that runs the call, when the server runs it as one
         /// (SEP-1686, SEP-2663). The result then has no content: read the
@@ -527,17 +519,14 @@ public enum CallTool: Method {
 
         /// A result that asks the client for input and a retry (SEP-2322).
         ///
-        /// Give at least one of `requests` and `requestState`. For clients
-        /// before 2026-07-28 the server sends the requests itself and calls
-        /// the handler again with the responses.
+        /// For clients before 2026-07-28 the server sends the requests itself
+        /// and calls the handler again with the responses.
         public static func inputRequired(
-            _ requests: [String: InputRequest]? = nil,
-            requestState: String? = nil,
+            _ requirement: InputRequirement,
             meta: Metadata? = nil
         ) -> Result {
             var result = Result(meta: meta)
-            result.inputRequests = requests
-            result.requestState = requestState
+            result.inputRequirement = requirement
             result.declaredResultType = .inputRequired
             return result
         }
@@ -556,7 +545,7 @@ public enum CallTool: Method {
         public var resultType: ResultType {
             if task != nil { return .task }
             return MRTR.resultType(
-                declared: declaredResultType, inputRequests: inputRequests, requestState: requestState)
+                declared: declaredResultType, inputRequirement: inputRequirement)
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
@@ -586,8 +575,8 @@ public enum CallTool: Method {
             var container = encoder.container(keyedBy: CodingKeys.self)
             if resultType == .inputRequired {
                 try container.encode(resultType, forKey: .resultType)
-                try container.encodeIfPresent(inputRequests, forKey: .inputRequests)
-                try container.encodeIfPresent(requestState, forKey: .requestState)
+                try container.encodeIfPresent(inputRequirement?.inputRequests, forKey: .inputRequests)
+                try container.encodeIfPresent(inputRequirement?.requestState, forKey: .requestState)
                 try container.encodeIfPresent(meta, forKey: .meta)
                 return
             }
@@ -618,9 +607,11 @@ public enum CallTool: Method {
                 return
             }
             if declaredResultType == .inputRequired {
-                inputRequests = try container.decodeIfPresent(
-                    [String: InputRequest].self, forKey: .inputRequests)
-                requestState = try container.decodeIfPresent(String.self, forKey: .requestState)
+                inputRequirement = try MRTR.decodeInputRequirement(
+                    from: container,
+                    requestsKey: .inputRequests,
+                    stateKey: .requestState,
+                    resultTypeKey: .resultType)
                 content = []
                 structuredContent = nil
                 isError = false

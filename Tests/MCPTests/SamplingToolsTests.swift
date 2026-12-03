@@ -90,13 +90,14 @@ private func makeServer(configuration: Server.Configuration = .default) async ->
             }
             let state = String(decoding: try JSONEncoder().encode(history), as: UTF8.self)
             return .inputRequired(
-                [
-                    "model": .sampling(
-                        .init(
-                            messages: history, maxTokens: 1000, tools: [weatherTool],
-                            toolChoice: history.count == 1 ? .init(mode: .auto) : nil))
-                ],
-                requestState: state)
+                .requests(
+                    [
+                        "model": .sampling(
+                            .init(
+                                messages: history, maxTokens: 1000, tools: [weatherTool],
+                                toolChoice: history.count == 1 ? .init(mode: .auto) : nil))
+                    ],
+                    requestState: state))
         case "sample":
             let raw = params.arguments?["params"] ?? [:]
             let sampling = try CreateSamplingMessage.Parameters(decoding: raw)
@@ -106,7 +107,7 @@ private func makeServer(configuration: Server.Configuration = .default) async ->
             return .init(content: [.text("sent")])
         case "ask":
             let raw = params.arguments?["params"] ?? [:]
-            return .inputRequired(["model": .sampling(try CreateSamplingMessage.Parameters(decoding: raw))])
+            return .inputRequired(.requests(["model": .sampling(try CreateSamplingMessage.Parameters(decoding: raw))]))
         default:
             throw MCPError.invalidParams("Unknown tool \(params.name)")
         }

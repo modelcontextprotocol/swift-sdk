@@ -89,7 +89,7 @@ func callTaskTool(_ params: CallTool.Parameters, context: Server.HandlerContext)
 
     case "test_tool_with_task":
         guard let name = params.inputResponses?["user_name"]?.elicitation?.content?["name"]?.stringValue else {
-            return .inputRequired(["user_name": .elicitation(message: "What is your name?", requestedSchema: nameSchema)])
+            return .inputRequired(.requests(["user_name": .elicitation(message: "What is your name?", requestedSchema: nameSchema)]))
         }
         return try await context.runAsTask { _ in text("Hello, \(name)!") }
 

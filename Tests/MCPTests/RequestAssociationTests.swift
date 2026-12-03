@@ -76,7 +76,7 @@ private struct Connection {
                 _ = try await context.requestElicitation(message: "Name?", requestedSchema: .init())
             case "bridge":
                 guard params.inputResponses?["model"] != nil else {
-                    return .inputRequired(["model": .sampling(.init(messages: [.user("Hi")], maxTokens: 10))])
+                    return .inputRequired(.requests(["model": .sampling(.init(messages: [.user("Hi")], maxTokens: 10))]))
                 }
             case "later":
                 // Runs after the handler returned, calling server directly with no client request.

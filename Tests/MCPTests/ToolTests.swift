@@ -65,10 +65,6 @@ struct ToolTests {
         let partialAnnotations = Tool.Annotations(title: "Partial Test")
         #expect(!partialAnnotations.isEmpty)
         #expect(partialAnnotations.title == "Partial Test")
-
-        // Initialize with nil literal
-        let nilAnnotations: Tool.Annotations = nil
-        #expect(nilAnnotations.isEmpty)
     }
 
     @Test("Tool Annotations encoding and decoding")
@@ -171,13 +167,13 @@ struct ToolTests {
         }
     }
 
-    @Test("Tool with nil literal annotations")
-    func testToolWithNilLiteralAnnotations() throws {
+    @Test("Tool with explicit empty annotations")
+    func testToolWithExplicitEmptyAnnotations() throws {
         let tool = Tool(
             name: "test_tool",
             description: "Test tool description",
             inputSchema: [:],
-            annotations: nil
+            annotations: .init()
         )
 
         #expect(tool.annotations.isEmpty)
@@ -185,7 +181,7 @@ struct ToolTests {
         let encoder = JSONEncoder()
         let data = try encoder.encode(tool)
 
-        // Verify that nil literal annotations are not included in the JSON
+        // Verify that empty annotations are not included in the JSON
         let jsonString = String(data: data, encoding: .utf8)!
         #expect(!jsonString.contains("\"annotations\""))
     }

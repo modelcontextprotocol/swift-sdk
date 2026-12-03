@@ -25,12 +25,13 @@ func registerDeployTool(on server: Server) async {
 
         // Round 1: ask, and keep what round 2 needs in requestState.
         return .inputRequired(
-            [
-                "confirm": .elicitation(
-                    message: "Deploy to \(environment)?",
-                    requestedSchema: .init(properties: ["confirm": ["type": "boolean"]], requiredProperties: ["confirm"]))
-            ],
-            requestState: "build-1234")
+            .requests(
+                [
+                    "confirm": .elicitation(
+                        message: "Deploy to \(environment)?",
+                        requestedSchema: .init(properties: ["confirm": ["type": "boolean"]], requiredProperties: ["confirm"]))
+                ],
+                requestState: "build-1234"))
     }
 }
 // endsnippet
@@ -40,11 +41,12 @@ func registerDeployTool(on server: Server) async {
 func summarizeWorkspace(_ params: CallTool.Parameters) -> CallTool.Result {
     let responses = params.inputResponses ?? [:]
     guard let roots = responses["roots"]?.roots, let summary = responses["summary"]?.sampling else {
-        return .inputRequired([
-            "roots": .listRoots,
-            "summary": .sampling(
-                .init(messages: [.user(.text("Summarize the workspace layout."))], maxTokens: 200)),
-        ])
+        return .inputRequired(
+            .requests([
+                "roots": .listRoots,
+                "summary": .sampling(
+                    .init(messages: [.user(.text("Summarize the workspace layout."))], maxTokens: 200)),
+            ]))
     }
     let text = "\(roots.count) roots. Model: \(summary.model)"
     return CallTool.Result(content: [.text(text)])
@@ -60,7 +62,7 @@ func confirmation(_ message: String, context: Server.HandlerContext) -> CallTool
             content: [.text("This tool needs a client with elicitation")],
             isError: true)
     }
-    return .inputRequired(["confirm": .elicitation(message: message)])
+    return .inputRequired(.requests(["confirm": .elicitation(message: message)]))
 }
 // endsnippet
 
@@ -95,7 +97,7 @@ func adviseTravel(_ params: CallTool.Parameters, maxRounds: Int = 4) throws -> C
         messages: history, maxTokens: 500, tools: [weatherTool],
         toolChoice: round >= maxRounds ? .init(mode: .none) : nil)
     let state = String(decoding: try JSONEncoder().encode(history), as: UTF8.self)
-    return .inputRequired(["model": .sampling(request)], requestState: state)
+    return .inputRequired(.requests(["model": .sampling(request)], requestState: state))
 }
 // endsnippet
 

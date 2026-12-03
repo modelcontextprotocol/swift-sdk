@@ -58,7 +58,7 @@ struct TaskResultDecodingTests {
         let malformed = self.malformed
         await server.setHandler(for: GetTask.self) { params, _ in
             TaskSnapshot(
-                taskID: params.taskID, status: .completed, createdAt: "now", lastUpdatedAt: "now",
+                taskID: params.taskID, status: .completed, createdAt: created, lastUpdatedAt: created,
                 result: malformed)
         }
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
@@ -146,27 +146,67 @@ struct TaskWireTests {
     func decodeGenerations() throws {
         let v1 = try decoded(
             TaskSnapshot.self,
-            #"{"taskId":"a","status":"working","createdAt":"x","lastUpdatedAt":"x","ttl":1000.7,"pollInterval":200}"#)
+            #"{"taskId":"a","status":"working","createdAt":"2026-09-21T14:13:20.250Z","lastUpdatedAt":"2026-09-21T14:13:20.250Z","ttl":1000.7,"pollInterval":200}"#)
         #expect(v1.generation == .v1)
         #expect(v1.timeToLive == .milliseconds(1000))
         #expect(v1.pollInterval == .milliseconds(200))
         let v2 = try decoded(
-            TaskSnapshot.self, #"{"taskId":"a","status":"some_new_status","createdAt":"x","ttlMs":null}"#)
+            TaskSnapshot.self,
+            #"{"taskId":"a","status":"some_new_status","createdAt":"2026-09-21T14:13:20.250Z","ttlMs":null}"#)
         #expect(v2.generation == .v2)
         #expect(v2.timeToLive == nil)
         #expect(v2.status == "some_new_status")
         #expect(!v2.status.isTerminal)
-        #expect(v2.lastUpdatedAt == "x")
+        #expect(v2.lastUpdatedAt == created)
+    }
+
+    @Test("TaskSnapshot decodes ISO 8601 timestamps and rejects missing or malformed ones")
+    func snapshotTimestamps() throws {
+        let fractionalExpected = Date(timeIntervalSince1970: 1_767_323_045.678)
+        let wholeExpected = Date(timeIntervalSince1970: 1_767_323_045)
+
+        let fractional = try decoded(
+            TaskSnapshot.self,
+            #"{"taskId":"t1","status":"working","createdAt":"2026-01-02T03:04:05.678Z","lastUpdatedAt":"2026-01-02T03:04:05Z","ttlMs":null}"#
+        )
+        #expect(fractional.createdAt == fractionalExpected)
+        #expect(fractional.lastUpdatedAt == wholeExpected)
+
+        let whole = try decoded(
+            TaskSnapshot.self,
+            #"{"taskId":"t2","status":"working","createdAt":"2026-01-02T03:04:05Z","lastUpdatedAt":"2026-01-02T03:04:05.678Z","ttlMs":null}"#
+        )
+        #expect(whole.createdAt == wholeExpected)
+        #expect(whole.lastUpdatedAt == fractionalExpected)
+
+        // Missing lastUpdatedAt falls back to createdAt.
+        let fallback = try decoded(
+            TaskSnapshot.self,
+            #"{"taskId":"t3","status":"working","createdAt":"2026-01-02T03:04:05.678Z","ttlMs":null}"#)
+        #expect(fallback.createdAt == fractionalExpected)
+        #expect(fallback.lastUpdatedAt == fractionalExpected)
+
+        // Missing createdAt or malformed createdAt / lastUpdatedAt throws DecodingError.
+        for bad in [
+            #"{"taskId":"t","status":"working","ttlMs":null}"#,
+            #"{"taskId":"t","status":"working","createdAt":"not-a-date","ttlMs":null}"#,
+            #"{"taskId":"t","status":"working","createdAt":"2026-01-02T03:04:05Z","lastUpdatedAt":"not-a-date","ttlMs":null}"#,
+        ] {
+            #expect(throws: DecodingError.self) {
+                try decoded(TaskSnapshot.self, bad)
+            }
+        }
     }
 
     @Test("A task decoded from the 2025-11-25 form equals the same task built in code")
     func equalityIgnoresGeneration() throws {
+        let wholeSecond = Date(timeIntervalSince1970: 1_790_000_000)
         let decodedV1 = try decoded(
             TaskSnapshot.self,
             #"{"taskId":"t","status":"working","createdAt":"2026-09-21T14:13:20Z","ttl":1000}"#)
         let built = TaskSnapshot(
-            taskID: "t", status: .working, createdAt: "2026-09-21T14:13:20Z",
-            lastUpdatedAt: "2026-09-21T14:13:20Z", timeToLive: .seconds(1))
+            taskID: "t", status: .working, createdAt: wholeSecond,
+            lastUpdatedAt: wholeSecond, timeToLive: .seconds(1))
         #expect(decodedV1.generation == .v1)
         #expect(built.generation == .v2)
         #expect(decodedV1 == built)
@@ -182,13 +222,13 @@ struct TaskWireTests {
         let expectedDuration = expected.map { Duration.milliseconds($0) }
         let v2 = try decoded(
             TaskSnapshot.self,
-            #"{"taskId":"a","status":"working","createdAt":"x","ttlMs":\#(literal),"pollIntervalMs":\#(literal)}"#)
+            #"{"taskId":"a","status":"working","createdAt":"2026-09-21T14:13:20.250Z","ttlMs":\#(literal),"pollIntervalMs":\#(literal)}"#)
         #expect(v2.generation == .v2)
         #expect(v2.timeToLive == expectedDuration)
         #expect(v2.pollInterval == expectedDuration)
         let v1 = try decoded(
             TaskSnapshot.self,
-            #"{"taskId":"a","status":"working","createdAt":"x","ttl":\#(literal),"pollInterval":\#(literal)}"#)
+            #"{"taskId":"a","status":"working","createdAt":"2026-09-21T14:13:20.250Z","ttl":\#(literal),"pollInterval":\#(literal)}"#)
         #expect(v1.generation == .v1)
         #expect(v1.timeToLive == expectedDuration)
         #expect(v1.pollInterval == expectedDuration)
@@ -210,11 +250,12 @@ struct TaskWireTests {
         // Floats from a dynamically typed peer, and null.
         let float = try decoded(
             TaskSnapshot.self,
-            #"{"taskId":"t","status":"working","createdAt":"x","ttlMs":300000.0,"pollIntervalMs":null}"#)
+            #"{"taskId":"t","status":"working","createdAt":"2026-09-21T14:13:20.250Z","ttlMs":300000.0,"pollIntervalMs":null}"#)
         #expect(float.timeToLive == .seconds(300))
         #expect(float.pollInterval == nil)
         let unlimited = try decoded(
-            TaskSnapshot.self, #"{"taskId":"t","status":"working","createdAt":"x","ttl":null,"pollInterval":5000.0}"#)
+            TaskSnapshot.self,
+            #"{"taskId":"t","status":"working","createdAt":"2026-09-21T14:13:20.250Z","ttl":null,"pollInterval":5000.0}"#)
         #expect(unlimited.generation == .v1)
         #expect(unlimited.timeToLive == nil)
         #expect(unlimited.pollInterval == .seconds(5))
@@ -367,8 +408,9 @@ struct TaskWireTests {
             id: "t", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name, createdAt: date,
             timeToLive: nil, pollInterval: nil)
         let snapshot = record.snapshot(detailed: true)
-        #expect(snapshot.createdAt == expected)
-        #expect(snapshot.lastUpdatedAt == expected)
+        let wire = try encoded(snapshot).objectValue
+        #expect(wire?["createdAt"] == .string(expected))
+        #expect(wire?["lastUpdatedAt"] == .string(expected))
     }
 
     @Test(
@@ -1151,7 +1193,7 @@ struct StatelessTaskServerTests {
     func applicationHandlerWins() async throws {
         let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         await server.setHandler(for: GetTask.self) { params, _ in
-            TaskSnapshot(taskID: params.taskID, status: .completed, createdAt: "c", lastUpdatedAt: "c")
+            TaskSnapshot(taskID: params.taskID, status: .completed, createdAt: created, lastUpdatedAt: created)
         }
         await server.serveTasks()
         let wire = WireExchange(server: server)
@@ -1185,7 +1227,7 @@ struct StatelessTaskServerTests {
         }
         await server.setHandler(for: CallTool.self) { params, context in
             guard let name = params.inputResponses?["n"]?.elicitation?.content?["name"]?.stringValue else {
-                return .inputRequired(["n": .elicitation(message: "Name?")])
+                return .inputRequired(.requests(["n": .elicitation(message: "Name?")]))
             }
             return try await context.runAsTask { _ in .init(content: [.text("Hello, \(name)")]) }
         }
@@ -2898,7 +2940,7 @@ struct ClientTaskEdgeTests {
     @Test("A task created already finished is read with tasks/get for its outcome")
     func createdFinished() async throws {
         let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
-        let stamp = TaskTimestamp.string(from: Date())
+        let stamp = Date()
         await server.setHandler(for: GetTask.self) { params, _ in
             var task = TaskSnapshot(
                 taskID: params.taskID, status: params.taskID == "done" ? .completed : .failed, createdAt: stamp,

@@ -271,6 +271,113 @@ struct WireGoldenTests {
         #expect(clientInfoValue == serverInfoValue)
         #expect(try JSONDecoder().decode(Initialize.Result.self, from: Data(resultWire.utf8)) == result)
     }
+
+    @Test("InputRequirement wire goldens for requests, requests with state, state alone, and empty input_required")
+    func testInputRequirementWireGoldens() throws {
+        let requestsOnly = CallTool.Result.inputRequired(.requests(["roots": .listRoots]))
+        let requestsOnlyWire =
+            #"{"inputRequests":{"roots":{"method":"roots/list","params":{}}},"resultType":"input_required"}"#
+        #expect(try wireString(requestsOnly) == requestsOnlyWire)
+        #expect(try JSONDecoder().decode(CallTool.Result.self, from: Data(requestsOnlyWire.utf8)) == requestsOnly)
+
+        let withState = CallTool.Result.inputRequired(.requests(["roots": .listRoots], requestState: "s1"))
+        let withStateWire =
+            #"{"inputRequests":{"roots":{"method":"roots/list","params":{}}},"requestState":"s1","resultType":"input_required"}"#
+        #expect(try wireString(withState) == withStateWire)
+        #expect(try JSONDecoder().decode(CallTool.Result.self, from: Data(withStateWire.utf8)) == withState)
+
+        let stateOnly = CallTool.Result.inputRequired(.requestState("s2"))
+        let stateOnlyWire = #"{"requestState":"s2","resultType":"input_required"}"#
+        #expect(try wireString(stateOnly) == stateOnlyWire)
+        #expect(try JSONDecoder().decode(CallTool.Result.self, from: Data(stateOnlyWire.utf8)) == stateOnly)
+
+        let emptyInputRequired = Data(#"{"resultType":"input_required"}"#.utf8)
+        let decoders: [() throws -> Void] = [
+            { _ = try JSONDecoder().decode(CallTool.Result.self, from: emptyInputRequired) },
+            { _ = try JSONDecoder().decode(GetPrompt.Result.self, from: emptyInputRequired) },
+            { _ = try JSONDecoder().decode(ReadResource.Result.self, from: emptyInputRequired) },
+        ]
+        for decodeEmpty in decoders {
+            do {
+                try decodeEmpty()
+                Issue.record("Expected DecodingError.dataCorrupted for empty input_required result")
+            } catch DecodingError.dataCorrupted {
+                // Expected
+            }
+        }
+    }
+
+    @Test("Server.Capabilities.Tasks wire golden and lenient marker decoding")
+    func testServerCapabilitiesTasksWireGolden() throws {
+        let tasks = Server.Capabilities.Tasks(
+            list: .init(),
+            cancel: .init(),
+            requests: .init(tools: .init(call: .init()))
+        )
+        let expectedWire = #"{"cancel":{},"list":{},"requests":{"tools":{"call":{}}}}"#
+        #expect(try wireString(tasks) == expectedWire)
+        expectWire(
+            try Value(encoding: tasks),
+            matches: try wireJSON(#"{"list":{},"cancel":{},"requests":{"tools":{"call":{}}}}"#)
+        )
+        #expect(try JSONDecoder().decode(Server.Capabilities.Tasks.self, from: Data(expectedWire.utf8)) == tasks)
+
+        let lenient = try JSONDecoder().decode(
+            Server.Capabilities.Tasks.self,
+            from: Data(#"{"list":{"x":1}}"#.utf8)
+        )
+        #expect(lenient == Server.Capabilities.Tasks(list: .init()))
+    }
+
+    @Test("GetTask.request merges _meta into params._meta and decodes back")
+    func testGetTaskRequestMetaWireGolden() throws {
+        let meta = Metadata(fields: ["trace": .string("abc")])
+        let request = GetTask.request(.init(taskID: "t1"), id: .number(7), meta: meta)
+        let expectedWire =
+            #"{"id":7,"jsonrpc":"2.0","method":"tasks/get","params":{"_meta":{"trace":"abc"},"taskId":"t1"}}"#
+        #expect(try wireString(request) == expectedWire)
+
+        let decoded = try JSONDecoder().decode(Request<GetTask>.self, from: Data(expectedWire.utf8))
+        #expect(decoded == request)
+        #expect(decoded.params == GetTask.Parameters(taskID: "t1"))
+        #expect(decoded.meta == meta)
+    }
+
+    @Test("TaskSnapshot v1 and v2 tasks/get results encode byte-identical ISO 8601 UTC millisecond timestamps")
+    func testTaskSnapshotWireGoldens() throws {
+        let createdAt = Date(timeIntervalSince1970: 1_790_000_000.25)
+        let updatedAt = Date(timeIntervalSince1970: 1_790_000_005.5)
+
+        let v2 = TaskSnapshot(
+            taskID: "t1",
+            status: .working,
+            createdAt: createdAt,
+            lastUpdatedAt: updatedAt,
+            timeToLive: .seconds(60),
+            pollInterval: .milliseconds(500)
+        )
+        let expectedV2Result =
+            #"{"createdAt":"2026-09-21T14:13:20.250Z","lastUpdatedAt":"2026-09-21T14:13:25.500Z","pollIntervalMs":500,"status":"working","taskId":"t1","ttlMs":60000}"#
+        let expectedV2Response = #"{"id":1,"jsonrpc":"2.0","result":\#(expectedV2Result)}"#
+        #expect(try wireString(v2) == expectedV2Result)
+        #expect(try wireString(GetTask.response(id: .number(1), result: v2)) == expectedV2Response)
+        let decodedV2 = try JSONDecoder().decode(GetTask.Result.self, from: Data(expectedV2Result.utf8))
+        #expect(decodedV2 == v2)
+        #expect(decodedV2.createdAt == createdAt)
+        #expect(decodedV2.lastUpdatedAt == updatedAt)
+
+        let v1 = v2.shaped(as: .v1)
+        let expectedV1Result =
+            #"{"createdAt":"2026-09-21T14:13:20.250Z","lastUpdatedAt":"2026-09-21T14:13:25.500Z","pollInterval":500,"status":"working","taskId":"t1","ttl":60000}"#
+        let expectedV1Response = #"{"id":2,"jsonrpc":"2.0","result":\#(expectedV1Result)}"#
+        #expect(try wireString(v1) == expectedV1Result)
+        #expect(try wireString(GetTask.response(id: .number(2), result: v1)) == expectedV1Response)
+        let decodedV1 = try JSONDecoder().decode(GetTask.Result.self, from: Data(expectedV1Result.utf8))
+        #expect(decodedV1 == v1)
+        #expect(decodedV1.generation == .v1)
+        #expect(decodedV1.createdAt == createdAt)
+        #expect(decodedV1.lastUpdatedAt == updatedAt)
+    }
 }
 
 @Suite("Data URL String Tests")

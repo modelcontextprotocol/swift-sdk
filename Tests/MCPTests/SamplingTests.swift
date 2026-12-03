@@ -1102,7 +1102,9 @@ struct SamplingContextInclusionCapTests {
                     messages: [.user("hi")], includeContext: requested, maxTokens: 10)
             } else if params.inputResponses?["model"] == nil {
                 return .inputRequired(
-                    ["model": .sampling(.init(messages: [.user("hi")], includeContext: requested, maxTokens: 10))])
+                    .requests([
+                        "model": .sampling(.init(messages: [.user("hi")], includeContext: requested, maxTokens: 10))
+                    ]))
             }
             return .init(content: [.text("done")])
         }

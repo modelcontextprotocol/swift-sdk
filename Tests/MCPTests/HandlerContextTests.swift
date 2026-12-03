@@ -1080,8 +1080,8 @@ struct HandlerContextTests {
             return TaskSnapshot(
                 taskID: params.taskID,
                 status: .completed,
-                createdAt: "2026-01-01T00:00:00Z",
-                lastUpdatedAt: "2026-01-01T00:00:00Z"
+                createdAt: Date(timeIntervalSince1970: 1_767_225_600),
+                lastUpdatedAt: Date(timeIntervalSince1970: 1_767_225_600)
             )
         }
         // serveTasks installs defaults only where no app handler exists.

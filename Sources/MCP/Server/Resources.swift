@@ -413,7 +413,7 @@ public enum ReadResource: Method {
     }
 
     /// The resource contents, or, at 2026-07-28, a request for more input
-    /// (see `inputRequired(_:requestState:meta:)`).
+    /// (see ``inputRequired(_:meta:)``).
     public struct Result: Hashable, Codable, Sendable, CacheableResult {
         /// The contents of the resource, empty when the result asks for input.
         public let contents: [Resource.Content]
@@ -432,13 +432,8 @@ public enum ReadResource: Method {
         /// Who may reuse the result (SEP-2549).
         public var cacheScope: CacheScope?
 
-        /// Requests the client must fulfill before the resource can be
-        /// read, keyed by names the server chooses (SEP-2322).
-        public var inputRequests: [String: InputRequest]?
-
-        /// Opaque state the client echoes on the next round. The server
-        /// SDK seals it before it leaves the server.
-        public var requestState: String?
+        /// What the server asks the client for before the resource can be read (SEP-2322).
+        public var inputRequirement: InputRequirement?
 
         private var declaredResultType: ResultType?
 
@@ -457,17 +452,14 @@ public enum ReadResource: Method {
 
         /// A result that asks the client for input and a retry (SEP-2322).
         ///
-        /// Give at least one of `requests` and `requestState`. For clients
-        /// before 2026-07-28 the server sends the requests itself and calls
-        /// the handler again with the responses.
+        /// For clients before 2026-07-28 the server sends the requests itself
+        /// and calls the handler again with the responses.
         public static func inputRequired(
-            _ requests: [String: InputRequest]? = nil,
-            requestState: String? = nil,
+            _ requirement: InputRequirement,
             meta: Metadata? = nil
         ) -> Result {
             var result = Result(contents: [], meta: meta)
-            result.inputRequests = requests
-            result.requestState = requestState
+            result.inputRequirement = requirement
             result.declaredResultType = .inputRequired
             return result
         }
@@ -475,7 +467,7 @@ public enum ReadResource: Method {
         /// ``ResultType/inputRequired`` when the server asks for input.
         public var resultType: ResultType {
             MRTR.resultType(
-                declared: declaredResultType, inputRequests: inputRequests, requestState: requestState)
+                declared: declaredResultType, inputRequirement: inputRequirement)
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
@@ -490,8 +482,8 @@ public enum ReadResource: Method {
             var container = encoder.container(keyedBy: CodingKeys.self)
             if resultType == .inputRequired {
                 try container.encode(resultType, forKey: .resultType)
-                try container.encodeIfPresent(inputRequests, forKey: .inputRequests)
-                try container.encodeIfPresent(requestState, forKey: .requestState)
+                try container.encodeIfPresent(inputRequirement?.inputRequests, forKey: .inputRequests)
+                try container.encodeIfPresent(inputRequirement?.requestState, forKey: .requestState)
                 try container.encodeIfPresent(meta, forKey: .meta)
                 return
             }
@@ -507,9 +499,11 @@ public enum ReadResource: Method {
                 try container.decodeIfPresent(ResultType.self, forKey: .resultType))
             meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             if declaredResultType == .inputRequired {
-                inputRequests = try container.decodeIfPresent(
-                    [String: InputRequest].self, forKey: .inputRequests)
-                requestState = try container.decodeIfPresent(String.self, forKey: .requestState)
+                inputRequirement = try MRTR.decodeInputRequirement(
+                    from: container,
+                    requestsKey: .inputRequests,
+                    stateKey: .requestState,
+                    resultTypeKey: .resultType)
                 contents = []
                 return
             }

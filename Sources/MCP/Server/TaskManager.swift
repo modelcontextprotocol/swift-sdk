@@ -162,8 +162,8 @@ public struct TaskRecord: Hashable, Codable, Sendable {
             taskID: id,
             status: status,
             statusMessage: statusMessage,
-            createdAt: TaskTimestamp.string(from: createdAt),
-            lastUpdatedAt: TaskTimestamp.string(from: lastUpdatedAt),
+            createdAt: createdAt,
+            lastUpdatedAt: lastUpdatedAt,
             timeToLive: timeToLive,
             pollInterval: pollInterval)
         switch generation {

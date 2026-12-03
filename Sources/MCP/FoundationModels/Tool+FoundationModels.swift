@@ -34,7 +34,7 @@ import Foundation
             title: String? = nil,
             description: String?,
             arguments: Arguments.Type,
-            annotations: Annotations = nil,
+            annotations: Annotations = .init(),
             icons: [Icon]? = nil,
             meta: Metadata? = nil,
             execution: Execution? = nil
@@ -67,7 +67,7 @@ import Foundation
             description: String?,
             arguments: Arguments.Type,
             output: Output.Type,
-            annotations: Annotations = nil,
+            annotations: Annotations = .init(),
             icons: [Icon]? = nil,
             meta: Metadata? = nil,
             execution: Execution? = nil
@@ -97,7 +97,7 @@ import Foundation
         public init<T: FoundationModels.Tool>(
             _ tool: T,
             title: String? = nil,
-            annotations: Annotations = nil,
+            annotations: Annotations = .init(),
             icons: [Icon]? = nil,
             meta: Metadata? = nil,
             execution: Execution? = nil

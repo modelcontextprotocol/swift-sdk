@@ -53,7 +53,7 @@ private func makeServer(
             return .init(content: [])
         case "confirm":
             guard params.inputResponses?["ok"]?.elicitation?.action == .accept else {
-                return .inputRequired(["ok": .elicitation(message: "Proceed?")])
+                return .inputRequired(.requests(["ok": .elicitation(message: "Proceed?")]))
             }
             return .init(content: [.text("confirmed")])
         default:
@@ -329,7 +329,7 @@ struct RequestLifecycleTests {
         let retryCancelled = Flag()
         await server.setHandler(for: CallTool.self) { params, _ in
             guard params.inputResponses != nil else {
-                return .inputRequired(["ok": .elicitation(message: "Proceed?")])
+                return .inputRequired(.requests(["ok": .elicitation(message: "Proceed?")]))
             }
             await retried.set()
             do {

@@ -596,7 +596,7 @@ struct ProgressTests {
         await server.setHandler(for: CallTool.self) { params, context in
             if params.inputResponses?["confirm"] == nil {
                 try await context.reportProgress(1, total: 2, message: "round-1")
-                return .inputRequired(["confirm": .elicitation(message: "Proceed?")])
+                return .inputRequired(.requests(["confirm": .elicitation(message: "Proceed?")]))
             }
             try await context.reportProgress(2, total: 2, message: "round-2")
             return .init(content: [.text("complete")])

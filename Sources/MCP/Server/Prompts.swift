@@ -345,7 +345,7 @@ public enum GetPrompt: Method {
     }
 
     /// The prompt, or, at 2026-07-28, a request for more input (see
-    /// `inputRequired(_:requestState:meta:)`).
+    /// ``inputRequired(_:meta:)``).
     public struct Result: Hashable, Codable, Sendable {
         /// A description of the prompt.
         public let description: String?
@@ -361,13 +361,8 @@ public enum GetPrompt: Method {
             set { fatalError() }
         }
 
-        /// Requests the client must fulfill before the prompt can be
-        /// returned, keyed by names the server chooses (SEP-2322).
-        public var inputRequests: [String: InputRequest]?
-
-        /// Opaque state the client echoes on the next round. The server
-        /// SDK seals it before it leaves the server.
-        public var requestState: String?
+        /// What the server asks the client for before the prompt can be returned (SEP-2322).
+        public var inputRequirement: InputRequirement?
 
         private var declaredResultType: ResultType?
 
@@ -384,17 +379,14 @@ public enum GetPrompt: Method {
 
         /// A result that asks the client for input and a retry (SEP-2322).
         ///
-        /// Give at least one of `requests` and `requestState`. For clients
-        /// before 2026-07-28 the server sends the requests itself and calls
-        /// the handler again with the responses.
+        /// For clients before 2026-07-28 the server sends the requests itself
+        /// and calls the handler again with the responses.
         public static func inputRequired(
-            _ requests: [String: InputRequest]? = nil,
-            requestState: String? = nil,
+            _ requirement: InputRequirement,
             meta: Metadata? = nil
         ) -> Result {
             var result = Result(messages: [], meta: meta)
-            result.inputRequests = requests
-            result.requestState = requestState
+            result.inputRequirement = requirement
             result.declaredResultType = .inputRequired
             return result
         }
@@ -402,7 +394,7 @@ public enum GetPrompt: Method {
         /// ``ResultType/inputRequired`` when the server asks for input.
         public var resultType: ResultType {
             MRTR.resultType(
-                declared: declaredResultType, inputRequests: inputRequests, requestState: requestState)
+                declared: declaredResultType, inputRequirement: inputRequirement)
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
@@ -415,8 +407,8 @@ public enum GetPrompt: Method {
             var container = encoder.container(keyedBy: CodingKeys.self)
             if resultType == .inputRequired {
                 try container.encode(resultType, forKey: .resultType)
-                try container.encodeIfPresent(inputRequests, forKey: .inputRequests)
-                try container.encodeIfPresent(requestState, forKey: .requestState)
+                try container.encodeIfPresent(inputRequirement?.inputRequests, forKey: .inputRequests)
+                try container.encodeIfPresent(inputRequirement?.requestState, forKey: .requestState)
                 try container.encodeIfPresent(meta, forKey: .meta)
                 return
             }
@@ -431,9 +423,11 @@ public enum GetPrompt: Method {
                 try container.decodeIfPresent(ResultType.self, forKey: .resultType))
             meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             if declaredResultType == .inputRequired {
-                inputRequests = try container.decodeIfPresent(
-                    [String: InputRequest].self, forKey: .inputRequests)
-                requestState = try container.decodeIfPresent(String.self, forKey: .requestState)
+                inputRequirement = try MRTR.decodeInputRequirement(
+                    from: container,
+                    requestsKey: .inputRequests,
+                    stateKey: .requestState,
+                    resultTypeKey: .resultType)
                 description = nil
                 messages = []
                 return

@@ -307,7 +307,7 @@ The same handlers answer both eras. At 2025-11-25 an SDK server sends the input 
 
 ### Manual loop
 
-With the loop disabled, inspect `resultType`, fulfill `inputRequests` and retry:
+With the loop disabled, inspect `inputRequirement`, fulfill any requests and retry:
 
 %include Examples/Snippets/Client/MultiRoundTrip.swift mrtr-manual
 
@@ -377,7 +377,7 @@ A server that declares the skills extension (SEP-2640) serves skills: directorie
 | `readResourceDirectory(uri:cursor:)` | `resources/directory/read` | Only when the server declares `directoryRead` |
 | `loadSkill(_:options:)`, `loadSkill(uri:options:)` | `resources/read` of `SKILL.md` | Verified; see below |
 
-Each throws -32601 without a request when the server does not declare the extension (`serverSkills` is `nil`), or `directoryRead` for directory reads.
+Each throws -32601 without a request when the server does not declare the extension (`connectionInfo?.capabilities.skills` is `nil`), or `directoryRead` for directory reads.
 
 `loadSkill` reads the skill's `SKILL.md`, and nothing else, then checks it against the entry: its length against `size`, its SHA-256 against `digest`, and its YAML frontmatter, field by field, against the entry's `frontmatter`. The `LoadedSkill` it returns holds the entry and the verified content. `read(path:)` resolves a path against the skill's root, fetches the file and verifies it the same way; a file the entry does not list, or a path that leaves the skill, is refused without a request. For a dynamic skill, `read(uri:)` refuses a URI outside the root, or with a `.` or `..` segment (`%2e%2e` too). `contents(ofDirectory:)` lists a directory from the entry. Nothing is fetched on connection or on listing.
 

@@ -261,7 +261,7 @@ At handshake, `subscriptions/listen` fails with -32601 "requires protocol versio
 
 A `tools/call`, `prompts/get` or `resources/read` handler sometimes needs input from the client: a user confirmation, a model completion or the client's roots. At 2026-07-28 a server cannot send requests to the client. Instead, the handler returns an input-required result (SEP-2322):
 
-1. The handler returns `.inputRequired(_:requestState:meta:)` with input requests keyed by names it chooses, and optional `requestState`.
+1. The handler returns `.inputRequired(_:meta:)` with an `InputRequirement` — `.requests(_:requestState:)` for input requests keyed by names it chooses (with optional `requestState`), or `.requestState(_:)` for state alone.
 2. The client fulfills each request and sends the same request again, with `inputResponses` under the same keys and `requestState` echoed.
 3. The SDK calls the handler again. The handler finds the answers in `params.inputResponses` and the state in `params.requestState`.
 
@@ -271,6 +271,7 @@ The pieces:
 
 | Type | Values |
 | --- | --- |
+| `InputRequirement` | `.requests([String: InputRequest], requestState: String? = nil)`, `.requestState(String)` |
 | `InputRequest` | `.elicitation(_:)` (also `.elicitation(message:requestedSchema:)` for a form), `.sampling(_:)`, `.listRoots` |
 | `InputResponse` | Read with `.elicitation`, `.sampling` or `.roots` |
 | `requestState` | A string the handler writes and reads as plaintext. The SDK seals it on the way out. |
@@ -278,7 +279,7 @@ The pieces:
 
 A `data:` URL string in an answer arrives as a `.string`, as in [tool arguments](#calling-tools): in the `content` of an elicitation, for example text that a user typed into a form, and in the `input` of a sampling tool use. The same applies to the results of `requestElicitation` and `requestSampling`.
 
-A result may carry `requestState` without input requests. The client then retries with the state and no responses, which lets a long operation continue in steps.
+A result may carry `requestState` without input requests (`.inputRequired(.requestState(...))`). The client then retries with the state and no responses, which lets a long operation continue in steps.
 
 ### Several requests in one round
 
@@ -321,7 +322,7 @@ A sampling request can give the client's model tools (SEP-1577). The tools need 
 | Code | Cause |
 | --- | --- |
 | -32603 | The result has both content and input requests or `requestState`. Content is `content`, `structuredContent` or `isError` for tools; `messages` or `description` for prompts; `contents`, `timeToLive` or `cacheScope` for resources. |
-| -32603 | `.inputRequired()` with neither input requests nor `requestState` |
+| -32603 | `.inputRequired(.requests([:]))` with no `requestState` |
 | -32603 | (Handshake) The 10th handler call still asks for input |
 | -32603 | (Handshake) The client failed one of the bridged requests |
 | -32603 | A sampling request breaks the rules for tool uses and tool results |

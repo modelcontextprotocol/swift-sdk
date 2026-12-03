@@ -22,7 +22,7 @@ private func makeRoundTripServer(
         case "confirm":
             guard let answer = responses["confirm"]?.elicitation else {
                 return .inputRequired(
-                    ["confirm": .elicitation(message: "Proceed?")], requestState: "pending:\(params.name)")
+                    .requests(["confirm": .elicitation(message: "Proceed?")], requestState: "pending:\(params.name)"))
             }
             return .init(content: [.text("\(answer.action.rawValue) \(params.requestState ?? "-")")])
         case "rounds":
@@ -30,31 +30,32 @@ private func makeRoundTripServer(
                 return .init(content: [.text("root \(root.uri)")])
             }
             if params.requestState == "one", responses["model"]?.sampling != nil {
-                return .inputRequired(["roots": .listRoots], requestState: "two")
+                return .inputRequired(.requests(["roots": .listRoots], requestState: "two"))
             }
             return .inputRequired(
-                ["model": .sampling(.init(messages: [.user(.text("Hi"))], maxTokens: 10))], requestState: "one")
+                .requests(
+                    ["model": .sampling(.init(messages: [.user(.text("Hi"))], maxTokens: 10))], requestState: "one"))
         case "both":
             var result = CallTool.Result(content: [.text("done")])
-            result.inputRequests = ["confirm": .elicitation(message: "Proceed?")]
+            result.inputRequirement = .requests(["confirm": .elicitation(message: "Proceed?")])
             return result
         case "forever":
-            return .inputRequired(requestState: "again")
+            return .inputRequired(.requestState("again"))
         case "empty":
-            return .inputRequired([:])
+            return .inputRequired(.requests([:]))
         default:
             throw MCPError.invalidParams("Unknown tool \(params.name)")
         }
     }
     await server.setHandler(for: GetPrompt.self) { params, _ in
         guard let topic = params.inputResponses?["topic"]?.elicitation?.content?["topic"]?.stringValue else {
-            return .inputRequired(["topic": .elicitation(message: "Topic?")])
+            return .inputRequired(.requests(["topic": .elicitation(message: "Topic?")]))
         }
         return .init(messages: [.user(.text("About \(topic)"))])
     }
     await server.setHandler(for: ReadResource.self) { params, _ in
         guard params.inputResponses?["ok"]?.elicitation?.action == .accept else {
-            return .inputRequired(["ok": .elicitation(message: "Read \(params.uri)?")])
+            return .inputRequired(.requests(["ok": .elicitation(message: "Read \(params.uri)?")]))
         }
         return .init(contents: [.text("secret", uri: params.uri)])
     }
@@ -153,7 +154,7 @@ struct MultiRoundTripWireTests {
 
     @Test("Input-required results carry resultType and no content")
     func testInputRequiredResultCoding() throws {
-        let result = CallTool.Result.inputRequired(["x": .listRoots], requestState: "s")
+        let result = CallTool.Result.inputRequired(.requests(["x": .listRoots], requestState: "s"))
         #expect(result.resultType == .inputRequired)
         let value = try Value(encoding: result)
         #expect(
@@ -173,8 +174,10 @@ struct MultiRoundTripWireTests {
 
         let prompt = try GetPrompt.Result(decoding: ["resultType": "input_required", "requestState": "p"])
         #expect(prompt.resultType == .inputRequired && prompt.messages.isEmpty)
-        let resource = try ReadResource.Result(decoding: ["resultType": "input_required"])
-        #expect(resource.resultType == .inputRequired && resource.inputRequests == nil)
+        #expect(prompt.inputRequirement == .requestState("p"))
+        #expect(throws: DecodingError.self) {
+            try ReadResource.Result(decoding: ["resultType": "input_required"])
+        }
     }
 
     @Test("Params carry inputResponses and requestState; null responses are rejected")
@@ -362,9 +365,13 @@ struct MultiRoundTripTests {
 
         let first = try await client.send(CallTool.request(.init(name: "confirm"))).value
         #expect(first.resultType == .inputRequired)
-        let sealed = try #require(first.requestState)
+        guard case .requests(let requests, requestState: let sealedState)? = first.inputRequirement else {
+            Issue.record("Expected .requests inputRequirement, got \(String(describing: first.inputRequirement))")
+            return
+        }
+        let sealed = try #require(sealedState)
         #expect(sealed.hasPrefix("v1.") && !sealed.contains("pending"))
-        #expect(first.inputRequests?["confirm"] == .elicitation(message: "Proceed?"))
+        #expect(requests["confirm"] == .elicitation(message: "Proceed?"))
 
         let answer: [String: InputResponse] = ["confirm": .elicitation(.init(action: .accept))]
         let second = try await client.send(
@@ -395,7 +402,9 @@ struct MultiRoundTripTests {
         let client = try await connect(server, multiRoundTrip: .init(isEnabled: false))
         defer { Task { await client.disconnect(); await server.stop() } }
         let result = try await client.send(CallTool.request(.init(name: "confirm"))).value
-        #expect(result.requestState == "pending:confirm")
+        #expect(
+            result.inputRequirement
+                == .requests(["confirm": .elicitation(message: "Proceed?")], requestState: "pending:confirm"))
     }
 
     @Test("Input requests the client cannot fulfill fail with -32021")
@@ -451,8 +460,9 @@ struct MultiRoundTripTests {
                 return .init(content: [.text("answered", annotations: nil, meta: nil)])
             }
             return .inputRequired(
-                ["voice": .elicitation(.unknown(mode: .init(rawValue: "voice"), ["message": "Say it"]))],
-                requestState: "s")
+                .requests(
+                    ["voice": .elicitation(.unknown(mode: .init(rawValue: "voice"), ["message": "Say it"]))],
+                    requestState: "s"))
         }
         return server
     }
@@ -505,7 +515,7 @@ struct MultiRoundTripTests {
         let response: Value = ["approved": true, "note": "data:,ok"]
         await server.setHandler(for: CallTool.self) { params, _ in
             guard let answer = params.inputResponses?["approve"] else {
-                return .inputRequired(["approve": .unknown(method: Approve.name, params: request)])
+                return .inputRequired(.requests(["approve": .unknown(method: Approve.name, params: request)]))
             }
             // The result reaches the tool as the client's handler returned it.
             return .init(content: [.text(answer == .unknown(response) ? "kept" : "\(answer)", annotations: nil, meta: nil)])
@@ -532,7 +542,8 @@ struct MultiRoundTripTests {
         let server = Server(info: .init(name: "mrtr", version: "1.0"), capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { params, _ in
             guard let sampled = params.inputResponses?["model"]?.sampling else {
-                return .inputRequired(["model": .sampling(.init(messages: [.user(.text("data:,hello"))], maxTokens: 10))])
+                return .inputRequired(
+                    .requests(["model": .sampling(.init(messages: [.user(.text("data:,hello"))], maxTokens: 10))]))
             }
             guard case .single(.text(let text)) = sampled.content else { throw MCPError.internalError("Not text") }
             return .init(content: [.text(text, annotations: nil, meta: nil)])
@@ -655,7 +666,10 @@ struct MultiRoundTripTests {
         defer { Task { await client.disconnect(); await server.stop() } }
 
         let first = try await client.send(CallTool.request(.init(name: "confirm"))).value
-        let state = try #require(first.requestState)
+        guard case .requests(_, requestState: let state?) = first.inputRequirement else {
+            Issue.record("Expected requestState in inputRequirement, got \(String(describing: first.inputRequirement))")
+            return
+        }
         let answer: [String: InputResponse] = ["confirm": .elicitation(.init(action: .accept))]
         let retry = try await client.send(
             CallTool.request(.init(name: "confirm", inputResponses: answer, requestState: state))
@@ -680,7 +694,10 @@ struct MultiRoundTripTests {
         defer { Task { await client.disconnect(); await server.stop() } }
 
         let first = try await client.send(CallTool.request(.init(name: "confirm"))).value
-        let state = try #require(first.requestState)
+        guard case .requests(_, requestState: let state?) = first.inputRequirement else {
+            Issue.record("Expected requestState in inputRequirement, got \(String(describing: first.inputRequirement))")
+            return
+        }
         let answer: [String: InputResponse] = ["confirm": .elicitation(.init(action: .accept))]
         await #expect {
             _ = try await client.send(
@@ -698,7 +715,7 @@ struct MultiRoundTripTests {
         await server.setHandler(for: CallTool.self) { _, _ in
             var requests: [String: InputRequest] = [:]
             for index in 0..<17 { requests["e\(index)"] = .elicitation(message: "Q\(index)?") }
-            return .inputRequired(requests, requestState: "s")
+            return .inputRequired(.requests(requests, requestState: "s"))
         }
         let elicitations = Counter()
         let client = try await connect(server) { await answerEverything($0, elicitations: elicitations) }
@@ -784,7 +801,7 @@ struct MultiRoundTripTests {
         let server = Server(info: .init(name: "poll", version: "1.0"), capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { _, _ in
             await calls.increment()
-            if await calls.value < 3 { return .inputRequired(requestState: "working") }
+            if await calls.value < 3 { return .inputRequired(.requestState("working")) }
             return .init(content: [.text("done")])
         }
         let client = try await connect(server, mode: .handshake)
@@ -1008,7 +1025,7 @@ private func makeLateAskingServer() async -> (Server, AskProgress) {
             for _ in 0..<1000 where await !progress.isReleased(round) { try? await Task.sleep(for: .microseconds(100)) }
         }
         await progress.finish()
-        return .inputRequired(["confirm": .elicitation(message: "Proceed?")])
+        return .inputRequired(.requests(["confirm": .elicitation(message: "Proceed?")]))
     }
     return (server, progress)
 }

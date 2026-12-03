@@ -87,19 +87,21 @@ private func makeDemoServer(
         case "deploy":
             guard let answer = responses["confirm"]?.elicitation else {
                 return .inputRequired(
-                    [
-                        "confirm": .elicitation(
-                            message: "Deploy to prod?",
-                            requestedSchema: .init(properties: ["confirm": ["type": "boolean"]]))
-                    ],
-                    requestState: "deploy")
+                    .requests(
+                        [
+                            "confirm": .elicitation(
+                                message: "Deploy to prod?",
+                                requestedSchema: .init(properties: ["confirm": ["type": "boolean"]]))
+                        ],
+                        requestState: "deploy"))
             }
             return .init(content: [text(answer.action == .accept ? "deployed" : "not deployed")])
         case "summarize":
             guard let completion = responses["summary"]?.sampling else {
-                return .inputRequired([
-                    "summary": .sampling(.init(messages: [.user(.text("Summarize this"))], maxTokens: 100))
-                ])
+                return .inputRequired(
+                    .requests([
+                        "summary": .sampling(.init(messages: [.user(.text("Summarize this"))], maxTokens: 100))
+                    ]))
             }
             return .init(content: completion.content.blocks.compactMap {
                 if case .text(let string) = $0 { return text(string) }
@@ -107,15 +109,16 @@ private func makeDemoServer(
             })
         case "where":
             guard let roots = responses["roots"]?.roots else {
-                return .inputRequired(["roots": .listRoots])
+                return .inputRequired(.requests(["roots": .listRoots]))
             }
             return .init(content: roots.map { text($0.uri) })
         case "open-docs":
             guard let answer = responses["open"]?.elicitation else {
-                return .inputRequired([
-                    "open": .elicitation(
-                        .url(.init(message: "Read the docs", url: "https://example.com/docs", elicitationID: "docs")))
-                ])
+                return .inputRequired(
+                    .requests([
+                        "open": .elicitation(
+                            .url(.init(message: "Read the docs", url: "https://example.com/docs", elicitationID: "docs")))
+                    ]))
             }
             return .init(content: [text(answer.action.rawValue)])
         case "connect-calendar":

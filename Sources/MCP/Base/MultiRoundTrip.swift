@@ -232,11 +232,42 @@ extension InputResponse: Codable {
 
 // MARK: - Carriers
 
+/// What an input-required result asks the client for (SEP-2322).
+///
+/// Frozen: no case is added in 1.x (a result carries input requests, state, or both).
+public enum InputRequirement: Hashable, Sendable {
+    /// Requests the client fulfills before it retries, and state it echoes.
+    case requests([String: InputRequest], requestState: String? = nil)
+    /// Only state: the server isn't done; the client retries with it.
+    case requestState(String)
+
+    /// The input requests, if any.
+    var inputRequests: [String: InputRequest]? {
+        if case .requests(let requests, _) = self { return requests }
+        return nil
+    }
+
+    /// The request state to echo, if any.
+    var requestState: String? {
+        switch self {
+        case .requests(_, let state): return state
+        case .requestState(let state): return state
+        }
+    }
+
+    /// Returns a copy carrying `state`.
+    func withRequestState(_ state: String) -> InputRequirement {
+        switch self {
+        case .requests(let requests, _): return .requests(requests, requestState: state)
+        case .requestState: return .requestState(state)
+        }
+    }
+}
+
 /// The result of a request that may ask for input: `tools/call`,
 /// `prompts/get` or `resources/read`.
 protocol InputRequiringResult: Codable, Sendable {
-    var inputRequests: [String: InputRequest]? { get }
-    var requestState: String? { get set }
+    var inputRequirement: InputRequirement? { get set }
     var resultType: ResultType { get }
     /// Whether the result also carries its normal content.
     var hasContent: Bool { get }
@@ -244,6 +275,15 @@ protocol InputRequiringResult: Codable, Sendable {
 
 extension InputRequiringResult {
     var isInputRequired: Bool { resultType == .inputRequired }
+    var inputRequests: [String: InputRequest]? { inputRequirement?.inputRequests }
+    var requestState: String? {
+        get { inputRequirement?.requestState }
+        set {
+            if let newValue, let current = inputRequirement {
+                inputRequirement = current.withRequestState(newValue)
+            }
+        }
+    }
 }
 
 /// The parameters of a request that may be retried with input responses.
@@ -281,12 +321,30 @@ enum MRTR {
         return try container.decode([String: InputResponse].self, forKey: key)
     }
 
+    /// Decodes an ``InputRequirement`` from an `input_required` result container.
+    static func decodeInputRequirement<Key: CodingKey>(
+        from container: KeyedDecodingContainer<Key>,
+        requestsKey: Key,
+        stateKey: Key,
+        resultTypeKey: Key
+    ) throws -> InputRequirement {
+        let requests = try container.decodeIfPresent([String: InputRequest].self, forKey: requestsKey)
+        let state = try container.decodeIfPresent(String.self, forKey: stateKey)
+        if let requests {
+            return .requests(requests, requestState: state)
+        }
+        if let state {
+            return .requestState(state)
+        }
+        throw DecodingError.dataCorruptedError(
+            forKey: resultTypeKey, in: container,
+            debugDescription: "input_required result must include inputRequests or requestState")
+    }
+
     /// The resultType a decoded result declares, or the one its fields imply.
-    static func resultType(declared: ResultType?, inputRequests: [String: InputRequest]?, requestState: String?)
-        -> ResultType
-    {
+    static func resultType(declared: ResultType?, inputRequirement: InputRequirement?) -> ResultType {
         if let declared { return declared }
-        return inputRequests != nil || requestState != nil ? .inputRequired : .complete
+        return inputRequirement != nil ? .inputRequired : .complete
     }
 
     /// The resultType to store for a decoded result: `nil` for `complete`, so
