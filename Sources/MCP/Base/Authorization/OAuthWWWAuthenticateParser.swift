@@ -6,7 +6,10 @@ import Foundation
 ///
 /// ``OAuthAuthorizer`` uses this protocol to inspect 401 and 403 responses from the server.
 /// Override the default ``DefaultOAuthWWWAuthenticateParser`` to handle custom challenge formats.
-public protocol OAuthWWWAuthenticateParsing {
+/// Conforming types are `Sendable`: ``OAuthAuthorizer`` calls them from several tasks at once.
+///
+/// - SeeAlso: https://www.rfc-editor.org/rfc/rfc6750#section-3
+public protocol OAuthWWWAuthenticateParsing: Sendable {
     /// Parses the `WWW-Authenticate` header from a response header dictionary.
     ///
     /// - Parameter headers: The full set of HTTP response headers (case-insensitive lookup is expected).

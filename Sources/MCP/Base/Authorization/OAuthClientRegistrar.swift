@@ -41,7 +41,10 @@ struct OAuthClientRegistrar: Sendable {
     /// Throws ``OAuthAuthorizationError/privateIPAddressBlocked(context:url:)``
     /// before a request when the registration endpoint is on a private
     /// address, or on a loopback host unless `allowingLoopback`.
-    /// Throws if registration was attempted but failed (4xx, 5xx, or unexpected response).
+    /// Throws ``OAuthAuthorizationError/registrationRequestFailed(statusCode:oauthError:)``
+    /// for a non-2xx or non-HTTP response, and
+    /// ``OAuthAuthorizationError/registrationResponseInvalid`` for a 2xx response that is
+    /// not a client information response.
     func register(
         configuration: OAuthConfiguration,
         asMetadata: OAuthAuthorizationServerMetadata,
@@ -125,29 +128,24 @@ struct OAuthClientRegistrar: Sendable {
 
         let (data, response) = try await session.oauthData(
             for: request, redirects: .none, validator: urlValidator)
-        if let httpResponse = response as? HTTPURLResponse,
-            (400..<500).contains(httpResponse.statusCode)
-        {
-            let oauthError =
-                (try? JSONDecoder().decode(OAuthTokenErrorResponse.self, from: data))?.error
-            throw OAuthAuthorizationError.tokenRequestFailed(
-                statusCode: httpResponse.statusCode,
-                oauthError: oauthError
-            )
-        }
+        // RFC 7591 §3.2.2: an error response carries an OAuth `error` code.
         guard let httpResponse = response as? HTTPURLResponse,
             (200..<300).contains(httpResponse.statusCode)
         else {
-            let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
             let oauthError =
                 (try? JSONDecoder().decode(OAuthTokenErrorResponse.self, from: data))?.error
-            throw OAuthAuthorizationError.tokenRequestFailed(
-                statusCode: statusCode,
+            throw OAuthAuthorizationError.registrationRequestFailed(
+                statusCode: (response as? HTTPURLResponse)?.statusCode,
                 oauthError: oauthError
             )
         }
 
-        let registration = try JSONDecoder().decode(OAuthClientRegistrationResponse.self, from: data)
+        let registration: OAuthClientRegistrationResponse
+        do {
+            registration = try JSONDecoder().decode(OAuthClientRegistrationResponse.self, from: data)
+        } catch {
+            throw OAuthAuthorizationError.registrationResponseInvalid
+        }
 
         let updatedAuth = OAuthClientRegistrar.updatedAuthentication(
             from: registration, current: configuration.authentication)

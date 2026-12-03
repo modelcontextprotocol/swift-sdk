@@ -101,21 +101,21 @@ func workloadConfiguration(readToken: @escaping @Sendable () throws -> String) -
 }
 
 // snippet: auth-token-storage
-/// Keeps the access token across launches. Replace the dictionary with the Keychain.
-final class PersistentTokenStorage: TokenStorage, @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: Data?
+/// Keeps access tokens across launches, one per server. Replace the dictionary
+/// with the Keychain, under the resource's `absoluteString`.
+actor PersistentTokenStorage: OAuthTokenStorage {
+    private var stored: [URL: Data] = [:]
 
-    func save(_ token: OAuthAccessToken) {
-        lock.withLock { stored = try? JSONEncoder().encode(token) }
+    func save(_ token: OAuthAccessToken, for resource: URL) throws {
+        stored[resource] = try JSONEncoder().encode(token)
     }
 
-    func load() -> OAuthAccessToken? {
-        lock.withLock { stored.flatMap { try? JSONDecoder().decode(OAuthAccessToken.self, from: $0) } }
+    func load(for resource: URL) throws -> OAuthAccessToken? {
+        try stored[resource].map { try JSONDecoder().decode(OAuthAccessToken.self, from: $0) }
     }
 
-    func clear() {
-        lock.withLock { stored = nil }
+    func clear(for resource: URL) {
+        stored[resource] = nil
     }
 }
 // endsnippet

@@ -32,7 +32,7 @@ extension OAuthURLValidating {
             isPrivateIPHost(host) || (!allowingLoopback && OAuthURLValidator.isLoopbackHost(host))
         {
             throw OAuthAuthorizationError.privateIPAddressBlocked(
-                context: context, url: url.absoluteString)
+                context: context, url: OAuthURLValidator.redacted(url))
         }
     }
 
@@ -60,6 +60,20 @@ public struct OAuthURLValidator: Sendable {
         self.allowLoopbackHTTPForAuthorizationServer = allowLoopbackHTTPForAuthorizationServer
     }
 
+    /// `url` as an error describes it: without user information, a query or a
+    /// fragment, which can carry a password or a token. Errors are logged, for
+    /// example by ``HTTPClientTransport``'s GET stream.
+    static func redacted(_ url: URL) -> String {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return "<url>"
+        }
+        components.user = nil
+        components.password = nil
+        components.query = nil
+        components.fragment = nil
+        return components.string ?? "<url>"
+    }
+
     /// Validates that the URL uses HTTPS or loopback HTTP, and has no fragment.
     ///
     /// Used for MCP endpoints and protected resource metadata URLs.
@@ -71,7 +85,7 @@ public struct OAuthURLValidator: Sendable {
             components.fragment == nil
         else {
             throw OAuthAuthorizationError.invalidResourceURI(
-                "Invalid \(context): \(url.absoluteString)"
+                "Invalid \(context): \(OAuthURLValidator.redacted(url))"
             )
         }
 
@@ -80,7 +94,7 @@ public struct OAuthURLValidator: Sendable {
         else {
             throw OAuthAuthorizationError.insecureOAuthEndpoint(
                 context: context,
-                url: url.absoluteString
+                url: OAuthURLValidator.redacted(url)
             )
         }
     }
@@ -96,7 +110,7 @@ public struct OAuthURLValidator: Sendable {
             components.fragment == nil
         else {
             throw OAuthAuthorizationError.invalidResourceURI(
-                "Invalid \(context): \(url.absoluteString)"
+                "Invalid \(context): \(OAuthURLValidator.redacted(url))"
             )
         }
 
@@ -110,7 +124,7 @@ public struct OAuthURLValidator: Sendable {
         guard scheme == OAuthURLScheme.https else {
             throw OAuthAuthorizationError.insecureAuthorizationServerEndpoint(
                 context: context,
-                url: url.absoluteString
+                url: OAuthURLValidator.redacted(url)
             )
         }
     }
@@ -123,7 +137,7 @@ public struct OAuthURLValidator: Sendable {
             let scheme = components.scheme?.lowercased(),
             components.fragment == nil
         else {
-            throw OAuthAuthorizationError.invalidRedirectURI(url.absoluteString)
+            throw OAuthAuthorizationError.invalidRedirectURI(OAuthURLValidator.redacted(url))
         }
 
         if scheme == OAuthURLScheme.https { return }
@@ -135,7 +149,7 @@ public struct OAuthURLValidator: Sendable {
             return
         }
 
-        throw OAuthAuthorizationError.invalidRedirectURI(url.absoluteString)
+        throw OAuthAuthorizationError.invalidRedirectURI(OAuthURLValidator.redacted(url))
     }
 
     /// Returns `true` if `host` is a literal IPv4 or IPv6 address in a private or reserved range.
@@ -209,6 +223,93 @@ public struct OAuthURLValidator: Sendable {
         }
         let validator = OAuthURLValidator()
         return validator.isPrivateIPHost(host, includingLoopback: true) && !validator.isPrivateIPHost(host)
+    }
+
+    /// Whether `host` names this machine (`localhost`, `*.localhost`,
+    /// `127.0.0.0/8`, `::1`) or an unspecified address (`0.0.0.0/8`, `::`),
+    /// including non-canonical numeric IPv4 spellings (`127.1`, `2130706433`,
+    /// `0177.0.0.1`, `0x7f000001`), trailing-dot forms (`127.0.0.1.`), and
+    /// IPv4-embedded IPv6 literals (including non-canonical IPv4 tails).
+    static func isLoopbackOrUnspecifiedHost(_ host: String) -> Bool {
+        var literal = host.lowercased()
+        if literal.hasPrefix("[") || literal.hasSuffix("]") {
+            guard literal.hasPrefix("["), literal.hasSuffix("]"), literal.contains(":") else {
+                return false
+            }
+            literal = String(literal.dropFirst().dropLast())
+        }
+        if let zone = literal.firstIndex(of: "%") {
+            literal = String(literal[..<zone])
+        }
+        let name = literal.hasSuffix(".") ? String(literal.dropLast()) : literal
+        if name == OAuthLoopbackHost.localhost || name.hasSuffix(".\(OAuthLoopbackHost.localhost)") {
+            return true
+        }
+        if literal.contains(":") {
+            if let lastColon = literal.lastIndex(of: ":") {
+                let tail = String(literal[literal.index(after: lastColon)...])
+                if tail.contains(".") {
+                    guard let octets = parseLooseIPv4(tail) else { return false }
+                    let canonical = String(literal[...lastColon]) + octets.map(String.init).joined(separator: ".")
+                    guard let bytes = Self.parse(canonical, family: AF_INET6, size: 16) else { return false }
+                    return Self.isLoopbackOrUnspecifiedIPv6(bytes)
+                }
+                if let bytes = Self.parse(literal, family: AF_INET6, size: 16) {
+                    return Self.isLoopbackOrUnspecifiedIPv6(bytes)
+                }
+                if let octets = parseLooseIPv4(tail) {
+                    let canonical = String(literal[...lastColon]) + octets.map(String.init).joined(separator: ".")
+                    guard let bytes = Self.parse(canonical, family: AF_INET6, size: 16) else { return false }
+                    return Self.isLoopbackOrUnspecifiedIPv6(bytes)
+                }
+                return false
+            }
+            guard let bytes = Self.parse(literal, family: AF_INET6, size: 16) else { return false }
+            return Self.isLoopbackOrUnspecifiedIPv6(bytes)
+        }
+        if let octets = parseLooseIPv4(literal) {
+            return octets[0] == 127 || octets[0] == 0
+        }
+        return false
+    }
+
+    /// Parses a canonical or non-canonical numeric IPv4 literal (including
+    /// octal, hex, shorthand like `127.1`, single integer, or trailing dot)
+    /// into 4 octets in network byte order via `inet_aton`.
+    private static func parseLooseIPv4(_ host: String) -> [UInt8]? {
+        let trimmed = host.hasSuffix(".") ? String(host.dropLast()) : host
+        guard !trimmed.isEmpty, trimmed.first?.isNumber == true,
+            trimmed.allSatisfy({ $0.isHexDigit || $0 == "." || $0 == "x" })
+        else { return nil }
+        var address = in_addr()
+        guard inet_aton(trimmed, &address) != 0 else { return nil }
+        let value = UInt32(bigEndian: address.s_addr)
+        return [
+            UInt8((value >> 24) & 0xff),
+            UInt8((value >> 16) & 0xff),
+            UInt8((value >> 8) & 0xff),
+            UInt8(value & 0xff),
+        ]
+    }
+
+    private static func isLoopbackOrUnspecifiedIPv6(_ bytes: [UInt8]) -> Bool {
+        let prefix96 = bytes.prefix(12)
+        let embedded = Array(bytes.suffix(4))
+        if bytes.allSatisfy({ $0 == 0 }) { return true }  // ::
+        if prefix96.allSatisfy({ $0 == 0 }) {
+            if embedded == [0, 0, 0, 1] { return true }  // ::1
+            return embedded[0] == 127 || embedded[0] == 0  // ::/96 (IPv4-compatible)
+        }
+        if prefix96.elementsEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff])  // ::ffff:0:0/96
+            || prefix96.elementsEqual([0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0])  // ::ffff:0:0:0/96
+            || prefix96.elementsEqual([0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0])  // 64:ff9b::/96
+        {
+            return embedded[0] == 127 || embedded[0] == 0
+        }
+        if bytes[0] == 0x20 && bytes[1] == 0x02 {  // 2002::/16 (6to4)
+            return bytes[2] == 127 || bytes[2] == 0
+        }
+        return false
     }
 
     /// Whether the host of `url` names this machine (``isLoopbackHost(_:)``).

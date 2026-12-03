@@ -1,5 +1,6 @@
 @preconcurrency import Foundation
 import Logging
+import Synchronization
 import Testing
 
 @testable import MCP
@@ -576,6 +577,57 @@ struct OutgoingMessageTests {
             Issue.record("The sign-in of server/discover started after every discovery timeout")
         }
 
+        // Reading a token can need the user too, such as a Keychain item
+        // behind Face ID: that time is authorization time as well.
+        @Test("Authorizer time in authorizationHeaders does not count against the discovery timeout")
+        func headersOutlastDiscoveryTimeout() async throws {
+            for timeout in Self.discoveryTimeouts {
+                let attempt = SignInAttempt(timeout: timeout, stage: .headers)
+                let connecting = Task { try await attempt.connect() }
+                guard try await attempt.timerWaitsForSignIn() else {
+                    await attempt.abandon(connecting)
+                    continue
+                }
+                attempt.authorizer.release()
+                guard case .returned(let result) = await attempt.outcome(of: connecting) else {
+                    Issue.record("connect did not return a result")
+                    await attempt.client.disconnect()
+                    return
+                }
+                #expect(result.protocolVersion == Version.v2026_07_28)
+                #expect(attempt.authorizer.challenges == 0)
+                #expect(ChallengedDiscoverProtocol.state.methods(of: attempt.host) == [ServerDiscover.name])
+                await attempt.client.disconnect()
+                return
+            }
+            Issue.record("The header building of server/discover started after every discovery timeout")
+        }
+
+        // So can a requestModifier that reads a credential of its own.
+        @Test("requestModifier time does not count against the discovery timeout")
+        func modifierOutlastsDiscoveryTimeout() async throws {
+            for timeout in Self.discoveryTimeouts {
+                let attempt = SignInAttempt(timeout: timeout, stage: .modifier)
+                let connecting = Task { try await attempt.connect() }
+                guard try await attempt.timerWaitsForSignIn() else {
+                    await attempt.abandon(connecting)
+                    continue
+                }
+                attempt.authorizer.release()
+                guard case .returned(let result) = await attempt.outcome(of: connecting) else {
+                    Issue.record("connect did not return a result")
+                    await attempt.client.disconnect()
+                    return
+                }
+                #expect(result.protocolVersion == Version.v2026_07_28)
+                #expect(attempt.authorizer.challenges == 0)
+                #expect(ChallengedDiscoverProtocol.state.methods(of: attempt.host) == [ServerDiscover.name])
+                await attempt.client.disconnect()
+                return
+            }
+            Issue.record("The requestModifier of server/discover started after every discovery timeout")
+        }
+
         @Test("The discovery timeout starts again after signing in")
         func timeoutAfterSignIn() async throws {
             for timeout in Self.discoveryTimeouts {
@@ -673,10 +725,18 @@ struct OutgoingMessageTests {
         /// Before `connect`, so before the discovery timer starts.
         let start = ContinuousClock.now
 
-        init(timeout: Duration, host suffix: String = "answering.test", succeeds: Bool = true) {
+        init(
+            timeout: Duration, host suffix: String = "answering.test", succeeds: Bool = true,
+            stage: SlowSignInAuthorizer.Stage = .challenge
+        ) {
             host = "\(UUID().uuidString).\(suffix)"
-            authorizer = SlowSignInAuthorizer(succeeds: succeeds)
-            transport = ChallengedDiscoverProtocol.transport(host: host, authorizer: authorizer)
+            let authorizer = SlowSignInAuthorizer(succeeds: succeeds, stage: stage)
+            self.authorizer = authorizer
+            let signIn: @Sendable (inout URLRequest) async throws -> Void = { _ in
+                if stage == .modifier { try await authorizer.signIn() }
+            }
+            transport = ChallengedDiscoverProtocol.transport(
+                host: host, authorizer: authorizer, requestModifier: signIn)
             client = Client(
                 name: "probe", version: "1.0",
                 configuration: .init(protocolMode: .automatic, discoveryTimeout: timeout))
@@ -737,70 +797,88 @@ struct OutgoingMessageTests {
 
     /// Signs in on a 401 like a user at a browser, then authorizes every
     /// request when `succeeds` is `true`. The sign-in ignores cancellation
-    /// and lasts until ``release()``.
-    private final class SlowSignInAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
+    /// and lasts until ``release()``. With the `.headers` stage the sign-in
+    /// is instead the first `authorizationHeaders(for:method:)` call, like
+    /// reading a Keychain item behind Face ID, and no request is challenged.
+    /// With the `.modifier` stage, the transport's `requestModifier` signs in.
+    private final class SlowSignInAuthorizer: HTTPClientAuthorizer {
+        enum Stage { case challenge, headers, modifier }
+
         private struct SignInDenied: LocalizedError {
             var errorDescription: String? { "User cancelled sign-in" }
         }
 
-        private let lock = NSLock()
-        private let succeeds: Bool
-        private var signedIn = false
-        private var challengeCount = 0
-        private var firstChallenge: ContinuousClock.Instant?
-        private var endedCount = 0
-        private var released = false
-        /// Every sign-in waiting for ``release()``. Cancelling `connect` can
-        /// send `notifications/cancelled`, which is challenged too, so more
-        /// than one can wait.
-        private var pendingReleases: [CheckedContinuation<Void, Never>] = []
-
-        init(succeeds: Bool = true) {
-            self.succeeds = succeeds
+        private struct State {
+            var signedIn = false
+            var challengeCount = 0
+            var firstChallenge: ContinuousClock.Instant?
+            var endedCount = 0
+            var released = false
+            /// Every sign-in waiting for ``release()``. Cancelling `connect` can
+            /// send `notifications/cancelled`, which is challenged too, so more
+            /// than one can wait.
+            var pendingReleases: [CheckedContinuation<Void, Never>] = []
         }
 
-        var challenges: Int { lock.withLock { challengeCount } }
+        private let state = Mutex(State())
+        private let succeeds: Bool
+        private let stage: Stage
+
+        init(succeeds: Bool = true, stage: Stage = .challenge) {
+            self.succeeds = succeeds
+            self.stage = stage
+        }
+
+        var challenges: Int { state.withLock { $0.challengeCount } }
         /// When the first sign-in started, if one has.
-        var firstSignInStart: ContinuousClock.Instant? { lock.withLock { firstChallenge } }
+        var firstSignInStart: ContinuousClock.Instant? { state.withLock { $0.firstChallenge } }
         /// Sign-ins that returned or threw.
-        var signInsEnded: Int { lock.withLock { endedCount } }
+        var signInsEnded: Int { state.withLock { $0.endedCount } }
         var maxAuthorizationAttempts: Int { 2 }
 
         /// Ends every sign-in, and lets later ones end at once.
         func release() {
-            let pending = lock.withLock {
-                released = true
-                defer { pendingReleases = [] }
-                return pendingReleases
+            let pending = state.withLock { state in
+                state.released = true
+                defer { state.pendingReleases = [] }
+                return state.pendingReleases
             }
             for continuation in pending { continuation.resume() }
         }
 
-        func validateEndpointSecurity(for endpoint: URL) throws {}
+        func prepare(for endpoint: URL, session: URLSession) async throws {}
 
-        func authorizationHeaders(for url: URL, method: String) throws -> [String: String] {
-            lock.withLock { signedIn ? ["Authorization": "Bearer signed-in"] : [:] }
+        func authorizationHeaders(for url: URL, method: String) async throws -> [String: String] {
+            if stage == .headers {
+                try await signIn()
+            }
+            return state.withLock { $0.signedIn ? ["Authorization": "Bearer signed-in"] : [:] }
         }
 
-        func handleChallenge(
-            statusCode: Int, headers: [String: String], endpoint: URL, operationKey: String?,
-            session: URLSession
-        ) async throws -> Bool {
-            lock.withLock {
-                challengeCount += 1
-                if firstChallenge == nil { firstChallenge = ContinuousClock.now }
+        func handleChallenge(_ challenge: HTTPAuthorizationChallenge, session: URLSession) async throws
+            -> HTTPChallengeResult
+        {
+            state.withLock { $0.challengeCount += 1 }
+            try await signIn()
+            return .retry
+        }
+
+        /// Waits for ``release()``, then signs in, or throws when `succeeds` is `false`.
+        func signIn() async throws {
+            state.withLock { state in
+                if state.firstChallenge == nil { state.firstChallenge = ContinuousClock.now }
             }
-            defer { lock.withLock { endedCount += 1 } }
+            defer { state.withLock { $0.endedCount += 1 } }
+            // The continuation is resumed after the lock is released.
             await withCheckedContinuation { continuation in
-                let now = lock.withLock {
-                    if !released { pendingReleases.append(continuation) }
-                    return released
+                let now = state.withLock { state in
+                    if !state.released { state.pendingReleases.append(continuation) }
+                    return state.released
                 }
                 if now { continuation.resume() }
             }
             guard succeeds else { throw SignInDenied() }
-            lock.withLock { signedIn = true }
-            return true
+            state.withLock { $0.signedIn = true }
         }
     }
 
@@ -817,12 +895,15 @@ struct OutgoingMessageTests {
         }
         static let state = State()
 
-        static func transport(host: String, authorizer: any HTTPClientAuthorizer) -> HTTPClientTransport {
+        static func transport(
+            host: String, authorizer: any HTTPClientAuthorizer,
+            requestModifier: @escaping @Sendable (inout URLRequest) async throws -> Void = { _ in }
+        ) -> HTTPClientTransport {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [ChallengedDiscoverProtocol.self]
             return HTTPClientTransport(
-                endpoint: URL(string: "http://\(host)/mcp")!, configuration: configuration, streaming: false,
-                authorizer: authorizer)
+                endpoint: URL(string: "https://\(host)/mcp")!, configuration: configuration, streaming: false,
+                authorizer: authorizer, requestModifier: requestModifier)
         }
 
         override class func canInit(with request: URLRequest) -> Bool { true }

@@ -43,22 +43,38 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
             rawValue: "authorizationServerMetadataDiscoveryFailed")
         /// The authorization server metadata does not include a `token_endpoint`.
         public static let tokenEndpointMissing = Code(rawValue: "tokenEndpointMissing")
-        /// The token endpoint returned a non-2xx HTTP response: ``statusCode``, ``oauthError``.
+        /// The authorization server metadata does not include an `authorization_endpoint`,
+        /// which the authorization code grant needs (RFC 8414 §2).
+        public static let authorizationEndpointMissing = Code(rawValue: "authorizationEndpointMissing")
+        /// The `authorization_endpoint` of the authorization server metadata can't be made into
+        /// an authorization request URL: ``url``, without user information, query or fragment.
+        public static let authorizationEndpointInvalid = Code(rawValue: "authorizationEndpointInvalid")
+        /// The token endpoint returned a non-2xx HTTP response, or a response that is not
+        /// HTTP: ``statusCode`` (`nil` without an HTTP response), ``oauthError``.
         public static let tokenRequestFailed = Code(rawValue: "tokenRequestFailed")
-        /// The token response has an empty `access_token`, or a token type other than `Bearer`
-        /// (or `DPoP`, when the request carried a proof).
+        /// The token response is not a token response (RFC 6749 §5.1), has an empty
+        /// `access_token`, or has a token type other than `Bearer` (or `DPoP`, when the request
+        /// carried a proof).
         public static let tokenResponseInvalid = Code(rawValue: "tokenResponseInvalid")
         /// A URL that must be a valid resource identifier (RFC 8707) failed validation: ``detail``.
         public static let invalidResourceURI = Code(rawValue: "invalidResourceURI")
         /// The client ID looks like a URL but is not an HTTPS URL with a path, as Client ID
         /// Metadata Documents require: ``clientID``.
         public static let invalidClientIDMetadataURL = Code(rawValue: "invalidClientIDMetadataURL")
-        /// The `resource` of the Protected Resource Metadata is not the requested endpoint:
-        /// ``expected``, ``actual``.
+        /// The `resource` of the Protected Resource Metadata is not the requested endpoint, or
+        /// a request went to a URL outside the resource: ``expected``, ``actual``, and a
+        /// ``detail`` when ``HTTPClientTransport`` was redirected to another origin.
         public static let protectedResourceMismatch = Code(rawValue: "protectedResourceMismatch")
         /// The authorization server does not support dynamic registration and no pre-registered
         /// credentials were supplied.
         public static let registrationInformationRequired = Code(rawValue: "registrationInformationRequired")
+        /// The client registration endpoint returned a non-2xx HTTP response (RFC 7591 §3.2.2),
+        /// or a response that is not HTTP: ``statusCode`` (`nil` without an HTTP response),
+        /// ``oauthError``.
+        public static let registrationRequestFailed = Code(rawValue: "registrationRequestFailed")
+        /// The client registration endpoint answered with a 2xx response that is not a client
+        /// information response (RFC 7591 §3.2.1).
+        public static let registrationResponseInvalid = Code(rawValue: "registrationResponseInvalid")
         /// The authorization server supports neither Client ID Metadata Documents nor dynamic
         /// registration: ``clientID``.
         public static let cimdNotSupported = Code(rawValue: "cimdNotSupported")
@@ -136,11 +152,13 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
     /// What failed.
     public let code: Code
 
-    /// The HTTP status code of the response that failed, for ``Code/tokenRequestFailed`` and
-    /// ``Code/authorizationRequestFailed``.
+    /// The HTTP status code of the response that failed, for ``Code/tokenRequestFailed``,
+    /// ``Code/registrationRequestFailed`` and ``Code/authorizationRequestFailed``; `nil` when
+    /// the response was not an HTTP response.
     public let statusCode: Int?
 
-    /// The `error` field of the OAuth error response, for ``Code/tokenRequestFailed``.
+    /// The `error` field of the OAuth error response, for ``Code/tokenRequestFailed`` and
+    /// ``Code/registrationRequestFailed``.
     public let oauthError: String?
 
     /// Which URL or endpoint failed, for example `"Token endpoint"`.
@@ -217,6 +235,10 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
             return "Failed to discover authorization server metadata"
         case .tokenEndpointMissing:
             return "Authorization server metadata is missing token_endpoint"
+        case .authorizationEndpointMissing:
+            return "Authorization server metadata is missing authorization_endpoint"
+        case .authorizationEndpointInvalid:
+            return "Authorization endpoint cannot be made into an authorization request URL: \(url)"
         case .tokenRequestFailed:
             let status = statusCode.map(String.init) ?? "unknown"
             if let oauthError, !oauthError.isEmpty {
@@ -230,10 +252,19 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
         case .invalidClientIDMetadataURL:
             return "Client ID metadata document URL must use https and include a path: \(clientID ?? "")"
         case .protectedResourceMismatch:
-            return "Protected resource metadata resource mismatch. Expected \(expected), got \(actual)"
+            let mismatch = "Protected resource metadata resource mismatch. Expected \(expected), got \(actual)"
+            return detail.map { "\(mismatch). \($0)" } ?? mismatch
         case .registrationInformationRequired:
             return
                 "No supported client registration mechanism was available; provide pre-registered client credentials"
+        case .registrationRequestFailed:
+            let status = statusCode.map(String.init) ?? "unknown"
+            if let oauthError, !oauthError.isEmpty {
+                return "Client registration failed with status \(status) (oauth_error: \(oauthError))"
+            }
+            return "Client registration failed with status \(status)"
+        case .registrationResponseInvalid:
+            return "Client registration response is invalid"
         case .cimdNotSupported:
             return
                 "Authorization server does not support Client ID Metadata Documents; configure pre-registered credentials or ensure the server advertises client_id_metadata_document_supported: \(clientID ?? "")"
@@ -305,10 +336,14 @@ extension OAuthAuthorizationError {
         code: .authorizationServerMetadataDiscoveryFailed)
     /// See ``Code/tokenEndpointMissing``.
     public static let tokenEndpointMissing = Self(code: .tokenEndpointMissing)
+    /// See ``Code/authorizationEndpointMissing``.
+    public static let authorizationEndpointMissing = Self(code: .authorizationEndpointMissing)
     /// See ``Code/tokenResponseInvalid``.
     public static let tokenResponseInvalid = Self(code: .tokenResponseInvalid)
     /// See ``Code/registrationInformationRequired``.
     public static let registrationInformationRequired = Self(code: .registrationInformationRequired)
+    /// See ``Code/registrationResponseInvalid``.
+    public static let registrationResponseInvalid = Self(code: .registrationResponseInvalid)
     /// See ``Code/authorizationResponseMissingRedirectLocation``.
     public static let authorizationResponseMissingRedirectLocation = Self(
         code: .authorizationResponseMissingRedirectLocation)
@@ -333,8 +368,24 @@ extension OAuthAuthorizationError {
     public static let tokenRequestFailed = Self(code: .tokenRequestFailed)
 
     /// See ``Code/tokenRequestFailed``.
-    public static func tokenRequestFailed(statusCode: Int, oauthError: String?) -> Self {
+    public static func tokenRequestFailed(statusCode: Int?, oauthError: String?) -> Self {
         Self(code: .tokenRequestFailed, statusCode: statusCode, oauthError: oauthError)
+    }
+
+    /// Every error with code ``Code/registrationRequestFailed``, for `catch` and `case` patterns.
+    public static let registrationRequestFailed = Self(code: .registrationRequestFailed)
+
+    /// See ``Code/registrationRequestFailed``.
+    public static func registrationRequestFailed(statusCode: Int?, oauthError: String?) -> Self {
+        Self(code: .registrationRequestFailed, statusCode: statusCode, oauthError: oauthError)
+    }
+
+    /// Every error with code ``Code/authorizationEndpointInvalid``, for `catch` and `case` patterns.
+    public static let authorizationEndpointInvalid = Self(code: .authorizationEndpointInvalid)
+
+    /// See ``Code/authorizationEndpointInvalid``.
+    public static func authorizationEndpointInvalid(url: String) -> Self {
+        Self(code: .authorizationEndpointInvalid, url: url)
     }
 
     /// Every error with code ``Code/invalidResourceURI``, for `catch` and `case` patterns.

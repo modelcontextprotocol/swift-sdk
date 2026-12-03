@@ -52,7 +52,7 @@ struct OAuthTokenEndpointClient: Sendable {
             urlRequest.httpBody = OAuthFormEncoding.encode(parameters)
             if let dpop {
                 urlRequest.setValue(
-                    try dpop.proof(
+                    try await dpop.proof(
                         method: "POST", url: endpoint, accessToken: nil,
                         server: .authorizationServer),
                     forHTTPHeaderField: HTTPHeaderName.dpop)
@@ -61,7 +61,7 @@ struct OAuthTokenEndpointClient: Sendable {
             let (data, response) = try await session.oauthData(
                 for: urlRequest, redirects: .none, validator: urlValidator)
             guard let httpResponse = response as? HTTPURLResponse else {
-                throw OAuthAuthorizationError.tokenRequestFailed(statusCode: -1, oauthError: nil)
+                throw OAuthAuthorizationError(code: .tokenRequestFailed)
             }
             let nonce = dpop?.recordNonce(
                 from: Self.headers(of: httpResponse), for: endpoint, server: .authorizationServer)
@@ -81,8 +81,9 @@ struct OAuthTokenEndpointClient: Sendable {
                 )
             }
 
-            let decoded = try JSONDecoder().decode(OAuthTokenResponse.self, from: data)
-            guard !decoded.accessToken.isEmpty else {
+            guard let decoded = try? JSONDecoder().decode(OAuthTokenResponse.self, from: data),
+                !decoded.accessToken.isEmpty
+            else {
                 throw OAuthAuthorizationError.tokenResponseInvalid
             }
             let tokenType = decoded.tokenType

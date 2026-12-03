@@ -33,6 +33,31 @@ import Logging
 /// as they arrive: with `URLSession.bytes(for:)` on Apple platforms, and with a
 /// data delegate on swift-corelibs-foundation, which has no `bytes(for:)`.
 ///
+/// The transport follows HTTP redirects of its POST and GET requests, the
+/// same way on every platform, to `http` and `https` URLs. It doesn't follow
+/// one to another scheme, to a loopback host from a remote host, from `https`
+/// to `http`, or from a loopback host to `http` on a host that is not a
+/// loopback host: the 3xx is then the response, and the request fails with
+/// its ``HTTPStatusError``. A redirect to the same origin (scheme, host and
+/// port) keeps the request's `Proxy-Authorization`, `Cookie` and
+/// `Mcp-Session-Id`. With an authorizer, it gets the authorizer's headers for
+/// its new URL, with a DPoP proof made for that URL (RFC 9449 §4.2), and no
+/// `Authorization` when the authorizer has none for it, so a 401 there is a
+/// challenge for the endpoint; without one, it keeps its `Authorization`. A
+/// redirect to another origin carries none of these headers, and neither does
+/// any later redirect of the request, one back to the first origin included;
+/// no redirect carries the first request's `DPoP` (RFC 9110 §15.4). This
+/// holds for those headers in the configuration's `httpAdditionalHeaders`
+/// too. Cookies from the configuration's cookie storage are added by
+/// URLSession for each URL. Other headers are kept. A 307 or 308 keeps the
+/// method and body; a 303, and a 301 or 302 of a POST, make the request a
+/// `GET` without a body. When the authorizer throws for a redirect, the
+/// request fails with its error. With an authorizer, a 401 or 403 reached
+/// through another origin isn't passed to it: the request fails with
+/// ``OAuthAuthorizationError/protectedResourceMismatch(expected:actual:)``,
+/// which names the URL the server redirected to. Configure that URL as the
+/// endpoint.
+///
 /// An SSE line, or the data of one event, longer than 16 MiB ends its
 /// stream with `internalError`. On a POST's stream the request fails and the
 /// stream is not resumed; the GET stream reconnects after its backoff,
@@ -49,9 +74,7 @@ import Logging
 /// let transport = HTTPClientTransport(
 ///     endpoint: URL(string: "https://api.example.com/mcp")!,
 ///     requestModifier: { request in
-///         var modifiedRequest = request
-///         modifiedRequest.addValue("Bearer your-token-here", forHTTPHeaderField: "Authorization")
-///         return modifiedRequest
+///         request.setValue("Bearer your-token-here", forHTTPHeaderField: "Authorization")
 ///     }
 /// )
 ///
@@ -66,6 +89,11 @@ public actor HTTPClientTransport: Transport {
     /// The server endpoint URL to connect to
     public let endpoint: URL
     private let session: URLSession
+    /// The `Authorization`, `Proxy-Authorization`, `Cookie`, `Mcp-Session-Id`
+    /// and `DPoP` headers of the configuration's `httpAdditionalHeaders`, which
+    /// the transport sets on each request instead of the session, so that a
+    /// redirect keeps them on the same origin only.
+    private let configurationCredentials: [String: String]
 
     /// The session ID assigned by the server, used for maintaining state across requests
     public private(set) var sessionID: String?
@@ -84,8 +112,8 @@ public actor HTTPClientTransport: Transport {
     /// Maximum time to wait for a session ID before proceeding with SSE connection
     public let sseInitializationTimeout: TimeInterval
 
-    /// Closure to modify requests before they are sent
-    private let requestModifier: (URLRequest) -> URLRequest
+    /// Changes each request before it is sent.
+    private let requestModifier: @Sendable (inout URLRequest) async throws -> Void
 
     /// Optional OAuth 2.1 authorizer.
     private let authorizer: (any HTTPClientAuthorizer)?
@@ -190,12 +218,35 @@ public actor HTTPClientTransport: Transport {
     ///     ``defaultConfiguration``. A custom configuration needs an
     ///     `httpMaximumConnectionsPerHost` above the number of concurrent requests plus one;
     ///     the transport logs a warning when it is at the platform default of 6 or lower.
+    ///     The transport sets an `Authorization`, `Proxy-Authorization`, `Cookie`,
+    ///     `Mcp-Session-Id` or `DPoP` of its `httpAdditionalHeaders` on each of its
+    ///     requests that doesn't set that header itself, so a redirect treats them
+    ///     as the request's own; `configuration` is not changed. The requests of
+    ///     the authorizer, such as token requests, don't get them.
     ///   - streaming: Whether to enable SSE streaming mode (default: true)
     ///   - sseInitializationTimeout: Maximum time to wait for session ID before proceeding with SSE (default: 10 seconds)
     ///   - protocolVersion: The MCP protocol version to use (default: "2025-11-25")
     ///   - authorizer: Optional ``HTTPClientAuthorizer`` for automatic token acquisition and retries.
-    ///   - requestModifier: Optional closure to customize requests before they are sent (default: no modification).
-    ///     The `authorizer`'s headers are set after it, for the final URL and method.
+    ///     With one, the transport requires `endpoint` to be `https`, or `http` on a
+    ///     loopback host, without a fragment, and fails each request to another one with
+    ///     ``MCPError/transportError(_:)`` wrapping
+    ///     ``OAuthAuthorizationError/insecureOAuthEndpoint(context:url:)`` (or
+    ///     ``OAuthAuthorizationError/invalidResourceURI(_:)`` for a fragment) before it
+    ///     calls the authorizer. It checks the URL of each request again after the
+    ///     `requestModifier`, before it asks the authorizer for headers. It asks again
+    ///     for each redirect to the same origin, during the request: unlike the first
+    ///     call, that time counts against ``Client/Configuration/discoveryTimeout``.
+    ///   - requestModifier: Changes each request before it is sent, for example to add a
+    ///     header. It runs after the transport's headers and before the authorizer's,
+    ///     which it can't replace; the transport sets `Mcp-Session-Id` after it. An error
+    ///     fails the request with ``MCPError/transportError(_:)``. Like the authorizer's
+    ///     time, its time doesn't count against ``Client/Configuration/discoveryTimeout``,
+    ///     so it can wait for the user, for example to unlock a Keychain item. A redirect
+    ///     keeps the headers it adds, except `DPoP`, and `Authorization`,
+    ///     `Proxy-Authorization`, `Cookie` and `Mcp-Session-Id` once it has gone to
+    ///     another origin. With an authorizer, a redirect to the same origin has the
+    ///     authorizer's `Authorization` for its URL, or none, instead of one the
+    ///     modifier set.
     ///   - logger: Optional logger instance for transport events
     public init(
         endpoint: URL,
@@ -204,7 +255,7 @@ public actor HTTPClientTransport: Transport {
         sseInitializationTimeout: TimeInterval = 10,
         protocolVersion: String = Version.latestHandshake,
         authorizer: (any HTTPClientAuthorizer)? = nil,
-        requestModifier: @escaping (URLRequest) -> URLRequest = { $0 },
+        requestModifier: @escaping @Sendable (inout URLRequest) async throws -> Void = { _ in },
         logger: Logger? = nil
     ) {
         if configuration.httpMaximumConnectionsPerHost <= Self.platformDefaultMaximumConnectionsPerHost {
@@ -212,9 +263,11 @@ public actor HTTPClientTransport: Transport {
                 "URLSessionConfiguration allows \(configuration.httpMaximumConnectionsPerHost) connections per host; concurrent requests that wait for a server-to-client reply can deadlock. Raise httpMaximumConnectionsPerHost, or use HTTPClientTransport.defaultConfiguration."
             )
         }
+        let (configuration, credentials) = HTTPRedirect.separatingCredentials(of: configuration)
         self.init(
             endpoint: endpoint,
             session: URLSession(configuration: configuration),
+            configurationCredentials: credentials,
             streaming: streaming,
             sseInitializationTimeout: sseInitializationTimeout,
             protocolVersion: protocolVersion,
@@ -224,19 +277,33 @@ public actor HTTPClientTransport: Transport {
         )
     }
 
+    /// A transport on `session`. Its configuration's `httpAdditionalHeaders`
+    /// are not separated: URLSession adds them to every request and redirect.
+    /// The public initializer takes the credentials out first and passes them
+    /// as `configurationCredentials`.
     internal init(
         endpoint: URL,
         session: URLSession,
+        configurationCredentials: [String: String] = [:],
         streaming: Bool = false,
         sseInitializationTimeout: TimeInterval = 10,
         protocolVersion: String = Version.latestHandshake,
         authorizer: (any HTTPClientAuthorizer)? = nil,
-        requestModifier: @escaping (URLRequest) -> URLRequest = { $0 },
+        requestModifier: @escaping @Sendable (inout URLRequest) async throws -> Void = { _ in },
         logger: Logger? = nil
     ) {
+        let logger =
+            logger
+            ?? Logger(
+                label: "mcp.transport.http.client",
+                factory: { _ in SwiftLogNoOpLogHandler() }
+            )
         self.endpoint = endpoint
         self.session = session
-        self.streamingSession = StreamingSession(configuration: session.configuration)
+        self.configurationCredentials = configurationCredentials
+        self.streamingSession = StreamingSession(
+            configuration: session.configuration,
+            redirects: HTTPClientRedirects(authorize: Self.redirectAuthorization(authorizer), logger: logger))
         self.streaming = streaming
         self.sseInitializationTimeout = sseInitializationTimeout
         self.protocolVersion = protocolVersion
@@ -248,12 +315,7 @@ public actor HTTPClientTransport: Transport {
         self.messageStream = AsyncThrowingStream { continuation = $0 }
         self.messageContinuation = continuation
 
-        self.logger =
-            logger
-            ?? Logger(
-                label: "mcp.transport.http.client",
-                factory: { _ in SwiftLogNoOpLogHandler() }
-            )
+        self.logger = logger
     }
 
     /// The wait of the GET stream for a session ID. It ends once: on a
@@ -450,10 +512,10 @@ public actor HTTPClientTransport: Transport {
     /// `options.headers` are sent on the POST, such as the `Mcp-Param-*`
     /// headers of a `tools/call` (SEP-2243). A header named there replaces
     /// one the transport sets before it, such as `Mcp-Method`. Applied after
-    /// it are `Mcp-Session-Id`, which the transport adds on a connection with
-    /// a session, the authorizer's headers and the `requestModifier`.
-    /// `options.relatedRequestID` is ignored: a client's messages need no
-    /// stream of their own.
+    /// it are the `requestModifier`, the authorizer's headers, and last
+    /// `Mcp-Session-Id`, which the transport sets on a connection with a
+    /// session. `options.relatedRequestID` is ignored: a client's messages
+    /// need no stream of their own.
     ///
     /// - Parameters:
     ///   - data: The encoded message.
@@ -613,16 +675,13 @@ public actor HTTPClientTransport: Transport {
         }
 
         if let authorizer {
+            try Self.requireAuthorizableEndpoint(endpoint)
             do {
-                try authorizer.validateEndpointSecurity(for: endpoint)
+                try await authorizing(message) {
+                    try await authorizer.prepare(for: endpoint, session: session)
+                }
             } catch {
                 throw Self.authorizerError(error)
-            }
-        }
-
-        if let authorizer {
-            try? await authorizing(message) {
-                try await authorizer.prepareAuthorization(for: endpoint, session: session)
             }
         }
 
@@ -658,45 +717,78 @@ public actor HTTPClientTransport: Transport {
                 request.setValue(value, forHTTPHeaderField: name)
             }
 
-            if let sessionID = sessionID, !isStateless {
-                request.addValue(sessionID, forHTTPHeaderField: HTTPHeaderName.sessionID)
+            // The modifier sees the session ID current now ...
+            setSessionHeader(on: &request)
+            // Its time, such as a Keychain read that waits for the user, is
+            // authorization time, as the authorizer's is.
+            do {
+                try await authorizing(message) { try await requestModifier(&request) }
+            } catch {
+                throw Self.authorizerError(error)
             }
+            if authorizer != nil {
+                // The token goes where the request goes: the modifier may
+                // have pointed it at another URL.
+                try Self.requireAuthorizableEndpoint(request.url ?? endpoint)
+            }
+            try await authorizing(message) { try await applyAuthorization(to: &request) }
 
-            request = requestModifier(request)
-            try applyAuthorization(to: &request)
-
-            // disconnect() may have run while the authorizer was awaited.
+            // ... but the actor may have run other requests while this one
+            // waited: disconnect() may have run, and a response or a 404 may
+            // have replaced or dropped the session ID, or the connection may
+            // have switched to a stateless revision. Read the state again now.
             guard isConnected else {
                 throw notConnectedError
             }
-            // What the server answers about: another request may drop or
-            // replace the session ID while this one waits.
+            setSessionHeader(on: &request)
+            HTTPRedirect.addingCredentials(configurationCredentials, to: &request)
+            // What the server answers about.
             let sentSessionID = request.value(forHTTPHeaderField: HTTPHeaderName.sessionID)
+            // The URL that answered, after the redirects, and what they did
+            // with the credentials.
+            var respondedURL: URL?
+            var redirectChain = HTTPRedirectChain()
             do {
                 let (body, response) = try await session.responseBody(for: request, streaming: streamingSession)
-                noteResponse(response, to: request)
+                respondedURL = response.url
+                redirectChain = body.redirectChain
+                if let failure = redirectChain.failure {
+                    // The authorizer's error stopped a redirect; the 3xx is not the answer.
+                    body.cancel()
+                    throw Self.authorizerError(failure)
+                }
+                await noteResponse(response, to: request)
+                let effectiveSessionID = redirectChain.sentSessionID ?? sentSessionID
                 try await processResponse(
-                    response: response, body: body, request: message, sentSessionID: sentSessionID)
+                    response: response, body: body, request: message, sentSessionID: effectiveSessionID,
+                    acceptSessionID: redirectChain.leftOrigin == nil)
                 return
             } catch let authError as HTTPAuthenticationChallengeError {
                 guard let authorizer else {
                     throw mapAuthenticationChallengeError(authError)
                 }
+                if let respondedURL, let error = Self.redirectedChallengeError(
+                    sentTo: request.url ?? endpoint, answeredBy: respondedURL, chain: redirectChain)
+                {
+                    throw error
+                }
 
+                let challenge = HTTPAuthorizationChallenge(
+                    statusCode: authError.statusCode, headers: authError.headers, endpoint: endpoint,
+                    operationKey: operationKey,
+                    sentAuthorization: redirectChain.sentAuthorization
+                        ?? request.value(forHTTPHeaderField: HTTPHeaderName.authorization))
                 let handled: HTTPChallengeResult
                 do {
                     handled = try await authorizing(message) {
-                        try await authorizer.handleChallenge(
-                            statusCode: authError.statusCode,
-                            headers: authError.headers,
-                            endpoint: endpoint,
-                            operationKey: operationKey,
-                            sentAuthorization: request.value(forHTTPHeaderField: HTTPHeaderName.authorization),
-                            session: session
-                        )
+                        try await authorizer.handleChallenge(challenge, session: session)
                     }
                 } catch {
                     throw Self.authorizerError(error)
+                }
+
+                guard handled.shouldRetry else {
+                    throw mapAuthenticationChallengeError(authError)
                 }
 
                 // RFC 9449 §9: the authorizer says whether the retry only
@@ -710,7 +802,7 @@ public actor HTTPClientTransport: Transport {
                     attempts += 1
                 }
 
-                if handled.retry, attempts < authorizer.maxAuthorizationAttempts {
+                if attempts < authorizer.maxAuthorizationAttempts {
                     continue
                 }
 
@@ -720,7 +812,8 @@ public actor HTTPClientTransport: Transport {
     }
 
     private func processResponse(
-        response: URLResponse, body: ResponseBody, request message: OutgoingMessage, sentSessionID: String?
+        response: URLResponse, body: ResponseBody, request message: OutgoingMessage, sentSessionID: String?,
+        acceptSessionID: Bool
     ) async throws {
         guard let httpResponse = response as? HTTPURLResponse else {
             throw MCPError.internalError("Invalid HTTP response")
@@ -729,13 +822,15 @@ public actor HTTPClientTransport: Transport {
         let contentType = httpResponse.value(forHTTPHeaderField: HTTPHeaderName.contentType) ?? ""
 
         if let newSessionID = httpResponse.value(forHTTPHeaderField: HTTPHeaderName.sessionID) {
-            if acceptsSessionID(inReplyTo: message) {
+            if acceptSessionID, acceptsSessionID(inReplyTo: message) {
                 let wasSessionIDNil = (self.sessionID == nil)
                 self.sessionID = newSessionID
                 if wasSessionIDNil {
                     triggerInitialSessionIDSignal()
                 }
                 logger.debug("Session ID received", metadata: ["sessionID": "\(newSessionID)"])
+            } else if !acceptSessionID {
+                logger.warning("Ignoring Mcp-Session-Id on a response redirected across origins")
             } else {
                 logger.warning("Ignoring Mcp-Session-Id on a reply at a revision without sessions")
             }
@@ -847,11 +942,11 @@ public actor HTTPClientTransport: Transport {
     }
 
     /// Sets the authorizer's headers for the final URL and method of `request`.
-    private func applyAuthorization(to request: inout URLRequest) throws {
+    private func applyAuthorization(to request: inout URLRequest) async throws {
         guard let authorizer else { return }
         let headers: [String: String]
         do {
-            headers = try authorizer.authorizationHeaders(
+            headers = try await authorizer.authorizationHeaders(
                 for: request.url ?? endpoint, method: request.httpMethod ?? "POST")
         } catch {
             throw Self.authorizerError(error)
@@ -861,18 +956,77 @@ public actor HTTPClientTransport: Transport {
         }
     }
 
-    /// Shows the authorizer the headers of a response to `request`.
-    private func noteResponse(_ response: URLResponse, to request: URLRequest) {
-        guard let authorizer, let response = response as? HTTPURLResponse else { return }
-        authorizer.didReceiveResponse(
-            headers: responseHeaders(from: response), for: request.url ?? endpoint)
+    /// Sets `Mcp-Session-Id` to the current session ID, or removes it on a
+    /// connection without one.
+    private func setSessionHeader(on request: inout URLRequest) {
+        request.setValue(isStateless ? nil : sessionID, forHTTPHeaderField: HTTPHeaderName.sessionID)
     }
 
-    /// An error of the authorizer, as the transport throws it: wrapped in
-    /// ``MCPError/transportError(_:)``, except `CancellationError`, which is
-    /// thrown as is.
+    /// Shows the authorizer the headers of a response to `request`, for the
+    /// URL that answered (a DPoP nonce belongs to its origin).
+    private func noteResponse(_ response: URLResponse, to request: URLRequest) async {
+        guard let authorizer, let response = response as? HTTPURLResponse else { return }
+        await authorizer.didReceiveResponse(
+            headers: responseHeaders(from: response), for: response.url ?? request.url ?? endpoint)
+    }
+
+    /// The error of a 401 or 403 from `answeredBy`, after redirects of the
+    /// request to `sentTo` that `chain` describes, when the request reached
+    /// it without credentials: on another origin, or after a hop through
+    /// one. `nil` when every hop stayed on the origin. The authorizer is not
+    /// asked: a token for the endpoint wouldn't reach that URL either.
+    static func redirectedChallengeError(
+        sentTo: URL, answeredBy: URL, chain: HTTPRedirectChain
+    ) -> MCPError? {
+        let leftOrigin = chain.leftOrigin
+            ?? (DefaultOAuthMetadataDiscovery.haveSameOrigin(sentTo, answeredBy) ? nil : answeredBy)
+        guard let leftOrigin else { return nil }
+        let target = OAuthURLValidator.redacted(leftOrigin)
+        let detail =
+            DefaultOAuthMetadataDiscovery.haveSameOrigin(leftOrigin, answeredBy)
+            ? "The server redirected the request to \(target), on another origin, which gets no credentials; configure \(target) as the endpoint"
+            : "The server redirected the request to \(target), on another origin, and from there to \(OAuthURLValidator.redacted(answeredBy)), which it reached without credentials; configure the URL that answers without a redirect as the endpoint"
+        return .transportError(
+            OAuthAuthorizationError(
+                code: .protectedResourceMismatch, detail: detail,
+                expected: [OAuthURLValidator.redacted(sentTo)], actual: [target]))
+    }
+
+    /// An error of the authorizer or the `requestModifier`, as the transport
+    /// throws it: wrapped in ``MCPError/transportError(_:)``, except
+    /// `CancellationError`, which is thrown as is.
     private static func authorizerError(_ error: Swift.Error) -> Swift.Error {
         error is CancellationError ? error : MCPError.transportError(error)
+    }
+
+    /// The headers of a redirect to the same origin: those a request to its
+    /// target gets, after the same check of its URL.
+    private static func redirectAuthorization(
+        _ authorizer: (any HTTPClientAuthorizer)?
+    ) -> HTTPClientRedirects.Authorize? {
+        guard let authorizer else { return nil }
+        return { @Sendable (url: URL, method: String) async throws -> [String: String] in
+            try OAuthURLValidator().validateHTTPSOrLoopback(url, context: "MCP endpoint")
+            return try await authorizer.authorizationHeaders(for: url, method: method)
+        }
+    }
+
+    /// Requires a URL whose requests an authorizer authorizes to be `https`,
+    /// or `http` on a loopback host, without a fragment. The transport checks
+    /// the endpoint before it calls the authorizer, and the final URL of each
+    /// request after the `requestModifier`, before it asks for the token's
+    /// headers, on the POST and the GET paths, so that neither an authorizer
+    /// nor a modifier can send a token in the clear.
+    ///
+    /// - Throws: ``MCPError/transportError(_:)`` with
+    ///   ``OAuthAuthorizationError/insecureOAuthEndpoint(context:url:)``, or with
+    ///   ``OAuthAuthorizationError/invalidResourceURI(_:)`` for a fragment.
+    private static func requireAuthorizableEndpoint(_ endpoint: URL) throws {
+        do {
+            try OAuthURLValidator().validateHTTPSOrLoopback(endpoint, context: "MCP endpoint")
+        } catch {
+            throw authorizerError(error)
+        }
     }
 
     private func mapAuthenticationChallengeError(_ error: HTTPAuthenticationChallengeError) -> MCPError {
@@ -1107,7 +1261,7 @@ public actor HTTPClientTransport: Transport {
     /// only while it reads or records state, not while it waits for the
     /// authorizer or the response headers.
     private static func openStandaloneStream(_ reference: WeakReference, logger: Logger) async throws -> ResponseBody? {
-        guard let resumeFrom = try await reference.transport?.standaloneStreamStart() else {
+        guard let resumeFrom = await reference.transport?.standaloneStreamStart() else {
             logger.debug("⚠️ Skipping connectToEventStream - transport not connected")
             return nil
         }
@@ -1123,19 +1277,10 @@ public actor HTTPClientTransport: Transport {
         return reply.stream
     }
 
-    /// Checks the endpoint for the standalone GET stream and reads what its
-    /// GET resumes from: `nil` when the transport is not connected or serves a
-    /// revision without sessions.
-    private func standaloneStreamStart() throws -> (lastEventID: String?, protocolVersion: String?)? {
+    /// Reads what the standalone GET stream resumes from: `nil` when the
+    /// transport is not connected or serves a revision without sessions.
+    private func standaloneStreamStart() -> (lastEventID: String?, protocolVersion: String?)? {
         guard isConnected && usesSessions else { return nil }
-
-        if let authorizer {
-            do {
-                try authorizer.validateEndpointSecurity(for: endpoint)
-            } catch {
-                throw Self.authorizerError(error)
-            }
-        }
 
         if let lastEventID = lastEventID {
             logger.info("→ Resuming SSE stream with Last-Event-ID", metadata: ["lastEventID": "\(lastEventID)"])
@@ -1175,12 +1320,16 @@ public actor HTTPClientTransport: Transport {
         }
 
         if let newSessionID = reply.sessionID {
-            let wasSessionIDNil = (self.sessionID == nil)
-            self.sessionID = newSessionID
-            if wasSessionIDNil {
-                triggerInitialSessionIDSignal()
+            if reply.acceptSessionID {
+                let wasSessionIDNil = (self.sessionID == nil)
+                self.sessionID = newSessionID
+                if wasSessionIDNil {
+                    triggerInitialSessionIDSignal()
+                }
+                logger.debug("Session ID received", metadata: ["sessionID": "\(newSessionID)"])
+            } else {
+                logger.warning("Ignoring Mcp-Session-Id on a GET stream redirected across origins")
             }
-            logger.debug("Session ID received", metadata: ["sessionID": "\(newSessionID)"])
         }
     }
 
@@ -1226,6 +1375,24 @@ public actor HTTPClientTransport: Transport {
         let sessionID: String?
         /// The `Mcp-Session-Id` the answered GET carried.
         let sentSessionID: String?
+        /// Whether `sessionID` may update the transport's session (false after a cross-origin redirect).
+        let acceptSessionID: Bool
+
+        init(
+            stream: ResponseBody,
+            statusCode: Int,
+            headers: [String: String],
+            sessionID: String?,
+            sentSessionID: String?,
+            acceptSessionID: Bool = true
+        ) {
+            self.stream = stream
+            self.statusCode = statusCode
+            self.headers = headers
+            self.sessionID = sessionID
+            self.sentSessionID = sentSessionID
+            self.acceptSessionID = acceptSessionID
+        }
 
         /// The ``HTTPStatusError`` of the reply, as the transport throws it.
         func statusError(isSessionExpired: Bool = false) -> MCPError {
@@ -1236,13 +1403,15 @@ public actor HTTPClientTransport: Transport {
     /// What a GET for an SSE stream uses of the transport while it waits.
     private var eventStreamInputs: (
         endpoint: URL, session: URLSession, streamingSession: StreamingSession,
-        authorizer: (any HTTPClientAuthorizer)?
+        authorizer: (any HTTPClientAuthorizer)?,
+        requestModifier: @Sendable (inout URLRequest) async throws -> Void
     ) {
-        (endpoint, session, streamingSession, authorizer)
+        (endpoint, session, streamingSession, authorizer, requestModifier)
     }
 
-    /// A GET for an SSE stream with the transport's current headers.
-    private func eventStreamRequest(lastEventID: String?, protocolVersion: String?) throws -> URLRequest {
+    /// A GET for an SSE stream with the transport's current headers, before
+    /// the `requestModifier` and the authorizer's headers.
+    private func eventStreamBaseRequest(lastEventID: String?, protocolVersion: String?) -> URLRequest {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "GET"
         request.addValue(ContentType.sse, forHTTPHeaderField: HTTPHeaderName.accept)
@@ -1250,19 +1419,24 @@ public actor HTTPClientTransport: Transport {
         if let protocolVersion {
             request.addValue(protocolVersion, forHTTPHeaderField: HTTPHeaderName.protocolVersion)
         }
-        if let sessionID {
-            request.addValue(sessionID, forHTTPHeaderField: HTTPHeaderName.sessionID)
-        }
+        setSessionHeader(on: &request)
         if let lastEventID {
             request.addValue(lastEventID, forHTTPHeaderField: HTTPHeaderName.lastEventID)
         }
-        request = requestModifier(request)
-        try applyAuthorization(to: &request)
+        return request
+    }
 
-        // disconnect() may have run while the authorizer was awaited.
+    /// `request` once the `requestModifier` and the authorizer are done with
+    /// it: with the session ID current now.
+    private func finishEventStreamRequest(_ request: URLRequest) throws -> URLRequest {
+        // disconnect() may have run, and the session ID may have changed,
+        // while the modifier and the authorizer were awaited.
         guard isConnected else {
             throw notConnectedError
         }
+        var request = request
+        setSessionHeader(on: &request)
+        HTTPRedirect.addingCredentials(configurationCredentials, to: &request)
         return request
     }
 
@@ -1278,45 +1452,87 @@ public actor HTTPClientTransport: Transport {
     ) async throws -> EventStreamReply? {
         guard let inputs = await reference.transport?.eventStreamInputs else { return nil }
         if let authorizer = inputs.authorizer {
-            try? await authorizer.prepareAuthorization(for: inputs.endpoint, session: inputs.session)
+            try Self.requireAuthorizableEndpoint(inputs.endpoint)
+            do {
+                try await authorizer.prepare(for: inputs.endpoint, session: inputs.session)
+            } catch {
+                throw Self.authorizerError(error)
+            }
         }
         var attempts = 0
         var retriedNonce = false
         while true {
             guard
-                let request = try await reference.transport?.eventStreamRequest(
+                var request = await reference.transport?.eventStreamBaseRequest(
                     lastEventID: lastEventID, protocolVersion: protocolVersion)
             else { return nil }
+            do {
+                try await inputs.requestModifier(&request)
+            } catch {
+                throw Self.authorizerError(error)
+            }
+            if let authorizer = inputs.authorizer {
+                // The token goes where the request goes: the modifier may
+                // have pointed it at another URL.
+                let url = request.url ?? inputs.endpoint
+                try Self.requireAuthorizableEndpoint(url)
+                do {
+                    for (name, value) in try await authorizer.authorizationHeaders(
+                        for: url, method: request.httpMethod ?? "GET")
+                    {
+                        request.setValue(value, forHTTPHeaderField: name)
+                    }
+                } catch {
+                    throw Self.authorizerError(error)
+                }
+            }
+            // Back on the transport: still connected, with which session ID?
+            guard let request = try await reference.transport?.finishEventStreamRequest(request) else {
+                return nil
+            }
             let (stream, response) = try await inputs.session.responseBody(
                 for: request, streaming: inputs.streamingSession)
+            if let failure = stream.redirectChain.failure {
+                // The authorizer's error stopped a redirect; the 3xx is not the answer.
+                stream.cancel()
+                throw Self.authorizerError(failure)
+            }
             guard let httpResponse = response as? HTTPURLResponse else {
                 stream.cancel()
                 throw MCPError.internalError("Invalid HTTP response")
             }
             let headers = Self.headers(of: httpResponse)
-            inputs.authorizer?.didReceiveResponse(headers: headers, for: request.url ?? inputs.endpoint)
+            await inputs.authorizer?.didReceiveResponse(
+                headers: headers, for: httpResponse.url ?? request.url ?? inputs.endpoint)
             guard let authorizer = inputs.authorizer, httpResponse.statusCode == 401 || httpResponse.statusCode == 403
             else {
                 return EventStreamReply(
                     stream: stream, statusCode: httpResponse.statusCode, headers: headers,
                     sessionID: httpResponse.value(forHTTPHeaderField: HTTPHeaderName.sessionID),
-                    sentSessionID: request.value(forHTTPHeaderField: HTTPHeaderName.sessionID))
+                    sentSessionID: stream.redirectChain.sentSessionID
+                        ?? request.value(forHTTPHeaderField: HTTPHeaderName.sessionID),
+                    acceptSessionID: stream.redirectChain.leftOrigin == nil)
             }
             stream.cancel()
+            if let respondedURL = httpResponse.url, let error = Self.redirectedChallengeError(
+                sentTo: request.url ?? inputs.endpoint, answeredBy: respondedURL, chain: stream.redirectChain)
+            {
+                throw error
+            }
             let failure = MCPError.transportError(
                 HTTPStatusError(statusCode: httpResponse.statusCode, headers: headers))
+            let challenge = HTTPAuthorizationChallenge(
+                statusCode: httpResponse.statusCode, headers: headers, endpoint: inputs.endpoint,
+                sentAuthorization: stream.redirectChain.sentAuthorization
+                    ?? request.value(forHTTPHeaderField: HTTPHeaderName.authorization))
             let handled: HTTPChallengeResult
             do {
-                handled = try await authorizer.handleChallenge(
-                    statusCode: httpResponse.statusCode,
-                    headers: headers,
-                    endpoint: inputs.endpoint,
-                    operationKey: nil,
-                    sentAuthorization: request.value(forHTTPHeaderField: HTTPHeaderName.authorization),
-                    session: inputs.session
-                )
+                handled = try await authorizer.handleChallenge(challenge, session: inputs.session)
             } catch {
                 throw Self.authorizerError(error)
+            }
+            guard handled.shouldRetry else {
+                throw failure
             }
             // RFC 9449 §9: a DPoP nonce retry is allowed once per GET, as for a POST.
             if handled.isDPoPNonceRetry {
@@ -1327,7 +1543,7 @@ public actor HTTPClientTransport: Transport {
             } else {
                 attempts += 1
             }
-            guard handled.retry, attempts < authorizer.maxAuthorizationAttempts else {
+            guard attempts < authorizer.maxAuthorizationAttempts else {
                 throw failure
             }
         }

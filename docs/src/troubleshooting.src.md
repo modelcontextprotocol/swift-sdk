@@ -288,12 +288,37 @@ as `Authentication required` and `Access forbidden`).
 | `The protected resource requires DPoP-bound tokens` | `dpopRequired` | The protected resource metadata has `dpop_bound_access_tokens_required: true`; set `OAuthConfiguration.dpop`. With it set, the authorization server issued a Bearer token: configure it to issue DPoP-bound tokens. |
 | `The authorization server does not accept ES256 DPoP proofs` | `dpopAlgorithmUnsupported` | `dpop_signing_alg_values_supported` lacks `ES256`, the only algorithm the SDK signs with. |
 | `Token request failed with status 400 (oauth_error: use_dpop_nonce)` | `tokenRequestFailed` | The token endpoint asked for a nonce twice in a row, or sent no `DPoP-Nonce` header. |
-| `Token response is invalid` | `tokenResponseInvalid` | Among other causes: a `token_type` other than `Bearer`, or `DPoP` for a request without `dpop`. |
+| `Token response is invalid` | `tokenResponseInvalid` | Among other causes: a body that is not a token response, a `token_type` other than `Bearer`, or `DPoP` for a request without `dpop`. |
+| `Client registration failed with status` | `registrationRequestFailed` | The registration endpoint (RFC 7591) refused the client; `oauthError` has its `error`, such as `invalid_redirect_uri`. A status of `unknown` means the response was not HTTP. |
+| `Client registration response is invalid` | `registrationResponseInvalid` | The registration endpoint answered 2xx without a client information response, for example without `client_id`. |
+| `Authorization server metadata is missing authorization_endpoint` | `authorizationEndpointMissing` | `grantType` is `.authorizationCode`, and the metadata names no authorization endpoint. |
+| `Authorization endpoint cannot be made into an authorization request URL` | `authorizationEndpointInvalid` | The metadata's `authorization_endpoint` is not a URL that the authorization request's query can be added to. The error names it without user information, query or fragment, or as `<url>` when it can't be read. Fix the metadata. |
 
 A DPoP client that keeps asking for authorization after a relaunch has stored
 tokens bound to a key it no longer has: the authorizer discards a token whose
 `keyThumbprint` differs from the configured key's, with its refresh token.
 Persist the key with the tokens.
+
+`HTTPClientTransport` follows redirects to `http` and `https` URLs. It doesn't
+follow one to another scheme, to a loopback host from a remote host, from
+`https` to `http`, or from a loopback host to `http` on a host that is not a
+loopback host: the request fails with the 3xx's `HTTPStatusError`, and the
+transport logs a warning with the reason. On the same origin (scheme, host and
+port) the request keeps `Proxy-Authorization`, `Cookie` and `Mcp-Session-Id`,
+from the transport, the `requestModifier` or the configuration's
+`httpAdditionalHeaders`. Without an authorizer it keeps `Authorization` too;
+with one, it gets the authorizer's headers for the new URL, with a new DPoP
+proof, since no redirect keeps the first request's `DPoP`, and no
+`Authorization` when the authorizer has none for it, even if the
+`requestModifier` or the configuration set one: a 401 there is a challenge for
+the endpoint, as for any request. A redirect to another origin removes those
+headers, for that hop and every later one, including a hop back to the first
+origin. With an authorizer, the 401 or 403 the request then gets fails it with
+`protectedResourceMismatch`, whose description names the URL the server
+redirected to: configure that URL as the endpoint. Without an authorizer, the
+request fails with that `HTTPStatusError`. An error the authorizer throws while
+the transport follows a redirect fails the request with that error, and the
+transport logs a warning naming the redirect's target.
 
 Issuer mismatches are configuration errors on the server side: the issuer in
 the metadata must equal the URL that serves it, with no other normalization.

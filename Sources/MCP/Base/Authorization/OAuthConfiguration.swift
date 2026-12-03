@@ -183,7 +183,8 @@ public struct OAuthConfiguration: Sendable {
     ///
     /// Frozen: no case is added in 1.x (the two ways the helper can fail).
     public enum PrivateKeyJWTAssertionError: LocalizedError, Sendable {
-        /// The requested lifetime, in seconds, is not greater than zero.
+        /// The requested lifetime, in seconds, is not a finite number greater
+        /// than zero, or the expiration time it gives can't be represented.
         case invalidLifetime(TimeInterval)
         /// Not thrown: signing uses swift-crypto on every platform.
         case cryptographyUnavailable
@@ -191,7 +192,8 @@ public struct OAuthConfiguration: Sendable {
         public var errorDescription: String? {
             switch self {
             case .invalidLifetime(let lifetime):
-                return "private_key_jwt assertion lifetime must be greater than zero seconds, got \(lifetime)"
+                return "private_key_jwt assertion lifetime must be a finite number of seconds greater than zero"
+                    + " with a representable expiration time, got \(lifetime)"
             case .cryptographyUnavailable:
                 return "private_key_jwt assertion signing is unavailable"
             }
@@ -227,8 +229,12 @@ public struct OAuthConfiguration: Sendable {
     ///   - issuedAt: The `iat` claim. Defaults to `Date()`.
     ///   - expiresIn: Lifetime of the assertion in seconds. Defaults to 300 (5 minutes). Must be > 0.
     /// - Returns: A compact-serialized JWT string (`header.payload.signature`).
-    /// - Throws: ``PrivateKeyJWTAssertionError/invalidLifetime(_:)`` if `expiresIn` ≤ 0,
-    ///   or the error of `P256.Signing.PrivateKey(pemRepresentation:)` for an invalid key.
+    /// - Throws: ``PrivateKeyJWTAssertionError/invalidLifetime(_:)`` if `expiresIn` is not a
+    ///   finite number greater than zero, or if the `exp` claim it gives is outside the range
+    ///   of `Int64`; `EncodingError.invalidValue(_:_:)`, with the `timeIntervalSince1970`
+    ///   of `issuedAt` as its value, if `issuedAt` is not finite or its `iat` claim is
+    ///   outside the range of `Int64`; or the error of
+    ///   `P256.Signing.PrivateKey(pemRepresentation:)` for an invalid key.
     public static func makePrivateKeyJWTAssertion(
         clientID: String,
         tokenEndpoint: URL,
@@ -238,7 +244,15 @@ public struct OAuthConfiguration: Sendable {
         issuedAt: Date = Date(),
         expiresIn: TimeInterval = 300
     ) throws -> String {
-        guard expiresIn > 0 else {
+        // `iat` and `exp` are NumericDates (RFC 7519 §2), computed as Int64:
+        // `Int` is 32 bits on watchOS, too small after 2038-01-19.
+        guard expiresIn > 0, let wholeSeconds = Int64(exactly: expiresIn.rounded(.down)) else {
+            throw PrivateKeyJWTAssertionError.invalidLifetime(expiresIn)
+        }
+        let lifetimeSeconds = max(1, wholeSeconds)
+        let issuedAtSeconds = try issuedAt.jwtNumericDate()
+        let (expirationSeconds, overflow) = issuedAtSeconds.addingReportingOverflow(lifetimeSeconds)
+        guard !overflow else {
             throw PrivateKeyJWTAssertionError.invalidLifetime(expiresIn)
         }
 
@@ -247,14 +261,12 @@ public struct OAuthConfiguration: Sendable {
             JWTClaimName.type: JWTClaimName.typeValue,
         ])
 
-        let issuedAtUnix = Int(issuedAt.timeIntervalSince1970)
-        let lifetimeSeconds = max(1, Int(expiresIn.rounded(.down)))
         let payload = try JSONSerialization.data(withJSONObject: [
             JWTClaimName.issuer: clientID,
             JWTClaimName.subject: clientID,
             JWTClaimName.audience: audience ?? tokenEndpoint.absoluteString,
-            JWTClaimName.issuedAt: issuedAtUnix,
-            JWTClaimName.expiration: issuedAtUnix + lifetimeSeconds,
+            JWTClaimName.issuedAt: issuedAtSeconds,
+            JWTClaimName.expiration: expirationSeconds,
             JWTClaimName.jwtID: UUID().uuidString,
         ])
 
@@ -282,7 +294,9 @@ public struct OAuthConfiguration: Sendable {
 
     /// Controls retry behavior for authorization challenges.
     public struct RetryPolicy: Sendable {
-        /// Maximum number of authentication retries for a single MCP request.
+        /// Maximum number of total attempts for a single MCP request, including
+        /// the initial attempt (`1` allows no non-nonce retry; the default `3`
+        /// allows up to `2` retries).
         public let maxAuthorizationAttempts: Int
 
         /// Maximum number of scope step-up attempts for a resource and operation.
@@ -290,11 +304,10 @@ public struct OAuthConfiguration: Sendable {
 
         /// Creates a retry policy.
         ///
-        /// Both values are clamped to a minimum of `1` to prevent infinite loops
-        /// or zero-retry configurations.
+        /// Both values are clamped to a minimum of `1`.
         ///
         /// - Parameters:
-        ///   - maxAuthorizationAttempts: Maximum authorization retries per request. Defaults to 3.
+        ///   - maxAuthorizationAttempts: Maximum total attempts per request (initial attempt plus retries). Defaults to 3.
         ///   - maxScopeUpgradeAttempts: Maximum scope step-up attempts per resource+operation. Defaults to 2.
         public init(
             maxAuthorizationAttempts: Int = 3,
@@ -335,7 +348,13 @@ public struct OAuthConfiguration: Sendable {
         /// set ``authorizationServerURL`` too to fix both.
         public let tokenEndpoint: URL?
 
-        /// Optional override for the resource indicator used in token requests.
+        /// Optional override for the resource indicator used in token requests (RFC 8707 §2).
+        ///
+        /// It must cover the MCP endpoint. ``OAuthAuthorizer`` also stores tokens in its
+        /// ``OAuthTokenStorage`` under it. Without it, the key is the endpoint until the
+        /// authorizer has read the protected resource metadata, and the metadata's `resource`
+        /// after. For a storage that keeps tokens across launches, set it to the server's
+        /// resource, so the first request after a launch finds its token.
         public let resource: URL?
 
         /// Creates endpoint overrides. A `nil` value is not overridden.
@@ -534,7 +553,7 @@ public struct OAuthConfiguration: Sendable {
     public let authorizationDelegate: (any OAuthAuthorizationDelegate)?
 
     /// How many seconds before token expiry ``OAuthAuthorizer`` proactively refreshes a token
-    /// when `prepareAuthorization(for:session:)` is called.
+    /// when ``OAuthAuthorizer/prepare(for:session:)`` is called.
     ///
     /// Set to `0` to disable proactive refresh. Defaults to 60 seconds. A token
     /// issued with a shorter lifetime is refreshed halfway between its issue
@@ -626,5 +645,28 @@ extension String {
         var allowed = CharacterSet()
         allowed.insert(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
         return addingPercentEncoding(withAllowedCharacters: allowed) ?? self
+    }
+}
+
+// MARK: - JWT NumericDate
+
+extension Date {
+    /// Returns the JWT NumericDate of the date (RFC 7519 §2): whole seconds
+    /// since 1970-01-01T00:00:00Z UTC, truncated toward zero.
+    ///
+    /// - Throws: `EncodingError.invalidValue` when the date is not finite or
+    ///   the seconds are outside the range of `Int64`. Its value is the
+    ///   date's `timeIntervalSince1970`, not the date: describing a NaN date
+    ///   traps on Linux.
+    func jwtNumericDate() throws -> Int64 {
+        let seconds = timeIntervalSince1970
+        guard let numericDate = Int64(exactly: seconds.rounded(.towardZero)) else {
+            throw EncodingError.invalidValue(
+                seconds,
+                .init(
+                    codingPath: [],
+                    debugDescription: "\(seconds) seconds since 1970 is not an Int64 NumericDate (RFC 7519 §2)"))
+        }
+        return numericDate
     }
 }

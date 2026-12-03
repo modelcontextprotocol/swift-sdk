@@ -49,9 +49,7 @@ func connectOverHTTP(endpoint: URL) async throws -> Client {
         endpoint: endpoint,  // for example http://localhost:3000/mcp
         streaming: true,  // open the GET stream on handshake connections
         requestModifier: { request in
-            var request = request
             request.setValue("example/1.0", forHTTPHeaderField: "User-Agent")
-            return request
         })
     let client = Client(name: "example-client", version: "1.0.0")
     try await client.connect(transport: transport)

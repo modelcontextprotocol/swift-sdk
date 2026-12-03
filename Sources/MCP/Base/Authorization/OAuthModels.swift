@@ -170,7 +170,7 @@ struct OAuthTokenErrorResponse: Decodable {
 
 /// An OAuth 2.1 access token and its associated metadata.
 ///
-/// Stored by ``TokenStorage`` and produced by ``OAuthAuthorizer`` after a successful
+/// Stored by ``OAuthTokenStorage`` and produced by ``OAuthAuthorizer`` after a successful
 /// token request. Use ``isExpired(now:skewSeconds:)`` to check validity before use.
 public struct OAuthAccessToken: Sendable, Codable {
     /// The raw bearer token string for use in the `Authorization` header.

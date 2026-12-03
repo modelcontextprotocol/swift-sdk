@@ -1,12 +1,12 @@
 import Foundation
 
-/// How ``HTTPClientTransport`` answers an authorization challenge: the result
-/// of ``HTTPClientAuthorizer/handleChallenge(statusCode:headers:endpoint:operationKey:sentAuthorization:session:)``.
+/// How ``HTTPClientTransport`` answers an authorization challenge: the result of
+/// ``HTTPClientAuthorizer/handleChallenge(_:session:)``.
 ///
 /// - SeeAlso: https://www.rfc-editor.org/rfc/rfc9449#section-9
 public struct HTTPChallengeResult: Hashable, Sendable {
-    /// Whether to send the challenged request again.
-    public var retry: Bool
+    /// Whether to send the challenged request again, with the authorizer's new headers.
+    public var shouldRetry: Bool
 
     /// Whether the retry only answers a resource server's DPoP `use_dpop_nonce`
     /// challenge with the nonce it sent, keeping the token (RFC 9449 §9).
@@ -14,33 +14,32 @@ public struct HTTPChallengeResult: Hashable, Sendable {
     /// ``HTTPClientTransport`` allows one such retry per request without
     /// counting it against ``HTTPClientAuthorizer/maxAuthorizationAttempts``;
     /// a second one fails the request. The transport ignores this value when
-    /// ``retry`` is `false`.
+    /// ``shouldRetry`` is `false`.
     public var isDPoPNonceRetry: Bool
 
     /// Creates a challenge result.
     ///
+    /// When `shouldRetry` is `false`, ``isDPoPNonceRetry`` is set to `false`.
+    ///
     /// - Parameters:
-    ///   - retry: Whether to send the challenged request again.
+    ///   - shouldRetry: Whether to send the challenged request again.
     ///   - isDPoPNonceRetry: Whether the retry only answers a DPoP nonce challenge.
-    public init(retry: Bool, isDPoPNonceRetry: Bool = false) {
-        self.retry = retry
-        self.isDPoPNonceRetry = isDPoPNonceRetry
+    public init(shouldRetry: Bool, isDPoPNonceRetry: Bool = false) {
+        self.shouldRetry = shouldRetry
+        self.isDPoPNonceRetry = shouldRetry && isDPoPNonceRetry
     }
-}
 
-extension HTTPChallengeResult {
-    /// Whether a challenge is a resource server's `use_dpop_nonce`, read with
-    /// ``DefaultOAuthWWWAuthenticateParser``, with the `DPoP-Nonce` header it
-    /// requires (RFC 9449 §9). Without the header no retry can carry a nonce,
-    /// so the challenge is an ordinary one.
-    static func isDPoPNonceChallenge(statusCode: Int, headers: [String: String]) -> Bool {
-        statusCode == 401
-            && DefaultOAuthWWWAuthenticateParser()
-                .parseChallenge(scheme: OAuthTokenType.dpop, from: headers)?.error
-                == OAuthErrorCode.useDPoPNonce
-            && headers.contains {
-                $0.key.caseInsensitiveCompare(HTTPHeaderName.dpopNonce) == .orderedSame
-                    && !$0.value.trimmingCharacters(in: .whitespaces).isEmpty
-            }
-    }
+    /// A result that sends the request again, because the authorizer has a token for it.
+    public static let retry = HTTPChallengeResult(shouldRetry: true)
+
+    /// A result that sends the request again with the resource server's DPoP
+    /// nonce, keeping the token (RFC 9449 §9).
+    ///
+    /// The transport allows one such retry per request, not counted against
+    /// ``HTTPClientAuthorizer/maxAuthorizationAttempts``.
+    public static let retryWithDPoPNonce = HTTPChallengeResult(shouldRetry: true, isDPoPNonceRetry: true)
+
+    /// A result that doesn't send the request again: the request fails with the
+    /// challenge's ``HTTPStatusError``.
+    public static let unhandled = HTTPChallengeResult(shouldRetry: false)
 }

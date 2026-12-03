@@ -27,7 +27,26 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
 - The deprecated `Tool.Content` short forms are removed.
 - `HTTPClientTransport` throws `transportError(HTTPStatusError)` and
   `transportError(OAuthAuthorizationError)` instead of `internalError` with a message.
-- `HTTPClientAuthorizer.authorizationHeader(for:)` is `authorizationHeaders(for:method:)`.
+- `HTTPClientAuthorizer` is no longer class-bound (`Sendable`, not `AnyObject`):
+  `authorizationHeader(for:)` is `authorizationHeaders(for:method:) async throws`;
+  `prepareAuthorization(for:session:)` is renamed `prepare(for:session:)` (with an empty default —
+  custom authorizers that still define `prepareAuthorization` compile without it being called —
+  and its thrown errors now fail the request rather than being ignored);
+  `handleChallenge(_:session:)` takes `HTTPAuthorizationChallenge` and returns
+  `HTTPChallengeResult`; `didReceiveResponse(headers:for:)` is `async`; and
+  `validateEndpointSecurity(for:)` is removed from `HTTPClientAuthorizer` and `OAuthAuthorizer`
+  because the transport always runs the check ([details](docs/migration.md#httpclientauthorizer)).
+- `TokenStorage` and `InMemoryTokenStorage` are replaced by `OAuthTokenStorage` (not class-bound,
+  keyed by canonical resource `URL`, with `async throws` `load(for:)`, `save(_:for:)`, and
+  `clear(for:)`) and `InMemoryOAuthTokenStorage` ([details](docs/migration.md#oauthtokenstorage)).
+- `OAuthScopeSelecting` and `OAuthWWWAuthenticateParsing` refine `Sendable`.
+- `OAuthAuthorizationError.tokenRequestFailed(statusCode:oauthError:)` takes `statusCode: Int?`
+  (`nil` when the response is not HTTP), and four error codes are added:
+  `authorizationEndpointMissing`, `authorizationEndpointInvalid`, `registrationRequestFailed`, and
+  `registrationResponseInvalid` ([details](docs/migration.md#oauthauthorizationerror)).
+- `HTTPClientTransport`'s `requestModifier` is `@Sendable (inout URLRequest) async throws -> Void`
+  instead of `(URLRequest) -> URLRequest`
+  ([details](docs/migration.md#httpclienttransport-requestmodifier)).
 - `Transport`: `logger` is `nonisolated`; `send(_:options:)` with `TransportSendOptions` replaces
   `send(_:)` as the requirement; `receive()` is `async`; six defaulted protocol hooks replace
   concrete transport downcasts; `HTTPContextProviding` is removed (`httpRequestContext(for:)` is
@@ -87,6 +106,22 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   that server is, and fails with `privateIPAddressBlocked` otherwise. Set `endpointOverrides` for
   a local authorization server used with a remote MCP endpoint
   ([details](docs/migration.md#authorization)).
+- `DefaultOAuthMetadataDiscovery.canonicalResourceURI(from:)` normalizes resource URIs per RFC
+  3986 §6 (lowercase scheme and host, dot segments collapsed, trailing slash stripped, hostless
+  URLs such as `https:///` rejected), including `endpointOverrides.resource`; servers where a
+  trailing slash is significant can pass a custom `OAuthMetadataDiscovering`. Reloaded tokens
+  after a resource key change are checked against the listed authorization servers and DPoP
+  requirements, and DPoP nonce keys normalize host case and omit default ports `443`/`80`
+  ([details](docs/migration.md#authorization)).
+- `HTTPClientTransport` sends `Authorization`, `Proxy-Authorization`, `Cookie`, and
+  `Mcp-Session-Id` only on same-origin redirects (also separating credentials from
+  `URLSessionConfiguration.httpAdditionalHeaders` so they never reach cross-origin redirects or
+  the authorizer's own requests), re-authorizes same-origin hops (fresh DPoP proofs; no stale
+  `Authorization` when empty), refuses non-HTTP(S), `https`→`http`, and remote↔loopback/unspecified
+  redirects, fails credential-less `401`/`403` after a cross-origin redirect with
+  `protectedResourceMismatch`, and does not mark a live session expired on a `404` from a
+  redirected hop that did not send `Mcp-Session-Id`
+  ([details](docs/migration.md#http-client-transport)).
 - `connect()` after `disconnect()` throws `internalError` on all SDK transports
   (`HTTPClientTransport`, `StdioTransport`, `NetworkTransport`, `InMemoryTransport`): create a
   new transport to reconnect. Sends after `disconnect()` or peer close throw `connectionClosed`.
@@ -154,11 +189,10 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   a repeated `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` or `Mcp-Param-*` header at
   2026-07-28 (-32020) without guessing from commas. A repeated `MCP-Protocol-Version` that names
   only handshake revisions keeps -32022. Adapters should switch to it; the SwiftNIO example does.
-- `statelessRequestHook` on `Server.start`, `BearerTokenValidationResult.tokenInfo`, and the
-  `HTTPClientAuthorizer` requirement
-  `handleChallenge(statusCode:headers:endpoint:operationKey:sentAuthorization:session:)`, with a
-  default, which receives the `Authorization` header of the challenged request and returns an
-  `HTTPChallengeResult` that says whether the retry is a DPoP nonce retry.
+- `statelessRequestHook` on `Server.start`, `BearerTokenValidationResult.tokenInfo`, and
+  `HTTPClientAuthorizer.handleChallenge(_:session:)`, which receives an `HTTPAuthorizationChallenge`
+  (carrying status, headers, endpoint, operation key, and the `Authorization` header the request
+  sent) and returns an `HTTPChallengeResult` (`.retry`, `.retryWithDPoPNonce`, or `.unhandled`).
 - `TransportSendOptions` (`relatedRequestID`, `headers`), `Transport.send(_:options:)`, six
   defaulted transport protocol hooks, and `TransportWrapper`, through which the client hands
   `Mcp-Param-*` headers and per-request routing to any transport and wrapping transports forward
@@ -187,7 +221,13 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 - A decoded standard error equals the error that was sent, without its message text repeated.
 - OAuth: a challenge keeps the stored tokens when the authorization server metadata cannot be
   read, proactive renewal tries each token once, a failed client registration is tried again,
-  `http://[::1]` counts as loopback, and more private address forms are blocked.
+  `http://[::1]` counts as loopback, more private address forms are blocked, error descriptions
+  redact URL userinfo, query, and fragment, and `makePrivateKeyJWTAssertion` uses `Int64`
+  `NumericDate`s and rejects non-finite lifetimes or dates.
+- HTTP redirects: `HTTPClientTransport`, OAuth discovery/token requests, and `ServerCard.fetch`
+  separate credentials from `URLSessionConfiguration.httpAdditionalHeaders` and keep them
+  same-origin; on Linux `HTTPClientTransport` follows up to 20 redirects itself, preserving
+  307/308 bodies and stripping representation headers and `Host` when 301/302/303 rewrite to `GET`.
 - `HTTPStatusError`'s `debugDescription` names the response headers without their values.
 - An `HTTPClientTransport` dropped without `disconnect()` is released and stops its GET stream;
   before, it was never released and, with `streaming: true`, kept reconnecting.

@@ -30,28 +30,46 @@ fallback endpoints.
 ### Layers
 
 ```swift
-public protocol HTTPClientAuthorizer: AnyObject, Sendable {
+public protocol HTTPClientAuthorizer: Sendable {
     var maxAuthorizationAttempts: Int { get }
-    func validateEndpointSecurity(for endpoint: URL) throws
-    func authorizationHeaders(for url: URL, method: String) throws -> [String: String]
-    func handleChallenge(statusCode: Int, headers: [String: String], endpoint: URL,
-                         operationKey: String?, session: URLSession) async throws -> Bool
-    func prepareAuthorization(for endpoint: URL, session: URLSession) async throws  // default no-op
+    func prepare(for endpoint: URL, session: URLSession) async throws  // default: nothing
+    func authorizationHeaders(for url: URL, method: String) async throws -> [String: String]
+    func handleChallenge(_ challenge: HTTPAuthorizationChallenge, session: URLSession) async throws
+        -> HTTPChallengeResult
+    func didReceiveResponse(headers: [String: String], for url: URL) async  // default: nothing
 }
 ```
 
-`HTTPClientTransport(endpoint:authorizer:)` calls, for each POST and before opening the GET
-stream: `validateEndpointSecurity`, `prepareAuthorization` (errors ignored), then, after the
-`requestModifier`, sets the headers from `authorizationHeaders` for the final URL and method
-(DPoP proofs sign both). It passes the headers of every response, with the request URL, to
-`didReceiveResponse` (default: nothing). On 401 or 403 it calls `handleChallenge` and retries
-while the result's `retry` is `true` and fewer than `maxAuthorizationAttempts` attempts were
-made; a retry the result marks `isDPoPNonceRetry` (a `use_dpop_nonce` challenge) does not count,
-and a second one fails the request. The authorizer classifies the challenge, not the transport:
-the default of the `sentAuthorization` variant reads it with `DefaultOAuthWWWAuthenticateParser`.
-An error from `validateEndpointSecurity`, `authorizationHeaders` or `handleChallenge` fails the
-request as `MCPError.transportError(error)`, except a `CancellationError`, which is thrown as is,
-and a 401 or 403 that is not retried fails it as `transportError(HTTPStatusError)`.
+A class, a struct or an actor can conform; an actor declares `maxAuthorizationAttempts`
+`nonisolated`. For each POST and each GET of an SSE stream (the standalone stream and the
+resumption of a POST's stream), `HTTPClientTransport(endpoint:authorizer:)` first requires its
+endpoint to be `https`, or `http` on a loopback host, without a fragment, and fails the request
+with `MCPError.transportError(insecureOAuthEndpoint)` (`invalidResourceURI` for a fragment)
+before it calls the authorizer: the transport runs the check itself, so an authorizer that
+implements `prepare` can't skip it. Then it calls `prepare` (the default does nothing), builds
+the request, runs the `requestModifier` (`@Sendable (inout URLRequest) async throws -> Void`),
+checks the request's final URL in the same way (the token goes where the request goes, so a
+modifier that points it at cleartext `http` gets no token and nothing is sent), and sets the
+headers from `authorizationHeaders` for the final URL and
+method (DPoP proofs sign both). The modifier and the authorizer may suspend, and the transport is
+an actor, so other requests run meanwhile: after the awaits it checks that it is still
+connected and sets `Mcp-Session-Id` again from the current state, so a session another response
+replaced or a 404 dropped is not sent (the DPoP proof signs only `htm` and `htu`, RFC 9449 §4.2).
+On the GET path the awaits run outside the actor, which is held only to build and finish the
+request. The transport passes the headers of every response, with the request URL, to
+`didReceiveResponse`. On 401 or 403 it calls `handleChallenge` with an
+`HTTPAuthorizationChallenge` (status, headers, endpoint, JSON-RPC method, the `Authorization`
+header the request carried; its description names no header value) and retries while the
+result's `shouldRetry` is `true` and fewer than `maxAuthorizationAttempts` attempts were made; a
+retry the result marks `isDPoPNonceRetry` (`.retryWithDPoPNonce`, a `use_dpop_nonce` challenge)
+does not count, and a second one fails the request. The authorizer classifies the challenge, not
+the transport. An error from `prepare`, the `requestModifier`, `authorizationHeaders` or
+`handleChallenge` fails the request as `MCPError.transportError(error)`, except a
+`CancellationError`, which is thrown as is, and a 401 or 403 that is not retried fails it as
+`transportError(HTTPStatusError)`. `prepare`, the `requestModifier` and `authorizationHeaders`
+of a POST count as authorization time, which `Client` does not count against the discovery
+timeout: a modifier that reads a Keychain item behind Face ID waits for the user as an authorizer
+does.
 
 `OAuthAuthorizer` is the built-in implementation, configured with `OAuthConfiguration`:
 
@@ -73,7 +91,7 @@ and a 401 or 403 that is not retried fails it as `transportError(HTTPStatusError
 
 | Component | Visibility | Default |
 |---|---|---|
-| `TokenStorage` | public | `InMemoryTokenStorage` |
+| `OAuthTokenStorage` | public | `InMemoryOAuthTokenStorage` |
 | `OAuthScopeSelecting` | public | `DefaultOAuthScopeSelector` |
 | `OAuthWWWAuthenticateParsing` | public | `DefaultOAuthWWWAuthenticateParser` |
 | `OAuthMetadataDiscovering` | public | `DefaultOAuthMetadataDiscovery` (well-known URLs, canonical resource URI, resource matching) |
@@ -84,23 +102,89 @@ and a 401 or 403 that is not retried fails it as `transportError(HTTPStatusError
 | `OAuthAuthorizationCodeFlowing` | internal | `OAuthAuthorizationCodeFlow` |
 
 The public convenience initializer takes the public components. The internal initializer takes
-all of them; tests use it.
+all of them; tests use it. Every component protocol refines `Sendable`.
 
-`OAuthAuthorizer` is a class marked `@unchecked Sendable`. The transport runs each POST in its own
-task, so calls overlap: every mutable property is behind a lock, and `handleChallenge` and
-`prepareAuthorization` run one at a time through `AsyncGate`. One authorizer serves one resource.
+`OAuthAuthorizer` is a `final class`, checked `Sendable`: its mutable state is one `Mutex<State>`,
+and each access takes the lock once (a read-modify-write, such as counting a step-up attempt,
+takes it once for both). No lock is held across an `await`, and no `withLock` body calls the
+storage or the network. The transport runs each POST in its own task, so calls overlap. Two
+`AsyncGate`s order the async work: `gate` runs challenges and proactive renewals one at a time,
+and `TokenStore.writes` runs storage writes one at a time. A body holding `gate` may wait for
+`writes`, never the reverse, and a `writes` body calls only the storage, so they can't deadlock.
+`authorizationHeaders` doesn't wait for `gate`, which can hold an interactive sign-in for
+minutes. One authorizer serves one MCP server.
+
+### Token storage
+
+`OAuthTokenStorage` is `Sendable` and `async throws`, and keyed by resource:
+`load(for:)`, `save(_:for:)`, `clear(for:)`. The key is the canonical URI the authorizer sends as
+the RFC 8707 `resource`: `endpointOverrides.resource`, else the PRM `resource` when it matches the
+endpoint, else the canonical endpoint (`canonicalResource(for:)`). The canonical form follows the
+MCP "Canonical Server URI" (the form without a trailing slash) and RFC 3986 §6.2.2-6.2.3:
+lowercase scheme, and the ASCII letters of the host in its encoded (punycode) form; no user
+information, default port (`:443`, `:80`), query, fragment (refused, RFC 8707 §2) or trailing
+`/` (all of them, so the form is idempotent); percent-encodings with uppercase hex digits,
+unreserved characters decoded; no `.` or `..` segments (RFC 3986 §5.2.4), since matching is a
+path prefix and `/mcp/../admin` must not lie under `/mcp`. Matching compares the percent-encoded
+paths, so `%2F` is not a separator. User information is dropped, not refused: it is a
+credential, not part of the server's identity (RFC 3986 §3.2.1, §7.5), and must not reach the
+authorization server, a storage key or an error message; the URL validator's errors drop it and
+the query too, and discovery URLs carry neither. The trailing slash is always dropped, also from
+`endpointOverrides.resource`; a server whose slash is significant gets it back from an
+`OAuthMetadataDiscovering` that wraps the default (`OAuthAuthorizer.init(metadataDiscovery:)`),
+since the default's matching ignores trailing slashes. Saves use the `resource` of
+the token request that obtained the token; loads and clears use `canonicalResource(for:)` of the
+request URL. So one store serves authorizers for several servers, and a token is attached only to
+a URL its resource covers: after discovery, `authorizationHeaders` for a URL outside the PRM
+`resource` throws `protectedResourceMismatch`. When neither the configuration nor the PRM names a
+resource (a 2025-03-26 server without metadata, or a PRM without `resource`), the resource is the
+endpoint the authorizer serves (recorded by `prepare` and each challenge), whose canonical URI the
+token requests sent: every URL on the endpoint's origin, such as one a `requestModifier` gives
+another path, loads under the endpoint's key, so save and load agree, and after discovery a URL
+on another origin throws `protectedResourceMismatch`.
+
+The key can change at discovery: before the PRM is cached it is the endpoint (or the override),
+after it the PRM `resource`. A persisted token saved after discovery isn't found by the first
+request after a relaunch. The 401 path reads the PRM, recomputes the key, and when it differs
+loads the token under the new key. It retries with that token, before any refresh or grant, when
+the token is valid, isn't the one the request sent, is bound to the configured DPoP key (or to
+none), and was issued by an AS the current PRM lists in `authorization_servers` (or by the
+configured `endpointOverrides.authorizationServerURL`), and not by another AS than the selected
+one. A token that records no AS is not used. Without a usable token under the new key, the
+refresh of step 3 uses that key's token, or, when it has no refresh token, the token found
+under the old key, refreshed for the new key and saved under it. In each of these outcomes, and
+before a new grant, the token under the old key, which no request reads any more, is cleared
+with a compare-then-clear; an error that fails the challenge leaves it. That clear is best
+effort: a storage error there doesn't fail a request that has a usable token, and the token
+stays until a challenge after the next launch, which starts from the old key again. A token
+saved under the old key meanwhile is not the one compared, so it stays. Applications that
+persist tokens set `endpointOverrides.resource` to send the token on the first request. The
+clears on an AS change use the key in use before the metadata is replaced.
+
+Writes go through `TokenStore.writes`. A save waits there with `ignoringCancellation: true`: the
+token endpoint has issued the token, and may have rotated the refresh token it replaces (OAuth 2.1
+§4.3.1). `authorizationHeaders` clears a token from another AS, or bound to another DPoP key, with
+a compare-then-clear in one `writes` body: it loads the token again, and clears it only while it
+is still that token and still unusable. A save from a concurrent challenge waits and lands after
+the clear. Before, the compare and the clear were two storage calls outside the gate, and a token
+saved between them was removed: the next request started the flow again. The gates don't
+serialize two authorizers sharing a key in one store, or another process sharing a Keychain item.
+
+A storage error fails the request (`MCPError.transportError`). A challenge whose save fails
+records the error like any other: challenges that waited for it fail with it, and a later
+challenge runs the flow again. `prepare` rethrows a load error and `CancellationError`, and
+ignores a failed renewal.
 
 ### Challenge handling
 
 401:
 
-`handleChallenge` and `prepareAuthorization` run through `AsyncGate`, one at a time. The token
-a request was sent with is the one in its `Authorization` header: `HTTPClientTransport` passes it
-through `handleChallenge(statusCode:headers:endpoint:operationKey:sentAuthorization:session:)`
-(an `HTTPClientAuthorizer` requirement whose default calls the method without it; there the
-stored token is read before waiting). When another challenge replaced it meanwhile, the request
-retries with the new token. A waiter whose task is cancelled leaves the gate's queue and throws
-`CancellationError`. Every mutable property is read and written under a lock.
+`handleChallenge` and `prepare` run through `gate`, one at a time. The token a request was sent
+with is the one in its `Authorization` header, which `HTTPClientTransport` passes as
+`HTTPAuthorizationChallenge.sentAuthorization`. (Two internal overloads keep the older calling
+shapes for tests; the one without `sentAuthorization` reads the stored token before waiting.)
+When another challenge replaced it meanwhile, the request retries with the new token. A waiter
+whose task is cancelled leaves the gate's queue and throws `CancellationError`.
 
 The authorizer counts the challenges that ran to the end and keeps the error of the last one. A
 challenge that waited while another ended with an error, and finds no unexpired token, throws
@@ -110,7 +194,7 @@ cancelled. A cancelled challenge is not counted.
 0. With DPoP, a `DPoP-Nonce` header is stored for the MCP server's origin (`didReceiveResponse`
    stores it for the origin each request went to). A `DPoP` challenge
    with `error="use_dpop_nonce"` while a valid DPoP token is stored retries with the nonce and
-   keeps the token; the result's `isDPoPNonceRetry` says so, read with `challengeParser`. The
+   keeps the token; the result is `.retryWithDPoPNonce`, read with `challengeParser`. The
    transport retries a request once for such a challenge without counting it; a second one
    fails the request.
 1. If the stored token has a refresh token, the challenge names no other PRM URL, the token is
@@ -118,8 +202,13 @@ cancelled. A cancelled challenge is not counted.
    Success → retry.
 2. Re-read the PRM (`refresh: true` when a token is stored). A failed re-read keeps the cached
    PRM; a PRM that no longer lists the selected AS resets the selection and clears the token.
-3. If no refresh was tried yet and a token is still stored (the PRM still lists its AS), refresh
-   at the selected AS, also when it is the token the last refresh returned. Success → retry. AS
+   When the PRM changes the storage key, load the token under the new key; a usable one that
+   the request didn't send, from an AS the PRM lists → retry, and clear the token under the old
+   key (see [Token storage](#token-storage)).
+3. If a token is still stored (the PRM still lists its AS) and its refresh was not tried in step
+   1, refresh at the selected AS, also when it is the token the last refresh returned; after a
+   key change, the new key's token, or the old key's when the new key's has no refresh token.
+   Success → retry. AS
    metadata that is unavailable (`OAuthMetadataUnavailable`: a network error, an unexpected
    status) or a cancelled read fails the challenge and keeps the stored tokens.
 4. Clear the token. Select scopes (challenge `scope`, else `scopes_supported`).
@@ -133,10 +222,16 @@ an AS only when an AS or token endpoint override is configured.
 token with the required scopes while this one waited, the request retries with it. Otherwise the
 requested scopes are the union of the token's scopes and the challenge's. Attempts are counted
 per resource, operation (the JSON-RPC method) and scope set, up to `maxScopeUpgradeAttempts`.
+A 403 can run the first discovery and change the storage key too: as on the 401 path, a token
+under the new key counts only when an AS the PRM lists issued it, the old key's token gives its
+scopes to the union, and it is cleared (best effort) once the step-up obtains a token (so a failed
+or cancelled elevation keeps the narrower token, and a retry recovers it via `pendingSuperseded`).
 
-`prepareAuthorization` refreshes a token that expires within `proactiveRefreshWindowSeconds`,
-when a refresh token and AS metadata are known. It checks the expiry again once it holds the
-gate, so concurrent requests refresh once.
+`OAuthAuthorizer.prepare` checks the endpoint again with its URL validator (its error fails the
+request), then refreshes a token that
+expires within `proactiveRefreshWindowSeconds`, when a refresh token and AS metadata are known.
+It checks the expiry again once it holds the gate, so concurrent requests refresh once. A failed
+renewal is ignored, except a cancelled one, which is tried again by the next request.
 
 ### Discovery order
 
@@ -153,8 +248,13 @@ status, invalid body) makes the fetch unavailable: `OAuthMetadataUnavailable` is
 candidate succeeds, and cancellation is rethrown. Only when every candidate is absent, and only on
 first discovery, a synthetic PRM names the endpoint's origin as the AS and is marked `isFallback`
 (2025-03-26 servers). A PRM `resource` must match the endpoint's canonical resource
-URI, else `protectedResourceMismatch`. A new challenge URL drops the cached PRM, AS selection and
-AS metadata.
+URI, else `protectedResourceMismatch`. Both sides are canonicalized before the comparison (scheme,
+host and port equal, the endpoint path equal to or under the resource path), so a PRM that names
+`https://mcp.example.com/mcp/` or `https://mcp.example.com:443/mcp` matches the endpoint
+`https://mcp.example.com/mcp`, and the `resource` sent is the canonical
+`https://mcp.example.com/mcp`. RFC 9728 §3.3 asks for an identical value; the prefix match is the
+MCP practice that lets a server publish one PRM at its origin. A new challenge URL drops the
+cached PRM, AS selection and AS metadata.
 
 AS candidates: `endpointOverrides.authorizationServerURL`, else the selected AS, else the PRM's
 `authorization_servers` in order. Candidates that fail validation or are private IPs are skipped
@@ -259,10 +359,12 @@ no PRM) and leaves leg 1 to the application; the Go SDK has both legs (`Enterpri
 
 ### DPoP (RFC 9449, SEP-1932)
 
-`DPoPProofSigner` (internal) holds the key (`any DPoPSigningKey`: `publicKey` and
-`signature(for:)`; `P256.Signing.PrivateKey` and, with CryptoKit,
-`SecureEnclave.P256.Signing.PrivateKey` conform), its JWK and RFC 7638 thumbprint, and the
-nonces, keyed by kind (authorization server or resource server) and origin, behind a lock.
+`DPoPProofSigner` (internal, checked `Sendable`) holds the key (`any DPoPSigningKey`:
+`publicKey` and an `async throws` `signature(for:)`; `P256.Signing.PrivateKey` and, with
+CryptoKit, `SecureEnclave.P256.Signing.PrivateKey` conform, their synchronous methods witnessing
+the requirement), its JWK and RFC 7638 thumbprint, and the nonces, keyed by kind (authorization
+server or resource server) and origin, in a `Mutex`. Each request awaits its proof; a signing
+error fails it.
 
 - Proof: compact JWS, header `typ` `dpop+jwt`, `alg` `ES256`, `jwk` (EC P-256 `x`, `y`); claims
   `jti` (16 random bytes), `htm`, `htu` (scheme and host lowercased, no user information, query
@@ -314,7 +416,8 @@ Comparison: the Python and Go SDKs declare the DPoP metadata fields only.
 - If the selected AS is no longer listed, the selection and AS metadata are reset and the stored
   token is cleared, unless `endpointOverrides.authorizationServerURL` configures the AS: the
   override decides the AS whatever the PRM lists.
-- `authorizationHeaders` clears a stored token whose AS differs from the selected one.
+- `authorizationHeaders` clears a stored token whose AS differs from the selected one, with the
+  compare-then-clear of [Token storage](#token-storage).
 - A refresh token is used only at the AS that issued it.
 - Registered credentials are bound to `registrationIssuer`. When the AS changes, authentication
   returns to the configured value and registration runs again at the new AS.
@@ -358,9 +461,17 @@ URI is validated before the flow starts.
 - **Always `native`.** Rejected: OpenID Connect Dynamic Client Registration limits `native`
   clients to custom-scheme or loopback redirect URIs, so an `https` redirect on a public host
   belongs to a `web` client.
-- **An actor for `OAuthAuthorizer`.** Not done: the protocol's synchronous `authorizationHeaders`
-  would become `async`. A lock per property plus a gate for the async flows gives the same
-  guarantees without changing the protocol.
+- **An actor for `OAuthAuthorizer`.** Rejected, although the protocol is now `async` and would
+  allow one. A `Mutex` class keeps the in-memory path synchronous (an `InMemoryOAuthTokenStorage`
+  load and the header building need no actor hop per request), and it avoids actor reentrancy
+  across the long flows: a sign-in suspends for minutes, and an actor would let every other call
+  interleave with its state at each `await`. The gates already order the flows, and the `Mutex`
+  makes each state access atomic. Conformers may still be actors.
+- **Storage keyed by the canonical endpoint always.** Rejected: the token is requested for the
+  `resource` sent, which the PRM may set to another URI; keying by it keeps the token where
+  RFC 8707 bound it. The cost is the key change at discovery, handled by the recheck.
+- **A shadow copy of the token in memory when a save fails.** Rejected: it would diverge from
+  the store. A failed save fails the challenge.
 - **Keep `authorizationHeader(for:) -> String?` and add the proof elsewhere.** Rejected: a DPoP
   proof signs the method and URL, and a second header needs a second return value. The new
   requirement returns all headers; the major version allows the break.
@@ -369,8 +480,8 @@ URI is validated before the flow starts.
 
 ## Open questions
 
-- A missing `authorization_endpoint` throws `tokenEndpointMissing`.
-- `TokenStorage` holds one token, so one authorizer serves one resource.
+- Storage is keyed by resource, so one store serves several servers; one authorizer still serves
+  one MCP server, and two authorizers for the same server don't coordinate their sign-ins.
 - DPoP: only ES256; tokens from `accessTokenProvider` are Bearer only.
 - No OpenID Connect sign-in helper produces the ID token for `enterpriseManaged` (the Go SDK has
   `PerformOIDCLogin`).

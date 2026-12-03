@@ -20,14 +20,16 @@ each change that breaks source code.
 | -32042 error decoding | If the data cannot be represented entirely by `urlElicitationRequired`, decodes as `serverError` and keeps `data` | Match `errorCode == .urlElicitationRequired` to handle both cases |
 | `HTTPResponse` | `.data` and `.error` have new associated values | Update patterns |
 | `Client.Capabilities.experimental` | `[String: String]?` became `[String: Value]?` | Pass `Value`s |
-| `OAuthAuthorizationError` | A struct with a `code`, not an enum; eight new codes | Read details from properties instead of binding associated values |
+| `OAuthAuthorizationError` | A struct with a `code`, not an enum; twelve new codes; `tokenRequestFailed(statusCode:oauthError:)` takes `Int?`; URLs in descriptions are redacted | Read details from properties instead of binding associated values |
 | `GrantType`, `TokenEndpointAuthentication`, `PrivateKeyJWTSigningAlgorithm` | Structs, not enums; new grant type `.jwtBearer` | Add a `default` to `switch` statements; write `.ES256` instead of `init(rawValue:)` |
 | `BearerTokenValidationResult`, `Elicitation.Mode`, `ToolChoice.Mode` | Structs, not enums; `Mode(rawValue:)` is not optional | Add a `default` to `switch` statements; drop the optional binding |
 | Roots, sampling and logging | Deprecated by the specification (SEP-2577): the entry points are `@available(*, deprecated)`, and a notice is logged once when the peer declares them | Nothing now; plan the migration in [rough_edges.md](rough_edges.md#deprecated-by-the-specification) |
 | `includeContext` | `.thisServer` and `.allServers` are deprecated (SEP-2596) | Omit `includeContext`, or use `.none` |
 | `ToolChoice(mode:)` | Takes a `Mode`; the initializer with an optional mode is deprecated | Pass a mode. `.init(mode: .none)` is now the `none` mode, not `nil` (`auto`) |
 | Content blocks, `InputRequest`, `InputResponse`, `CreateElicitation.Parameters` | New case `.unknown` for kinds from a later revision | Add it, or a `default`, to `switch` statements |
-| `HTTPClientAuthorizer` | `authorizationHeader(for:)` became `authorizationHeaders(for:method:)`; new requirement `handleChallenge(statusCode:headers:endpoint:operationKey:sentAuthorization:session:)`, returning `HTTPChallengeResult`, with a default that calls the Bool method | Update custom authorizers |
+| `HTTPClientAuthorizer` | Not class-bound (`Sendable`); `authorizationHeaders(for:method:) async throws` replaces `authorizationHeader(for:)`; `prepare(for:session:)` replaces `prepareAuthorization(for:session:)` and its thrown errors fail the request; `handleChallenge(_:session:)` takes `HTTPAuthorizationChallenge` and returns `HTTPChallengeResult`; `didReceiveResponse(headers:for:)` is `async`; `validateEndpointSecurity(for:)` is removed from `HTTPClientAuthorizer` and `OAuthAuthorizer` | Update custom authorizers; rename `prepareAuthorization(for:session:)` to `prepare(for:session:)` (it still compiles without being called) and remove `validateEndpointSecurity(for:)` |
+| `OAuthTokenStorage` | Replaces `TokenStorage` and `InMemoryTokenStorage` (`InMemoryOAuthTokenStorage`); not class-bound; resource-keyed `async throws` `load(for:)`, `save(_:for:)`, `clear(for:)` | Update custom token stores; set `endpointOverrides.resource` for persistence across launches |
+| `HTTPClientTransport` `requestModifier` | `(URLRequest) -> URLRequest` became `@Sendable (inout URLRequest) async throws -> Void` | Mutate the request in place and drop `return` |
 | `Client` convenience methods | Return the result type, not a tuple; `startToolCall` replaces the `RequestContext` overload of `callTool`; `initialize()` is removed | Read the result's properties |
 | Peer result decoding | An undecodable result, including a server-to-client or task result, throws `ResponseDecodingError` with the expected type, raw result and decoding error. It is separate from `MCPError` | Catch this error to inspect a malformed result; use a `Method` with `Result == Value` for raw access |
 | `Client.connect(transport:)` | Returns `Client.ConnectionInfo`, whose `serverInfo` is optional | Unwrap `serverInfo` |
@@ -40,7 +42,7 @@ each change that breaks source code.
 | `MCPError.isResourceTemporarilyUnavailable(_:)` | Removed; transports handle `EAGAIN` internally | Remove calls |
 | `Server.waitUntilCompleted()` | Now `async throws`; `Server.start` throws on overlapping starts or a `stop()` while connecting | Add `try` and handle or propagate transport and start errors |
 | `Server.start(transport:)` | Keeps handlers registered before it; answers `logging/setLevel` and filters `log` when the server declares `logging` | Remove workarounds |
-| `OAuthWWWAuthenticateParsing` | New requirement `parseChallenge(scheme:from:)`, with a default | Nothing |
+| `OAuthScopeSelecting`, `OAuthWWWAuthenticateParsing` | Both refine `Sendable`; `OAuthWWWAuthenticateParsing` adds `parseChallenge(scheme:from:)` with a default | Conform custom implementations to `Sendable` |
 | `Server` | Serves 2026-07-28 requests by default | Nothing, or opt out |
 | `Client` | Connects at 2026-07-28 by default, with a fallback to `initialize` | Nothing, or opt out |
 | `Version.supported` | Lists 2026-07-28 | Read `Version.handshake` for the `initialize` revisions |
@@ -52,6 +54,8 @@ each change that breaks source code.
 | Sampling with tools | The client refuses tools without `sampling.tools`, and tool messages that break the rules, with -32602; `requestSampling` refuses them before it sends | Declare `sampling.tools` when the sampling handler takes tools |
 | `.none(clientID:)` | A plain client ID is pre-registered: no dynamic registration | Pass `""` to register |
 | OAuth loopback URLs | A URL a server names may be on a loopback host only when that server is; otherwise `privateIPAddressBlocked`, also from `OAuthTokenExchange.tokenEndpoint(issuer:)` | Set `endpointOverrides` for a local authorization server used with a remote MCP endpoint |
+| OAuth canonical resource URI | Normalized per RFC 3986 §6 (lowercase scheme/host, dot segments collapsed, trailing slash stripped, hostless URLs rejected), including `endpointOverrides.resource` | Pass a custom `OAuthMetadataDiscovering` wrapper if your server requires a trailing slash |
+| HTTP redirects | `Authorization`, `Proxy-Authorization`, `Cookie`, and `Mcp-Session-Id` stay same-origin (also separated from `httpAdditionalHeaders`); non-HTTP(S), `https`→`http`, and remote↔loopback/unspecified hops are refused; credential-less `401`/`403` fails with `protectedResourceMismatch` | Configure the final origin as `endpoint`, or handle `protectedResourceMismatch` |
 | `StatelessHTTPServerTransport` with an `initializeHook` | Handshake requests other than `initialize` are refused with -32600 unless a `statelessRequestHook` is set | Set a `statelessRequestHook` |
 | Terminated stateful HTTP session | After a session ends and validation passes, requests without a session ID receive 400 instead of 404; requests with any session ID receive 404 | Route a new sessionless `initialize` to a new transport and `Server` |
 | `data:` URL strings | Arrive as sent instead of rewritten as base64 `data:` URLs; prose such as `data: 3 rows, 2 columns` is no longer a `data:` URL | Nothing |
@@ -204,11 +208,18 @@ After:
 
 %include Examples/Snippets/Guides/Migration.swift migration-oauth-error
 
-Eight codes are new: `authorizationResponseIssuerMismatch`,
+Twelve codes are new: `authorizationResponseIssuerMismatch`,
 `authorizationResponseMissingIssuer`, `assertionProviderMissing`,
 `issuedTokenTypeMismatch`, `authorizationServerNotConfigured`,
-`assertionAudienceMismatch`, `dpopRequired` and `dpopAlgorithmUnsupported`.
-More can appear in a minor release, so a `switch` needs a `default`. See
+`assertionAudienceMismatch`, `dpopRequired`, `dpopAlgorithmUnsupported`,
+`authorizationEndpointMissing`, `authorizationEndpointInvalid`,
+`registrationRequestFailed`, and `registrationResponseInvalid`.
+`tokenRequestFailed(statusCode:oauthError:)` (like
+`registrationRequestFailed(statusCode:oauthError:)`) now takes
+`statusCode: Int?` (`nil` when the response is not an HTTP response). Error
+descriptions and messages redact URL user information, queries, and fragments
+(including redirect URI mismatches and challenge endpoints). More codes can
+appear in a minor release, so a `switch` needs a `default`. See
 [Authorization](#authorization).
 
 ### Open structs
@@ -347,31 +358,121 @@ authentication challenges; read the values from `headers`.
 
 ### `HTTPClientAuthorizer`
 
-`authorizationHeader(for endpoint: URL) -> String?` is replaced by
-`authorizationHeaders(for url: URL, method: String) throws -> [String: String]`,
-so that an authorizer can sign the request (a DPoP proof covers the method and
-the URL). Return `["Authorization": value]` where the old method returned
-`value`, and `[:]` for `nil`. The transport now sets these headers after the
-`requestModifier`, for the final URL and method; they replace an
-`Authorization` header the modifier set. A thrown error fails the request with
-`transportError(_:)` carrying that error.
+`HTTPClientAuthorizer` is no longer class-bound (`Sendable`, not
+`AnyObject`): classes, structs, and actors can conform (an actor declares
+`maxAuthorizationAttempts` `nonisolated`).
 
-The transport now calls the new requirement
-`handleChallenge(statusCode:headers:endpoint:operationKey:sentAuthorization:session:)`
-with the `Authorization` header the challenged request carried. It returns an
-`HTTPChallengeResult`: `retry`, as the Bool method returns, and
-`isDPoPNonceRetry`, whether the retry only answers a DPoP `use_dpop_nonce`
-challenge, which the transport allows once per request without counting it
-against `maxAuthorizationAttempts`. Its default calls
-`handleChallenge(statusCode:headers:endpoint:operationKey:session:)` and reads
-the nonce challenge with `DefaultOAuthWWWAuthenticateParser`, so custom
-authorizers compile and behave as before. An authorizer that implements it can
-tell a challenge for a token another request has already replaced from one for
-the current token, and decide which challenge is a nonce retry.
+- `authorizationHeader(for endpoint: URL) -> String?` is replaced by
+  `authorizationHeaders(for url: URL, method: String) async throws -> [String: String]`,
+  so an authorizer can load tokens asynchronously and sign each request (a DPoP
+  proof covers the method and the URL). Return `["Authorization": value]` where
+  the old method returned `value`, and `[:]` for `nil`. The transport sets
+  these headers after `requestModifier`, for the final URL and method, and
+  calls the method again on every same-origin redirect; returned headers
+  replace any of the same name. A thrown error fails the request with
+  `transportError(_:)` carrying that error.
+- `prepareAuthorization(for:session:)` is renamed to
+  `prepare(for endpoint: URL, session: URLSession) async throws`, with an empty
+  default implementation. **Rename it in custom authorizers**: a type that
+  still implements `prepareAuthorization(for:session:)` continues to compile
+  because of the default, but the transport will never call it. Errors thrown
+  by `prepare(for:session:)` now fail the request with
+  `MCPError.transportError(_:)` (`CancellationError` is thrown as is), where
+  the previous release ignored them; `OAuthAuthorizer.prepare` still ignores
+  failed proactive renewals itself.
+- `handleChallenge(_ challenge: HTTPAuthorizationChallenge, session: URLSession) async throws -> HTTPChallengeResult`
+  replaces `handleChallenge(statusCode:headers:endpoint:operationKey:session:)`
+  and `handleChallenge(statusCode:headers:endpoint:operationKey:sentAuthorization:session:)`.
+  `HTTPAuthorizationChallenge` carries `statusCode`, `headers`, `endpoint`,
+  `operationKey`, `sentAuthorization`, and `value(forHeader:)`, and redacts
+  header values, `sentAuthorization`, and URL userinfo, query, and fragment in
+  its descriptions and mirror. `HTTPChallengeResult` provides `.retry`,
+  `.retryWithDPoPNonce`, and `.unhandled`; `HTTPChallengeResult.init(shouldRetry:isDPoPNonceRetry:)`
+  sets `isDPoPNonceRetry` to `false` when `shouldRetry` is `false`. The
+  transport allows one `isDPoPNonceRetry` per request without counting it
+  against `maxAuthorizationAttempts`. `maxAuthorizationAttempts` (on
+  `HTTPClientAuthorizer` and `OAuthConfiguration.RetryPolicy`) counts total
+  attempts for one request, including the initial attempt (`1` allows no
+  non-nonce retry; the default `3` allows up to `2` retries).
+- `didReceiveResponse(headers:for:)` is now `async` and receives the URL that
+  answered, after any redirects.
+- `validateEndpointSecurity(for:)` is removed from both `HTTPClientAuthorizer`
+  and `OAuthAuthorizer`: `HTTPClientTransport` always checks that the endpoint
+  (and the URL after `requestModifier`) is `https`, or `http` on a loopback
+  host, without a fragment, before calling the authorizer.
+- `OAuthScopeSelecting` and `OAuthWWWAuthenticateParsing` now refine
+  `Sendable`, because `OAuthAuthorizer` calls them from several tasks at once.
+- `OAuthAccessToken` has a new stored property, `keyThumbprint`, with a
+  defaulted initializer parameter; tokens saved by the previous release decode
+  with `nil`.
 
-`OAuthAccessToken` has a new stored property, `keyThumbprint`, with a
-defaulted initializer parameter; tokens saved by the previous release decode
-with `nil`.
+### `OAuthTokenStorage`
+
+`TokenStorage` and `InMemoryTokenStorage` are replaced by `OAuthTokenStorage`
+(not class-bound, `: Sendable`) and `InMemoryOAuthTokenStorage`. Tokens are now
+keyed by canonical resource `URL` (RFC 8707 §2) so one store can serve
+authorizers for multiple servers, and every method is `async throws`: storage
+errors fail the request with `MCPError.transportError(_:)`.
+
+Before:
+
+```swift
+final class KeychainTokenStorage: TokenStorage {
+    func save(_ token: OAuthAccessToken) { ... }
+    func load() -> OAuthAccessToken? { ... }
+    func clear() { ... }
+}
+```
+
+After:
+
+```swift
+struct KeychainTokenStorage: OAuthTokenStorage {
+    func save(_ token: OAuthAccessToken, for resource: URL) async throws { ... }
+    func load(for resource: URL) async throws -> OAuthAccessToken? { ... }
+    func clear(for resource: URL) async throws { ... }
+}
+```
+
+The resource key can change once the authorizer reads the server's protected
+resource metadata (for example, from `https://mcp.example.com/mcp` to
+`https://mcp.example.com`). For a store that persists tokens across launches,
+set `OAuthConfiguration.EndpointOverrides(resource:)` to the server's resource
+so the first request after launch finds its token immediately.
+
+### `HTTPClientTransport` `requestModifier`
+
+`HTTPClientTransport.init`'s `requestModifier` changed from
+`(URLRequest) -> URLRequest` to
+`@Sendable (inout URLRequest) async throws -> Void` (default `{ _ in }`). It
+runs after the transport's headers and before the authorizer's headers and
+`Mcp-Session-Id`. An error it throws fails the request with
+`MCPError.transportError(_:)`, and its time does not count against
+`Client.Configuration.discoveryTimeout`.
+
+Before:
+
+```swift
+let transport = HTTPClientTransport(
+    endpoint: endpoint,
+    requestModifier: { request in
+        var modified = request
+        modified.setValue("value", forHTTPHeaderField: "X-Custom")
+        return modified
+    }
+)
+```
+
+After:
+
+```swift
+let transport = HTTPClientTransport(
+    endpoint: endpoint,
+    requestModifier: { request in
+        request.setValue("value", forHTTPHeaderField: "X-Custom")
+    }
+)
+```
 
 ### `Transport` protocol
 
@@ -865,6 +966,38 @@ counter `0` is rejected with HTTP 400.
   against a handshake-only server, it still records `Mcp-Session-Id` from the
   `initialize` reply and opens the GET stream once `didNegotiate` switches to
   the handshake revision.
+- Redirect handling:
+  - `Authorization`, `Proxy-Authorization`, `Cookie`, and `Mcp-Session-Id` are
+    sent only on same-origin redirects and stripped once a redirect goes to
+    another origin (and stay stripped on any later hop, including a chain back
+    to the initial origin). Credentials in
+    `URLSessionConfiguration.httpAdditionalHeaders` are separated by
+    `HTTPClientTransport.init` so they apply only to same-origin MCP requests
+    and never reach cross-origin redirects or the authorizer's own token,
+    discovery, or registration requests; `ServerCard.fetch` and OAuth
+    discovery/token requests apply the same separation.
+  - With an authorizer, each same-origin redirect calls
+    `authorizationHeaders(for:method:)` again for the target URL and method (so
+    DPoP proofs are freshly signed for the new hop and no stale `Authorization`
+    header is carried when the authorizer returns empty); `DPoP` headers are
+    stripped when not re-signed.
+  - Redirects to non-HTTP(S) schemes, `https` to `http` downgrades, and hops
+    crossing between remote and loopback or unspecified hosts (such as
+    `localhost`, `*.localhost`, `127.0.0.0/8`, `::1`, `0.0.0.0`, `::`, and
+    IPv4-mapped/translated forms) are refused. Non-loopback private network
+    addresses (RFC 1918) remain allowed for MCP requests.
+  - A `401` or `403` after a cross-origin redirect (which carried no
+    credentials, including chains that return to the original origin) fails
+    immediately with `OAuthAuthorizationError.protectedResourceMismatch`
+    without calling `handleChallenge(_:session:)`.
+  - A `404` from a redirected hop that did not carry `Mcp-Session-Id` does not
+    mark a live session expired (`HTTPStatusError.isSessionExpired` is `true`
+    only when `Mcp-Session-Id` was sent on that hop).
+  - On Linux, `HTTPClientTransport` follows up to 20 redirects itself,
+    preserving request bodies on 307 and 308 redirects and stripping
+    representation headers (`Content-Type`, `Content-Length`,
+    `Content-Encoding`, `Content-Language`, `Content-Location`) and `Host` when
+    301, 302, or 303 rewrite a request to `GET`.
 
 ### Stdio, network, and in-memory transports
 
@@ -942,12 +1075,12 @@ counter `0` is rejected with HTTP 400.
   for less than the window is renewed halfway between its issue and 30
   seconds before its expiry. The previous release refreshed before every
   request while the token was within the window, also after a failure;
-- handle concurrent challenges one at a time. `InMemoryTokenStorage` is now
-  thread-safe; custom `TokenStorage` implementations are called from several
-  tasks. A challenge that waited for one that failed and left no usable
-  token fails with the same error instead of running the flow again (one
-  prompt for a cancelled authorization), and a waiting request can be
-  cancelled;
+- handle concurrent challenges one at a time. `InMemoryOAuthTokenStorage`
+  (replacing `InMemoryTokenStorage`) is thread-safe and keyed per resource;
+  custom `OAuthTokenStorage` implementations are called from several tasks. A
+  challenge that waited for one that failed and left no usable token fails with
+  the same error instead of running the flow again (one prompt for a cancelled
+  authorization), and a waiting request can be cancelled;
 - register again on the next flow when dynamic client registration throws.
   The previous release did not try again until the authorizer was recreated;
 - treat a `.none(clientID:)` client ID that is not empty and not a URL as
@@ -990,7 +1123,23 @@ counter `0` is rejected with HTTP 400.
   swift-crypto, so they work on Linux. `pkceS256Unavailable` and
   `cryptographyUnavailable` are no longer thrown;
 - read a `DPoP` challenge (RFC 9449) for `resource_metadata`, `scope` and
-  `error` when the response has no `Bearer` challenge.
+  `error` when the response has no `Bearer` challenge;
+- canonicalize resource URIs per RFC 3986 §6 (lowercase scheme and host, no
+  userinfo, default port, query, fragment, dot segments, or trailing slash,
+  uppercase percent-encoding, and rejecting hostless URLs such as `https:///`),
+  including `endpointOverrides.resource`. For a server where a trailing slash is
+  significant, pass a custom `OAuthMetadataDiscovering` wrapper around
+  `DefaultOAuthMetadataDiscovery` to `OAuthAuthorizer`.   When discovery changes
+  the resource key, a token reloaded under the new key is used only if issued
+  by an authorization server listed in the protected resource metadata, bound
+  to the configured DPoP signing key (when DPoP-bound), and DPoP-bound when
+  the resource metadata sets `dpop_bound_access_tokens_required` (including
+  raising `dpopRequired` when DPoP is not configured);
+- normalize DPoP nonce storage keys by origin (ASCII-lowercased `encodedHost`
+  with default ports `443` and `80` omitted);
+- compute `private_key_jwt` `iat` and `exp` claims as `Int64` `NumericDate`s
+  (safe past 2038 on 32-bit platforms) and reject non-finite or out-of-range
+  dates and lifetimes.
 
 ### Package
 

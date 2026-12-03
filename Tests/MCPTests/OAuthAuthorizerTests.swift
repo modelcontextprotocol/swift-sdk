@@ -1,4 +1,5 @@
 @preconcurrency import Foundation
+import Synchronization
 import Testing
 
 @testable import MCP
@@ -9,25 +10,46 @@ import Testing
 
 // MARK: - Mock Implementations
 
-final class MockURLValidator: OAuthURLValidating, @unchecked Sendable {
-    var validateHTTPSOrLoopbackCallCount = 0
-    var validateAuthorizationServerCallCount = 0
-    var validateRedirectURICallCount = 0
-    var shouldThrow: Error?
+/// Counts the validator calls of concurrent challenges; `shouldThrow` fails each check.
+final class MockURLValidator: OAuthURLValidating, Sendable {
+    private struct Counts {
+        var https = 0
+        var authorizationServer = 0
+        var redirectURI = 0
+        var error: (any Error)?
+    }
+    private let counts = Mutex(Counts())
+
+    var validateHTTPSOrLoopbackCallCount: Int { counts.withLock { $0.https } }
+    var validateAuthorizationServerCallCount: Int { counts.withLock { $0.authorizationServer } }
+    var validateRedirectURICallCount: Int { counts.withLock { $0.redirectURI } }
+    var shouldThrow: (any Error)? {
+        get { counts.withLock { $0.error } }
+        set { counts.withLock { $0.error = newValue } }
+    }
 
     func validateHTTPSOrLoopback(_ url: URL, context: String) throws {
-        validateHTTPSOrLoopbackCallCount += 1
-        if let error = shouldThrow { throw error }
+        let error = counts.withLock { counts in
+            counts.https += 1
+            return counts.error
+        }
+        if let error { throw error }
     }
 
     func validateAuthorizationServer(_ url: URL, context: String) throws {
-        validateAuthorizationServerCallCount += 1
-        if let error = shouldThrow { throw error }
+        let error = counts.withLock { counts in
+            counts.authorizationServer += 1
+            return counts.error
+        }
+        if let error { throw error }
     }
 
     func validateRedirectURI(_ url: URL) throws {
-        validateRedirectURICallCount += 1
-        if let error = shouldThrow { throw error }
+        let error = counts.withLock { counts in
+            counts.redirectURI += 1
+            return counts.error
+        }
+        if let error { throw error }
     }
 
     func isPrivateIPHost(_ host: String) -> Bool { false }
@@ -229,27 +251,43 @@ struct OAuthAuthorizerTests {
         )
     }
 
-    // MARK: - validateEndpointSecurity
+    // MARK: - Component protocols
 
-    @Test("validateEndpointSecurity calls urlValidator")
-    func testValidateEndpointSecurityCallsURLValidator() throws {
+    @Test("The OAuth component protocols are Sendable")
+    func componentProtocolsAreSendable() async {
+        // Compiles only while both protocols refine Sendable: the child
+        // tasks capture the existentials, as concurrent challenges do.
+        let selector: any OAuthScopeSelecting = DefaultOAuthScopeSelector()
+        let parser: any OAuthWWWAuthenticateParsing = DefaultOAuthWWWAuthenticateParser()
+        let results = await withTaskGroup(of: String?.self) { group in
+            group.addTask { selector.serialize(["write", "read"]) }
+            group.addTask { parser.parseBearer(from: ["WWW-Authenticate": #"Bearer scope="read write""#])?.scope }
+            return await group.reduce(into: [String?]()) { $0.append($1) }
+        }
+        #expect(results == ["read write", "read write"])
+    }
+
+    // MARK: - prepare(for:session:)
+
+    @Test("prepare checks the endpoint with urlValidator")
+    func testPrepareCallsURLValidator() async throws {
         let validator = MockURLValidator()
         let authorizer = makeAuthorizer(urlValidator: validator)
 
-        try authorizer.validateEndpointSecurity(for: endpoint)
+        try await authorizer.prepare(for: endpoint, session: .shared)
 
         #expect(validator.validateHTTPSOrLoopbackCallCount == 1)
     }
 
-    @Test("validateEndpointSecurity propagates validation error")
-    func testValidateEndpointSecurityPropagatesError() {
+    @Test("prepare propagates a validation error")
+    func testPreparePropagatesValidationError() async {
         let validator = MockURLValidator()
         validator.shouldThrow = OAuthAuthorizationError.insecureOAuthEndpoint(
             context: "test", url: "http://example.com")
         let authorizer = makeAuthorizer(urlValidator: validator)
 
-        #expect(throws: OAuthAuthorizationError.self) {
-            try authorizer.validateEndpointSecurity(for: endpoint)
+        await #expect(throws: OAuthAuthorizationError.self) {
+            try await authorizer.prepare(for: endpoint, session: .shared)
         }
     }
 
@@ -346,6 +384,49 @@ struct OAuthAuthorizerTests {
         #expect(tokenClient.capturedParameters?["code"] == "mock-auth-code")
     }
 
+    @Test("The authorization_code grant without an authorization_endpoint throws authorizationEndpointMissing")
+    func testHandleChallenge401AuthorizationCodeWithoutAuthorizationEndpoint() async throws {
+        let discovery = MockDiscoveryClient()
+        let server = discovery.authorizationServerMetadataResult.server
+        discovery.authorizationServerMetadataResult.metadata = OAuthAuthorizationServerMetadata(
+            issuer: server,
+            authorizationEndpoint: nil,
+            tokenEndpoint: URL(string: "https://auth.example.com/token"),
+            registrationEndpoint: nil,
+            codeChallengeMethodsSupported: ["S256"],
+            tokenEndpointAuthMethodsSupported: nil,
+            clientIDMetadataDocumentSupported: nil
+        )
+        let authCodeFlow = MockAuthCodeFlow()
+        let tokenClient = MockTokenClient()
+        let authorizer = OAuthAuthorizer(
+            configuration: OAuthConfiguration(
+                grantType: .authorizationCode,
+                authentication: .none(clientID: "my-client"),
+                authorizationRedirectURI: URL(string: "https://app.example.com/callback")!
+            ),
+            urlValidator: MockURLValidator(),
+            discoveryClient: discovery,
+            tokenEndpointClient: tokenClient,
+            clientRegistrar: MockClientRegistrar(),
+            authCodeFlow: authCodeFlow
+        )
+
+        let error = await #expect(throws: OAuthAuthorizationError.self) {
+            try await authorizer.handleChallenge(
+                statusCode: 401,
+                headers: headers401,
+                endpoint: endpoint,
+                operationKey: nil,
+                session: .shared
+            )
+        }
+
+        #expect(error == .authorizationEndpointMissing)
+        #expect(authCodeFlow.buildURLCallCount == 0)
+        #expect(tokenClient.requestCallCount == 0)
+    }
+
     // MARK: - handleChallenge (403)
 
     @Test("handleChallenge 403 returns false for non-insufficient_scope error")
@@ -434,7 +515,7 @@ struct OAuthAuthorizerTests {
     @Test("handleChallenge persists the DCR-assigned clientID on the saved token")
     func testHandleChallengePersistsDCRClientIDOnToken() async throws {
         let assignedClientID = "dcr-assigned-client-id"
-        let tokenStorage = InMemoryTokenStorage()
+        let tokenStorage = InMemoryOAuthTokenStorage()
         let registrar = MockClientRegistrar()
         registrar.registrationResult = (
             response: OAuthClientRegistrationResponse(
@@ -469,7 +550,7 @@ struct OAuthAuthorizerTests {
 
         #expect(handled == true)
         #expect(registrar.registerCallCount == 1)
-        #expect(tokenStorage.load()?.clientID == assignedClientID)
+        #expect(tokenStorage.load(for: endpoint)?.clientID == assignedClientID)
     }
 
     // MARK: - Refused authorization servers
@@ -739,3 +820,133 @@ struct OAuthAuthorizerTests {
         #expect(registrar.lastAllowingLoopback == allowsLoopback)
     }
 }
+
+#if swift(>=6.1)
+    // The `resource` parameter as a token request carries it, through the
+    // SDK's own discovery and token endpoint clients (RFC 8707 §2).
+    @Suite("OAuthAuthorizer resource parameter on the wire")
+    struct OAuthResourceParameterWireTests {
+        /// The bodies of the token requests, in order.
+        actor TokenRequestBodies {
+            private(set) var all: [String] = []
+            func append(_ body: String) { all.append(body) }
+        }
+
+        /// The body of `request`, which a URLProtocol may see as a stream.
+        static func body(of request: URLRequest) -> String {
+            var body = request.httpBody ?? Data()
+            if body.isEmpty, let stream = request.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                while stream.hasBytesAvailable {
+                    let count = stream.read(&buffer, maxLength: buffer.count)
+                    guard count > 0 else { break }
+                    body.append(buffer, count: count)
+                }
+            }
+            return String(decoding: body, as: UTF8.self)
+        }
+
+        /// Answers a 401 for `endpoint` with an authorizer that uses the SDK's
+        /// own discovery and token endpoint clients, against metadata naming
+        /// `metadataResource`; returns the form parameters of the one token
+        /// request, as sent.
+        static func tokenRequestParameters(
+            endpoint: URL, metadataResource: String?, storage: InMemoryOAuthTokenStorage,
+            metadataDiscovery: any OAuthMetadataDiscovering = DefaultOAuthMetadataDiscovery()
+        ) async throws -> [String] {
+            let (session, key) = makeIsolatedSession()
+            let bodies = TokenRequestBodies()
+            let resourceMember = metadataResource.map { #""resource":"\#($0)","# } ?? ""
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                let url = try #require(request.url)
+                func reply(_ json: String) -> (HTTPURLResponse, Data) {
+                    (
+                        HTTPURLResponse(
+                            url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                            headerFields: ["Content-Type": "application/json"])!, Data(json.utf8)
+                    )
+                }
+                switch (url.host, url.path) {
+                case ("mcp.example.com", let path) where path.hasPrefix("/.well-known/oauth-protected-resource"):
+                    return reply(#"{\#(resourceMember)"authorization_servers":["https://auth.example.com"]}"#)
+                case ("auth.example.com", "/.well-known/oauth-authorization-server"):
+                    return reply(
+                        #"{"issuer":"https://auth.example.com","token_endpoint":"https://auth.example.com/token","code_challenge_methods_supported":["S256"]}"#
+                    )
+                case ("auth.example.com", "/token"):
+                    await bodies.append(Self.body(of: request))
+                    return reply(#"{"access_token":"wire-token","token_type":"Bearer","expires_in":3600}"#)
+                default:
+                    return (HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!, Data())
+                }
+            }
+            let authorizer = OAuthAuthorizer(
+                configuration: OAuthConfiguration(
+                    grantType: .clientCredentials,
+                    authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret")),
+                tokenStorage: storage, metadataDiscovery: metadataDiscovery)
+
+            let result = try await authorizer.handleChallenge(
+                HTTPAuthorizationChallenge(statusCode: 401, headers: ["WWW-Authenticate": "Bearer"], endpoint: endpoint),
+                session: session)
+            #expect(result == .retry)
+            let sent = await bodies.all
+            #expect(sent.count == 1)
+            return try #require(sent.first).split(separator: "&").map(String.init)
+        }
+
+        @Test(
+            "A token request names the canonical resource, whatever the metadata's spelling",
+            arguments: ["https://mcp.example.com/mcp", "https://MCP.example.com:443/mcp/", nil])
+        func tokenRequestResource(metadataResource: String?) async throws {
+            let storage = InMemoryOAuthTokenStorage()
+            let endpoint = URL(string: "https://mcp.example.com/mcp")!
+            let parameters = try await Self.tokenRequestParameters(
+                endpoint: endpoint, metadataResource: metadataResource, storage: storage)
+            // The form body, as sent: the `resource` is percent-encoded with
+            // nothing after it.
+            #expect(parameters.contains("resource=https%3A%2F%2Fmcp.example.com%2Fmcp"), "\(parameters)")
+            #expect(storage.load(for: endpoint)?.value == "wire-token")
+        }
+
+        /// Keeps the trailing slash of a resource whose slash is significant,
+        /// on top of the default.
+        struct TrailingSlashDiscovery: OAuthMetadataDiscovering {
+            let base = DefaultOAuthMetadataDiscovery()
+
+            func protectedResourceMetadataURLs(for endpoint: URL) -> [URL] {
+                base.protectedResourceMetadataURLs(for: endpoint)
+            }
+            func authorizationServerMetadataURLs(for issuer: URL) -> [URL] {
+                base.authorizationServerMetadataURLs(for: issuer)
+            }
+            func canonicalResourceURI(from endpoint: URL) throws -> URL {
+                let canonical = try base.canonicalResourceURI(from: endpoint)
+                guard endpoint.path.count > 1, endpoint.absoluteString.hasSuffix("/") else { return canonical }
+                return URL(string: canonical.absoluteString + "/")!
+            }
+            func authorizationServerFallbackIssuer(from endpoint: URL) throws -> URL {
+                try base.authorizationServerFallbackIssuer(from: endpoint)
+            }
+            func protectedResourceMatches(resource: URL, endpoint: URL) -> Bool {
+                base.protectedResourceMatches(resource: resource, endpoint: endpoint)
+            }
+        }
+
+        // The documented opt-out for a server whose trailing slash is
+        // significant: a wrapping OAuthMetadataDiscovering.
+        @Test("A metadata discovery that wraps the default can keep a significant trailing slash")
+        func trailingSlashOptOut() async throws {
+            let storage = InMemoryOAuthTokenStorage()
+            let endpoint = URL(string: "https://mcp.example.com/mcp/")!
+            let parameters = try await Self.tokenRequestParameters(
+                endpoint: endpoint, metadataResource: "https://mcp.example.com/mcp/", storage: storage,
+                metadataDiscovery: TrailingSlashDiscovery())
+            #expect(parameters.contains("resource=https%3A%2F%2Fmcp.example.com%2Fmcp%2F"), "\(parameters)")
+            #expect(storage.load(for: endpoint)?.value == "wire-token")
+            #expect(storage.load(for: URL(string: "https://mcp.example.com/mcp")!) == nil)
+        }
+    }
+#endif

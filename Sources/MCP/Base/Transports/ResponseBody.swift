@@ -12,6 +12,10 @@ import Foundation
 struct ResponseBody: AsyncSequence, Sendable {
     typealias Element = UInt8
 
+    /// What the redirects before this response did with the request's
+    /// credentials.
+    var redirectChain = HTTPRedirectChain()
+
     #if canImport(FoundationNetworking)
         let chunks: AsyncThrowingStream<Data, Swift.Error>
         let task: URLSessionDataTask
@@ -102,15 +106,16 @@ struct ResponseBody: AsyncSequence, Sendable {
         }
 
         private let lock = NSLock()
-        private let redirects: OAuthRedirectGuard?
+        private let redirects: (any HTTPRedirectDeciding)?
         private var pending: [Int: Pending] = [:]
         /// Tasks that completed before ``start(_:body:)`` registered them, as
         /// one cancelled first does: their error, `nil` for success.
         private var completedEarly: [Int: Swift.Error?] = [:]
 
-        /// A delegate that follows the redirects `redirects` allows, or every
-        /// redirect.
-        init(redirects: OAuthRedirectGuard? = nil) {
+        /// A delegate that leaves the redirects to
+        /// ``URLSession/responseBody(for:streaming:)`` when there is a
+        /// `redirects` policy, and follows every redirect otherwise.
+        init(redirects: (any HTTPRedirectDeciding)? = nil) {
             self.redirects = redirects
             super.init()
         }
@@ -169,10 +174,11 @@ struct ResponseBody: AsyncSequence, Sendable {
             _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
             newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void
         ) {
-            guard let redirects else { return completionHandler(request) }
-            redirects.urlSession(
-                session, task: task, willPerformHTTPRedirection: response, newRequest: request,
-                completionHandler: completionHandler)
+            // swift-corelibs-foundation sends no body after a redirect it
+            // follows, and traps when the handler is called after the task
+            // was cancelled: the 3xx is the response, and responseBody(for:
+            // streaming:) sends the request the policy returns.
+            completionHandler(redirects == nil ? request : nil)
         }
 
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
@@ -234,18 +240,85 @@ struct ResponseBody: AsyncSequence, Sendable {
 #endif
 
 extension URLSession {
-    /// The response to `request` and its body, read as it arrives.
+    /// The response to `request` and its body, read as it arrives, after the
+    /// redirects `streaming.redirects` follows.
     ///
     /// On swift-corelibs-foundation, `streaming` is a session with this
-    /// session's configuration and a ``StreamingSessionDelegate``.
+    /// session's configuration and a ``StreamingSessionDelegate``, and this
+    /// method follows the redirects: that platform sends no body after a
+    /// redirect it follows.
     func responseBody(
         for request: URLRequest, streaming: StreamingSession
     ) async throws -> (ResponseBody, URLResponse) {
-        // The lifetime ends at the transport's disconnect().
-        guard streaming.lifetime.begin() else { throw MCPError.connectionClosed }
         #if canImport(FoundationNetworking)
-            let task = streaming.session.dataTask(
-                with: request.addingAdditionalHeaders(of: streaming.session.configuration))
+            let original = request.addingAdditionalHeaders(of: streaming.session.configuration)
+            var current = original
+            var redirects = 0
+            var chain = HTTPRedirectChain()
+            while true {
+                var (body, response) = try await streamingResponseBody(for: current, streaming: streaming)
+                guard let policy = streaming.redirects, let response = response as? HTTPURLResponse,
+                    let proposed = HTTPRedirect.proposedRequest(after: current, response: response)
+                else {
+                    body.redirectChain = chain
+                    return (body, response)
+                }
+                // As URLSession on Apple platforms, which stops after 20.
+                redirects += 1
+                guard redirects <= 20 else {
+                    body.cancel()
+                    throw URLError(.httpTooManyRedirects)
+                }
+                let next = await policy.request(
+                    redirectedTo: proposed, by: response, original: original, chain: &chain)
+                if Task.isCancelled {
+                    body.cancel()
+                    throw CancellationError()
+                }
+                guard let next else {
+                    body.redirectChain = chain
+                    return (body, response)
+                }
+                body.cancel()
+                current = next
+            }
+        #else
+            // The lifetime ends at the transport's disconnect().
+            guard streaming.lifetime.begin() else { throw MCPError.connectionClosed }
+            // `bytes(for:)` creates its task after a suspension, so the
+            // session stays valid until it returns.
+            defer { streaming.lifetime.end() }
+            let delegate = streaming.redirects.map(HTTPRedirectTaskDelegate.init(policy:))
+            let (bytes, response): (URLSession.AsyncBytes, URLResponse)
+            do {
+                (bytes, response) = try await withTaskCancellationHandler {
+                    try await self.bytes(for: request, delegate: delegate)
+                } onCancel: {
+                    delegate?.cancel()
+                }
+            } catch {
+                // A redirect decision still runs when the task failed.
+                delegate?.cancel()
+                throw error
+            }
+            var body = ResponseBody(bytes: bytes)
+            if Task.isCancelled {
+                body.cancel()
+                throw CancellationError()
+            }
+            if let delegate { body.redirectChain = delegate.chain }
+            return (body, response)
+        #endif
+    }
+
+    #if canImport(FoundationNetworking)
+        /// The response to `request` and its body, without following redirects.
+        private func streamingResponseBody(
+            for request: URLRequest, streaming: StreamingSession
+        ) async throws -> (ResponseBody, URLResponse) {
+            // The lifetime ends at the transport's disconnect().
+            guard streaming.lifetime.begin() else { throw MCPError.connectionClosed }
+            let task = streaming.session.dataTask(with: request)
             let (chunks, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
             let cancellation = ResponseBody.Cancellation()
             // A body nobody reads any more stops its task. The handler runs
@@ -257,14 +330,8 @@ extension URLSession {
             let response = try await streaming.delegate.start(
                 task, body: continuation, resumed: streaming.lifetime.end)
             return (ResponseBody(chunks: chunks, task: task, cancellation: cancellation), response)
-        #else
-            // `bytes(for:)` creates its task after a suspension, so the
-            // session stays valid until it returns.
-            defer { streaming.lifetime.end() }
-            let (bytes, response) = try await self.bytes(for: request, delegate: streaming.redirects)
-            return (ResponseBody(bytes: bytes), response)
-        #endif
-    }
+        }
+    #endif
 }
 
 /// The session that streams response bodies on swift-corelibs-foundation; on
@@ -273,10 +340,10 @@ struct StreamingSession: Sendable {
     #if canImport(FoundationNetworking)
         let session: URLSession
         let delegate: StreamingSessionDelegate
-    #else
-        /// The task delegate that checks the redirects, if any.
-        let redirects: OAuthRedirectGuard?
     #endif
+    /// The policy that decides the redirects, if any: on Apple platforms
+    /// through an ``HTTPRedirectTaskDelegate`` for each request.
+    let redirects: (any HTTPRedirectDeciding)?
     let lifetime = Lifetime()
 
     /// Orders the creation of tasks against invalidation: a session
@@ -324,7 +391,8 @@ struct StreamingSession: Sendable {
 
     /// A session with `configuration` that follows the redirects
     /// `redirects` allows, or every redirect.
-    init(configuration: URLSessionConfiguration, redirects: OAuthRedirectGuard? = nil) {
+    init(configuration: URLSessionConfiguration, redirects: (any HTTPRedirectDeciding)? = nil) {
+        self.redirects = redirects
         #if canImport(FoundationNetworking)
             let delegate = StreamingSessionDelegate(redirects: redirects)
             self.delegate = delegate
@@ -332,8 +400,6 @@ struct StreamingSession: Sendable {
             // server card fetches, which revalidate with their own ETag.
             self.session = URLSession(
                 configuration: configuration.withoutURLCache(), delegate: delegate, delegateQueue: nil)
-        #else
-            self.redirects = redirects
         #endif
     }
 

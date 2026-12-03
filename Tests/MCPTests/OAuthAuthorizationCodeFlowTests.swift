@@ -98,6 +98,50 @@ struct OAuthAuthorizationCodeFlowTests {
         #expect(!items.contains(where: { $0.name == "scope" }))
     }
 
+    /// A URL that `URLComponents` can't read: an unclosed IPv6 literal, which only a
+    /// `CFURL` made from raw bytes keeps. `URL(string:)` and `URL(dataRepresentation:)`
+    /// reject it on every platform, so on Linux there is no such URL.
+    static func unreadableAuthorizationEndpoint(_ string: String = "https://[::1/authorize") -> URL? {
+        #if canImport(Darwin)
+            let bytes = Array(string.utf8)
+            return CFURLCreateWithBytes(
+                nil, bytes, bytes.count, CFStringBuiltInEncodings.UTF8.rawValue, nil) as URL?
+        #else
+            return nil
+        #endif
+    }
+
+    @Test(
+        "buildURL throws authorizationEndpointInvalid, without the endpoint's secrets, for an endpoint URLComponents can't read",
+        .enabled(
+            if: Self.unreadableAuthorizationEndpoint() != nil,
+            "Only a CFURL on Darwin makes a URL that URLComponents can't read"))
+    func testBuildURLThrowsForUnreadableEndpoint() throws {
+        let endpoint = try #require(
+            Self.unreadableAuthorizationEndpoint("https://user:pw-secret@[::1/authorize?token=q-secret#f-secret"))
+        try #require(URLComponents(url: endpoint, resolvingAgainstBaseURL: false) == nil)
+
+        let error = #expect(throws: OAuthAuthorizationError.self) {
+            try flow.buildURL(
+                authorizationEndpoint: endpoint,
+                resource: resource,
+                redirectURI: redirectURI,
+                clientID: "my-client",
+                codeChallenge: "abc123",
+                scopes: nil,
+                state: "state-xyz",
+                scopeSerializer: scopeSelector
+            )
+        }
+        // Errors are logged: a URL that can't be read is named by a placeholder.
+        #expect(error == .authorizationEndpointInvalid(url: "<url>"))
+        for text in [error?.errorDescription ?? "", "\(String(describing: error))"] {
+            for secret in ["pw-secret", "q-secret", "f-secret"] {
+                #expect(!text.contains(secret), "\(text)")
+            }
+        }
+    }
+
     // MARK: - extractCode
 
     @Test("extractCode returns code from valid redirect URL")
@@ -151,17 +195,23 @@ struct OAuthAuthorizationCodeFlowTests {
         }
     }
 
-    @Test("extractCode throws redirect URI mismatch")
+    @Test("extractCode throws redirect URI mismatch without leaking code or state")
     func testExtractCodeThrowsRedirectMismatch() {
         let redirectURL = URL(string:
-            "https://evil.example.com/callback?code=auth-code-123&state=my-state")!
-        #expect(throws: OAuthAuthorizationError.self) {
+            "https://evil.example.com/callback?code=auth-code-secret&state=csrf-state-secret#frag-secret")!
+        let error = #expect(throws: OAuthAuthorizationError.self) {
             try flow.extractCode(
                 from: redirectURL,
                 expectedRedirectURI: redirectURI,
-                expectedState: "my-state"
+                expectedState: "csrf-state-secret"
             )
         }
+        #expect(error?.code == .authorizationResponseRedirectMismatch)
+        let description = error?.errorDescription ?? ""
+        #expect(description.contains("https://evil.example.com/callback"))
+        #expect(!description.contains("auth-code-secret"), "\(description)")
+        #expect(!description.contains("csrf-state-secret"), "\(description)")
+        #expect(!description.contains("frag-secret"), "\(description)")
     }
 
     @Test("extractCode normalizes host case in redirect URI comparison")

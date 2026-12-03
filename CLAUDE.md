@@ -56,9 +56,25 @@ scripts/ci-linux.sh fuzz
   client registration (RFC 7591), PKCE, token endpoint calls, `private_key_jwt` assertions, the
   RFC 7523 jwt-bearer grant (`assertionProvider`, no DCR, no retry), RFC 8693 token exchange
   (`OAuthTokenExchange`), `OAuthConfiguration.enterpriseManaged(...)` (SEP-990) and DPoP
-  (`OAuthConfiguration.dpop`, `OAuthDPoP.swift`, any `DPoPSigningKey`). The transport sets
-  `authorizationHeaders(for:method:)` after `requestModifier` and passes every response to
-  `didReceiveResponse(headers:for:)` (DPoP nonces).
+  (`OAuthConfiguration.dpop`, `OAuthDPoP.swift`, any `DPoPSigningKey`). For each POST and GET the
+  transport checks the endpoint itself (`https` or loopback `http`), awaits
+  `prepare(for:session:)` (proactive renewal; an error fails the request), runs the async
+  `requestModifier`, checks the final URL the same way, awaits
+  `authorizationHeaders(for:method:)`, then
+  sets `Mcp-Session-Id` from its state after those awaits. It passes every response to
+  `didReceiveResponse(headers:for:)` (DPoP nonces), and a 401 or 403 to
+  `handleChallenge(_:session:)` as an `HTTPAuthorizationChallenge`. `OAuthAuthorizer` keeps its
+  state in a `Mutex`, runs challenges through `gate` and storage writes through
+  `TokenStore.writes` (`gate` may wait for `writes`, never the reverse), and keys
+  `OAuthTokenStorage` by the canonical RFC 8707 resource. Redirects
+  (`Transports/HTTPRedirects.swift`): credentials (`Authorization`, `Proxy-Authorization`,
+  `Cookie`, `Mcp-Session-Id`) follow a redirect only while the chain stays on the first origin,
+  `DPoP` never; with an authorizer a same-origin hop's `Authorization` is the authorizer's or none.
+  MCP requests follow only `http`/`https` targets, never remote to loopback, never `https` to
+  `http`, and never loopback to non-loopback `http`. On
+  Apple platforms each request gets an `HTTPRedirectTaskDelegate`, which the caller cancels; on
+  Linux `responseBody(for:streaming:)` follows redirects itself, since corelibs drops the body and
+  traps on a late delegate answer.
   This is opt-in — wired in via an `OAuthAuthorizer` passed to `HTTPClientTransport`.
 - `Utilities/` holds cross-cutting concerns used by both Client and Server: `Cancellation`,
   `Progress`, `Ping`, and `RequestContext` (the client's handle on a pending request: id and

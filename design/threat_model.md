@@ -101,20 +101,45 @@ Other requests have no default timeout; cancel the awaiting task.
 See [auth.md](auth.md). In short:
 
 - The MCP endpoint, discovery URLs and authorization server endpoints must be HTTPS or loopback
-  HTTP. URLs a server names are refused when their host is a private, link-local or reserved IP
-  literal, in any spelling (`isPrivateIPHost` parses with `inet_pton`), and when their host is
-  loopback (`OAuthURLValidator.isLoopbackHost`) unless the server that named them is on loopback
-  too. URLs set in `endpointOverrides` may be on loopback.
+  HTTP. `HTTPClientTransport` checks the MCP endpoint itself, before it calls its authorizer, and
+  the final URL of each request after its `requestModifier`, so neither a custom
+  `HTTPClientAuthorizer` nor a modifier can send a token in the clear. URLs a server names are refused when their
+  host is a private, link-local or reserved IP literal, in any spelling (`isPrivateIPHost` parses
+  with `inet_pton`), and when their host is loopback (`OAuthURLValidator.isLoopbackHost`) unless
+  the server that named them is on loopback too. URLs set in `endpointOverrides` may be on
+  loopback.
 - Discovery follows redirects only to URLs that pass the same checks; token, registration and
   exchange requests follow none (`OAuthRedirectGuard`, on every platform).
+- MCP requests follow redirects to `http` and `https` URLs only (`HTTPRedirect.refusal(of:from:)`),
+  never to a loopback or unspecified host (`localhost`, `*.localhost`, `127.0.0.0/8`, `0.0.0.0/8`,
+  `::1`, `::`, including non-canonical IPv4 spellings and IPv4-embedded IPv6 forms) from a remote
+  host, and never from `https` to `http` (loopback included), so a request sent over TLS and any
+  307 or 308 body are not resent without it. A redirect from a loopback or unspecified host to
+  `http` on a host that is not a canonical loopback host (`localhost`, `127.0.0.1`, `::1`) is
+  refused too, so a request that stayed on this machine isn't sent off it in clear text. A request
+  whose endpoint is `http` on a remote host already goes out in clear text, and its redirects to
+  remote `http` may too. OAuth discovery and server card redirects are stricter
+  (`OAuthRedirectGuard`): `https`, or loopback `http` from loopback `http`, and no private
+  addresses. `Authorization`, `Proxy-Authorization`, `Cookie` and `Mcp-Session-Id` go to the first
+  request's origin only, and not after a hop through another origin; with an authorizer, a
+  same-origin hop's `Authorization` is the authorizer's for its URL or none, never the first
+  request's, nor the one a `requestModifier` or the configuration set; `DPoP` goes on no redirect;
+  credentials in the configuration's `httpAdditionalHeaders` are moved onto each request so the
+  same rule covers them (`HTTPRedirect`, `HTTPClientRedirects`, `URLSession.oauthData`,
+  `ServerCard.fetch`). A 401 or 403 reached without credentials fails with
+  `protectedResourceMismatch` and never reaches the authorizer. Redirects of MCP requests to RFC
+  1918 and other private non-loopback addresses remain allowed by design so clients can talk to
+  MCP servers on private networks.
 - Authorization server metadata whose `issuer` differs from the candidate is refused. A refresh
   token is sent only to the server that issued it; a token whose server is unknown is not
   refreshed at one chosen by discovery.
 - PKCE with S256 and a checked `state` on the authorization code grant.
 - A JWT bearer assertion goes to a token endpoint the application configured. A discovered one
   needs `allowsDiscoveredAuthorizationServer`, and the assertion's `aud` must then name it.
-- `handleChallenge` and `prepareAuthorization` run one at a time, and the authorizer's state is
-  behind a lock.
+- Challenges and proactive renewals run one at a time, storage writes run one at a time with
+  compare-then-clear, and the authorizer's state is behind a `Mutex`. Tokens are kept per
+  resource (the RFC 8707 `resource` they were requested for), and a token is attached only to a
+  URL its resource covers. A challenge's description names no header value and no token.
 
 Host names are not resolved, so a name that resolves to an internal address is not caught.
 

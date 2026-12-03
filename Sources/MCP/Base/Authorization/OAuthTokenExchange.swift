@@ -156,7 +156,7 @@ public enum OAuthTokenExchange {
         let (data, response) = try await session.oauthData(
             for: urlRequest, redirects: .none, validator: urlValidator)
         guard let httpResponse = response as? HTTPURLResponse else {
-            throw OAuthAuthorizationError.tokenRequestFailed(statusCode: -1, oauthError: nil)
+            throw OAuthAuthorizationError(code: .tokenRequestFailed)
         }
         guard (200..<300).contains(httpResponse.statusCode) else {
             let oauthError = (try? JSONDecoder().decode(OAuthTokenErrorResponse.self, from: data))?.error

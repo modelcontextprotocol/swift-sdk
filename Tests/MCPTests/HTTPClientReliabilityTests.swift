@@ -1,5 +1,6 @@
 @preconcurrency import Foundation
 import Logging
+import Synchronization
 import Testing
 
 @testable import MCP
@@ -181,58 +182,49 @@ struct HTTPClientConnectionLimitTests {
     }
 
     /// An authorizer whose token changes after each challenge it handles.
-    private final class ChallengeCountingAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
-        private let lock = NSLock()
-        private var token = "old"
-        private var challenges: [Int] = []
-        private var sent: [String?] = []
+    private final class ChallengeCountingAuthorizer: HTTPClientAuthorizer, Sendable {
+        private struct State {
+            var token = "old"
+            var challenges: [Int] = []
+            var sent: [String?] = []
+        }
+        private let state = Mutex(State())
 
         var maxAuthorizationAttempts: Int { 3 }
-        var handledChallenges: [Int] { lock.withLock { challenges } }
+        var handledChallenges: [Int] { state.withLock { $0.challenges } }
         /// The `Authorization` value of each challenged request.
-        var sentAuthorizations: [String?] { lock.withLock { sent } }
+        var sentAuthorizations: [String?] { state.withLock { $0.sent } }
 
-        func validateEndpointSecurity(for endpoint: URL) throws {}
+        func prepare(for endpoint: URL, session: URLSession) async throws {}
 
         func authorizationHeaders(for url: URL, method: String) throws -> [String: String] {
-            lock.withLock { ["Authorization": "Bearer \(token)"] }
+            state.withLock { ["Authorization": "Bearer \($0.token)"] }
         }
 
-        func handleChallenge(
-            statusCode: Int, headers: [String: String], endpoint: URL, operationKey: String?,
-            session: URLSession
-        ) async throws -> Bool {
-            lock.withLock {
-                challenges.append(statusCode)
-                token = "new"
+        func handleChallenge(_ challenge: HTTPAuthorizationChallenge, session: URLSession) async throws
+            -> HTTPChallengeResult
+        {
+            state.withLock { state in
+                state.sent.append(challenge.sentAuthorization)
+                state.challenges.append(challenge.statusCode)
+                state.token = "new"
             }
-            return true
-        }
-
-        func handleChallenge(
-            statusCode: Int, headers: [String: String], endpoint: URL, operationKey: String?,
-            sentAuthorization: String?, session: URLSession
-        ) async throws -> HTTPChallengeResult {
-            lock.withLock { sent.append(sentAuthorization) }
-            return HTTPChallengeResult(
-                retry: try await handleChallenge(
-                    statusCode: statusCode, headers: headers, endpoint: endpoint, operationKey: operationKey,
-                    session: session))
+            return .retry
         }
     }
 
     /// An authorizer that throws `CancellationError` at one stage, as one
     /// whose authorization flow the user cancelled does.
-    private final class CancellingAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
-        enum Stage: Sendable { case validate, headers, challenge }
+    private final class CancellingAuthorizer: HTTPClientAuthorizer, Sendable {
+        enum Stage: Sendable { case prepare, headers, challenge }
 
         let stage: Stage
         init(_ stage: Stage) { self.stage = stage }
 
         var maxAuthorizationAttempts: Int { 3 }
 
-        func validateEndpointSecurity(for endpoint: URL) throws {
-            if stage == .validate { throw CancellationError() }
+        func prepare(for endpoint: URL, session: URLSession) async throws {
+            if stage == .prepare { throw CancellationError() }
         }
 
         func authorizationHeaders(for url: URL, method: String) throws -> [String: String] {
@@ -240,12 +232,11 @@ struct HTTPClientConnectionLimitTests {
             return ["Authorization": "Bearer t"]
         }
 
-        func handleChallenge(
-            statusCode: Int, headers: [String: String], endpoint: URL, operationKey: String?,
-            session: URLSession
-        ) async throws -> Bool {
+        func handleChallenge(_ challenge: HTTPAuthorizationChallenge, session: URLSession) async throws
+            -> HTTPChallengeResult
+        {
             if stage == .challenge { throw CancellationError() }
-            return false
+            return .unhandled
         }
     }
 
@@ -266,7 +257,7 @@ struct HTTPClientConnectionLimitTests {
     }
 
     /// Yields each message logged at debug level and above to `sink`.
-    private struct StreamingLogHandler: LogHandler {
+    struct StreamingLogHandler: LogHandler {
         let sink: AsyncStream<String>.Continuation
         var metadata: Logger.Metadata = [:]
         var logLevel: Logger.Level = .debug
@@ -308,8 +299,7 @@ struct HTTPClientConnectionLimitTests {
 
         func makeTransport(
             streaming: Bool = false, sseInitializationTimeout: TimeInterval = 0.05,
-            authorizer: (any HTTPClientAuthorizer)? = nil, logger: Logger? = nil,
-            stripsSessionFromGET: Bool = false
+            authorizer: (any HTTPClientAuthorizer)? = nil, logger: Logger? = nil
         ) -> (HTTPClientTransport, String) {
             let key = UUID().uuidString
             let configuration = URLSessionConfiguration.ephemeral
@@ -318,14 +308,7 @@ struct HTTPClientConnectionLimitTests {
             configuration.httpMaximumConnectionsPerHost = HTTPClientTransport.defaultMaximumConnectionsPerHost
             let transport = HTTPClientTransport(
                 endpoint: endpoint, configuration: configuration, streaming: streaming,
-                sseInitializationTimeout: sseInitializationTimeout, authorizer: authorizer,
-                requestModifier: { request in
-                    var request = request
-                    if stripsSessionFromGET, request.httpMethod == "GET" {
-                        request.setValue(nil, forHTTPHeaderField: "Mcp-Session-Id")
-                    }
-                    return request
-                }, logger: logger)
+                sseInitializationTimeout: sseInitializationTimeout, authorizer: authorizer, logger: logger)
             return (transport, key)
         }
 
@@ -664,24 +647,35 @@ struct HTTPClientConnectionLimitTests {
         @Test(
             "A 404 to a GET without the session ID does not end the session", .timeLimit(.minutes(2)))
         func getNotFoundWithoutSessionHeader() async throws {
-            // A proxy-like modifier strips the session ID from GETs.
-            let (transport, key) = makeTransport(
-                streaming: true, sseInitializationTimeout: 30, stripsSessionFromGET: true)
+            // The GET stream stops waiting for a session ID and goes out
+            // without one; initialize assigns s1 before the GET's 404 arrives.
+            let (transport, key) = makeTransport(streaming: true, sseInitializationTimeout: 0.05)
             let requests = RecordedRequests()
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 await requests.append(request)
-                if request.httpMethod == "POST" { return initializeReply() }
-                // The first GET ends at once; later ones get a 404.
-                return await requests.gets.count == 1 ? sse("id: g1\nretry: 10\ndata: \n\n") : sse("", status: 404)
+                if request.httpMethod == "POST" {
+                    await requests.waitFor(1, "GET")
+                    return initializeReply()
+                }
+                guard await requests.gets.count == 1 else { return sse("id: g2\nretry: 10\ndata: \n\n") }
+                let deadline = ContinuousClock.now + .seconds(5)
+                while await transport.sessionID == nil, ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                return sse("", status: 404)
             }
             try await transport.connect()
             try await transport.send(Data(#"{"jsonrpc":"2.0","id":"i1","method":"initialize"}"#.utf8))
-            // Reported as an expiry, the 404 would end the GET loop after the second GET.
-            let deadline = ContinuousClock.now + .seconds(5)
-            while await requests.gets.count < 3 && ContinuousClock.now < deadline {
+            // Reported as an expiry, the 404 would end the GET loop and the
+            // session. The next GET follows the default 3 s retry interval.
+            let deadline = ContinuousClock.now + .seconds(15)
+            while await requests.gets.count < 2 && ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(10))
             }
-            #expect(await requests.gets.count >= 3)
+            let gets = await requests.gets
+            #expect(gets.count >= 2)
+            #expect(gets.first?.value(forHTTPHeaderField: "Mcp-Session-Id") == nil)
+            #expect(gets.dropFirst().first?.value(forHTTPHeaderField: "Mcp-Session-Id") == "s1")
             #expect(await transport.sessionID == "s1")
             await transport.disconnect()
         }
@@ -690,12 +684,12 @@ struct HTTPClientConnectionLimitTests {
             "A CancellationError from the authorizer is thrown as is",
             .timeLimit(.minutes(2)),
             arguments: [
-                ("validate", "POST"), ("headers", "POST"), ("challenge", "POST"),
+                ("prepare", "POST"), ("headers", "POST"), ("challenge", "POST"),
                 ("challenge", "stateless POST"), ("challenge", "resumption GET"),
             ])
         func authorizerCancellation(stage: String, path: String) async throws {
             let stages: [String: CancellingAuthorizer.Stage] = [
-                "validate": .validate, "headers": .headers, "challenge": .challenge,
+                "prepare": .prepare, "headers": .headers, "challenge": .challenge,
             ]
             let (transport, key) = makeTransport(authorizer: CancellingAuthorizer(stages[stage]!))
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
@@ -732,6 +726,288 @@ struct HTTPClientConnectionLimitTests {
             #expect(authorizer.handledChallenges == [401])
             #expect(authorizer.sentAuthorizations == ["Bearer old"])
             await transport.disconnect()
+        }
+
+        @Test("An actor authorizer authorizes requests and answers challenges")
+        func actorAuthorizer() async throws {
+            let authorizer = RenewingActorAuthorizer()
+            let (transport, key) = makeTransport(authorizer: authorizer)
+            let requests = RecordedRequests()
+            await IsolatedMockURLProtocol.setHandler(key: key) { [response] request in
+                await requests.append(request)
+                if request.value(forHTTPHeaderField: "Authorization") == "Bearer old" {
+                    return sse("", status: 401, headers: ["WWW-Authenticate": #"Bearer error="invalid_token""#])
+                }
+                return sse("id: e1\ndata: \(response)\n\n")
+            }
+            try await transport.connect()
+            try await transport.send(request)
+            #expect(try await firstMessage(transport) == response)
+
+            let sent = await requests.all
+            #expect(sent.map { $0.value(forHTTPHeaderField: "Authorization") } == ["Bearer old", "Bearer new"])
+            let challenges = await authorizer.challenges
+            #expect(challenges.count == 1)
+            #expect(challenges.first?.statusCode == 401)
+            #expect(challenges.first?.endpoint == endpoint)
+            #expect(challenges.first?.operationKey == "tools/call")
+            #expect(challenges.first?.sentAuthorization == "Bearer old")
+            #expect(challenges.first?.value(forHeader: "www-authenticate") == #"Bearer error="invalid_token""#)
+            #expect(await authorizer.responses == 2)
+            await transport.disconnect()
+        }
+
+        @Test("An error from prepare fails the request", arguments: ["POST", "resumption GET"])
+        func prepareErrorFailsRequest(path: String) async throws {
+            // The POST of the resumption GET path prepares once, successfully.
+            let authorizer = FailingPrepareAuthorizer(succeedingCalls: path == "POST" ? 0 : 1)
+            let (transport, key) = makeTransport(authorizer: authorizer)
+            let requests = RecordedRequests()
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                await requests.append(request)
+                // The POST's stream ends without its response: the transport
+                // resumes it with a GET.
+                return sse("id: e1\nretry: 10\ndata: \n\n")
+            }
+            try await transport.connect()
+            await #expect {
+                try await transport.send(request)
+            } throws: { error in
+                guard case .transportError(let underlying) = error as? MCPError else { return false }
+                return underlying is FailingPrepareAuthorizer.Failure
+            }
+            #expect(await requests.all.map(\.httpMethod) == (path == "POST" ? [] : ["POST"]))
+            #expect(authorizer.prepareCalls == (path == "POST" ? 1 : 2))
+            await transport.disconnect()
+        }
+
+        /// The error a request to an insecure endpoint fails with when the
+        /// transport has an authorizer: as before the transport checked the
+        /// endpoint itself, when the default `prepare(for:session:)` did.
+        func isInsecureEndpointError(_ error: any Error) -> Bool {
+            guard case .transportError(let underlying) = error as? MCPError else { return false }
+            return (underlying as? OAuthAuthorizationError)?.code == .insecureOAuthEndpoint
+        }
+
+        // An authorizer can't skip the endpoint check, whether it keeps the
+        // default prepare or implements one that does nothing.
+        @Test(
+            "The transport refuses an insecure endpoint before it calls the authorizer",
+            .timeLimit(.minutes(2)),
+            arguments: ["default prepare", "no-op prepare"], ["POST", "GET stream"])
+        func insecureEndpointRefused(prepare: String, path: String) async throws {
+            let key = UUID().uuidString
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [IsolatedMockURLProtocol.self]
+            configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
+            let requests = RecordedRequests()
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                await requests.append(request)
+                return sse("", status: 202)
+            }
+            let recording = NoOpPrepareAuthorizer()
+            let authorizer: any HTTPClientAuthorizer = prepare == "default prepare" ? HeadersOnlyAuthorizer() : recording
+            let (logs, sink) = AsyncStream<String>.makeStream()
+            let transport = HTTPClientTransport(
+                endpoint: URL(string: "http://example.com/mcp")!, configuration: configuration,
+                streaming: path == "GET stream", sseInitializationTimeout: 0.05, authorizer: authorizer,
+                logger: Logger(label: "mcp.test.insecure") { _ in StreamingLogHandler(sink: sink) })
+            try await transport.connect()
+            if path == "POST" {
+                await #expect {
+                    try await transport.send(request)
+                } throws: { isInsecureEndpointError($0) }
+            } else {
+                // The GET stream logs its failure and tries again later.
+                for await message in logs where message.contains("SSE connection error") {
+                    #expect(message.contains("MCP endpoint must use https or loopback http: http://example.com/mcp"))
+                    break
+                }
+            }
+            #expect(await requests.all.isEmpty)
+            #expect(recording.calls == 0)
+            await transport.disconnect()
+        }
+
+        // The token goes to the request's URL: a requestModifier that points a
+        // request at cleartext http must not get a token sent there.
+        @Test(
+            "A request the requestModifier points at an insecure URL gets no token and is not sent",
+            .timeLimit(.minutes(2)), arguments: ["POST", "GET stream"])
+        func insecureModifiedURLRefused(path: String) async throws {
+            let key = UUID().uuidString
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [IsolatedMockURLProtocol.self]
+            configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
+            let requests = RecordedRequests()
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                await requests.append(request)
+                return sse("", status: 202)
+            }
+            let authorizer = NoOpPrepareAuthorizer()
+            let (logs, sink) = AsyncStream<String>.makeStream()
+            let transport = HTTPClientTransport(
+                endpoint: endpoint, configuration: configuration, streaming: path == "GET stream",
+                sseInitializationTimeout: 0.05, authorizer: authorizer,
+                requestModifier: { request in request.url = URL(string: "http://example.com/mcp") },
+                logger: Logger(label: "mcp.test.insecure-modifier") { _ in StreamingLogHandler(sink: sink) })
+            try await transport.connect()
+            if path == "POST" {
+                await #expect {
+                    try await transport.send(request)
+                } throws: { isInsecureEndpointError($0) }
+            } else {
+                for await message in logs where message.contains("SSE connection error") {
+                    #expect(message.contains("MCP endpoint must use https or loopback http: http://example.com/mcp"))
+                    break
+                }
+            }
+            #expect(await requests.all.isEmpty)
+            // The endpoint itself is secure, so prepare ran; the headers were
+            // never asked for. (The GET stream may have tried again meanwhile.)
+            #expect(authorizer.prepareCalls >= 1)
+            #expect(authorizer.headerCalls == 0)
+            await transport.disconnect()
+        }
+
+        // With no resource named by the configuration or the metadata, the
+        // token is saved under the endpoint; a requestModifier that changes
+        // the path must still find it.
+        @Test("A requestModifier that changes the path keeps the token when the metadata names no resource")
+        func pathChangingModifierKeepsToken() async throws {
+            let key = UUID().uuidString
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [IsolatedMockURLProtocol.self]
+            configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
+            let requests = RecordedRequests()
+            await IsolatedMockURLProtocol.setHandler(key: key) { [response] request in
+                await requests.append(request)
+                guard request.value(forHTTPHeaderField: "Authorization") == "Bearer token-1" else {
+                    return sse("", status: 401, headers: ["WWW-Authenticate": "Bearer"])
+                }
+                return sse("id: e1\ndata: \(response)\n\n")
+            }
+            let tokens = RecordingTokenClient()
+            // MockDiscoveryClient's metadata names no resource.
+            let authorizer = OAuthAuthorizer(
+                configuration: OAuthConfiguration(
+                    grantType: .clientCredentials,
+                    authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret")),
+                urlValidator: MockURLValidator(), discoveryClient: MockDiscoveryClient(), tokenEndpointClient: tokens,
+                clientRegistrar: MockClientRegistrar(), authCodeFlow: MockAuthCodeFlow())
+            let transport = HTTPClientTransport(
+                endpoint: endpoint, configuration: configuration, streaming: false, authorizer: authorizer,
+                requestModifier: { request in request.url = URL(string: "http://127.0.0.1:9/v2/rpc") })
+            try await transport.connect()
+
+            try await transport.send(request)
+            #expect(try await firstMessage(transport) == response)
+            #expect(tokens.calls.count == 1)
+            #expect(await requests.all.map { $0.value(forHTTPHeaderField: "Authorization") } == [nil, "Bearer token-1"])
+            await transport.disconnect()
+        }
+
+        @Test("The error of an insecure endpoint shows neither its password nor its query")
+        func insecureEndpointErrorIsRedacted() async throws {
+            let transport = HTTPClientTransport(
+                endpoint: URL(string: "http://user:pw-secret@example.com/mcp?token=q-secret")!,
+                configuration: .ephemeral, streaming: false, authorizer: HeadersOnlyAuthorizer())
+            try await transport.connect()
+            let error = await #expect(throws: MCPError.self) { try await transport.send(request) }
+            for text in [String(describing: error), error?.localizedDescription ?? "", error?.errorDescription ?? ""] {
+                #expect(!text.contains("pw-secret"), "\(text)")
+                #expect(!text.contains("q-secret"), "\(text)")
+                #expect(text.contains("http://example.com/mcp"), "\(text)")
+            }
+            await transport.disconnect()
+        }
+    }
+
+    /// An actor conformer: its token changes after each challenge it answers.
+    private actor RenewingActorAuthorizer: HTTPClientAuthorizer {
+        nonisolated let maxAuthorizationAttempts = 2
+        private var token = "old"
+        private(set) var challenges: [HTTPAuthorizationChallenge] = []
+        private(set) var responses = 0
+
+        func authorizationHeaders(for url: URL, method: String) -> [String: String] {
+            ["Authorization": "Bearer \(token)"]
+        }
+
+        func handleChallenge(_ challenge: HTTPAuthorizationChallenge, session: URLSession) -> HTTPChallengeResult {
+            challenges.append(challenge)
+            token = "new"
+            return .retry
+        }
+
+        func didReceiveResponse(headers: [String: String], for url: URL) {
+            responses += 1
+        }
+    }
+
+    /// Fails every `prepare(for:session:)` after the first `succeedingCalls`.
+    private final class FailingPrepareAuthorizer: HTTPClientAuthorizer, Sendable {
+        struct Failure: Error {}
+
+        let maxAuthorizationAttempts = 1
+        private let succeedingCalls: Int
+        private let calls = Mutex(0)
+        var prepareCalls: Int { calls.withLock { $0 } }
+
+        init(succeedingCalls: Int) { self.succeedingCalls = succeedingCalls }
+
+        func prepare(for endpoint: URL, session: URLSession) async throws {
+            let call = calls.withLock { count in
+                count += 1
+                return count
+            }
+            if call > succeedingCalls { throw Failure() }
+        }
+
+        func authorizationHeaders(for url: URL, method: String) -> [String: String] {
+            ["Authorization": "Bearer t"]
+        }
+
+        func handleChallenge(_ challenge: HTTPAuthorizationChallenge, session: URLSession) -> HTTPChallengeResult {
+            .unhandled
+        }
+    }
+
+    /// Implements only the requirements without a default.
+    private struct HeadersOnlyAuthorizer: HTTPClientAuthorizer {
+        let maxAuthorizationAttempts = 1
+
+        func authorizationHeaders(for url: URL, method: String) -> [String: String] {
+            ["Authorization": "Bearer t"]
+        }
+
+        func handleChallenge(_ challenge: HTTPAuthorizationChallenge, session: URLSession) -> HTTPChallengeResult {
+            .unhandled
+        }
+    }
+
+    /// Implements `prepare(for:session:)` without checking the endpoint, and
+    /// counts the calls to each of its methods.
+    private final class NoOpPrepareAuthorizer: HTTPClientAuthorizer {
+        let maxAuthorizationAttempts = 1
+        private let counts = Mutex<[String: Int]>([:])
+        /// The calls to every method.
+        var calls: Int { counts.withLock { $0.values.reduce(0, +) } }
+        var prepareCalls: Int { counts.withLock { $0["prepare", default: 0] } }
+        var headerCalls: Int { counts.withLock { $0["headers", default: 0] } }
+
+        func prepare(for endpoint: URL, session: URLSession) async throws {
+            counts.withLock { $0["prepare", default: 0] += 1 }
+        }
+
+        func authorizationHeaders(for url: URL, method: String) -> [String: String] {
+            counts.withLock { $0["headers", default: 0] += 1 }
+            return ["Authorization": "Bearer t"]
+        }
+
+        func handleChallenge(_ challenge: HTTPAuthorizationChallenge, session: URLSession) -> HTTPChallengeResult {
+            counts.withLock { $0["challenge", default: 0] += 1 }
+            return .unhandled
         }
     }
 

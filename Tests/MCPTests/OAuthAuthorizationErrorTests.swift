@@ -55,8 +55,32 @@ struct OAuthAuthorizationErrorTests {
         #expect(failed.statusCode == 400)
         #expect(failed.oauthError == "invalid_grant")
         #expect(failed.errorDescription == "Token request failed with status 400 (oauth_error: invalid_grant)")
+        let statusless = OAuthAuthorizationError.tokenRequestFailed(statusCode: nil, oauthError: nil)
+        #expect(statusless.code == .tokenRequestFailed)
+        #expect(statusless.statusCode == nil)
+        #expect(statusless.errorDescription == "Token request failed with status unknown")
         let blocked = OAuthAuthorizationError.insecureOAuthEndpoint(context: "Token endpoint", url: "http://a")
         #expect(blocked.errorDescription == "Token endpoint must use https or loopback http: http://a")
+    }
+
+    @Test("The registration and authorization endpoint errors have their own descriptions")
+    func registrationAndAuthorizationEndpointDescriptions() {
+        let refused = OAuthAuthorizationError.registrationRequestFailed(
+            statusCode: 400, oauthError: "invalid_redirect_uri")
+        #expect(refused.errorDescription == "Client registration failed with status 400 (oauth_error: invalid_redirect_uri)")
+        let notHTTP = OAuthAuthorizationError.registrationRequestFailed(statusCode: nil, oauthError: nil)
+        #expect(notHTTP.errorDescription == "Client registration failed with status unknown")
+        #expect(
+            OAuthAuthorizationError.registrationResponseInvalid.errorDescription
+                == "Client registration response is invalid")
+        #expect(
+            OAuthAuthorizationError.authorizationEndpointMissing.errorDescription
+                == "Authorization server metadata is missing authorization_endpoint")
+        let invalid = OAuthAuthorizationError.authorizationEndpointInvalid(url: "https://as.example/authorize")
+        #expect(invalid.url == "https://as.example/authorize")
+        #expect(
+            invalid.errorDescription
+                == "Authorization endpoint cannot be made into an authorization request URL: https://as.example/authorize")
     }
 
     @Test("A code the SDK does not know has a description")

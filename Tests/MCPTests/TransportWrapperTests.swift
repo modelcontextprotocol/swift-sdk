@@ -1,5 +1,6 @@
 import Foundation
 import Logging
+import Synchronization
 import Testing
 
 @testable import MCP
@@ -599,7 +600,7 @@ struct TransportWrapperForwardingTests {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [WrappedServerProtocol.self]
             return HTTPClientTransport(
-                endpoint: URL(string: "http://\(host)/mcp")!, configuration: configuration, streaming: streaming,
+                endpoint: URL(string: "https://\(host)/mcp")!, configuration: configuration, streaming: streaming,
                 sseInitializationTimeout: sseInitializationTimeout, protocolVersion: protocolVersion,
                 authorizer: authorizer)
         }
@@ -678,53 +679,55 @@ struct TransportWrapperForwardingTests {
 
     /// Signs in on a 401, like a user at a browser, until ``release()``; then
     /// authorizes every request.
-    // @unchecked Sendable: every mutable field is read and written under `lock`, and no
-    // continuation is resumed while it is held.
-    private final class HeldSignInAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
-        private let lock = NSLock()
-        private var signedIn = false
-        private var released = false
-        private var challengeCount = 0
-        private var firstChallenge: ContinuousClock.Instant?
-        private var waiting: [CheckedContinuation<Void, Never>] = []
+    private final class HeldSignInAuthorizer: HTTPClientAuthorizer {
+        private struct State {
+            var signedIn = false
+            var released = false
+            var challengeCount = 0
+            var firstChallenge: ContinuousClock.Instant?
+            var waiting: [CheckedContinuation<Void, Never>] = []
+        }
+
+        private let state = Mutex(State())
 
         var maxAuthorizationAttempts: Int { 2 }
-        var challenges: Int { lock.withLock { challengeCount } }
+        var challenges: Int { state.withLock { $0.challengeCount } }
         /// When the first sign-in started, if one has.
-        var firstSignInStart: ContinuousClock.Instant? { lock.withLock { firstChallenge } }
+        var firstSignInStart: ContinuousClock.Instant? { state.withLock { $0.firstChallenge } }
 
         /// Ends every sign-in, and lets later ones end at once.
         func release() {
-            let pending = lock.withLock {
-                released = true
-                defer { waiting = [] }
-                return waiting
+            let pending = state.withLock { state in
+                state.released = true
+                defer { state.waiting = [] }
+                return state.waiting
             }
             for continuation in pending { continuation.resume() }
         }
 
-        func validateEndpointSecurity(for endpoint: URL) throws {}
+        func prepare(for endpoint: URL, session: URLSession) async throws {}
 
         func authorizationHeaders(for url: URL, method: String) throws -> [String: String] {
-            lock.withLock { signedIn ? ["Authorization": "Bearer signed-in"] : [:] }
+            state.withLock { $0.signedIn ? ["Authorization": "Bearer signed-in"] : [:] }
         }
 
-        func handleChallenge(
-            statusCode: Int, headers: [String: String], endpoint: URL, operationKey: String?, session: URLSession
-        ) async throws -> Bool {
-            lock.withLock {
-                challengeCount += 1
-                if firstChallenge == nil { firstChallenge = .now }
+        func handleChallenge(_ challenge: HTTPAuthorizationChallenge, session: URLSession) async throws
+            -> HTTPChallengeResult
+        {
+            state.withLock { state in
+                state.challengeCount += 1
+                if state.firstChallenge == nil { state.firstChallenge = .now }
             }
+            // The continuation is resumed after the lock is released.
             await withCheckedContinuation { continuation in
-                let now = lock.withLock {
-                    if !released { waiting.append(continuation) }
-                    return released
+                let now = state.withLock { state in
+                    if !state.released { state.waiting.append(continuation) }
+                    return state.released
                 }
                 if now { continuation.resume() }
             }
-            lock.withLock { signedIn = true }
-            return true
+            state.withLock { $0.signedIn = true }
+            return .retry
         }
     }
 #endif
