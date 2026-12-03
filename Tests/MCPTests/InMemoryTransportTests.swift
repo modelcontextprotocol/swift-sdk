@@ -40,14 +40,14 @@ struct InMemoryTransportTests {
         }
     }
 
-    @Test("Multiple connect calls are idempotent")
+    @Test("A second connect() throws")
     func testMultipleConnectCalls() async throws {
         let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
 
-        // Connect multiple times should not throw
         try await clientTransport.connect()
-        try await clientTransport.connect()  // Should be safe
-        try await clientTransport.connect()  // Should be safe
+        await #expect(throws: MCPError.internalError("Transport already connected")) {
+            try await clientTransport.connect()
+        }
 
         // Clean up
         await clientTransport.disconnect()
@@ -181,23 +181,22 @@ struct InMemoryTransportTests {
         try await serverTransport.connect()
 
         // Start receiving
+        let received = Counter()
         let receiveTask = Task {
-            var messageCount = 0
             do {
                 for try await _ in await serverTransport.receive() {
-                    messageCount += 1
+                    await received.increment()
                 }
             } catch {
                 // Expected when disconnected
             }
-            return messageCount
+            return await received.value
         }
 
         // Send a message
         try await clientTransport.send("message".data(using: .utf8)!)
 
-        // Give some time for message to be received
-        try await Task.sleep(for: .milliseconds(100))
+        #expect(await eventually { await received.value >= 1 })
 
         // Disconnect
         await serverTransport.disconnect()
@@ -233,6 +232,53 @@ struct InMemoryTransportTests {
         await clientTransport.disconnect()
         
         receiveTask.cancel()
+    }
+
+    @Test("A peer that disconnects before this side connects closes it")
+    func testPeerDisconnectsBeforeConnect() async throws {
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+
+        try await serverTransport.connect()
+        await serverTransport.disconnect()
+
+        // The client never connected; the pair is closed for good.
+        await #expect(throws: MCPError.internalError("Transport disconnected; create a new transport to reconnect")) {
+            try await clientTransport.connect()
+        }
+        await #expect(throws: MCPError.connectionClosed) {
+            try await clientTransport.send(Data("message".utf8))
+        }
+        let ended = await outcome(within: .seconds(10)) {
+            for try await _ in await clientTransport.receive() {}
+        }
+        #expect(ended.mcpError == .connectionClosed)
+    }
+
+    @Test("Disconnected transport pairs break their cycle and deallocate")
+    func testDisconnectedPairDeallocates() async throws {
+        weak var weakClient: InMemoryTransport?
+        weak var weakServer: InMemoryTransport?
+
+        do {
+            let (client, server) = await InMemoryTransport.createConnectedPair()
+            weakClient = client
+            weakServer = server
+            try await client.connect()
+            try await server.connect()
+            await client.disconnect()
+        }
+        #expect(weakClient == nil)
+        #expect(weakServer == nil)
+
+        // Also when disconnected before either side connects.
+        do {
+            let (client, server) = await InMemoryTransport.createConnectedPair()
+            weakClient = client
+            weakServer = server
+            await server.disconnect()
+        }
+        #expect(weakClient == nil)
+        #expect(weakServer == nil)
     }
 
     @Test("Multiple disconnects are safe")

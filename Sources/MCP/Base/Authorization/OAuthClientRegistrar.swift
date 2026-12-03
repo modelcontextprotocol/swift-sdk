@@ -9,6 +9,7 @@ protocol OAuthClientRegistering: Sendable {
     func register(
         configuration: OAuthConfiguration,
         asMetadata: OAuthAuthorizationServerMetadata,
+        allowingLoopback: Bool,
         session: URLSession
     ) async throws -> (
         response: OAuthClientRegistrationResponse,
@@ -31,21 +32,32 @@ struct OAuthClientRegistrar: Sendable {
     ///
     /// Returns `nil` if registration is not needed:
     /// - Credentials are already configured (not `.none`)
-    /// - CIMD is in use and the server supports it (pre-registered)
-    /// - No registration endpoint is available and no CIMD mismatch error
+    /// - The client ID is not empty and not a URL: a pre-registered public client
+    /// - CIMD is in use and the server supports it
+    /// - No registration endpoint is available and the client ID is a non-CIMD URL on a server without CIMD
     ///
-    /// Throws if registration was attempted but failed (4xx, 5xx, or unexpected response).
+    /// Throws ``OAuthAuthorizationError/registrationInformationRequired`` when
+    /// the client ID is empty and the server has no registration endpoint.
+    /// Throws ``OAuthAuthorizationError/privateIPAddressBlocked(context:url:)``
+    /// before a request when the registration endpoint is on a private
+    /// address, or on a loopback host unless `allowingLoopback`.
+    /// Throws ``OAuthAuthorizationError/registrationRequestFailed(statusCode:oauthError:)``
+    /// for a non-2xx or non-HTTP response, and
+    /// ``OAuthAuthorizationError/registrationResponseInvalid`` for a 2xx response that is
+    /// not a client information response.
     func register(
         configuration: OAuthConfiguration,
         asMetadata: OAuthAuthorizationServerMetadata,
+        allowingLoopback: Bool,
         session: URLSession
     ) async throws -> (
         response: OAuthClientRegistrationResponse,
         updatedAuthentication: OAuthConfiguration.TokenEndpointAuthentication
     )? {
-        guard case .none(let clientID) = configuration.authentication else {
+        guard case .none = configuration.authentication.method else {
             return nil
         }
+        let clientID = configuration.authentication.clientID
 
         let hasClientIDMetadataDocument = isHTTPSURLWithPath(clientID)
         let supportsClientIDMetadataDocument = asMetadata.clientIDMetadataDocumentSupported == true
@@ -61,14 +73,23 @@ struct OAuthClientRegistrar: Sendable {
             return nil
         }
 
+        // A plain client ID was issued by the authorization server in advance.
+        if !clientID.isEmpty, !clientIDLooksLikeURL(clientID) {
+            return nil
+        }
+
         guard let registrationEndpoint = asMetadata.registrationEndpoint else {
             if hasClientIDMetadataDocument && !supportsClientIDMetadataDocument {
                 throw OAuthAuthorizationError.cimdNotSupported(clientID: clientID)
             }
+            // No client ID, and no way to get one: do not send an empty client_id.
+            if clientID.isEmpty {
+                throw OAuthAuthorizationError.registrationInformationRequired
+            }
             return nil
         }
-        try urlValidator.validateAuthorizationServer(
-            registrationEndpoint, context: "Client registration endpoint")
+        try urlValidator.validateAuthorizationServerAndHost(
+            registrationEndpoint, context: "Client registration endpoint", allowingLoopback: allowingLoopback)
 
         var request = URLRequest(url: registrationEndpoint)
         request.httpMethod = "POST"
@@ -77,17 +98,18 @@ struct OAuthClientRegistrar: Sendable {
 
         let grantTypes: [String]
         let responseTypes: [String]
-        switch configuration.grantType {
-        case .authorizationCode:
+        if configuration.grantType == .authorizationCode {
             grantTypes = [OAuthGrantTypeValue.authorizationCode, OAuthGrantTypeValue.refreshToken]
             responseTypes = [OAuthParameterName.code]
-        case .clientCredentials:
-            grantTypes = [OAuthGrantTypeValue.clientCredentials]
+        } else {
+            // The authorizer does not register for the jwt-bearer grant.
+            grantTypes = [configuration.grantType.rawValue]
             responseTypes = []
         }
 
         var registrationPayload: [String: Any] = [
             "client_name": configuration.clientName,
+            "application_type": configuration.registrationApplicationType.rawValue,
             "grant_types": grantTypes,
             "token_endpoint_auth_method": configuration.authentication.methodName,
         ]
@@ -104,30 +126,26 @@ struct OAuthClientRegistrar: Sendable {
 
         request.httpBody = httpBody
 
-        let (data, response) = try await session.data(for: request)
-        if let httpResponse = response as? HTTPURLResponse,
-            (400..<500).contains(httpResponse.statusCode)
-        {
-            let oauthError =
-                (try? JSONDecoder().decode(OAuthTokenErrorResponse.self, from: data))?.error
-            throw OAuthAuthorizationError.tokenRequestFailed(
-                statusCode: httpResponse.statusCode,
-                oauthError: oauthError
-            )
-        }
+        let (data, response) = try await session.oauthData(
+            for: request, redirects: .none, validator: urlValidator)
+        // RFC 7591 §3.2.2: an error response carries an OAuth `error` code.
         guard let httpResponse = response as? HTTPURLResponse,
             (200..<300).contains(httpResponse.statusCode)
         else {
-            let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
             let oauthError =
                 (try? JSONDecoder().decode(OAuthTokenErrorResponse.self, from: data))?.error
-            throw OAuthAuthorizationError.tokenRequestFailed(
-                statusCode: statusCode,
+            throw OAuthAuthorizationError.registrationRequestFailed(
+                statusCode: (response as? HTTPURLResponse)?.statusCode,
                 oauthError: oauthError
             )
         }
 
-        let registration = try JSONDecoder().decode(OAuthClientRegistrationResponse.self, from: data)
+        let registration: OAuthClientRegistrationResponse
+        do {
+            registration = try JSONDecoder().decode(OAuthClientRegistrationResponse.self, from: data)
+        } catch {
+            throw OAuthAuthorizationError.registrationResponseInvalid
+        }
 
         let updatedAuth = OAuthClientRegistrar.updatedAuthentication(
             from: registration, current: configuration.authentication)
@@ -141,22 +159,7 @@ struct OAuthClientRegistrar: Sendable {
         from registration: OAuthClientRegistrationResponse,
         current: OAuthConfiguration.TokenEndpointAuthentication
     ) -> OAuthConfiguration.TokenEndpointAuthentication {
-        switch current {
-        case .none:
-            return .none(clientID: registration.clientID)
-        case .clientSecretBasic(_, let currentSecret):
-            return .clientSecretBasic(
-                clientID: registration.clientID,
-                clientSecret: registration.clientSecret ?? currentSecret
-            )
-        case .clientSecretPost(_, let currentSecret):
-            return .clientSecretPost(
-                clientID: registration.clientID,
-                clientSecret: registration.clientSecret ?? currentSecret
-            )
-        case .privateKeyJWT(_, let factory):
-            return .privateKeyJWT(clientID: registration.clientID, assertionFactory: factory)
-        }
+        current.registered(clientID: registration.clientID, clientSecret: registration.clientSecret)
     }
 
     // MARK: - CIMD Helpers

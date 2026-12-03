@@ -3,18 +3,18 @@ import Testing
 
 @testable import MCP
 
-@Suite("Client Tests", .timeLimit(.minutes(1)))
+@Suite("Client Tests", .timeLimit(.minutes(2)))
 struct ClientTests {
     @Test("Client connect and disconnect")
     func testClientConnectAndDisconnect() async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0")
+        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
 
         #expect(await transport.isConnected == false)
 
         // Set up a task to handle the initialize response
         let initTask = Task {
-            try await Task.sleep(for: .milliseconds(10))
+            try await transport.waitForSentMessages()
             if let lastMessage = await transport.sentMessages.last,
                 let data = lastMessage.data(using: .utf8),
                 let request = try? JSONDecoder().decode(Request<Initialize>.self, from: data)
@@ -22,7 +22,7 @@ struct ClientTests {
                 let response = Initialize.response(
                     id: request.id,
                     result: .init(
-                        protocolVersion: Version.latest,
+                        protocolVersion: Version.latestHandshake,
                         capabilities: .init(),
                         serverInfo: .init(name: "TestServer", version: "1.0"),
                         instructions: nil
@@ -34,7 +34,7 @@ struct ClientTests {
 
         let result = try await client.connect(transport: transport)
         #expect(await transport.isConnected == true)
-        #expect(result.protocolVersion == Version.latest)
+        #expect(result.protocolVersion == Version.latestHandshake)
         await client.disconnect()
         #expect(await transport.isConnected == false)
         initTask.cancel()
@@ -42,66 +42,57 @@ struct ClientTests {
 
     @Test(
         "Ping request",
-        .timeLimit(.minutes(1))
+        .timeLimit(.minutes(2))
     )
     func testClientPing() async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0")
+        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
 
-        // Queue a response for the initialize request
-        try await Task.sleep(for: .milliseconds(10))  // Wait for request to be sent
-
-        if let lastMessage = await transport.sentMessages.last,
-            let data = lastMessage.data(using: .utf8),
-            let request = try? JSONDecoder().decode(Request<Initialize>.self, from: data)
-        {
-            // Create a valid initialize response
+        // Answer the initialize request once it is sent
+        let initTask = Task {
+            try await transport.waitForSentMessages()
+            let data = try #require(await transport.sentData.first)
+            let request = try JSONDecoder().decode(Request<Initialize>.self, from: data)
             let response = Initialize.response(
                 id: request.id,
                 result: .init(
-                    protocolVersion: Version.latest,
+                    protocolVersion: Version.latestHandshake,
                     capabilities: .init(),
                     serverInfo: .init(name: "TestServer", version: "1.0"),
                     instructions: nil
                 )
             )
-
             try await transport.queue(response: response)
-
-            // Now complete the connect call which will automatically initialize
-            let result = try await client.connect(transport: transport)
-            #expect(result.protocolVersion == Version.latest)
-            #expect(result.serverInfo.name == "TestServer")
-            #expect(result.serverInfo.version == "1.0")
-
-            // Small delay to ensure message loop is started
-            try await Task.sleep(for: .milliseconds(10))
-
-            // Create a task for the ping
-            let pingTask = Task {
-                try await client.ping()
-            }
-
-            // Give it a moment to send the request
-            try await Task.sleep(for: .milliseconds(10))
-
-            #expect(await transport.sentMessages.count == 2)  // Initialize + Ping
-            #expect(await transport.sentMessages.last?.contains(Ping.name) == true)
-
-            // Cancel the ping task
-            pingTask.cancel()
         }
 
-        // Disconnect client to clean up message loop and give time for continuation cleanup
+        let result = try await client.connect(transport: transport)
+        try await initTask.value
+        #expect(result.protocolVersion == Version.latestHandshake)
+        #expect(result.serverInfo?.name == "TestServer")
+        #expect(result.serverInfo?.version == "1.0")
+
+        let pingTask = Task {
+            try await client.ping()
+        }
+
+        // Initialize + Initialized notification + Ping
+        try await transport.waitForSentMessages(count: 3)
+        #expect(await transport.sentMessages.count == 3)
+        let pingData = try #require(await transport.sentData.last)
+        let ping = try JSONDecoder().decode(Request<Ping>.self, from: pingData)
+        #expect(ping.method == Ping.name)
+
+        try await transport.queue(response: Response<Ping>(id: ping.id, result: .init()))
+        try await pingTask.value
+
         await client.disconnect()
-        try await Task.sleep(for: .milliseconds(50))
     }
 
     @Test("Connection failure handling")
     func testClientConnectionFailure() async {
         let transport = MockTransport()
         await transport.setFailConnect(true)
-        let client = Client(name: "TestClient", version: "1.0")
+        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
 
         do {
             try await client.connect(transport: transport)
@@ -120,11 +111,11 @@ struct ClientTests {
     @Test("Send failure handling")
     func testClientSendFailure() async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0")
+        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
 
         // Set up a task to handle the initialize response
         let initTask = Task {
-            try await Task.sleep(for: .milliseconds(10))
+            try await transport.waitForSentMessages()
             if let lastMessage = await transport.sentMessages.last,
                 let data = lastMessage.data(using: .utf8),
                 let request = try? JSONDecoder().decode(Request<Initialize>.self, from: data)
@@ -132,7 +123,7 @@ struct ClientTests {
                 let response = Initialize.response(
                     id: request.id,
                     result: .init(
-                        protocolVersion: Version.latest,
+                        protocolVersion: Version.latestHandshake,
                         capabilities: .init(),
                         serverInfo: .init(name: "TestServer", version: "1.0"),
                         instructions: nil
@@ -144,7 +135,6 @@ struct ClientTests {
 
         // Connect first without failure
         try await client.connect(transport: transport)
-        try await Task.sleep(for: .milliseconds(10))
         initTask.cancel()
 
         // Now set the transport to fail sends
@@ -169,12 +159,12 @@ struct ClientTests {
     @Test("Strict configuration - capabilities check")
     func testStrictConfiguration() async throws {
         let transport = MockTransport()
-        let config = Client.Configuration.strict
+        let config = Client.Configuration.strictHandshake
         let client = Client(name: "TestClient", version: "1.0", configuration: config)
 
         // Set up a task to handle the initialize response
         let initTask = Task {
-            try await Task.sleep(for: .milliseconds(10))
+            try await transport.waitForSentMessages()
             if let lastMessage = await transport.sentMessages.last,
                 let data = lastMessage.data(using: .utf8),
                 let request = try? JSONDecoder().decode(Request<Initialize>.self, from: data)
@@ -182,7 +172,7 @@ struct ClientTests {
                 let response = Initialize.response(
                     id: request.id,
                     result: .init(
-                        protocolVersion: Version.latest,
+                        protocolVersion: Version.latestHandshake,
                         capabilities: .init(),
                         serverInfo: .init(name: "TestServer", version: "1.0"),
                         instructions: nil
@@ -193,44 +183,36 @@ struct ClientTests {
         }
 
         try await client.connect(transport: transport)
-
-        // Create a task for listPrompts
-        let promptsTask = Task<Void, Swift.Error> {
-            do {
-                _ = try await client.listPrompts()
-                #expect(Bool(false), "Expected listPrompts to fail in strict mode")
-            } catch let error as MCPError {
-                if case MCPError.methodNotFound = error {
-                    #expect(Bool(true))
-                } else {
-                    #expect(Bool(false), "Expected methodNotFound error, got \(error)")
-                }
-            } catch {
-                #expect(Bool(false), "Expected MCP.Error")
-            }
-        }
-
-        // Give it a short time to execute the task
-        try await Task.sleep(for: .milliseconds(50))
-
-        // Cancel the task if it's still running
-        promptsTask.cancel()
         initTask.cancel()
 
-        // Disconnect client
+        do {
+            _ = try await client.listPrompts()
+            #expect(Bool(false), "Expected listPrompts to fail in strict mode")
+        } catch let error as MCPError {
+            if case MCPError.methodNotFound = error {
+                #expect(Bool(true))
+            } else {
+                #expect(Bool(false), "Expected methodNotFound error, got \(error)")
+            }
+        } catch {
+            #expect(Bool(false), "Expected MCP.Error")
+        }
+
+        // Initialize request + Initialized notification; no prompts/list
+        #expect(await transport.sentMessages.count == 2)
+
         await client.disconnect()
-        try await Task.sleep(for: .milliseconds(50))
     }
 
     @Test("Non-strict configuration - capabilities check")
     func testNonStrictConfiguration() async throws {
         let transport = MockTransport()
-        let config = Client.Configuration.default
+        let config = Client.Configuration.handshake
         let client = Client(name: "TestClient", version: "1.0", configuration: config)
 
         // Set up a task to handle the initialize response
         let initTask = Task {
-            try await Task.sleep(for: .milliseconds(10))
+            try await transport.waitForSentMessages()
             if let lastMessage = await transport.sentMessages.last,
                 let data = lastMessage.data(using: .utf8),
                 let request = try? JSONDecoder().decode(Request<Initialize>.self, from: data)
@@ -238,7 +220,7 @@ struct ClientTests {
                 let response = Initialize.response(
                     id: request.id,
                     result: .init(
-                        protocolVersion: Version.latest,
+                        protocolVersion: Version.latestHandshake,
                         capabilities: .init(),
                         serverInfo: .init(name: "TestServer", version: "1.0"),
                         instructions: nil
@@ -249,79 +231,49 @@ struct ClientTests {
         }
 
         try await client.connect(transport: transport)
-
-        // Make sure init task is complete
         initTask.cancel()
 
-        // Wait a bit for any setup to complete
-        try await Task.sleep(for: .milliseconds(10))
-
-        // Send the listPrompts request and immediately provide an error response
+        // A non-strict client sends prompts/list although the server has no prompts capability
         let promptsTask = Task {
-            do {
-                // Start the request
-                try await Task.sleep(for: .seconds(1))
+            try await client.listPrompts()
+        }
 
-                // Get the last sent message and extract the request ID
-                if let lastMessage = await transport.sentMessages.last,
-                    let data = lastMessage.data(using: .utf8),
-                    let decodedRequest = try? JSONDecoder().decode(
-                        Request<ListPrompts>.self, from: data)
-                {
+        // Initialize request + Initialized notification + prompts/list
+        try await transport.waitForSentMessages(count: 3)
+        let data = try #require(await transport.sentData.last)
+        let decodedRequest = try JSONDecoder().decode(Request<ListPrompts>.self, from: data)
+        #expect(decodedRequest.method == ListPrompts.name)
 
-                    // Create an error response with the same ID
-                    let errorResponse = Response<ListPrompts>(
-                        id: decodedRequest.id,
-                        error: MCPError.methodNotFound("Test: Prompts capability not available")
-                    )
-                    try await transport.queue(response: errorResponse)
+        let errorResponse = Response<ListPrompts>(
+            id: decodedRequest.id,
+            error: MCPError.methodNotFound("Test: Prompts capability not available")
+        )
+        try await transport.queue(response: errorResponse)
 
-                    // Try the request now that we have a response queued
-                    do {
-                        _ = try await client.listPrompts()
-                        #expect(Bool(false), "Expected listPrompts to fail in non-strict mode")
-                    } catch let error as MCPError {
-                        if case MCPError.methodNotFound = error {
-                            #expect(Bool(true))
-                        } else {
-                            #expect(Bool(false), "Expected methodNotFound error, got \(error)")
-                        }
-                    } catch {
-                        #expect(Bool(false), "Expected MCP.Error")
-                    }
-                }
-            } catch {
-                // Ignore task cancellation
-                if !(error is CancellationError) {
-                    throw error
-                }
+        do {
+            _ = try await promptsTask.value
+            #expect(Bool(false), "Expected listPrompts to fail in non-strict mode")
+        } catch let error as MCPError {
+            if case MCPError.methodNotFound = error {
+                #expect(Bool(true))
+            } else {
+                #expect(Bool(false), "Expected methodNotFound error, got \(error)")
             }
+        } catch {
+            #expect(Bool(false), "Expected MCP.Error")
         }
 
-        // Wait for the task to complete or timeout
-        let timeoutTask = Task {
-            try await Task.sleep(for: .milliseconds(500))
-            promptsTask.cancel()
-        }
-
-        // Wait for the task to complete
-        _ = await promptsTask.result
-
-        // Cancel the timeout task
-        timeoutTask.cancel()
-
-        // Disconnect client
         await client.disconnect()
     }
 
     @Test("Batch request - success")
     func testBatchRequestSuccess() async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0")
+        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
 
         // Set up a task to handle the initialize response
         let initTask = Task {
-            try await Task.sleep(for: .milliseconds(10))
+            try await transport.waitForSentMessages()
             if let lastMessage = await transport.sentMessages.last,
                 let data = lastMessage.data(using: .utf8),
                 let request = try? JSONDecoder().decode(Request<Initialize>.self, from: data)
@@ -329,7 +281,7 @@ struct ClientTests {
                 let response = Initialize.response(
                     id: request.id,
                     result: .init(
-                        protocolVersion: Version.latest,
+                        protocolVersion: Version.latestHandshake,
                         capabilities: .init(),
                         serverInfo: .init(name: "TestServer", version: "1.0"),
                         instructions: nil
@@ -340,13 +292,12 @@ struct ClientTests {
         }
 
         try await client.connect(transport: transport)
-        try await Task.sleep(for: .milliseconds(10))  // Allow connection tasks
         initTask.cancel()
 
         let request1 = Ping.request()
         let request2 = Ping.request()
-        nonisolated(unsafe) var resultTask1: Task<Ping.Result, Swift.Error>?
-        nonisolated(unsafe) var resultTask2: Task<Ping.Result, Swift.Error>?
+        var resultTask1: Task<Ping.Result, Swift.Error>?
+        var resultTask2: Task<Ping.Result, Swift.Error>?
 
         try await client.withBatch { batch in
             resultTask1 = try await batch.addRequest(request1)
@@ -397,11 +348,11 @@ struct ClientTests {
     @Test("Batch request - mixed success/error")
     func testBatchRequestMixed() async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0")
+        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
 
         // Set up a task to handle the initialize response
         let initTask = Task {
-            try await Task.sleep(for: .milliseconds(10))
+            try await transport.waitForSentMessages()
             if let lastMessage = await transport.sentMessages.last,
                 let data = lastMessage.data(using: .utf8),
                 let request = try? JSONDecoder().decode(Request<Initialize>.self, from: data)
@@ -409,7 +360,7 @@ struct ClientTests {
                 let response = Initialize.response(
                     id: request.id,
                     result: .init(
-                        protocolVersion: Version.latest,
+                        protocolVersion: Version.latestHandshake,
                         capabilities: .init(),
                         serverInfo: .init(name: "TestServer", version: "1.0"),
                         instructions: nil
@@ -420,13 +371,12 @@ struct ClientTests {
         }
 
         try await client.connect(transport: transport)
-        try await Task.sleep(for: .milliseconds(10))
         initTask.cancel()
 
         let request1 = Ping.request()  // Success
         let request2 = Ping.request()  // Error
 
-        nonisolated(unsafe) var resultTasks: [Task<Ping.Result, Swift.Error>] = []
+        var resultTasks: [Task<Ping.Result, Swift.Error>] = []
 
         try await client.withBatch { batch in
             resultTasks.append(try await batch.addRequest(request1))
@@ -477,11 +427,11 @@ struct ClientTests {
     @Test("Batch request - empty")
     func testBatchRequestEmpty() async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0")
+        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
 
         // Set up a task to handle the initialize response
         let initTask = Task {
-            try await Task.sleep(for: .milliseconds(10))
+            try await transport.waitForSentMessages()
             if let lastMessage = await transport.sentMessages.last,
                 let data = lastMessage.data(using: .utf8),
                 let request = try? JSONDecoder().decode(Request<Initialize>.self, from: data)
@@ -489,7 +439,7 @@ struct ClientTests {
                 let response = Initialize.response(
                     id: request.id,
                     result: .init(
-                        protocolVersion: Version.latest,
+                        protocolVersion: Version.latestHandshake,
                         capabilities: .init(),
                         serverInfo: .init(name: "TestServer", version: "1.0"),
                         instructions: nil
@@ -500,7 +450,6 @@ struct ClientTests {
         }
 
         try await client.connect(transport: transport)
-        try await Task.sleep(for: .milliseconds(10))
         initTask.cancel()
 
         // Call withBatch but don't add any requests
@@ -517,11 +466,11 @@ struct ClientTests {
     @Test("Notify method sends notifications")
     func testClientNotify() async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0")
+        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
 
         // Set up a task to handle the initialize response
         let initTask = Task {
-            try await Task.sleep(for: .milliseconds(10))
+            try await transport.waitForSentMessages()
             if let lastMessage = await transport.sentMessages.last,
                 let data = lastMessage.data(using: .utf8),
                 let request = try? JSONDecoder().decode(Request<Initialize>.self, from: data)
@@ -529,7 +478,7 @@ struct ClientTests {
                 let response = Initialize.response(
                     id: request.id,
                     result: .init(
-                        protocolVersion: Version.latest,
+                        protocolVersion: Version.latestHandshake,
                         capabilities: .init(),
                         serverInfo: .init(name: "TestServer", version: "1.0"),
                         instructions: nil
@@ -540,7 +489,6 @@ struct ClientTests {
         }
 
         try await client.connect(transport: transport)
-        try await Task.sleep(for: .milliseconds(10))
         initTask.cancel()
 
         // Create a test notification
@@ -573,90 +521,87 @@ struct ClientTests {
     @Test("Initialize sends initialized notification")
     func testClientInitializeNotification() async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0")
+        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
 
-        // Create a task for initialize
+        // Answer the initialize request once it is sent
         let initTask = Task {
-            // Queue a response for the initialize request
-            try await Task.sleep(for: .milliseconds(10))  // Wait for request to be sent
-
-            if let lastMessage = await transport.sentMessages.last,
-                let data = lastMessage.data(using: .utf8),
-                let request = try? JSONDecoder().decode(Request<Initialize>.self, from: data)
-            {
-
-                // Create a valid initialize response
-                let response = Initialize.response(
-                    id: request.id,
-                    result: .init(
-                        protocolVersion: Version.latest,
-                        capabilities: .init(),
-                        serverInfo: .init(name: "TestServer", version: "1.0"),
-                        instructions: nil
-                    )
+            try await transport.waitForSentMessages()
+            let data = try #require(await transport.sentData.first)
+            let request = try JSONDecoder().decode(Request<Initialize>.self, from: data)
+            let response = Initialize.response(
+                id: request.id,
+                result: .init(
+                    protocolVersion: Version.latestHandshake,
+                    capabilities: .init(),
+                    serverInfo: .init(name: "TestServer", version: "1.0"),
+                    instructions: nil
                 )
-
-                try await transport.queue(response: response)
-
-                // Now complete the initialize call
-                try await client.connect(transport: transport)
-                try await Task.sleep(for: .milliseconds(10))
-
-                // Verify that two messages were sent: initialize request and initialized notification
-                #expect(await transport.sentMessages.count == 2)
-
-                // Check that the second message is the initialized notification
-                let notifications = await transport.sentMessages
-                if notifications.count >= 2 {
-                    let notificationJson = notifications[1]
-                    if let notificationData = notificationJson.data(using: .utf8) {
-                        do {
-                            let decoder = JSONDecoder()
-                            let decodedNotification = try decoder.decode(
-                                Message<InitializedNotification>.self, from: notificationData)
-                            #expect(decodedNotification.method == InitializedNotification.name)
-                        } catch {
-                            #expect(Bool(false), "Failed to decode notification: \(error)")
-                        }
-                    } else {
-                        #expect(Bool(false), "Could not convert notification to data")
-                    }
-                } else {
-                    #expect(
-                        Bool(false), "Expected both initialize request and initialized notification"
-                    )
-                }
-            }
+            )
+            try await transport.queue(response: response)
         }
 
-        // Wait with timeout
-        let timeoutTask = Task {
-            try await Task.sleep(for: .seconds(1))
-            initTask.cancel()
-        }
+        try await client.connect(transport: transport)
+        try await initTask.value
 
-        // Wait for the task to complete
-        do {
-            _ = try await initTask.value
-        } catch is CancellationError {
-            #expect(Bool(false), "Test timed out")
-        } catch {
-            #expect(Bool(false), "Unexpected error: \(error)")
-        }
+        // Verify that two messages were sent: initialize request and initialized notification
+        let sentData = await transport.sentData
+        #expect(sentData.count == 2)
+        try #require(sentData.count >= 2)
 
-        timeoutTask.cancel()
+        let decoder = JSONDecoder()
+        let request = try decoder.decode(Request<Initialize>.self, from: sentData[0])
+        #expect(request.method == Initialize.name)
+        let decodedNotification = try decoder.decode(
+            Message<InitializedNotification>.self, from: sentData[1])
+        #expect(decodedNotification.method == InitializedNotification.name)
 
         await client.disconnect()
+    }
+
+    @Test(
+        "Connect fails when the server answers initialize with an unsupported protocol version",
+        arguments: ["1999-01-01", Version.v2026_07_28])
+    func testConnectRejectsUnsupportedProtocolVersion(version: String) async throws {
+        let transport = MockTransport()
+        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+
+        let responder = Task {
+            try await transport.waitForSentMessages()
+            let data = try #require(await transport.sentData.first)
+            let request = try JSONDecoder().decode(Request<Initialize>.self, from: data)
+            try await transport.queue(
+                response: Initialize.response(
+                    id: request.id,
+                    result: .init(
+                        protocolVersion: version,
+                        capabilities: .init(),
+                        serverInfo: .init(name: "TestServer", version: "1.0")
+                    )
+                ))
+        }
+
+        await #expect(
+            throws: MCPError.internalError("Server's protocol version is not supported: \(version)")
+        ) {
+            try await client.connect(transport: transport)
+        }
+        try await responder.value
+
+        // Only the initialize request went out: no notifications/initialized.
+        #expect(await transport.sentData.count == 1)
+        #expect(await transport.isConnected == false)
+        #expect(await client.negotiatedProtocolVersion == nil)
+        #expect(await client.serverCapabilities == nil)
     }
 
     @Test("Race condition between send error and response")
     func testSendErrorResponseRace() async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0")
+        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
 
         // Set up a task to handle the initialize response
         let initTask = Task {
-            try await Task.sleep(for: .milliseconds(10))
+            try await transport.waitForSentMessages()
             if let lastMessage = await transport.sentMessages.last,
                 let data = lastMessage.data(using: .utf8),
                 let request = try? JSONDecoder().decode(Request<Initialize>.self, from: data)
@@ -664,7 +609,7 @@ struct ClientTests {
                 let response = Initialize.response(
                     id: request.id,
                     result: .init(
-                        protocolVersion: Version.latest,
+                        protocolVersion: Version.latestHandshake,
                         capabilities: .init(),
                         serverInfo: .init(name: "TestServer", version: "1.0"),
                         instructions: nil
@@ -675,7 +620,6 @@ struct ClientTests {
         }
 
         try await client.connect(transport: transport)
-        try await Task.sleep(for: .milliseconds(10))
         initTask.cancel()
 
         // Set up the transport to fail sends from the start
@@ -713,11 +657,11 @@ struct ClientTests {
     @Test("Race condition between response and send error")
     func testResponseSendErrorRace() async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0")
+        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
 
         // Set up a task to handle the initialize response
         let initTask = Task {
-            try await Task.sleep(for: .milliseconds(10))
+            try await transport.waitForSentMessages()
             if let lastMessage = await transport.sentMessages.last,
                 let data = lastMessage.data(using: .utf8),
                 let request = try? JSONDecoder().decode(Request<Initialize>.self, from: data)
@@ -725,7 +669,7 @@ struct ClientTests {
                 let response = Initialize.response(
                     id: request.id,
                     result: .init(
-                        protocolVersion: Version.latest,
+                        protocolVersion: Version.latestHandshake,
                         capabilities: .init(),
                         serverInfo: .init(name: "TestServer", version: "1.0"),
                         instructions: nil
@@ -736,7 +680,6 @@ struct ClientTests {
         }
 
         try await client.connect(transport: transport)
-        try await Task.sleep(for: .milliseconds(10))
         initTask.cancel()
 
         // Create a ping request to get the ID
@@ -770,6 +713,317 @@ struct ClientTests {
         // Verify no continuation misuse occurred
         // (If it did, the test would have crashed)
 
+        await client.disconnect()
+    }
+
+    /// A strict handshake client connected to `transport`, which answers
+    /// initialize with `capabilities`.
+    private func connectStrictClient(
+        _ transport: MockTransport, serverCapabilities capabilities: Server.Capabilities
+    ) async throws -> Client {
+        let client = Client(name: "c", version: "1", configuration: .strictHandshake)
+        try await connectAnsweringInitialize(client, over: transport, serverCapabilities: capabilities)
+        return client
+    }
+
+    @Test(
+        "Strict client refuses a resource subscription unless the server declares subscribe: true",
+        arguments: [
+            Server.Capabilities(resources: .init(subscribe: false)),
+            Server.Capabilities(resources: .init(listChanged: true)),
+            Server.Capabilities(),
+        ])
+    func strictSubscriptionRefused(capabilities: Server.Capabilities) async throws {
+        let transport = MockTransport()
+        let client = try await connectStrictClient(transport, serverCapabilities: capabilities)
+        let refusal = MCPError.methodNotFound("Resource subscription is not supported by the server")
+
+        await #expect(throws: refusal) { try await client.subscribeToResource(uri: "test://a") }
+        await #expect(throws: refusal) { try await client.unsubscribeFromResource(uri: "test://a") }
+        // initialize and notifications/initialized only
+        #expect(await transport.sentData.count == 2)
+        await client.disconnect()
+    }
+
+    @Test("Strict client sends a resource subscription when the server declares subscribe: true")
+    func strictSubscriptionSent() async throws {
+        let transport = MockTransport()
+        let client = try await connectStrictClient(
+            transport, serverCapabilities: .init(resources: .init(subscribe: true)))
+
+        /// Answers message `count`, which must be a `method` request for test://a.
+        @Sendable func answer(_ method: String, at count: Int) async throws {
+            try await transport.waitForSentMessages(count: count)
+            let data = try #require(await transport.sentData.last)
+            let message = try #require(try JSONDecoder().decode(Value.self, from: data).objectValue)
+            #expect(message["method"]?.stringValue == method)
+            #expect(message["params"] == .object(["uri": "test://a"]))
+            let reply: Value = .object(["jsonrpc": "2.0", "id": try #require(message["id"]), "result": .object([:])])
+            await transport.queue(data: try JSONEncoder().encode(reply))
+        }
+
+        let subscribed = Task { try await answer(ResourceSubscribe.name, at: 3) }
+        try await client.subscribeToResource(uri: "test://a")
+        try await subscribed.value
+        #expect(await client.subscribedResourceURIs == ["test://a"])
+
+        let unsubscribed = Task { try await answer(ResourceUnsubscribe.name, at: 4) }
+        try await client.unsubscribeFromResource(uri: "test://a")
+        try await unsubscribed.value
+        #expect(await client.subscribedResourceURIs.isEmpty)
+        await client.disconnect()
+    }
+
+    @Test("At 2026-07-28 a strict client refuses subscribe: false and opens no listen stream")
+    func strictStatelessSubscriptionRefused() async throws {
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let server = Server(name: "s", version: "1", capabilities: .init(resources: .init(subscribe: false)))
+        await server.withMethodHandler(ListResources.self) { _ in .init(resources: []) }
+        try await server.start(transport: serverTransport)
+        let recording = RecordingTransport(clientTransport)
+        let client = Client(name: "c", version: "1", configuration: Client.Configuration(strict: true))
+        try await client.connect(transport: recording)
+        #expect(await client.isStateless)
+
+        await #expect(throws: MCPError.methodNotFound("Resource subscription is not supported by the server")) {
+            try await client.subscribeToResource(uri: "test://a")
+        }
+        #expect(await client.subscribedResources.isEmpty)
+        #expect(await client.notificationStream == nil)
+        // Not subscribed, so there is nothing to unsubscribe from.
+        try await client.unsubscribeFromResource(uri: "test://a")
+
+        // A request after both calls: a listen stream opened by either would be sent before it.
+        _ = try await client.listResources()
+        let methods = await recording.methods
+        #expect(methods.contains(ListResources.name))
+        #expect(!methods.contains(SubscriptionsListen.name))
+
+        await client.disconnect()
+        await server.stop()
+    }
+}
+
+@Suite("Client undecodable responses", .timeLimit(.minutes(2)))
+struct ClientUndecodableResponseTests {
+    private struct ServerResult: MCP.Method {
+        static let name = "test/malformed-result"
+        typealias Result = Value
+    }
+
+    private struct ExpectedResult: MCP.Method {
+        static let name = ServerResult.name
+
+        struct Result: Codable, Hashable, Sendable {
+            let count: Int
+        }
+    }
+
+    @Test("A malformed result keeps its raw value and decoding error")
+    func malformedResult() async throws {
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let server = Server(name: "s", version: "1", capabilities: .init())
+        await server.withMethodHandler(ServerResult.self) { _ in ["count": "not a number"] }
+        try await server.start(transport: serverTransport)
+
+        let client = Client(name: "c", version: "1")
+        try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        let context = try await client.send(ExpectedResult.request())
+        do {
+            _ = try await context.value
+            Issue.record("Expected a response decoding error")
+        } catch let error as ResponseDecodingError {
+            #expect(error.expectedType == String(reflecting: ExpectedResult.Result.self))
+            #expect(error.rawResult.objectValue?["count"] == "not a number")
+            #expect(error.rawResult.objectValue?["_meta"] != nil)
+            #expect(error.description.contains(error.expectedType))
+            #expect(error.localizedDescription.contains(error.expectedType))
+            #expect(error.description.contains("count: Expected to decode Int"))
+            #expect(error.localizedDescription.contains("count: Expected to decode Int"))
+            #expect(!error.description.contains("DecodingError.Context"))
+            #expect(!error.description.contains("not a number"))
+            #expect(!String(describing: error).contains("not a number"))
+            #expect(!error.localizedDescription.contains("not a number"))
+            guard case .typeMismatch(let type, let context) = error.underlyingError as? DecodingError else {
+                Issue.record("Expected an Int decoding error")
+                return
+            }
+            #expect(String(reflecting: type) == String(reflecting: Int.self))
+            #expect(context.codingPath.map(\.stringValue) == ["count"])
+        }
+    }
+
+    @Test("A response decoding error built by a caller keeps its fields")
+    func responseDecodingErrorInit() {
+        struct Underlying: Swift.Error, CustomStringConvertible {
+            var description: String { "bad shape" }
+        }
+        let error = ResponseDecodingError(
+            expectedType: "Example.Result", rawResult: ["secret": "value"], underlyingError: Underlying())
+        #expect(error.expectedType == "Example.Result")
+        #expect(error.rawResult == ["secret": "value"])
+        #expect(error.underlyingError is Underlying)
+        #expect(error.localizedDescription == "Could not decode the result as Example.Result: bad shape")
+        #expect(!String(describing: error).contains("secret"))
+    }
+
+    @Test("A response decoding error prints a decoding error as its path and reason")
+    func responseDecodingErrorSummary() {
+        struct Key: CodingKey {
+            let stringValue: String
+            let intValue: Int?
+            init(stringValue: String) { (self.stringValue, self.intValue) = (stringValue, nil) }
+            init(intValue: Int) { (self.stringValue, self.intValue) = ("Index \(intValue)", intValue) }
+        }
+        func summary(_ underlying: DecodingError) -> String {
+            ResponseDecodingError(expectedType: "R", rawResult: .null, underlyingError: underlying).description
+        }
+        let nested = DecodingError.Context(
+            codingPath: [Key(stringValue: "content"), Key(intValue: 0), Key(stringValue: "text")],
+            debugDescription: "Expected to decode String but found a number instead.")
+        #expect(
+            summary(.typeMismatch(String.self, nested))
+                == "Could not decode the result as R: content[0].text: Expected to decode String but found a number instead.")
+        let root = DecodingError.Context(codingPath: [], debugDescription: "The given data was not valid JSON.")
+        #expect(summary(.dataCorrupted(root)) == "Could not decode the result as R: The given data was not valid JSON.")
+    }
+
+    /// A handshake client connected to `transport`, which answers initialize.
+    private func connect(_ transport: MockTransport) async throws -> Client {
+        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let answer = Task {
+            try await transport.waitForSentMessages()
+            let data = try #require(await transport.sentMessages.last?.data(using: .utf8))
+            let request = try JSONDecoder().decode(Request<Initialize>.self, from: data)
+            try await transport.queue(
+                response: Initialize.response(
+                    id: request.id,
+                    result: .init(
+                        protocolVersion: Version.latestHandshake, capabilities: .init(),
+                        serverInfo: .init(name: "s", version: "1"), instructions: nil)))
+        }
+        _ = try await client.connect(transport: transport)
+        try await answer.value
+        return client
+    }
+
+    @Test(
+        "An answer that does not decode fails the request it names",
+        arguments: [
+            #"{"jsonrpc":"2.0","id":"ID","error":{"code":"bad","message":"x"}}"#,
+            #"{"jsonrpc":"2.0","id":"ID","error":{"message":"x"}}"#,
+            #"{"id":"ID","result":{}}"#,
+            // HTTPClientTransport ends the stream on these too.
+            #"{"id":"ID","method":7,"result":{}}"#,
+            #"{"id":"ID","method":null,"error":{"code":-32603,"message":"x"}}"#,
+        ])
+    func undecodableAnswer(_ template: String) async throws {
+        let transport = MockTransport()
+        let client = try await connect(transport)
+        let request = Ping.request()
+        let context = try await client.send(request)
+        await transport.queue(data: Data(template.replacingOccurrences(of: "ID", with: request.id.description).utf8))
+
+        await #expect(throws: MCPError.internalError("The server sent an invalid response")) {
+            try await context.value
+        }
+        await client.disconnect()
+    }
+
+    @Test("An undecodable message for no pending request changes nothing")
+    func unknownID() async throws {
+        let transport = MockTransport()
+        let client = try await connect(transport)
+        await transport.queue(data: Data(#"{"jsonrpc":"2.0","id":"other","error":{"code":"bad"}}"#.utf8))
+        let request = Ping.request()
+        let context = try await client.send(request)
+        try await transport.queue(response: Ping.response(id: request.id))
+        _ = try await context.value
+        await client.disconnect()
+    }
+
+    @Test("A malformed message with a method reusing a pending id does not fail the pending request")
+    func malformedRequestReusingPendingID() async throws {
+        let transport = MockTransport()
+        let client = try await connect(transport)
+        let request = Ping.request()
+        let context = try await client.send(request)
+        await transport.queue(
+            data: Data(#"{"jsonrpc":"1.0","id":"\#(request.id)","method":"ping"}"#.utf8))
+        try await transport.queue(response: Ping.response(id: request.id))
+        _ = try await context.value
+        await client.disconnect()
+    }
+}
+
+@Suite("Client handler names", .timeLimit(.minutes(2)))
+struct ClientHandlerNameTests {
+    // "Kelvin" and "\u{212A}elvin" (KELVIN SIGN): equal as Swift strings,
+    // different method names on the wire.
+    private enum KelvinRun: MCP.Method {
+        static let name = "Kelvin/run"
+    }
+
+    private struct KelvinNote: MCP.Notification {
+        static let name = "notifications/Kelvin"
+        struct Parameters: Hashable, Codable, Sendable { let tag: String }
+    }
+
+    /// A handshake client connected to `transport`, which answers initialize.
+    private func connect(_ client: Client, _ transport: MockTransport) async throws {
+        let answer = Task {
+            try await transport.waitForSentMessages()
+            let data = try #require(await transport.sentMessages.last?.data(using: .utf8))
+            let request = try JSONDecoder().decode(Request<Initialize>.self, from: data)
+            try await transport.queue(
+                response: Initialize.response(
+                    id: request.id,
+                    result: .init(
+                        protocolVersion: Version.latestHandshake, capabilities: .init(),
+                        serverInfo: .init(name: "s", version: "1"), instructions: nil)))
+        }
+        _ = try await client.connect(transport: transport)
+        try await answer.value
+    }
+
+    @Test("A request handler answers only its method's exact name, not a canonically equivalent one")
+    func methodHandlersMatchExactly() async throws {
+        let transport = MockTransport()
+        let client = Client(name: "c", version: "1", configuration: .handshake)
+        await client.withMethodHandler(KelvinRun.self) { _ in Empty() }
+        try await connect(client, transport)
+        let before = await transport.sentMessages.count
+
+        await transport.queue(data: Data(#"{"jsonrpc":"2.0","id":"sign","method":"\u212Aelvin/run"}"#.utf8))
+        await transport.queue(data: Data(#"{"jsonrpc":"2.0","id":"exact","method":"Kelvin/run"}"#.utf8))
+        try await transport.waitForSentMessages(count: before + 2, timeout: .seconds(10))
+        let sent = await transport.sentMessages
+        let replies = try sent[before...].map { try JSONDecoder().decode(Value.self, from: Data($0.utf8)) }
+        let sign = try #require(replies.first { $0.objectValue?["id"] == "sign" })
+        let exact = try #require(replies.first { $0.objectValue?["id"] == "exact" })
+        #expect(sign.objectValue?["error"]?.objectValue?["code"] == -32601, "\(sign)")
+        #expect(exact.objectValue?["result"] != nil, "\(exact)")
+        await client.disconnect()
+    }
+
+    @Test("A notification handler runs only for its exact name, not a canonically equivalent one")
+    func notificationHandlersMatchExactly() async throws {
+        let transport = MockTransport()
+        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let notes = AsyncStream<String>.makeStream()
+        await client.onNotification(KelvinNote.self) { message in notes.continuation.yield(message.params.tag) }
+        try await connect(client, transport)
+
+        // Notifications are handled in order, so the first one the handler
+        // sees tells whether the other name reached it.
+        await transport.queue(
+            data: Data(#"{"jsonrpc":"2.0","method":"notifications/\u212Aelvin","params":{"tag":"sign"}}"#.utf8))
+        await transport.queue(
+            data: Data(#"{"jsonrpc":"2.0","method":"notifications/Kelvin","params":{"tag":"exact"}}"#.utf8))
+        var iterator = notes.stream.makeAsyncIterator()
+        #expect(await iterator.next() == "exact")
         await client.disconnect()
     }
 }

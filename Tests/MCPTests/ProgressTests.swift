@@ -72,6 +72,39 @@ struct ProgressTests {
         #expect(set.count == 2)
     }
 
+    @Test("String tokens with different scalars are different tokens, also when canonically equivalent")
+    func testProgressTokenCanonicallyEquivalentStringsDiffer() {
+        for (first, second) in IDTests.canonicallyEquivalentPairs {
+            #expect(first == second, "the pair must be canonically equivalent")
+            #expect(ProgressToken.string(first) != ProgressToken.string(second))
+            #expect(Set([ProgressToken.string(first), ProgressToken.string(second)]).count == 2)
+            // By assignment: a literal with keys that are equal traps.
+            var progress: [ProgressToken: String] = [:]
+            progress[.string(first)] = "first"
+            progress[.string(second)] = "second"
+            #expect(progress.count == 2)
+            #expect(progress[.string(first)] == "first")
+            #expect(progress[.string(second)] == "second")
+        }
+    }
+
+    @Test("Equal tokens hash alike; a string and an integer with the same text differ")
+    func testProgressTokenEqualTokensHashAlike() {
+        let spelled = ProgressToken.string("e\u{301}")
+        let built = ProgressToken.string(String(decoding: Array("e\u{301}".utf16), as: UTF16.self))
+        #expect(spelled == built)
+        #expect(spelled.hashValue == built.hashValue)
+        #expect(ProgressToken.string("1") != .integer(1))
+        #expect(Set([ProgressToken.string("1"), .integer(1)]).count == 2)
+        #expect(ProgressToken.integer(7).hashValue == ProgressToken.integer(7).hashValue)
+        #if canImport(ObjectiveC)
+            let native = "r\u{E9}q-\u{212A}"
+            let bridged = NSString(string: native) as String
+            #expect(ProgressToken.string(native) == .string(bridged))
+            #expect(ProgressToken.string(native).hashValue == ProgressToken.string(bridged).hashValue)
+        #endif
+    }
+
     // MARK: - RequestMeta Tests
 
     @Test("RequestMeta empty initialization")
@@ -351,7 +384,7 @@ struct ProgressTests {
     @Test("Client notification updates should fire when server sends them")
     func testClientNotificationUpdates() async throws {
         let pair = await InMemoryTransport.createConnectedPair()
-        let client = Client(name: "testClient", version: "1")
+        let client = Client(name: "testClient", version: "1", configuration: .handshake)
         let token = ProgressToken.unique()
 
         var progresses: [Double] = []
@@ -364,7 +397,7 @@ struct ProgressTests {
         }
 
         let server = Server(name: "testServer", version: "1")
-        let expectedToolCallResult = CallTool.Result(content: [.text(text: "success", annotations: nil, _meta: nil)])
+        let expectedToolCallResult = CallTool.Result(content: [.text(text: "success")])
         await server.withMethodHandler(CallTool.self) { params in
             if let token = params._meta?.progressToken {
                 for i in 1...5 {
@@ -375,12 +408,12 @@ struct ProgressTests {
                 }
             }
 
-            return .init(content: [.text(text: "success", annotations: nil, _meta: nil)])
+            return .init(content: [.text(text: "success")])
         }
 
         try await server.start(transport: pair.server)
         try await client.connect(transport: pair.client)
-        let context: RequestContext<CallTool.Result> = try await client.callTool(name: "random", meta: Metadata(progressToken: token))
+        let context = try await client.startToolCall(name: "random", meta: Metadata(progressToken: token))
         let result = try await context.value
 
         #expect(progresses == [20, 40, 60, 80, 100])

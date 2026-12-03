@@ -7,7 +7,7 @@ import Testing
     import FoundationNetworking
 #endif
 
-#if swift(>=6.1) && !os(Linux)
+#if swift(>=6.1)
 
     @Suite("OAuthClientRegistrar", .serialized)
     struct OAuthClientRegistrarTests {
@@ -48,6 +48,7 @@ import Testing
             let result = try await registrar.register(
                 configuration: config,
                 asMetadata: makeASMetadata(),
+                allowingLoopback: false,
                 session: session
             )
             #expect(result == nil)
@@ -60,6 +61,44 @@ import Testing
             let result = try await registrar.register(
                 configuration: config,
                 asMetadata: makeASMetadata(registrationEndpoint: nil),
+                allowingLoopback: false,
+                session: session
+            )
+            #expect(result == nil)
+        }
+
+        // Without this, the authorization request carried `client_id=` and
+        // the server answered invalid_client.
+        @Test(
+            "Throws registrationInformationRequired without a client ID or a registration endpoint",
+            arguments: [OAuthConfiguration.GrantType.authorizationCode, .clientCredentials])
+        func testRegisterThrowsWithoutClientIDOrEndpoint(grantType: OAuthConfiguration.GrantType) async throws {
+            let config = OAuthConfiguration(grantType: grantType, authentication: .none(clientID: ""))
+            let (session, _) = makeIsolatedSession()
+            await #expect(throws: OAuthAuthorizationError.registrationInformationRequired) {
+                try await registrar.register(
+                    configuration: config,
+                    asMetadata: makeASMetadata(registrationEndpoint: nil),
+                    allowingLoopback: false,
+                    session: session
+                )
+            }
+        }
+
+        @Test("A pre-registered plain client ID is not registered again")
+        func testRegisterSkipsPreRegisteredClientID() async throws {
+            let (session, key) = makeIsolatedSession()
+            await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                Issue.record("the registration endpoint must not be called")
+                let response = HTTPURLResponse(
+                    url: self.registrationEndpoint, statusCode: 201,
+                    httpVersion: nil, headerFields: nil)!
+                return (response, try self.successRegistrationBody())
+            }
+            let result = try await registrar.register(
+                configuration: makeConfig(authentication: .none(clientID: "plain-client-id")),
+                asMetadata: makeASMetadata(registrationEndpoint: registrationEndpoint),
+                allowingLoopback: false,
                 session: session
             )
             #expect(result == nil)
@@ -82,6 +121,7 @@ import Testing
                 try await registrar.register(
                     configuration: config,
                     asMetadata: asMetadata,
+                    allowingLoopback: false,
                     session: session
                 )
             }
@@ -104,6 +144,7 @@ import Testing
             let result = try await registrar.register(
                 configuration: config,
                 asMetadata: makeASMetadata(registrationEndpoint: registrationEndpoint),
+                allowingLoopback: false,
                 session: session
             )
 
@@ -112,7 +153,7 @@ import Testing
             #expect(resultValue.updatedAuthentication == expected)
         }
 
-        @Test("Throws on 4xx registration response")
+        @Test("A 4xx registration response throws registrationRequestFailed with its OAuth error")
         func testRegisterThrowsOn4xx() async throws {
             let errorBody = try JSONSerialization.data(
                 withJSONObject: ["error": "invalid_client_metadata"])
@@ -125,16 +166,18 @@ import Testing
             }
 
             let config = makeConfig(authentication: .none(clientID: ""))
-            await #expect(throws: OAuthAuthorizationError.self) {
+            let error = await #expect(throws: OAuthAuthorizationError.self) {
                 try await registrar.register(
                     configuration: config,
                     asMetadata: makeASMetadata(registrationEndpoint: registrationEndpoint),
+                    allowingLoopback: false,
                     session: session
                 )
             }
+            #expect(error == .registrationRequestFailed(statusCode: 400, oauthError: "invalid_client_metadata"))
         }
 
-        @Test("Throws tokenRequestFailed on non-2xx non-4xx response")
+        @Test("A 5xx registration response throws registrationRequestFailed with its status")
         func testRegisterThrowsOn5xx() async throws {
             let (session, key) = makeIsolatedSession()
             await IsolatedMockURLProtocol.setHandler(key: key) { _ in
@@ -149,15 +192,94 @@ import Testing
                 try await registrar.register(
                     configuration: config,
                     asMetadata: makeASMetadata(registrationEndpoint: registrationEndpoint),
+                    allowingLoopback: false,
                     session: session
                 )
             }
-            guard case .tokenRequestFailed(let statusCode, let oauthError) = error else {
-                Issue.record("Expected tokenRequestFailed, got \(String(describing: error))")
-                return
+            #expect(error == .registrationRequestFailed(statusCode: 503, oauthError: nil))
+        }
+
+        @Test("An unreadable registration response throws registrationResponseInvalid")
+        func testRegisterThrowsOnUnreadableResponse() async throws {
+            // No client_id: not a client information response (RFC 7591 §3.2.1).
+            let body = try JSONSerialization.data(withJSONObject: ["client_secret": "registration-secret"])
+            let (session, key) = makeIsolatedSession()
+            await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                let response = HTTPURLResponse(
+                    url: self.registrationEndpoint, statusCode: 201,
+                    httpVersion: nil, headerFields: nil)!
+                return (response, body)
             }
-            #expect(statusCode == 503)
-            #expect(oauthError == nil)
+
+            let error = await #expect(throws: OAuthAuthorizationError.self) {
+                try await registrar.register(
+                    configuration: makeConfig(authentication: .none(clientID: "")),
+                    asMetadata: makeASMetadata(registrationEndpoint: registrationEndpoint),
+                    allowingLoopback: false,
+                    session: session
+                )
+            }
+            #expect(error == .registrationResponseInvalid)
+            #expect(error?.localizedDescription.contains("registration-secret") == false)
+        }
+
+        @Test("A registration response that is not HTTP throws registrationRequestFailed without a status")
+        func testRegisterThrowsOnNonHTTPResponse() async throws {
+            let error = await #expect(throws: OAuthAuthorizationError.self) {
+                try await registrar.register(
+                    configuration: makeConfig(authentication: .none(clientID: "")),
+                    asMetadata: makeASMetadata(registrationEndpoint: registrationEndpoint),
+                    allowingLoopback: false,
+                    session: NonHTTPResponseURLProtocol.makeSession()
+                )
+            }
+            #expect(error == .registrationRequestFailed(statusCode: nil, oauthError: nil))
+        }
+
+        // MARK: - Loopback registration endpoints
+
+        @Test("A loopback registration endpoint is refused before a request unless loopback is allowed")
+        func testRegisterRefusesLoopbackEndpoint() async throws {
+            let loopbackEndpoint = URL(string: "https://127.0.0.1:9443/register")!
+            let (session, key) = makeIsolatedSession()
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                Issue.record("no request may be sent to a refused registration endpoint: \(request.url!)")
+                let response = HTTPURLResponse(url: request.url!, statusCode: 201, httpVersion: nil, headerFields: nil)!
+                return (response, try self.successRegistrationBody())
+            }
+
+            let error = await #expect(throws: OAuthAuthorizationError.self) {
+                try await registrar.register(
+                    configuration: makeConfig(authentication: .none(clientID: "")),
+                    asMetadata: makeASMetadata(registrationEndpoint: loopbackEndpoint),
+                    allowingLoopback: false,
+                    session: session
+                )
+            }
+            #expect(
+                error
+                    == .privateIPAddressBlocked(
+                        context: "Client registration endpoint", url: loopbackEndpoint.absoluteString))
+        }
+
+        @Test("A loopback registration endpoint is used when loopback is allowed")
+        func testRegisterAllowsLoopbackEndpoint() async throws {
+            let loopbackEndpoint = URL(string: "https://localhost:9443/register")!
+            let body = try successRegistrationBody(clientID: "local-client")
+            let (session, key) = makeIsolatedSession()
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                let response = HTTPURLResponse(url: request.url!, statusCode: 201, httpVersion: nil, headerFields: nil)!
+                return (response, body)
+            }
+
+            let result = try await registrar.register(
+                configuration: makeConfig(authentication: .none(clientID: "")),
+                asMetadata: makeASMetadata(registrationEndpoint: loopbackEndpoint),
+                allowingLoopback: true,
+                session: session
+            )
+
+            #expect(try #require(result).updatedAuthentication == .none(clientID: "local-client"))
         }
 
         // MARK: - updatedAuthentication helper

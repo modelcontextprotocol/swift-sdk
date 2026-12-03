@@ -23,6 +23,7 @@ protocol OAuthAuthorizationCodeFlowing: Sendable {
         authorizationURL: URL,
         redirectURI: URL,
         state: String,
+        issuer: OAuthAuthorizationCodeFlow.ExpectedIssuer?,
         delegate: (any OAuthAuthorizationDelegate)?,
         session: URLSession
     ) async throws -> String
@@ -52,7 +53,24 @@ final class OAuthNoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate,
 /// and extracts the authorization code from the callback redirect URL.
 public struct OAuthAuthorizationCodeFlow: Sendable {
 
+    /// Creates an authorization code flow.
     public init() {}
+
+    /// The authorization server that must have issued an authorization
+    /// response (RFC 9207, SEP-2468).
+    public struct ExpectedIssuer: Hashable, Sendable {
+        /// The issuer identifier from the server's metadata.
+        public var issuer: String
+        /// Whether the server advertised `authorization_response_iss_parameter_supported`,
+        /// so a response without `iss` is rejected.
+        public var isRequired: Bool
+
+        /// Creates the expected issuer of an authorization response.
+        public init(issuer: String, isRequired: Bool) {
+            self.issuer = issuer
+            self.isRequired = isRequired
+        }
+    }
 
     /// Builds the authorization request URL.
     ///
@@ -66,6 +84,8 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
     ///   - state: The CSRF state nonce.
     ///   - scopeSerializer: Serializes the scope set to a space-separated string.
     /// - Returns: The full authorization request URL with all query parameters.
+    /// - Throws: ``OAuthAuthorizationError/authorizationEndpointInvalid(url:)`` when
+    ///   `authorizationEndpoint` can't be made into a URL with these query parameters.
     public func buildURL(
         authorizationEndpoint: URL,
         resource: URL,
@@ -80,7 +100,8 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
             url: authorizationEndpoint,
             resolvingAgainstBaseURL: false
         ) else {
-            throw OAuthAuthorizationError.authorizationServerMetadataDiscoveryFailed
+            throw OAuthAuthorizationError.authorizationEndpointInvalid(
+                url: OAuthURLValidator.redacted(authorizationEndpoint))
         }
 
         var queryItems: [URLQueryItem] = [
@@ -100,7 +121,8 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
 
         components.queryItems = queryItems
         guard let url = components.url else {
-            throw OAuthAuthorizationError.authorizationServerMetadataDiscoveryFailed
+            throw OAuthAuthorizationError.authorizationEndpointInvalid(
+                url: OAuthURLValidator.redacted(authorizationEndpoint))
         }
         return url
     }
@@ -114,6 +136,7 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
     ///   - authorizationURL: The full authorization request URL.
     ///   - redirectURI: The expected redirect URI base for validation.
     ///   - state: The CSRF state nonce to verify in the redirect.
+    ///   - issuer: The authorization server that must have issued the response.
     ///   - delegate: Optional user-facing delegate for browser-based flows.
     ///   - session: The `URLSession` used for the no-redirect path.
     /// - Returns: The extracted authorization code.
@@ -121,6 +144,7 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
         authorizationURL: URL,
         redirectURI: URL,
         state: String,
+        issuer: ExpectedIssuer? = nil,
         delegate: (any OAuthAuthorizationDelegate)?,
         session: URLSession
     ) async throws -> String {
@@ -129,7 +153,8 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
             return try extractCode(
                 from: redirectURL,
                 expectedRedirectURI: redirectURI,
-                expectedState: state
+                expectedState: state,
+                expectedIssuer: issuer
             )
         }
 
@@ -138,13 +163,22 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
         request.setValue(
             "text/html, \(ContentType.json)", forHTTPHeaderField: HTTPHeaderName.accept)
 
+        #if canImport(FoundationNetworking)
+            let configuration = session.configuration.withoutURLCache()
+        #else
+            let configuration = session.configuration
+        #endif
         let noRedirectDelegate = OAuthNoRedirectSessionDelegate()
         let noRedirectSession = URLSession(
-            configuration: session.configuration,
+            configuration: configuration,
             delegate: noRedirectDelegate,
             delegateQueue: nil
         )
-        defer { noRedirectSession.invalidateAndCancel() }
+        // Not `invalidateAndCancel()`: the request has ended when this runs,
+        // and on swift-corelibs-foundation cancelling a task that has just
+        // finished completes it again, so `data(for:)` resumes its
+        // continuation twice and traps.
+        defer { noRedirectSession.finishTasksAndInvalidate() }
 
         let (_, response) = try await noRedirectSession.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse else {
@@ -168,21 +202,28 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
         return try extractCode(
             from: redirectURL,
             expectedRedirectURI: redirectURI,
-            expectedState: state
+            expectedState: state,
+            expectedIssuer: issuer
         )
     }
 
     /// Extracts and validates the authorization code from the redirect URL.
     ///
+    /// An `iss` parameter must appear once and equal the expected issuer
+    /// exactly, without URL normalization; a missing `iss` is rejected when
+    /// the server advertised it.
+    ///
     /// - Parameters:
     ///   - redirectURL: The redirect URL received from the authorization server.
     ///   - expectedRedirectURI: The redirect URI used in the authorization request.
     ///   - expectedState: The CSRF state nonce sent in the authorization request.
+    ///   - expectedIssuer: The authorization server that must have issued the response.
     /// - Returns: The authorization code.
     public func extractCode(
         from redirectURL: URL,
         expectedRedirectURI: URL,
-        expectedState: String
+        expectedState: String,
+        expectedIssuer: ExpectedIssuer? = nil
     ) throws -> String {
         guard
             let redirectComponents = URLComponents(url: redirectURL, resolvingAgainstBaseURL: false),
@@ -190,15 +231,15 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
                 url: expectedRedirectURI, resolvingAgainstBaseURL: false)
         else {
             throw OAuthAuthorizationError.authorizationResponseRedirectMismatch(
-                expected: expectedRedirectURI.absoluteString,
-                actual: redirectURL.absoluteString
+                expected: OAuthURLValidator.redacted(expectedRedirectURI),
+                actual: OAuthURLValidator.redacted(redirectURL)
             )
         }
 
         if normalizedRedirectBase(redirectComponents) != normalizedRedirectBase(expectedComponents) {
             throw OAuthAuthorizationError.authorizationResponseRedirectMismatch(
-                expected: expectedRedirectURI.absoluteString,
-                actual: redirectURL.absoluteString
+                expected: OAuthURLValidator.redacted(expectedRedirectURI),
+                actual: OAuthURLValidator.redacted(redirectURL)
             )
         }
 
@@ -216,6 +257,23 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
                 expected: expectedState,
                 actual: state
             )
+        }
+
+        if let expectedIssuer {
+            // RFC 9207 §2.4: a present `iss` must equal the issuer. A
+            // parameter is sent at most once (RFC 6749 §3.1), so an `iss`
+            // given twice, or without a value, does not match either.
+            let issValues = (redirectComponents.queryItems ?? [])
+                .filter { $0.name == OAuthParameterName.issuer }
+                .map { $0.value ?? "" }
+            if !issValues.isEmpty {
+                guard issValues == [expectedIssuer.issuer] else {
+                    throw OAuthAuthorizationError.authorizationResponseIssuerMismatch(
+                        expected: expectedIssuer.issuer, actual: issValues.joined(separator: ", "))
+                }
+            } else if expectedIssuer.isRequired {
+                throw OAuthAuthorizationError.authorizationResponseMissingIssuer
+            }
         }
 
         guard

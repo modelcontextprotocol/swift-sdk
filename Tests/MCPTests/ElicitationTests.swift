@@ -136,7 +136,7 @@ struct ElicitationTests {
 
     @Test("Client elicitation handler registration")
     func testClientElicitationHandlerRegistration() async throws {
-        let client = Client(name: "TestClient", version: "1.0")
+        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
 
         let handlerClient = await client.withElicitationHandler { parameters in
             if case .form(let formParams) = parameters {
@@ -255,7 +255,8 @@ struct ElicitationIntegrationTests {
         let client = Client(
             name: "FormTestClient",
             version: "1.0",
-            capabilities: .init(elicitation: .init())
+            capabilities: .init(elicitation: .init()),
+            configuration: .handshake
         )
 
         // Register handler on client that validates parameters
@@ -319,7 +320,8 @@ struct ElicitationIntegrationTests {
         let client = Client(
             name: "URLTestClient",
             version: "1.0",
-            capabilities: .init(elicitation: .init(url: .init()))
+            capabilities: .init(elicitation: .init(url: .init())),
+            configuration: .handshake
         )
 
         // Register handler on client that validates URL parameters
@@ -372,7 +374,8 @@ struct ElicitationIntegrationTests {
         let client = Client(
             name: "DeclineTestClient",
             version: "1.0",
-            capabilities: .init(elicitation: .init())
+            capabilities: .init(elicitation: .init()),
+            configuration: .handshake
         )
 
         // Register handler that declines
@@ -406,7 +409,8 @@ struct ElicitationIntegrationTests {
 
         let client = Client(
             name: "ErrorTestClient",
-            version: "1.0"
+            version: "1.0",
+            configuration: .handshake
         )
 
         try await server.start(transport: serverTransport)
@@ -438,7 +442,7 @@ struct ElicitationIntegrationTests {
             name: "StrictTestClient",
             version: "1.0",
             capabilities: .init(elicitation: .init()),
-            configuration: .strict
+            configuration: .strictHandshake
         )
 
         // Register elicitation handler
@@ -480,7 +484,7 @@ struct ElicitationIntegrationTests {
             name: "StrictTestClient",
             version: "1.0",
             capabilities: .init(),
-            configuration: .strict
+            configuration: .strictHandshake
         )
 
         try await server.start(transport: serverTransport)
@@ -513,7 +517,7 @@ struct ElicitationIntegrationTests {
             name: "NonStrictTestClient",
             version: "1.0",
             capabilities: .init(),
-            configuration: .default
+            configuration: .handshake
         )
 
         // Register elicitation handler anyway
@@ -594,7 +598,8 @@ struct ElicitationIntegrationTests {
         let client = Client(
             name: "SequentialTestClient",
             version: "1.0",
-            capabilities: .init(elicitation: .init())
+            capabilities: .init(elicitation: .init()),
+            configuration: .handshake
         )
 
         // Register handler that echoes the message
@@ -627,5 +632,96 @@ struct ElicitationIntegrationTests {
 
         await server.stop()
         await client.disconnect()
+    }
+
+    @Test(
+        "Cancelling the task awaiting requestElicitation withdraws the request",
+        .timeLimit(.minutes(1)), arguments: [false, true])
+    func testCancellingRequestElicitationWithdrawsRequest(url: Bool) async throws {
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let server = Server(name: "ElicitationCancelServer", version: "1.0")
+        let client = Client(
+            name: "ElicitationCancelClient", version: "1.0",
+            capabilities: .init(elicitation: .init(form: .init(), url: .init())), configuration: .handshake)
+        let started = Flag()
+        let handlerCancelled = Flag()
+        await client.withElicitationHandler { _ in
+            await started.set()
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch {
+                if error is CancellationError { await handlerCancelled.set() }
+                throw error
+            }
+            return CreateElicitation.Result(action: .decline)
+        }
+        try await server.start(transport: serverTransport)
+        try await client.connect(transport: clientTransport)
+
+        let elicitation = Task {
+            if url {
+                try await server.requestElicitation(
+                    message: "Sign in", url: "https://example.com/auth", elicitationId: "e-1")
+            } else {
+                try await server.requestElicitation(message: "Your name?", requestedSchema: .init())
+            }
+        }
+        try #require(await eventually { await started.isSet })
+        elicitation.cancel()
+
+        let result = await outcome(within: .seconds(30)) { try await elicitation.value }
+        #expect(result.error is CancellationError, "got \(result)")
+        // The client got notifications/cancelled and cancelled its handler.
+        #expect(await eventually { await handlerCancelled.isSet })
+
+        await client.disconnect()
+        await server.stop()
+    }
+
+    @Test(
+        "Cancelling a tool call whose handler awaits requestElicitation cancels the client's elicitation",
+        .timeLimit(.minutes(1)))
+    func testCancellingToolCallWithdrawsElicitation() async throws {
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let server = Server(name: "ElicitationCancelServer", version: "1.0", capabilities: .init(tools: .init()))
+        let toolCancelled = Flag()
+        await server.withMethodHandler(CallTool.self) { [weak server] _ in
+            guard let server else { throw MCPError.internalError("The server is gone") }
+            do {
+                _ = try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
+            } catch {
+                if error is CancellationError { await toolCancelled.set() }
+                throw error
+            }
+            return CallTool.Result(content: [])
+        }
+        let client = Client(
+            name: "ElicitationCancelClient", version: "1.0",
+            capabilities: .init(elicitation: .init()), configuration: .handshake)
+        let started = Flag()
+        let handlerCancelled = Flag()
+        await client.withElicitationHandler { _ in
+            await started.set()
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch {
+                if error is CancellationError { await handlerCancelled.set() }
+                throw error
+            }
+            return CreateElicitation.Result(action: .decline)
+        }
+        try await server.start(transport: serverTransport)
+        try await client.connect(transport: clientTransport)
+
+        let context = try await client.send(CallTool.request(.init(name: "confirm")))
+        try #require(await eventually { await started.isSet })
+        try await client.cancelRequest(context.requestID, reason: "The user closed the chat")
+
+        // The server cancels the tool's handler, which withdraws its elicitation.
+        #expect(await eventually { await toolCancelled.isSet })
+        #expect(await eventually { await handlerCancelled.isSet })
+
+        await client.disconnect()
+        await server.stop()
     }
 }

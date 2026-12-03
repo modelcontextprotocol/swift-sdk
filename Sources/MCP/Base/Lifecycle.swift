@@ -4,17 +4,32 @@
 /// - Exchange and negotiate capabilities
 /// - Share implementation details
 ///
-/// - SeeAlso: https://spec.modelcontextprotocol.io/specification/2024-11-05/basic/lifecycle/#initialization
+/// `initialize` exists only in the handshake revisions (``Version/handshake``). 2026-07-28 removes
+/// it ([SEP-2575](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2575)): each
+/// request carries its protocol version and client capabilities in `_meta`, and `server/discover`
+/// advertises what the server supports. A server that serves stateless requests answers a stateless
+/// `initialize` with -32601 (method not found). A client in ``Client/ProtocolMode/automatic`` mode
+/// sends `server/discover` first and falls back to `initialize` on the signals that mode lists.
+///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#initialization
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/changelog
 public enum Initialize: Method {
     public static let name: String = "initialize"
 
+    /// The parameters of `initialize`.
     public struct Parameters: Hashable, Codable, Sendable {
+        /// The protocol revision the client requests.
         public let protocolVersion: String
+        /// The capabilities the client supports.
         public let capabilities: Client.Capabilities
+        /// The name and version of the client implementation.
         public let clientInfo: Client.Info
 
+        /// Creates `initialize` parameters.
+        ///
+        /// `protocolVersion` defaults to ``Version/latestHandshake``.
         public init(
-            protocolVersion: String = Version.latest,
+            protocolVersion: String = Version.latestHandshake,
             capabilities: Client.Capabilities,
             clientInfo: Client.Info
         ) {
@@ -31,7 +46,7 @@ public enum Initialize: Method {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             protocolVersion =
                 try container.decodeIfPresent(String.self, forKey: .protocolVersion)
-                ?? Version.latest
+                ?? Version.latestHandshake
             capabilities =
                 try container.decodeIfPresent(Client.Capabilities.self, forKey: .capabilities)
                 ?? .init()
@@ -41,13 +56,20 @@ public enum Initialize: Method {
         }
     }
 
+    /// The result of `initialize`.
     public struct Result: Hashable, Codable, Sendable {
+        /// The protocol revision the server chose for the session.
         public let protocolVersion: String
+        /// The capabilities the server supports.
         public let capabilities: Server.Capabilities
+        /// The name and version of the server implementation.
         public let serverInfo: Server.Info
+        /// How to use the server, for inclusion in a model prompt.
         public let instructions: String?
+        /// Result metadata.
         public var _meta: Metadata?
 
+        /// Creates an `initialize` result.
         public init(
             protocolVersion: String,
             capabilities: Server.Capabilities,
@@ -87,7 +109,14 @@ public enum Initialize: Method {
 }
 
 /// After successful initialization, the client MUST send an initialized notification to indicate it is ready to begin normal operations.
-/// - SeeAlso: https://spec.modelcontextprotocol.io/specification/2024-11-05/basic/lifecycle/#initialization
+///
+/// Like ``Initialize``, `notifications/initialized` exists only in the handshake revisions;
+/// 2026-07-28 removes it
+/// ([SEP-2575](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2575)). A client
+/// sends it only after an `initialize` exchange.
+///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#initialization
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/changelog
 public struct InitializedNotification: Notification {
     public static let name: String = "notifications/initialized"
 }

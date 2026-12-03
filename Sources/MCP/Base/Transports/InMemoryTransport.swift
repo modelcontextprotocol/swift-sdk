@@ -13,18 +13,22 @@ import Logging
 ///   let server = Server(name: "MyServer", version: "1.0.0")
 ///
 ///   try await client.connect(transport: clientTransport)
-///   try await server.connect(transport: serverTransport)
+///   try await server.start(transport: serverTransport)
 ///   ```
 public actor InMemoryTransport: Transport {
     /// Logger instance for transport-related events
     public nonisolated let logger: Logger
 
     private var isConnected = false
+    /// Whether ``disconnect()`` ran or the peer disconnected: the transport
+    /// cannot connect again.
+    private var isClosed = false
     private var pairedTransport: InMemoryTransport?
 
-    // Message queues
-    private var incomingMessages: [Data] = []
-    private var messageContinuation: AsyncThrowingStream<Data, Swift.Error>.Continuation?
+    /// The stream ``receive()`` returns. It buffers messages that arrive
+    /// before anyone reads it.
+    private let messageStream: AsyncThrowingStream<Data, Swift.Error>
+    private let messageContinuation: AsyncThrowingStream<Data, Swift.Error>.Continuation
 
     /// Creates a new in-memory transport
     ///
@@ -36,6 +40,7 @@ public actor InMemoryTransport: Transport {
                 label: "mcp.transport.in-memory",
                 factory: { _ in SwiftLogNoOpLogHandler() }
             )
+        (messageStream, messageContinuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
     }
 
     /// Creates a connected pair of in-memory transports
@@ -90,13 +95,16 @@ public actor InMemoryTransport: Transport {
     /// Establishes connection with the transport
     ///
     /// For in-memory transports, this validates that the transport is properly
-    /// paired and sets up the message stream.
+    /// paired. Messages the peer sends before this are dropped.
     ///
-    /// - Throws: MCPError.internalError if the transport is not paired
+    /// - Throws: `MCPError.internalError` if the transport is not paired, is
+    ///   already connected, or was disconnected.
     public func connect() async throws {
         guard !isConnected else {
-            logger.debug("Transport already connected")
-            return
+            throw MCPError.internalError("Transport already connected")
+        }
+        guard !isClosed else {
+            throw MCPError.internalError("Transport disconnected; create a new transport to reconnect")
         }
 
         guard pairedTransport != nil else {
@@ -110,40 +118,51 @@ public actor InMemoryTransport: Transport {
 
     /// Disconnects from the transport
     ///
-    /// This closes the message stream and marks the transport as disconnected.
+    /// This finishes the message stream and marks the transport as closed. It
+    /// also closes the paired transport, connected or not: its stream finishes
+    /// with ``MCPError/connectionClosed``, and its sends throw that error.
+    /// Calling it again, or before ``connect()``, leaves the transport closed.
     public func disconnect() async {
-        guard isConnected else { return }
-
+        guard !isClosed else { return }
         isConnected = false
-        messageContinuation?.finish()
-        messageContinuation = nil
+        isClosed = true
+        let paired = pairedTransport
+        pairedTransport = nil
+        messageContinuation.finish()
 
         // Notify paired transport of disconnection
-        if let paired = pairedTransport {
+        if let paired {
             await paired.handlePeerDisconnection()
         }
 
         logger.info("Transport disconnected")
     }
 
-    /// Handles disconnection from the paired transport
+    /// Handles disconnection from the paired transport, also before this
+    /// transport connected: the pair is closed for good.
     private func handlePeerDisconnection() {
-        if isConnected {
-            messageContinuation?.finish(throwing: MCPError.connectionClosed)
-            messageContinuation = nil
-            isConnected = false
-            logger.info("Peer transport disconnected")
-        }
+        pairedTransport = nil
+        guard !isClosed else { return }
+        messageContinuation.finish(throwing: MCPError.connectionClosed)
+        isConnected = false
+        isClosed = true
+        logger.info("Peer transport disconnected")
     }
 
     /// Sends a message to the paired transport
     ///
     /// Messages are delivered directly to the paired transport's receive queue
-    /// without any additional encoding or framing.
+    /// without any additional encoding or framing. `options` are ignored.
     ///
-    /// - Parameter data: The message data to send
-    /// - Throws: MCPError.internalError if not connected or no paired transport
-    public func send(_ data: Data) async throws {
+    /// - Parameters:
+    ///   - data: The message data to send
+    ///   - options: Ignored: the transport has no streams per request and no headers.
+    /// - Throws: ``MCPError/connectionClosed`` after ``disconnect()`` or once
+    ///   the peer disconnected; `MCPError.internalError` before ``connect()``.
+    public func send(_ data: Data, options: TransportSendOptions) async throws {
+        guard !isClosed else {
+            throw MCPError.connectionClosed
+        }
         guard isConnected else {
             throw MCPError.internalError("Transport not connected")
         }
@@ -166,32 +185,18 @@ public actor InMemoryTransport: Transport {
         }
 
         logger.debug("Message received", metadata: ["size": "\(data.count)"])
-
-        if let continuation = messageContinuation {
-            continuation.yield(data)
-        } else {
-            // Queue message if stream not yet created
-            incomingMessages.append(data)
-        }
+        messageContinuation.yield(data)
     }
 
     /// Receives messages from the paired transport
     ///
+    /// Every call returns the same stream, which buffers the messages that
+    /// arrive before it is read; iterate it from one task only. It finishes at
+    /// ``disconnect()``, and with ``MCPError/connectionClosed`` when the peer
+    /// disconnects.
+    ///
     /// - Returns: An AsyncThrowingStream of Data objects representing messages
     public func receive() -> AsyncThrowingStream<Data, Swift.Error> {
-        return AsyncThrowingStream<Data, Swift.Error> { continuation in
-            self.messageContinuation = continuation
-
-            // Deliver any queued messages
-            for message in self.incomingMessages {
-                continuation.yield(message)
-            }
-            self.incomingMessages.removeAll()
-
-            // Check if already disconnected
-            if !self.isConnected {
-                continuation.finish()
-            }
-        }
+        messageStream
     }
 }

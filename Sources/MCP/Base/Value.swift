@@ -3,17 +3,28 @@ import class Foundation.JSONDecoder
 import class Foundation.JSONEncoder
 
 /// A codable value.
+///
+/// Frozen: no case is added in 1.x (the cases are the JSON data model).
 public enum Value: Hashable, Sendable {
+    /// JSON `null`.
     case null
+    /// A JSON boolean.
     case bool(Bool)
+    /// A JSON number that is an integer.
     case int(Int)
+    /// A JSON number that is a floating-point value.
     case double(Double)
+    /// A JSON string.
     case string(String)
-    case data(mimeType: String? = nil, Data)
+    /// A JSON array.
     case array([Value])
+    /// A JSON object.
     case object([String: Value])
 
     /// Create a `Value` from an `Encodable` value.
+    ///
+    /// A `Value` is returned as is. Any other value is encoded and the JSON
+    /// is decoded as ``Value/init(from:)`` describes. Strings stay strings.
     /// - Parameter value: The encodable value
     /// - Returns: A value
     public init<T: Encodable>(_ value: T) throws {
@@ -83,12 +94,9 @@ public enum Value: Hashable, Sendable {
         return value
     }
 
-    /// Returns the data value and optional MIME type if the value is `data`,
-    /// otherwise returns `nil`.
-    public var dataValue: (mimeType: String?, Data)? {
-        guard case let .data(mimeType: mimeType, data) = self else { return nil }
-        return (mimeType: mimeType, data)
-    }
+    /// Removed in 1.0: parse string values explicitly with ``DataURL/init(_:)``.
+    @available(*, unavailable, message: "Parse with DataURL(_:) instead")
+    public var dataValue: (mimeType: String?, Data)? { fatalError() }
 
     /// Returns the `[Value]` value if the value is an `array`,
     /// otherwise returns `nil`.
@@ -108,6 +116,15 @@ public enum Value: Hashable, Sendable {
 // MARK: - Codable
 
 extension Value: Codable {
+    /// Creates a value from a decoder.
+    ///
+    /// The decoder tries `null`, `Bool`, `Int`, `Double`, `String`, an array
+    /// and an object, in this order.
+    ///
+    /// A string is always ``Value/string(_:)``, as written. A number is an
+    /// `Int` when it is a whole number in `Int`'s range, else a `Double`, so
+    /// a very large or very precise number can change value, not only
+    /// spelling. To read a `data:` URL string, use ``DataURL``.
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
 
@@ -120,13 +137,7 @@ extension Value: Codable {
         } else if let value = try? container.decode(Double.self) {
             self = .double(value)
         } else if let value = try? container.decode(String.self) {
-            if Data.isDataURL(string: value),
-                case let (mimeType, data)? = Data.parseDataURL(value)
-            {
-                self = .data(mimeType: mimeType, data)
-            } else {
-                self = .string(value)
-            }
+            self = .string(value)
         } else if let value = try? container.decode([Value].self) {
             self = .array(value)
         } else if let value = try? container.decode([String: Value].self) {
@@ -151,8 +162,6 @@ extension Value: Codable {
             try container.encode(value)
         case .string(let value):
             try container.encode(value)
-        case let .data(mimeType, value):
-            try container.encode(value.dataURLEncoded(mimeType: mimeType))
         case .array(let value):
             try container.encode(value)
         case .object(let value):
@@ -174,8 +183,6 @@ extension Value: CustomStringConvertible {
             return value.description
         case .string(let value):
             return value.description
-        case let .data(mimeType, value):
-            return value.dataURLEncoded(mimeType: mimeType)
         case .array(let value):
             return value.description
         case .object(let value):
@@ -247,18 +254,22 @@ extension Value: ExpressibleByDictionaryLiteral {
 // MARK: - ExpressibleByStringInterpolation
 
 extension Value: ExpressibleByStringInterpolation {
+    /// Builds the string of a ``Value/string(_:)`` from an interpolated literal.
     public struct StringInterpolation: StringInterpolationProtocol {
         var stringValue: String
 
+        /// Creates an empty interpolation, reserving capacity for the literal.
         public init(literalCapacity: Int, interpolationCount: Int) {
             self.stringValue = ""
             self.stringValue.reserveCapacity(literalCapacity + interpolationCount)
         }
 
+        /// Appends a literal segment.
         public mutating func appendLiteral(_ literal: String) {
             self.stringValue.append(literal)
         }
 
+        /// Appends the `description` of an interpolated value.
         public mutating func appendInterpolation<T: CustomStringConvertible>(_ value: T) {
             self.stringValue.append(value.description)
         }
