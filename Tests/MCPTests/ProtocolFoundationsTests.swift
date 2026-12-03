@@ -312,6 +312,46 @@ struct MCPErrorWireTests {
         #expect(error.data == ["u": .string("data:,hi")])
         #expect(try wireString(error) == #"{"code":-32010,"data":{"u":"data:,hi"},"message":"m"}"#)
     }
+
+    @Test("Lifecycle error cases have code -32603, nil data, descriptions, distinctness, and match Code.internalError")
+    func testLifecycleErrorCases() {
+        let cases: [MCPError] = [.notConnected, .alreadyConnected, .requestFinished]
+
+        for error in cases {
+            #expect(error.code == .internalError)
+            #expect(error.code == -32603)
+            #expect(error.data == nil)
+            #expect(error.errorDescription?.isEmpty == false)
+
+            var matched = false
+            do {
+                throw error
+            } catch MCPError.Code.internalError {
+                matched = true
+            } catch {
+                Issue.record("Expected MCPError.Code.internalError to match \(error)")
+            }
+            #expect(matched)
+        }
+
+        #expect(MCPError.notConnected == .notConnected)
+        #expect(MCPError.alreadyConnected == .alreadyConnected)
+        #expect(MCPError.requestFinished == .requestFinished)
+
+        let distinct: [MCPError] = [
+            .notConnected,
+            .alreadyConnected,
+            .requestFinished,
+            .internalError(nil),
+            .connectionClosed,
+        ]
+        #expect(Set(distinct).count == distinct.count)
+        for i in distinct.indices {
+            for j in distinct.indices where i != j {
+                #expect(distinct[i] != distinct[j])
+            }
+        }
+    }
 }
 
 @Suite("Envelope _meta Tests")

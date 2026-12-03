@@ -43,6 +43,9 @@ will change in a later major version.
 - `MCPError.connectionClosed` (-32000) and `transportError` (-32001) are local
   errors that use codes from the implementation-defined range. Decoded from
   the wire, -32000 and -32001 are `serverError(code:message:data:)`.
+  `MCPError.notConnected`, `alreadyConnected`, and `requestFinished` are also
+  local-only lifecycle errors with code -32603 (`Code.internalError`); -32603
+  from the wire decodes as `internalError(_:)`.
 
 - `serverError(code:message:data:)` is the case for every code without its
   own case, including errors from clients. A received -32021 also uses it when

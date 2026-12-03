@@ -350,15 +350,12 @@ struct StatefulHTTPServerTransportTests {
         await transport.disconnect()
     }
 
-    @Test("Double connect throws")
+    @Test("Double connect throws alreadyConnected")
     func testDoubleConnectThrows() async throws {
         let transport = makeStatefulTransport()
         try await transport.connect()
-        do {
+        await #expect(throws: MCPError.alreadyConnected) {
             try await transport.connect()
-            Issue.record("Expected error on double connect")
-        } catch {
-            // Expected
         }
         await transport.disconnect()
     }
@@ -2459,15 +2456,12 @@ struct StatelessHTTPServerTransportTests {
         await transport.disconnect()
     }
 
-    @Test("Double connect throws")
+    @Test("Double connect throws alreadyConnected")
     func testDoubleConnectThrows() async throws {
         let transport = makeStatelessTransport()
         try await transport.connect()
-        do {
+        await #expect(throws: MCPError.alreadyConnected) {
             try await transport.connect()
-            Issue.record("Expected error on double connect")
-        } catch {
-            // Expected
         }
         await transport.disconnect()
     }

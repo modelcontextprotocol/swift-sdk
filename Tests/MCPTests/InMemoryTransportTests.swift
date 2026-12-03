@@ -20,32 +20,22 @@ struct InMemoryTransportTests {
         await serverTransport.disconnect()
     }
 
-    @Test("Connect without pairing throws error")
+    @Test("Connect without pairing throws notConnected")
     func testConnectWithoutPairing() async throws {
         let transport = InMemoryTransport()
 
         // Attempt to connect without pairing should throw
-        do {
+        await #expect(throws: MCPError.notConnected) {
             try await transport.connect()
-            #expect(Bool(false), "Expected connect to throw an error")
-        } catch let error as MCPError {
-            if case .internalError(let message) = error {
-                #expect(
-                    message
-                        == "Transport not paired. Use makePair() to create paired transports."
-                )
-            } else {
-                #expect(Bool(false), "Expected MCPError.internalError")
-            }
         }
     }
 
-    @Test("A second connect() throws")
+    @Test("A second connect() throws alreadyConnected")
     func testMultipleConnectCalls() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         try await clientTransport.connect()
-        await #expect(throws: MCPError.internalError("Transport already connected")) {
+        await #expect(throws: MCPError.alreadyConnected) {
             try await clientTransport.connect()
         }
 
@@ -152,20 +142,13 @@ struct InMemoryTransportTests {
         await transport2.disconnect()
     }
 
-    @Test("Send without connection throws error")
+    @Test("Send without connection throws notConnected")
     func testSendWithoutConnection() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         // Try to send without connecting
-        do {
+        await #expect(throws: MCPError.notConnected) {
             try await clientTransport.send("test".data(using: .utf8)!)
-            #expect(Bool(false), "Expected send to throw an error")
-        } catch let error as MCPError {
-            if case .internalError(let message) = error {
-                #expect(message == "Transport not connected")
-            } else {
-                #expect(Bool(false), "Expected MCPError.internalError")
-            }
         }
 
         // Clean up (connect server to avoid dangling connections)
@@ -242,7 +225,7 @@ struct InMemoryTransportTests {
         await serverTransport.disconnect()
 
         // The client never connected; the pair is closed for good.
-        await #expect(throws: MCPError.internalError("Transport disconnected; create a new transport to reconnect")) {
+        await #expect(throws: MCPError.connectionClosed) {
             try await clientTransport.connect()
         }
         await #expect(throws: MCPError.connectionClosed) {

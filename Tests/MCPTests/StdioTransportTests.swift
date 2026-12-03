@@ -985,7 +985,7 @@ struct StdioTransportTests {
         #expect(try await Self.read(reader, upTo: 3) == Data("{}\n".utf8))
         await transport.disconnect()
         await transport.disconnect()
-        await #expect(throws: MCPError.self) { try await transport.send(Data("{}".utf8)) }
+        await #expect(throws: MCPError.connectionClosed) { try await transport.send(Data("{}".utf8)) }
     }
 
     @Test("A reset socket finishes the stream with ECONNRESET after the messages before it")

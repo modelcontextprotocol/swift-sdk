@@ -63,7 +63,7 @@ Other transport errors are thrown in every mode: authorization failures, 408, 42
 
 `connect` returns a `Client.ConnectionInfo` in both eras: `protocolVersion`, `capabilities`, `serverInfo`, `instructions` and `isStateless`. After discovery it is built from the `server/discover` result, so code that reads `result.capabilities` works unchanged; `serverInfo` is `nil` when the server sends no `io.modelcontextprotocol/serverInfo`. `client.isStateless` is `true` when the negotiated version uses per-request `_meta`.
 
-To end a connection, disconnect the client and stop the server. `disconnect()` first closes the client's open listen streams, fails pending requests with -32603 "Client disconnected", and disconnects the transport. `stop()` closes the server's listen streams and fails its pending requests to the client.
+To end a connection, disconnect the client and stop the server. `disconnect()` first closes the client's open listen streams, fails pending requests with `MCPError.connectionClosed`, and disconnects the transport. `stop()` closes the server's listen streams and fails its pending requests to the client with `MCPError.connectionClosed`.
 
 %include Examples/Snippets/Protocol/Lifecycle.swift lifecycle-shutdown
 
@@ -175,7 +175,7 @@ The SDK has no process-launching transport. A client starts the server itself an
 
 %include Examples/Snippets/Protocol/Transports.swift transport-stdio-client
 
-`send` fails with `MCPError.connectionClosed` after `disconnect()`, and with `MCPError.transportError` (ENOTCONN) before `connect()`. The transport never changes the descriptors' flags, and works with blocking and non-blocking descriptors alike. On a pipe, a socket or a terminal it waits until the descriptor is ready before each read and write; the wait blocks no thread, and an idle transport never wakes up. A regular file or a device such as `/dev/null` is read and written directly. The read or write itself runs on the transport's actor, so on a blocking descriptor that another process reads or writes too, or on a terminal that reports room for less than `PIPE_BUF` bytes, one call can block and hold up the transport until it returns. `disconnect()` ends a read or a send that is waiting, waits for the read loop and the sends in progress, and leaves the descriptors open. The end of the input finishes the receive stream normally; a read that fails, for example with `EIO`, finishes it by throwing `MCPError.transportError` with the error, and the client fails its pending requests with that error instead of `MCPError.connectionClosed`. Sends still work after either, until `disconnect()`. The protocol era is independent of stdio: with `.automatic` the client sends `server/discover` over the pipe like any other request.
+`send` fails with `MCPError.connectionClosed` after `disconnect()`, and with `MCPError.notConnected` before `connect()`. The transport never changes the descriptors' flags, and works with blocking and non-blocking descriptors alike. On a pipe, a socket or a terminal it waits until the descriptor is ready before each read and write; the wait blocks no thread, and an idle transport never wakes up. A regular file or a device such as `/dev/null` is read and written directly. The read or write itself runs on the transport's actor, so on a blocking descriptor that another process reads or writes too, or on a terminal that reports room for less than `PIPE_BUF` bytes, one call can block and hold up the transport until it returns. `disconnect()` ends a read or a send that is waiting, waits for the read loop and the sends in progress, and leaves the descriptors open. The end of the input finishes the receive stream normally; a read that fails, for example with `EIO`, finishes it by throwing `MCPError.transportError` with the error, and the client fails its pending requests with that error instead of `MCPError.connectionClosed`. Sends still work after either, until `disconnect()`. The protocol era is independent of stdio: with `.automatic` the client sends `server/discover` over the pipe like any other request.
 
 ### HTTP client
 
@@ -320,9 +320,9 @@ On the server, `StatelessHTTPServerTransport` checks `Mcp-Method` and `Mcp-Name`
 
 A transport is an actor with a `nonisolated` `logger`, `connect()`, `disconnect()`, `send(_:options:)` and `receive()`. Each `Data` value is one complete JSON-RPC message or batch, without framing. `Client` and `Server` rely on this contract:
 
-- `connect()` throws when the transport is already connected, and after `disconnect()`: a transport serves one connection.
+- `connect()` throws `MCPError.alreadyConnected` when the transport is already connected, and `MCPError.connectionClosed` after `disconnect()`: a transport serves one connection.
 - `disconnect()` can be called any number of times, also before `connect()`, and finishes the stream `receive()` returns.
-- `send(_:options:)` throws `MCPError.connectionClosed` after `disconnect()`, and once the transport knows the peer can no longer read.
+- `send(_:options:)` throws `MCPError.notConnected` before `connect()`, and `MCPError.connectionClosed` after `disconnect()` or once the transport knows the peer can no longer read.
 - `receive()` returns the same stream on every call. Iterate it from one task only: two concurrent iterators of an `AsyncThrowingStream` trap. The client and server iterate it themselves; a wrapper that taps it iterates the wrapped transport's stream and returns its own.
 - The end of the stream, normally or with an error, means the peer sends nothing more: the client stops reading and disconnects, and the server stops reading. A transport may still send, as `StdioTransport` does after the end of its input.
 
@@ -694,14 +694,17 @@ Every JSON-RPC error the SDK sends or receives is an `MCPError`. `code` is the J
 | `invalidRequest(_:)` | -32600 | `{"detail"}` | Valid JSON that is not a JSON-RPC message; request before `initialize` (strict); second `initialize`; a request whose id is already in progress; server-to-client request at 2026-07-28; HTTP validation failures. |
 | `methodNotFound(_:)` | -32601 | `{"detail"}` | No handler; method removed at 2026-07-28; stateless-only method on a handshake connection; undeclared capability at 2026-07-28. |
 | `invalidParams(_:)` | -32602 | `{"detail"}` | Parameters do not decode; invalid stateless `_meta`; invalid or expired `requestState`; unknown, expired or foreign task id; cancelling a finished 2025-11-25 task. |
-| `internalError(_:)` | -32603 | `{"detail"}` | Handler threw a non-`MCPError`; local transport and HTTP failures; client disconnected. |
+| `internalError(_:)` | -32603 | `{"detail"}` | Handler threw a non-`MCPError`; protocol or server failure. |
 | `resourceNotFound(uri:message:)` | -32602 | `{"uri"}` | No resource at the URI (SEP-2164). Decoded from -32602 or the old -32002 when `data.uri` is set. |
 | `headerMismatch(_:)` | -32020 | `{"detail"}` | `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*` or `MCP-Protocol-Version` missing or different from the body. |
 | `missingRequiredClientCapabilities(_:message:)` | -32021 | `{"requiredCapabilities"}` | An input-required result needs a client capability the request did not declare; a tool that requires tasks, a task method or a listen stream naming tasks from a client without the tasks extension. |
 | `unsupportedProtocolVersion(supported:requested:)` | -32022 | `{"supported", "requested"}` | Version not served; stateless request to the stateful transport. |
 | `urlElicitationRequired(message:elicitations:)` | -32042 | `{"elicitations"}` | The user must complete URL elicitations first (2025-11-25 only). |
 | `serverError(code:message:data:)` | any code | as sent | Implementation-defined codes, -32000 and -32001 from a peer, -32021 with unreadable capabilities, or -32042 when its data cannot fit the typed case. |
-| `connectionClosed` | -32000 | none | Local only: the transport closed. |
+| `notConnected` | -32603 | none | Local only: called before connecting or after disconnecting. |
+| `alreadyConnected` | -32603 | none | Local only: `connect()` or `Server.start` called while already connected or connecting. |
+| `requestFinished` | -32603 | none | Local only: `Batch.add(_:)` called after `withBatch` returned. |
+| `connectionClosed` | -32000 | none | Local only: the connection or transport closed, or `disconnect()` / `stop()` cancelled an in-flight call. |
 | `transportError(_:)` | -32001 | `{"error"}` | Local only: an I/O error. |
 
 The 2026-07-28 code policy reserves -32020 to -32099 for the specification and leaves -32000 to -32019 to implementations. Over stateless HTTP, the status code follows the error: 404 for -32601; 400 for -32600, -32602, -32020, -32021 and -32022; 200 for the rest. `HTTPClientTransport` reads the JSON-RPC body of such replies, so the caller gets the `MCPError`.

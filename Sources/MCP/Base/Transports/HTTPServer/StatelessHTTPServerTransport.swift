@@ -204,14 +204,14 @@ public actor StatelessHTTPServerTransport: Transport {
     /// Marks the transport started; it opens no socket, since the framework
     /// adapter delivers requests through ``handleRequest(_:)``.
     ///
-    /// - Throws: ``MCPError/internalError(_:)`` when already connected, or
-    ///   after ``disconnect()``.
+    /// - Throws: ``MCPError/alreadyConnected`` when already connected, or
+    ///   ``MCPError/connectionClosed`` after ``disconnect()``.
     public func connect() async throws {
         guard !terminated else {
-            throw MCPError.internalError("Transport disconnected; create a new transport to reconnect")
+            throw MCPError.connectionClosed
         }
         guard !started else {
-            throw MCPError.internalError("Transport already connected")
+            throw MCPError.alreadyConnected
         }
         started = true
         logger.debug("Stateless HTTP server transport started")
@@ -234,10 +234,14 @@ public actor StatelessHTTPServerTransport: Transport {
     /// - Parameters:
     ///   - data: The encoded message.
     ///   - options: The request the message belongs to. Headers are ignored.
-    /// - Throws: ``MCPError/connectionClosed`` after ``disconnect()``.
+    /// - Throws: ``MCPError/notConnected`` before ``connect()``, or
+    ///   ``MCPError/connectionClosed`` after ``disconnect()``.
     public func send(_ data: Data, options: TransportSendOptions) async throws {
         guard !terminated else {
             throw MCPError.connectionClosed
+        }
+        guard started else {
+            throw MCPError.notConnected
         }
 
         guard let kind = JSONRPCMessageKind(data: data) else {

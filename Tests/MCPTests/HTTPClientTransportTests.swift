@@ -4074,14 +4074,14 @@ import Testing
             #expect(await log.methods == ["POST"])
         }
 
-        @Test("connect() after disconnect() throws instead of losing messages")
+        @Test("connect() after disconnect() throws connectionClosed instead of losing messages")
         func reconnect() async throws {
             let transport = await makeTransport { [self] _ in reply(202) }
             let notification = Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8)
             try await transport.connect()
             try await transport.send(notification)
             await transport.disconnect()
-            await #expect(throws: MCPError.self) { try await transport.connect() }
+            await #expect(throws: MCPError.connectionClosed) { try await transport.connect() }
         }
 
         @Test("A 2026-07-28 server/discover reply with Mcp-Session-Id opens no GET, and the next POST carries no session ID")

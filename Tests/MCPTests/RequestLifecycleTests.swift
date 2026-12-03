@@ -379,7 +379,7 @@ struct RequestLifecycleTests {
         try await server.start(transport: serverEnd)
         let recorder = RecordingTransport(secondEnd)
         try await client.connect(transport: recorder)
-        await #expect(throws: MCPError.internalError("Client disconnected")) { try await connecting.value }
+        await #expect(throws: MCPError.connectionClosed) { try await connecting.value }
         #expect(await client.isStateless)
         #expect(await !recorder.methods.contains(Initialize.name))
         await client.disconnect()
@@ -1358,7 +1358,7 @@ struct BatchTests {
             try await escaped.add(Ping.request()).value
         }
         #expect(!late.didTimeOut, "A request added after withBatch returned never completed")
-        #expect(late.mcpError == .internalError("Batch.add(_:) was called after withBatch returned"))
+        #expect(late.mcpError == .requestFinished)
         // initialize and notifications/initialized only.
         #expect(await transport.sentMessages.count == 2)
         await client.disconnect()
@@ -1377,7 +1377,7 @@ struct BatchTests {
             await client.disconnect()
             await server.stop()
         }
-        await #expect(throws: MCPError.internalError("Batch.add(_:) was called after withBatch returned")) {
+        await #expect(throws: MCPError.requestFinished) {
             _ = try await escaped.add(Ping.request())
         }
     }
@@ -1438,7 +1438,7 @@ struct BatchTests {
         let addedTask = try #require(added)
         let taskResult = await outcome(within: .seconds(5)) { try await addedTask.value }
         #expect(!taskResult.didTimeOut, "Request added before reconnect never completed")
-        #expect(taskResult.mcpError == .internalError("Client disconnected"))
+        #expect(taskResult.mcpError == .connectionClosed)
         #expect(await firstRecorder.sent.compactMap(\.arrayValue).isEmpty)
         #expect(await secondRecorder.sent.compactMap(\.arrayValue).isEmpty)
 

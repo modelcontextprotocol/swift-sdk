@@ -471,21 +471,22 @@ import Logging
         ///
         /// - Throws: The connection's `NWError` when it fails and no attempt is left, or the last
         ///   `NWError` it saw (`ETIMEDOUT` when there was none) once `connectionTimeout` passes;
-        ///   ``MCPError/connectionClosed`` when ``disconnect()`` runs meanwhile;
-        ///   `CancellationError` when the task is cancelled; `MCPError.internalError` when the
-        ///   transport is already connected (also while it reconnects after a lost
-        ///   connection), was disconnected, or another `connect()` is still in progress.
+        ///   ``MCPError/connectionClosed`` when ``disconnect()`` runs meanwhile, after
+        ///   ``disconnect()``, or once the connection ended; `CancellationError` when the task is
+        ///   cancelled; or ``MCPError/alreadyConnected`` when the transport is already connected
+        ///   (also while it reconnects after a lost connection) or another `connect()` is still
+        ///   in progress.
         public func connect() async throws {
             guard !isConnected, !isReconnecting else {
-                throw MCPError.internalError("Transport already connected")
+                throw MCPError.alreadyConnected
             }
             guard !isClosed else {
-                throw MCPError.internalError("Transport disconnected; create a new transport to reconnect")
+                throw MCPError.connectionClosed
             }
             // A second connect() while one is dialing would cancel and replace the connection the
             // first is waiting on, and the two would go on cancelling each other's attempts.
             guard !isConnecting else {
-                throw MCPError.internalError("connect() already in progress")
+                throw MCPError.alreadyConnected
             }
             isConnecting = true
             defer { isConnecting = false }
@@ -750,15 +751,15 @@ import Logging
         ///   - message: The JSON-RPC message to send
         ///   - options: Ignored: the connection has no streams per request and no headers.
         /// - Throws: ``MCPError/connectionClosed`` after ``disconnect()`` or once the
-        ///   connection ended; `MCPError.internalError("Transport not connected")` before
-        ///   ``connect()`` returns, and while the transport reconnects after a lost connection;
-        ///   `MCPError.internalError` with the `NWError` when the connection fails the send.
+        ///   connection ended; ``MCPError/notConnected`` before ``connect()`` returns, and
+        ///   while the transport reconnects after a lost connection;
+        ///   ``MCPError/internalError(_:)`` with the `NWError` when the connection fails the send.
         public func send(_ message: Data, options: TransportSendOptions) async throws {
             guard !isClosed else {
                 throw MCPError.connectionClosed
             }
             guard isConnected else {
-                throw MCPError.internalError("Transport not connected")
+                throw MCPError.notConnected
             }
 
             var messageWithNewline = message

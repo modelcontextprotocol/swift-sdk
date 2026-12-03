@@ -1044,12 +1044,12 @@ import Testing
             // The transport is still the caller's connection: connect() throws, and dials nothing.
             let result = await outcome(within: .seconds(5)) { try await transport.connect() }
             #expect(!result.didTimeOut, "connect() hung")
-            #expect(result.mcpError == .internalError("Transport already connected"))
+            #expect(result.mcpError == .alreadyConnected)
             #expect(made.count == 2)
             #expect(!reconnecting.isCancelRequested, "connect() cancelled the reconnect's connection")
 
             // A send meanwhile throws, without waiting for the reconnect.
-            await #expect(throws: MCPError.internalError("Transport not connected")) {
+            await #expect(throws: MCPError.notConnected) {
                 try await transport.send(Data(#"{"k":"v"}"#.utf8))
             }
 
@@ -1694,9 +1694,7 @@ import Testing
 
             let result = await outcome(within: .seconds(10)) { try await transport.connect() }
             #expect(!result.didTimeOut, "connect() hung on the connection disconnect() cancelled")
-            #expect(
-                result.error as? MCPError
-                    == .internalError("Transport disconnected; create a new transport to reconnect"))
+            #expect(result.error as? MCPError == .connectionClosed)
             #expect(made.count == 1)
             await #expect(throws: MCPError.connectionClosed) {
                 try await transport.send(Data(#"{"k":"v"}"#.utf8))
@@ -1729,7 +1727,7 @@ import Testing
             // another, which would leave the two cancelling each other's attempts.
             let secondConnect = await outcome(within: .seconds(5)) { try await transport.connect() }
             #expect(!secondConnect.didTimeOut, "second connect() replaced the connection and hung")
-            #expect(secondConnect.mcpError != nil, "second connect() should throw")
+            #expect(secondConnect.mcpError == .alreadyConnected, "second connect() should throw alreadyConnected, got \(secondConnect)")
             #expect(made.count == 1, "second connect() dialed a connection")
             #expect(!first.isCancelRequested, "second connect() cancelled the first one's connection")
 

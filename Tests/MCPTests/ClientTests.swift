@@ -858,6 +858,42 @@ struct ClientTests {
         #expect(try wireString(Client.Capabilities.Roots(listChanged: false)) == "{}")
         #expect(try wireString(Client.Capabilities.Roots(listChanged: true)) == #"{"listChanged":true}"#)
     }
+
+    @Test("Calling notify, send, withBatch, or subscribeToResource before connect throws notConnected")
+    func testOperationsBeforeConnectThrowNotConnected() async throws {
+        let client = Client(name: "TestClient", version: "1.0")
+
+        await #expect(throws: MCPError.notConnected) {
+            try await client.notify(InitializedNotification.message())
+        }
+        await #expect(throws: MCPError.notConnected) {
+            _ = try await client.send(Ping.request())
+        }
+        await #expect(throws: MCPError.notConnected) {
+            try await client.withBatch { _ in }
+        }
+        await #expect(throws: MCPError.notConnected) {
+            try await client.subscribeToResource(uri: "file:///example.txt")
+        }
+    }
+
+    @Test("Batch.add after withBatch returns throws requestFinished")
+    func testLateBatchAddThrowsRequestFinished() async throws {
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let server = Server(name: "TestServer", version: "1.0")
+        try await server.start(transport: serverTransport)
+
+        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        _ = try await client.connect(transport: clientTransport)
+
+        let escaped = try await client.withBatch { $0 }
+        await #expect(throws: MCPError.requestFinished) {
+            _ = try await escaped.add(Ping.request())
+        }
+
+        await client.disconnect()
+        await server.stop()
+    }
 }
 
 @Suite("Client undecodable responses", .timeLimit(.minutes(2)))

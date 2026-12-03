@@ -77,7 +77,7 @@ struct ClientReceiveLoopTerminationTests {
         let second = await outcome(within: Self.completionLimit) { try await client.ping() }
         #expect(!second.didTimeOut, "the request never completed on a closed connection")
         // The client is disconnected once the transport has closed the connection.
-        #expect(second.mcpError == .internalError("Client connection not initialized"))
+        #expect(second.mcpError == .notConnected)
 
         await client.disconnect()
     }
@@ -144,7 +144,7 @@ struct ClientReceiveLoopTerminationTests {
 
         let result = await outcome(within: Self.completionLimit) { try await context.value }
         #expect(!result.didTimeOut, "a request on the previous connection never completed")
-        #expect(result.mcpError == .internalError("Client disconnected"))
+        #expect(result.mcpError == .connectionClosed)
         #expect(await first.disconnectCount == 1)
 
         await client.disconnect()
@@ -194,7 +194,7 @@ struct ClientReceiveLoopTerminationTests {
         await first.releaseHeldDisconnect()
 
         let result = await outcome(within: Self.completionLimit) { try await connecting.value }
-        #expect(result.mcpError == .internalError("Client disconnected"))
+        #expect(result.mcpError == .connectionClosed)
         #expect(await !second.sentMethods.contains(Initialize.name))
         #expect(await first.disconnectCount == 1)
     }
@@ -310,7 +310,7 @@ struct ClientReceiveLoopTerminationTests {
         await client.disconnect()
     }
 
-    @Test("disconnect() still fails requests in flight with its own error")
+    @Test("disconnect() fails requests in flight with connectionClosed")
     func disconnectKeepsItsError() async throws {
         let transport = EndableTransport(mode: .freshPerReceive)
         let client = try await connectedClient(transport)
@@ -320,7 +320,7 @@ struct ClientReceiveLoopTerminationTests {
         await client.disconnect()
 
         let result = await outcome(within: Self.completionLimit) { try await context.value }
-        #expect(result.mcpError == .internalError("Client disconnected"))
+        #expect(result.mcpError == .connectionClosed)
     }
 
     @Test("A stdio server closing its output fails the request in flight")

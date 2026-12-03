@@ -854,16 +854,15 @@ public actor Client {
     ///
     /// - Returns: What the client learned about the server.
     /// - Throws: The error the pending requests fail with when the connection
-    ///   closes before the server answered; `MCPError.internalError("Client
-    ///   disconnected")` if ``disconnect()`` or another `connect(transport:)`
-    ///   runs while the previous transport disconnects or this one connects;
-    ///   `MCPError.internalError("Server's protocol version is not supported:
-    ///   <version>")` if the server answers `initialize` with a version that
-    ///   is not in ``Version/handshake``; or any error from connecting the
-    ///   transport or opening the protocol connection. A `connect(transport:)`
-    ///   that throws leaves the client disconnected: it disconnects `transport`
-    ///   and stops the receive loop itself, so the caller need not call
-    ///   ``disconnect()``.
+    ///   closes before the server answered; ``MCPError/connectionClosed`` if
+    ///   ``disconnect()`` or another `connect(transport:)` runs while the
+    ///   previous transport disconnects or this one connects;
+    ///   ``MCPError/internalError(_:)`` if the server answers `initialize` with
+    ///   a version that is not in ``Version/handshake``; or any error from
+    ///   connecting the transport or opening the protocol connection. A
+    ///   `connect(transport:)` that throws leaves the client disconnected: it
+    ///   disconnects `transport` and stops the receive loop itself, so the
+    ///   caller need not call ``disconnect()``.
     @discardableResult
     public func connect(transport: any Transport) async throws -> ConnectionInfo {
         // Release the previous connection, so that its transport and message
@@ -871,7 +870,7 @@ public actor Client {
         if connection != nil {
             let released = await releaseConnection()
             guard connectionGeneration == released else {
-                throw MCPError.internalError("Client disconnected")
+                throw MCPError.connectionClosed
             }
         }
         connectionGeneration += 1
@@ -906,7 +905,7 @@ public actor Client {
     private func openConnection(_ transport: any Transport, generation: Int) async throws -> ConnectionInfo {
         try await transport.connect()
         guard connectionGeneration == generation else {
-            throw MCPError.internalError("Client disconnected")
+            throw MCPError.connectionClosed
         }
 
         logger?.debug(
@@ -1024,7 +1023,7 @@ public actor Client {
         // Close the listen stream while the connection is still open.
         let (stream, waiters) = closeNotificationStream()
         for waiter in waiters {
-            waiter.resume(throwing: MCPError.internalError("Client disconnected"))
+            waiter.resume(throwing: MCPError.connectionClosed)
         }
         await stream?.cancel()
 
@@ -1033,7 +1032,7 @@ public actor Client {
         let closed = detachConnection(sparingCaller: false)
 
         // Resume continuations first
-        closed.fail(with: MCPError.internalError("Client disconnected"))
+        closed.fail(with: MCPError.connectionClosed)
         logger?.debug("Pending requests cancelled.")
 
         // Cancel the task
@@ -1169,7 +1168,7 @@ public actor Client {
         let released = connectionGeneration
         closed.task?.cancel()
         await closed.transport?.disconnect()
-        closed.fail(with: MCPError.internalError("Client disconnected"))
+        closed.fail(with: MCPError.connectionClosed)
         return released
     }
 
@@ -1270,10 +1269,13 @@ public actor Client {
         params.capping(includeContext: configuration.maximumContextInclusion)
     }
 
-    /// Send a notification to the server
+    /// Send a notification to the server.
+    ///
+    /// - Throws: ``MCPError/notConnected`` when the client is not connected, or
+    ///   the error of encoding or sending the notification.
     public func notify<N: Notification>(_ notification: Message<N>) async throws {
         guard let connection = connection else {
-            throw MCPError.internalError("Client connection not initialized")
+            throw MCPError.notConnected
         }
 
         let notificationData = try encoder.encode(notification)
@@ -1305,7 +1307,8 @@ public actor Client {
     ///
     /// - Parameter request: The request to send
     /// - Returns: A ``RequestHandle`` containing the request ID and Task
-    /// - Throws: MCPError if the client is not connected
+    /// - Throws: ``MCPError/notConnected`` when the client is not connected, or an
+    ///   encoding error.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/cancellation#transport-specific-cancellation
     public func send<M: Method>(_ request: Request<M>) throws -> RequestHandle<M.Result> {
@@ -1499,7 +1502,7 @@ public actor Client {
         _ request: Request<M>, markingSendFailures: Bool = false
     ) throws -> Task<M.Result, Error> {
         guard let connection = connection else {
-            throw MCPError.internalError("Client connection not initialized")
+            throw MCPError.notConnected
         }
         let (outgoing, task) = try register(request)
         Task { await self.transmit(outgoing, on: connection, markingSendFailures: markingSendFailures) }
@@ -2078,9 +2081,10 @@ public actor Client {
         /// - Parameter request: The request to add.
         /// - Returns: A ``RequestHandle`` whose ``RequestHandle/value`` produces
         ///   the result or throws the peer's error.
-        /// - Throws: ``MCPError/internalError(_:)`` when `withBatch` has already
+        /// - Throws: ``MCPError/requestFinished`` when `withBatch` has already
         ///   returned or thrown; ``MCPError/connectionClosed`` when the
-        ///   connection closed or was replaced while the closure ran.
+        ///   connection closed or was replaced while the closure ran;
+        ///   ``MCPError/notConnected`` when the client is not connected.
         public func add<M: Method>(_ request: Request<M>) async throws -> RequestHandle<M.Result> {
             let task = try await client.addBatchRequest(request, toBatch: id)
             return RequestHandle(id: request.id, task: task)
@@ -2100,14 +2104,14 @@ public actor Client {
         M.Result, Error
     > {
         guard let batch = openBatches[id] else {
-            throw MCPError.internalError("Batch.add(_:) was called after withBatch returned")
+            throw MCPError.requestFinished
         }
         // The connection the batch is for closed or was replaced.
         guard batch.generation == connectionGeneration else {
             throw MCPError.connectionClosed
         }
         guard connection != nil else {
-            throw MCPError.internalError("Client connection not initialized")
+            throw MCPError.notConnected
         }
         let (outgoing, first) = try register(request)
         openBatches[id]?.requests.append(outgoing)
@@ -2117,7 +2121,7 @@ public actor Client {
     /// Opens a batch on the current connection.
     private func openBatch() throws -> Batch {
         guard connection != nil else {
-            throw MCPError.internalError("Client connection not initialized")
+            throw MCPError.notConnected
         }
         nextBatchID += 1
         openBatches[nextBatchID] = (generation: connectionGeneration, requests: [])
@@ -2230,8 +2234,8 @@ public actor Client {
     ///   - isolation: The actor `body` runs on; leave the default, the caller's.
     ///   - body: A closure that adds requests to the batch it is passed.
     /// - Returns: The value `body` returns.
-    /// - Throws: `MCPError.internalError` if the client is not connected.
-    ///   `MCPError.connectionClosed` if, while `body` ran, the connection
+    /// - Throws: ``MCPError/notConnected`` if the client is not connected.
+    ///   ``MCPError/connectionClosed`` if, while `body` ran, the connection
     ///   closed or was replaced by ``disconnect()`` or
     ///   ``connect(transport:)``; the batch is then not sent. The error
     ///   `body` throws, after the requests it added fail with it. The error
@@ -2362,7 +2366,7 @@ public actor Client {
     private func discoverOrInitialize(_ preferred: String, fallback: Bool, generation: Int) async throws {
         func ensureCurrent() throws {
             guard connectionGeneration == generation else {
-                throw MCPError.internalError("Client disconnected")
+                throw MCPError.connectionClosed
             }
         }
         func initialize() async throws {
@@ -2555,8 +2559,9 @@ public actor Client {
     ///       `resources?.subscribe` is not `true`; otherwise the same errors as when
     ///       `isStrict` is `false`.
     ///     - When ``Configuration/isStrict`` is `false` (or `isStrict` is `true` and
-    ///       `resources.subscribe` is `true`): ``MCPError/internalError(_:)`` when the
-    ///       client is disconnected, `CancellationError` if the calling task is cancelled
+    ///       `resources.subscribe` is `true`): ``MCPError/notConnected`` when the
+    ///       client is not connected, ``MCPError/connectionClosed`` if ``disconnect()``
+    ///       runs while waiting, `CancellationError` if the calling task is cancelled
     ///       or ``unsubscribeFromResource(uri:)`` runs while waiting,
     ///       ``MCPError/invalidRequest(_:)`` when the server's stream acknowledgement
     ///       omits `uri` (for example when the server does not declare
@@ -2572,7 +2577,7 @@ public actor Client {
             if connectionGeneration == generation { handshakeSubscriptions.insert(ExactString(uri)) }
             return
         }
-        guard connection != nil else { throw MCPError.internalError("Client disconnected") }
+        guard connection != nil else { throw MCPError.notConnected }
         let key = ExactString(uri)
         if servedResourceURIs.contains(key) { return }
         try Task.checkCancellation()
@@ -2849,7 +2854,7 @@ public actor Client {
     /// Send it when roots are added, removed or modified. Does nothing on
     /// stateless connections, where servers ask for roots per request.
     ///
-    /// - Throws: MCPError if the client is not connected
+    /// - Throws: ``MCPError/notConnected`` if the client is not connected
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/roots
     @available(*, deprecated, message: "Roots is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, pass directories or files in tool arguments, resource URIs or server configuration.")
     public func notifyRootsChanged() async throws {
@@ -2868,7 +2873,8 @@ public actor Client {
     /// ``logLevel``; ``configuration`` does not change.
     ///
     /// - Parameter level: The minimum log level to receive
-    /// - Throws: MCPError if the client is not connected or if the server doesn't support logging
+    /// - Throws: ``MCPError/notConnected`` if the client is not connected, or
+    ///   ``MCPError/methodNotFound(_:)`` if the server doesn't support logging
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/logging/
     @available(*, deprecated, message: "Logging is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, log to stderr (stdio) or use OpenTelemetry.")
     public func setLoggingLevel(_ level: LogLevel) async throws {
@@ -2892,7 +2898,8 @@ public actor Client {
     ///   - argumentValue: The current (partial) value of the argument
     ///   - resolvedArguments: Optional context with already-resolved arguments
     /// - Returns: The completion response result containing suggested values and optional metadata
-    /// - Throws: MCPError if the client is not connected or if the server doesn't support completions
+    /// - Throws: ``MCPError/notConnected`` if the client is not connected, or
+    ///   ``MCPError/methodNotFound(_:)`` if the server doesn't support completions
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/completion/
     public func complete(
         promptName: String,
@@ -2937,7 +2944,8 @@ public actor Client {
     ///   - argumentValue: The current (partial) value of the argument
     ///   - resolvedArguments: Optional context with already-resolved arguments
     /// - Returns: The completion response result containing suggested values and optional metadata
-    /// - Throws: MCPError if the client is not connected or if the server doesn't support completions
+    /// - Throws: ``MCPError/notConnected`` if the client is not connected, or
+    ///   ``MCPError/methodNotFound(_:)`` if the server doesn't support completions
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/completion/
     public func complete(
         resourceURI: String,

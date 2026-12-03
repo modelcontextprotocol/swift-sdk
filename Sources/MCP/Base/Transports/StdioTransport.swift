@@ -159,15 +159,15 @@ import Synchronization
         /// This method checks both file descriptors and starts the background message
         /// reading loop. It doesn't change the descriptors' flags.
         ///
-        /// - Throws: ``MCPError/transportError(_:)`` when a descriptor is not open, and
-        ///   `MCPError.internalError` when the transport is already connected or
-        ///   was disconnected.
+        /// - Throws: ``MCPError/transportError(_:)`` when a descriptor is not open,
+        ///   ``MCPError/alreadyConnected`` when the transport is already connected, and
+        ///   ``MCPError/connectionClosed`` after ``disconnect()``.
         public func connect() async throws {
             guard !isConnected else {
-                throw MCPError.internalError("Transport already connected")
+                throw MCPError.alreadyConnected
             }
             guard !isClosed else {
-                throw MCPError.internalError("Transport disconnected; create a new transport to reconnect")
+                throw MCPError.connectionClosed
             }
 
             let readable = try DescriptorReadiness(input, for: .read, queue: queue)
@@ -374,7 +374,7 @@ import Synchronization
         ///   - message: The message data to send (without a trailing newline)
         ///   - options: Ignored: stdio has no streams per request and no headers.
         /// - Throws: ``MCPError/connectionClosed`` after ``disconnect()``,
-        ///   ``MCPError/transportError(_:)`` (`ENOTCONN`) before ``connect()``,
+        ///   ``MCPError/notConnected`` before ``connect()``,
         ///   `CancellationError` if the task is
         ///   cancelled while the message waits for an earlier one or for room in the output,
         ///   before any of it is written, or the error of the write.
@@ -383,7 +383,7 @@ import Synchronization
                 throw MCPError.connectionClosed
             }
             guard isConnected, let writable else {
-                throw MCPError.transportError(Errno(rawValue: ENOTCONN))
+                throw MCPError.notConnected
             }
             activeSends += 1
             defer {

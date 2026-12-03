@@ -107,7 +107,7 @@ With `isStrict: true`, `listTools`, `callTool`, `listPrompts`, `getPrompt`, `lis
 
 %include Examples/Snippets/Client/Client.swift ping-disconnect
 
-`disconnect()` closes every `subscriptions/listen` stream, fails pending requests with `MCPError.internalError("Client disconnected")`, stops the receive loop and disconnects the transport.
+`disconnect()` closes every `subscriptions/listen` stream, fails pending requests with `MCPError.connectionClosed`, stops the receive loop and disconnects the transport.
 
 A connected client must be disconnected. Its receive loop and inbound queue keep it, and its transport, alive until `disconnect()` or until the transport closes the connection; dropping the last reference to the client does not end the connection. A `connect(transport:)` that throws needs no `disconnect()`: it disconnects the transport and stops the receive loop itself.
 
@@ -117,7 +117,7 @@ A connected client must be disconnected. Its receive loop and inbound queue keep
 |---|---|
 | `unsupportedProtocolVersion` (-32022) | `.stateless(version: version)` and the server does not serve `version`. `data.supported` lists what it serves. |
 | `internalError("Server's protocol version is not supported: <version>")` | The server answered `initialize` with a version that is not in `Version.handshake`, with `.handshake` or after the `.automatic` fallback. The client does not send `notifications/initialized` and disconnects. |
-| `internalError("Client connection not initialized")` | A method was called before `connect` or after `disconnect`. |
+| `notConnected` | A method was called before `connect` or after `disconnect`. |
 | `transportError`, `connectionClosed`, `internalError` of an HTTP status | The transport failed. `.automatic` rethrows the error of `server/discover` unless it is an HTTP 400, 404 or 405 refusal. |
 
 ## Calling tools
@@ -512,7 +512,7 @@ To receive progress for a request, put a progress token in its `_meta` and handl
 
 JSON-RPC batching is part of MCP 2025-03-26 only; 2025-06-18 removed it. Use it only with peers that accept batches: an SDK `Server` on a stream transport (stdio, network, in-memory) does, but the SDK's HTTP server transports answer a JSON array with HTTP 400. Each request gets what `send(_:)` adds: the 2026-07-28 `_meta` envelope, the header parameters and the multi round-trip loop. On a stateless connection the requests are sent one by one, because each 2026-07-28 request carries its own HTTP headers. A request cancelled with `cancelRequest(_:reason:)` before the batch is sent is left out. When the closure throws, the requests it added fail with the same error and nothing is sent.
 
-`withBatch` throws `internalError("Client connection not initialized")` when not connected. An empty batch sends nothing. A `Batch` is valid only while the closure runs: `add(_:)` throws `internalError` after `withBatch` returns.
+`withBatch` throws `MCPError.notConnected` when not connected. An empty batch sends nothing. A `Batch` is valid only while the closure runs: `add(_:)` throws `MCPError.requestFinished` after `withBatch` returns.
 
 ## Capabilities and extensions
 
@@ -551,13 +551,14 @@ If a peer result does not decode as the expected type, catch `ResultDecodingErro
 | `invalidRequest` | -32600 | Thrown locally by `listen` at 2025-11-25, by `subscribeToResource` for an unhonored URI, and by convenience methods for input-required results with the loop disabled. From a server: a malformed request. |
 | `methodNotFound` | -32601 | Strict mode and a missing server capability; a missing input-request handler; a method the server does not have, or removed at 2026-07-28 (`ping`, `logging/setLevel`, `resources/subscribe`). |
 | `invalidParams` | -32602 | Invalid arguments; an invalid `requestState`. |
-| `internalError` | -32603 | Not connected; disconnected while pending; too many rounds; a server failure. |
+| `internalError` | -32603 | Too many rounds; a server failure. |
 | `resourceNotFound(uri:message:)` | -32602 | No resource at the URI (`data.uri`). |
 | `headerMismatch` | -32020 | `Mcp-*` headers do not match the body. See [Header parameters](#header-parameters). |
 | `missingRequiredClientCapabilities` | -32021 | The request needs capabilities the client did not declare (`data.requiredCapabilities`). |
 | `unsupportedProtocolVersion(supported:requested:)` | -32022 | The server does not serve the requested version (`data.supported`). |
 | `urlElicitationRequired(message:elicitations:)` | -32042 | Complete the listed URL elicitations, then retry (2025-11-25 only). |
 | `serverError(code:message:data:)` | any | Unknown codes, -32000 and -32001 received from a server, -32021 with unreadable capabilities, or -32042 whose data cannot fit the typed case. |
-| `connectionClosed`, `transportError` | -32000, -32001 | Local transport failures; never decoded from the wire. |
+| `notConnected`, `alreadyConnected`, `requestFinished` | -32603 | Local lifecycle errors: calling before `connect` or after `disconnect`, connecting when already connected, or calling `Batch.add(_:)` after `withBatch` returns. |
+| `connectionClosed`, `transportError` | -32000, -32001 | Local transport failures (and pending requests when disconnecting); never decoded from the wire. |
 
 See [troubleshooting.md](troubleshooting.md) for causes and fixes.

@@ -207,10 +207,11 @@ public protocol Transport: Actor {
 
 - A transport moves whole JSON-RPC messages as `Data`. Framing (newline-delimited stdio, HTTP
   bodies, SSE events) is the transport's job; parsing is the client's or server's job.
-- The contract: `connect()` throws when already connected and after `disconnect()`;
-  `disconnect()` can be called any number of times, also before `connect()`, and finishes the
-  stream; a send after `disconnect()`, or once the transport knows the peer can no longer read,
-  throws `connectionClosed`; `receive()` returns the same stream on every call, to be iterated
+- The contract: `connect()` throws `alreadyConnected` when already connected and `connectionClosed`
+  after `disconnect()`; `disconnect()` can be called any number of times, also before `connect()`,
+  and finishes the stream; a send before `connect()` throws `notConnected`, and a send after
+  `disconnect()`, or once the transport knows the peer can no longer read, throws
+  `connectionClosed`; `receive()` returns the same stream on every call, to be iterated
   from one task; its end means the peer sends nothing more, though a transport may still send
   (stdio after the end of its input).
 - `TransportSendOptions` carries what a message needs besides its bytes: `relatedRequestID`,
@@ -464,6 +465,9 @@ no response.
 | `missingRequiredClientCapabilities(_:message:)` | -32021 | `{requiredCapabilities}` |
 | `unsupportedProtocolVersion(supported:requested:)` | -32022 | `{supported, requested?}` |
 | `urlElicitationRequired(message:elicitations:)` | -32042 | `{elicitations}` |
+| `notConnected` | -32603 | none |
+| `alreadyConnected` | -32603 | none |
+| `requestFinished` | -32603 | none |
 | `connectionClosed` | -32000 | none |
 | `transportError(Error)` | -32001 | `{error}` |
 

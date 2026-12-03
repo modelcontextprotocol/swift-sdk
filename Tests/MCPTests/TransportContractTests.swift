@@ -177,35 +177,41 @@ private func firstElement(
 
 private let notification = Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8)
 
-/// What every SDK transport throws from `connect()` when it is connected.
-private let alreadyConnected = MCPError.internalError("Transport already connected")
-/// What every SDK transport throws from `connect()` after `disconnect()`.
-private let disconnected = MCPError.internalError("Transport disconnected; create a new transport to reconnect")
-
 @Suite("Transport contract", .timeLimit(.minutes(2)))
 struct TransportContractTests {
-    @Test("connect() on a connected transport throws", arguments: TransportKind.allCases)
+    @Test("connect() on a connected transport throws alreadyConnected", arguments: TransportKind.allCases)
     func connectTwiceThrows(kind: TransportKind) async throws {
         let fixture = try await TransportFixture.make(kind)
         try await fixture.transport.connect()
-        await #expect(throws: alreadyConnected) { try await fixture.transport.connect() }
+        await #expect(throws: MCPError.alreadyConnected) { try await fixture.transport.connect() }
         await fixture.transport.disconnect()
         await fixture.tearDown()
     }
 
-    @Test("connect() after disconnect() throws", arguments: TransportKind.allCases)
+    @Test("connect() after disconnect() throws connectionClosed", arguments: TransportKind.allCases)
     func connectAfterDisconnectThrows(kind: TransportKind) async throws {
         let connected = try await TransportFixture.make(kind)
         try await connected.transport.connect()
         await connected.transport.disconnect()
-        await #expect(throws: disconnected) { try await connected.transport.connect() }
+        await #expect(throws: MCPError.connectionClosed) { try await connected.transport.connect() }
         await connected.tearDown()
 
         // Also when it never connected.
         let unused = try await TransportFixture.make(kind)
         await unused.transport.disconnect()
-        await #expect(throws: disconnected) { try await unused.transport.connect() }
+        await #expect(throws: MCPError.connectionClosed) { try await unused.transport.connect() }
         await unused.tearDown()
+    }
+
+    @Test("send before connect() throws notConnected", arguments: TransportKind.allCases)
+    func sendBeforeConnectThrows(kind: TransportKind) async throws {
+        let fixture = try await TransportFixture.make(kind)
+        await #expect(throws: MCPError.notConnected) {
+            try await fixture.transport.send(notification, options: TransportSendOptions())
+        }
+        await #expect(throws: MCPError.notConnected) { try await fixture.transport.send(notification) }
+        await fixture.transport.disconnect()
+        await fixture.tearDown()
     }
 
     @Test("disconnect() twice, or before connect(), returns and finishes the stream", arguments: TransportKind.allCases)

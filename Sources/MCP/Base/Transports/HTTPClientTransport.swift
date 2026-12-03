@@ -412,16 +412,16 @@ public actor HTTPClientTransport: Transport {
     /// connection. A transport dropped without it is still released, and its
     /// GET stream stops then.
     ///
-    /// - Throws: `MCPError.internalError` when the transport is already
-    ///   connected, or after ``disconnect()``: the transport serves one
-    ///   connection; use a new one to reconnect.
+    /// - Throws: ``MCPError/alreadyConnected`` when the transport is already
+    ///   connected, or ``MCPError/connectionClosed`` after ``disconnect()``:
+    ///   the transport serves one connection; use a new one to reconnect.
     public func connect() async throws {
         guard !isConnected else {
-            throw MCPError.internalError("Transport already connected")
+            throw MCPError.alreadyConnected
         }
         // disconnect() finished the stream receive() returns.
         guard !streamingSession.lifetime.isInvalidated else {
-            throw MCPError.internalError("Transport disconnected; create a new transport to reconnect")
+            throw MCPError.connectionClosed
         }
         isConnected = true
 
@@ -549,7 +549,7 @@ public actor HTTPClientTransport: Transport {
     ///   - data: The encoded message.
     ///   - options: The headers to send with the message.
     /// - Throws: ``MCPError/connectionClosed`` after ``disconnect()``;
-    ///   `MCPError.internalError` before ``connect()``; `CancellationError`
+    ///   ``MCPError/notConnected`` before ``connect()``; `CancellationError`
     ///   for a request abandoned before its POST started; otherwise the error
     ///   of the POST, such as ``MCPError/transportError(_:)`` with an
     ///   ``HTTPStatusError``.
@@ -690,11 +690,10 @@ public actor HTTPClientTransport: Transport {
     }
 
     /// The error of a send while the transport is not connected:
-    /// ``MCPError/connectionClosed`` after ``disconnect()``, `internalError`
+    /// ``MCPError/connectionClosed`` after ``disconnect()``, ``MCPError/notConnected``
     /// before ``connect()``.
     private var notConnectedError: MCPError {
-        streamingSession.lifetime.isInvalidated
-            ? .connectionClosed : .internalError("Transport not connected")
+        streamingSession.lifetime.isInvalidated ? .connectionClosed : .notConnected
     }
 
     private func post(_ message: OutgoingMessage, headers: [String: String]) async throws {

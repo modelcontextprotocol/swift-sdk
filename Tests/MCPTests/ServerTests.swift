@@ -706,6 +706,51 @@ struct ServerLifecycleTests {
         await transport.releaseHeldDisconnect()
         await stopping.value
     }
+
+    @Test("Starting an already started server throws alreadyConnected")
+    func startTwiceThrowsAlreadyConnected() async throws {
+        let server = Server(name: "s", version: "1")
+        let first = EndableTransport(mode: .shared)
+        let second = EndableTransport(mode: .shared)
+        try await server.start(transport: first)
+        await #expect(throws: MCPError.alreadyConnected) {
+            try await server.start(transport: second)
+        }
+        await server.stop()
+    }
+
+    @Test("Calling notify before start throws notConnected")
+    func notifyBeforeStartThrowsNotConnected() async throws {
+        let server = Server(name: "s", version: "1")
+        await #expect(throws: MCPError.notConnected) {
+            try await server.notify(ToolListChangedNotification.message())
+        }
+    }
+
+    @Test("stop() while starting or connected fails waiters with connectionClosed")
+    func stopFailsStartingAndPendingRequestsWithConnectionClosed() async throws {
+        let server = Server(name: "s", version: "1")
+
+        let first = EndableTransport(mode: .shared)
+        await first.holdNextConnect()
+        let starting = Task { try await server.start(transport: first) }
+        #expect(await eventually { await first.isConnectHeld })
+        let stoppingStart = Task { await server.stop() }
+        #expect(await eventually { await first.disconnectCount == 1 })
+        await first.releaseHeldConnect()
+        await #expect(throws: MCPError.connectionClosed) {
+            try await starting.value
+        }
+        await stoppingStart.value
+
+        let second = EndableTransport(mode: .shared)
+        try await server.start(transport: second)
+        let ping = try await server.send(Ping.request())
+        try await second.waitUntilSent(Ping.name)
+        await server.stop()
+        let pingOutcome = await outcome(within: .seconds(10)) { _ = try await ping.value }
+        #expect(pingOutcome.mcpError == .connectionClosed, "Got \(pingOutcome)")
+    }
 }
 
 /// A transport that delivers the messages a test gives it, counts what the
@@ -1100,7 +1145,7 @@ struct ServerCompletionTests {
         // still waits for the stop() to finish disconnecting.
         await transport.releaseHeldConnect()
         let started = await outcome(within: .seconds(30)) { try await starting.value }
-        #expect(started.mcpError == .internalError("Server stopped while starting"), "Got \(started)")
+        #expect(started.mcpError == .connectionClosed, "Got \(started)")
         #expect(await server.completionWaiterCount == 1)
         #expect(await transport.receiveCallCount == 0)
 
@@ -1203,7 +1248,7 @@ struct ServerCompletionTests {
         releasePrepare.yield()
         releasePrepare.finish()
         let started = await outcome(within: .seconds(30)) { try await starting.value }
-        #expect(started.mcpError == .internalError("Server stopped while starting"), "Got \(started)")
+        #expect(started.mcpError == .connectionClosed, "Got \(started)")
         #expect(await transport.connectCallCount == 0)
         #expect(await transport.receiveCallCount == 0)
     }
@@ -1256,7 +1301,7 @@ struct ServerCompletionTests {
         #expect(await first.disconnectCount == 1)
         #expect(await eventually { await handlerCancelled.isSet })
         let pingOutcome = await outcome(within: .seconds(30)) { _ = try await outgoingPing.value }
-        #expect(pingOutcome.mcpError == .internalError("Server disconnected"), "Got \(pingOutcome)")
+        #expect(pingOutcome.mcpError == .connectionClosed, "Got \(pingOutcome)")
 
         // servedStatelessRequest was reset, so run 2 can send server-to-client requests again.
         let secondOutgoingPing = try await server.send(Ping.request())
@@ -1340,13 +1385,13 @@ struct ServerCompletionTests {
 
         await first.releaseHeldDisconnect()
         let thirdOutcome = await outcome(within: .seconds(30)) { try await startThird.value }
-        #expect(thirdOutcome.mcpError == .internalError("Server is already started"), "Got \(thirdOutcome)")
+        #expect(thirdOutcome.mcpError == .alreadyConnected, "Got \(thirdOutcome)")
         #expect(await eventually { await second.disconnectCount >= 1 })
 
         await second.releaseHeldConnect()
         await stopping.value
         let secondOutcome = await outcome(within: .seconds(30)) { try await startSecond.value }
-        #expect(secondOutcome.mcpError == .internalError("Server stopped while starting"), "Got \(secondOutcome)")
+        #expect(secondOutcome.mcpError == .connectionClosed, "Got \(secondOutcome)")
         #expect(await second.receiveCallCount == 0)
         #expect(await third.connectCallCount == 0)
     }
@@ -1401,7 +1446,7 @@ struct ServerCompletionTests {
         // A second start() while the first is connecting is rejected.
         let second = EndableTransport(mode: .shared)
         let duringConnect = await outcome(within: .seconds(30)) { try await server.start(transport: second) }
-        #expect(duringConnect.mcpError == .internalError("Server is already started"), "Got \(duringConnect)")
+        #expect(duringConnect.mcpError == .alreadyConnected, "Got \(duringConnect)")
         #expect(await second.receiveCallCount == 0)
 
         await first.releaseHeldConnect()
@@ -1411,7 +1456,7 @@ struct ServerCompletionTests {
         // A start() while the server is already running is also rejected.
         let third = EndableTransport(mode: .shared)
         let whileRunning = await outcome(within: .seconds(30)) { try await server.start(transport: third) }
-        #expect(whileRunning.mcpError == .internalError("Server is already started"), "Got \(whileRunning)")
+        #expect(whileRunning.mcpError == .alreadyConnected, "Got \(whileRunning)")
         #expect(await third.receiveCallCount == 0)
 
         // The active run is undisturbed.
@@ -1446,7 +1491,7 @@ struct ServerCompletionTests {
         let outcomeB = await outcome(within: .seconds(30)) { try await startB.value }
         let outcomes = [outcomeA, outcomeB]
         #expect(outcomes.filter(Self.returned).count == 1, "Got \(outcomes)")
-        #expect(outcomes.filter { $0.mcpError == .internalError("Server is already started") }.count == 1, "Got \(outcomes)")
+        #expect(outcomes.filter { $0.mcpError == .alreadyConnected }.count == 1, "Got \(outcomes)")
         #expect(await eventually { await second.receiveCallCount + third.receiveCallCount == 1 })
         await server.stop()
     }
@@ -1478,7 +1523,7 @@ struct ServerCompletionTests {
 
         await second.releaseHeldConnect()
         let started = await outcome(within: .seconds(30)) { try await starting.value }
-        #expect(started.mcpError == .internalError("Server stopped while starting"), "Got \(started)")
+        #expect(started.mcpError == .connectionClosed, "Got \(started)")
         await stopping2.value
         #expect(await second.receiveCallCount == 0)
         let later = await outcome(within: .seconds(30)) { try await server.waitUntilFinished() }
@@ -1548,7 +1593,7 @@ struct ServerCompletionTests {
 
         for duplicate in duplicates {
             let duplicateOutcome = await outcome(within: .seconds(30)) { try await duplicate.value }
-            #expect(duplicateOutcome.mcpError == .internalError("Server is already started"), "Got \(duplicateOutcome)")
+            #expect(duplicateOutcome.mcpError == .alreadyConnected, "Got \(duplicateOutcome)")
         }
 
         // The fresh stop() must stop run 2 (disconnecting second) instead of returning early
@@ -1558,7 +1603,7 @@ struct ServerCompletionTests {
 
         await second.releaseHeldConnect()
         let started = await outcome(within: .seconds(30)) { try await start1.value }
-        #expect(started.mcpError == .internalError("Server stopped while starting"), "Got \(started)")
+        #expect(started.mcpError == .connectionClosed, "Got \(started)")
         #expect(await second.receiveCallCount == 0)
         let later = await outcome(within: .seconds(30)) { try await server.waitUntilFinished() }
         #expect(Self.returned(later), "Got \(later)")
@@ -1575,7 +1620,7 @@ struct ServerCompletionTests {
         let started = await outcome(within: .seconds(30)) { try await starting.value }
         #expect(started.mcpError == .internalError("refused"), "Got \(started)")
 
-        await #expect(throws: MCPError.internalError("Server connection not initialized")) {
+        await #expect(throws: MCPError.notConnected) {
             try await server.send(Ping.response(id: 1, result: .init()))
         }
         await server.stop()

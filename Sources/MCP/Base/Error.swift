@@ -109,6 +109,17 @@ public enum MCPError: Swift.Error, Sendable {
     /// The transport failed with this error: -32001, with its description as `data.error`.
     case transportError(Swift.Error)
 
+    // Local lifecycle errors (never decoded from the wire; wire code is -32603)
+
+    /// The client, server or transport is not connected: call `connect(transport:)` or
+    /// `start(transport:)` first, or again after `disconnect()`.
+    case notConnected
+    /// The transport or server is already connected or starting; a transport serves one connection.
+    case alreadyConnected
+    /// The request this value belongs to has finished: a handler context used after its handler
+    /// returned, or a batch used after `withBatch` returned.
+    case requestFinished
+
     /// The JSON-RPC 2.0 error code.
     public var code: Code {
         switch self {
@@ -125,6 +136,7 @@ public enum MCPError: Swift.Error, Sendable {
         case .urlElicitationRequired: return .urlElicitationRequired
         case .connectionClosed: return .connectionClosed
         case .transportError: return .transportError
+        case .notConnected, .alreadyConnected, .requestFinished: return .internalError
         }
     }
 
@@ -151,7 +163,7 @@ public enum MCPError: Swift.Error, Sendable {
         case .urlElicitationRequired(_, let elicitations):
             let items = elicitations.map { (try? Value(encoding: $0)) ?? .null }
             return ["elicitations": .array(items)]
-        case .connectionClosed:
+        case .connectionClosed, .notConnected, .alreadyConnected, .requestFinished:
             return nil
         case .transportError(let error):
             return ["error": .string(error.localizedDescription)]
@@ -192,6 +204,12 @@ extension MCPError: LocalizedError {
             return "Connection closed"
         case .transportError(let error):
             return "Transport error: \(error.localizedDescription)"
+        case .notConnected:
+            return "Not connected"
+        case .alreadyConnected:
+            return "Already connected"
+        case .requestFinished:
+            return "Request finished"
         }
     }
 
@@ -223,6 +241,12 @@ extension MCPError: LocalizedError {
             return "The connection to the server was closed"
         case .transportError(let error):
             return (error as? LocalizedError)?.failureReason ?? error.localizedDescription
+        case .notConnected:
+            return "The client, server, or transport is not connected"
+        case .alreadyConnected:
+            return "The transport or server is already connected or starting"
+        case .requestFinished:
+            return "The request this value belongs to has already finished"
         }
     }
 
@@ -256,6 +280,12 @@ extension MCPError: LocalizedError {
             return "Complete the required URL-based elicitation"
         case .connectionClosed:
             return "Try reconnecting to the server"
+        case .notConnected:
+            return "Connect the client, server, or transport before sending messages"
+        case .alreadyConnected:
+            return "Disconnect first, or create a new transport for a new connection"
+        case .requestFinished:
+            return "Use the value only while its request or batch is in progress"
         default:
             return nil
         }
@@ -477,6 +507,9 @@ extension MCPError: Equatable {
         case (.connectionClosed, .connectionClosed): return true
         case (.transportError(let a), .transportError(let b)):
             return a.localizedDescription == b.localizedDescription
+        case (.notConnected, .notConnected): return true
+        case (.alreadyConnected, .alreadyConnected): return true
+        case (.requestFinished, .requestFinished): return true
         default: return false
         }
     }
@@ -519,6 +552,12 @@ extension MCPError: Hashable {
             break
         case .transportError(let error):
             hasher.combine(error.localizedDescription)
+        case .notConnected:
+            hasher.combine(1 as UInt8)
+        case .alreadyConnected:
+            hasher.combine(2 as UInt8)
+        case .requestFinished:
+            hasher.combine(3 as UInt8)
         }
     }
 }

@@ -949,7 +949,7 @@ struct CancellationTests {
 
         await server.stop()
         let result1 = await outcome(within: .seconds(10)) { try await task1.value }
-        #expect(result1.mcpError == .internalError("Server disconnected"))
+        #expect(result1.mcpError == .connectionClosed)
         await client1.disconnect()
 
         // Run 2: restart the same server and send a new request reusing the same ID.

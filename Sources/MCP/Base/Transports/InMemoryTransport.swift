@@ -119,19 +119,19 @@ public actor InMemoryTransport: Transport {
     /// For in-memory transports, this validates that the transport is properly
     /// paired. Messages the peer sends before this are dropped.
     ///
-    /// - Throws: `MCPError.internalError` if the transport is not paired, is
-    ///   already connected, or was disconnected.
+    /// - Throws: ``MCPError/alreadyConnected`` when the transport is already
+    ///   connected, ``MCPError/connectionClosed`` after ``disconnect()`` or peer
+    ///   disconnection, or ``MCPError/notConnected`` when the transport is not paired.
     public func connect() async throws {
         guard !isConnected else {
-            throw MCPError.internalError("Transport already connected")
+            throw MCPError.alreadyConnected
         }
         guard !isClosed else {
-            throw MCPError.internalError("Transport disconnected; create a new transport to reconnect")
+            throw MCPError.connectionClosed
         }
 
         guard link.peer != nil else {
-            throw MCPError.internalError(
-                "Transport not paired. Use makePair() to create paired transports.")
+            throw MCPError.notConnected
         }
 
         isConnected = true
@@ -179,17 +179,18 @@ public actor InMemoryTransport: Transport {
     ///   - data: The message data to send
     ///   - options: Ignored: the transport has no streams per request and no headers.
     /// - Throws: ``MCPError/connectionClosed`` after ``disconnect()`` or once
-    ///   the peer disconnected; `MCPError.internalError` before ``connect()``.
+    ///   the peer disconnected; ``MCPError/notConnected`` before ``connect()``
+    ///   or when the transport is not paired.
     public func send(_ data: Data, options: TransportSendOptions) async throws {
         guard !isClosed else {
             throw MCPError.connectionClosed
         }
         guard isConnected else {
-            throw MCPError.internalError("Transport not connected")
+            throw MCPError.notConnected
         }
 
         guard let paired = link.peer else {
-            throw MCPError.internalError("No paired transport")
+            throw MCPError.notConnected
         }
 
         logger.debug("Sending message", metadata: ["size": "\(data.count)"])

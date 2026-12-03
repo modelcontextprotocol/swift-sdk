@@ -950,10 +950,10 @@ struct SubscriptionTests {
         let during = Task { try await client.subscribeToResource(uri: "test://b") }
         _ = try await transport.message(4)
         await transport.releaseCancellations()
-        await #expect(throws: MCPError.self) { try await within(.seconds(2)) { try await during.value } }
+        await #expect(throws: MCPError.connectionClosed) { try await within(.seconds(2)) { try await during.value } }
         try await within { await closing.value }
 
-        await #expect(throws: MCPError.self) {
+        await #expect(throws: MCPError.notConnected) {
             try await within(.seconds(2)) { try await client.subscribeToResource(uri: "test://c") }
         }
     }

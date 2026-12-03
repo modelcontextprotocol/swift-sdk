@@ -212,8 +212,11 @@ actor StreamTransport: Transport {
 
     /// A transport serves one connection: it can't connect twice, or after `disconnect()`.
     func connect() async throws {
-        guard state == .idle else { throw MCPError.internalError("Transport already used") }
-        state = .connected
+        switch state {
+        case .idle: state = .connected
+        case .connected: throw MCPError.alreadyConnected
+        case .closed: throw MCPError.connectionClosed
+        }
     }
 
     /// Finishes the stream `receive()` returns; calling it again does nothing more.
@@ -228,7 +231,7 @@ actor StreamTransport: Transport {
     /// transports use.
     func send(_ data: Data, options: TransportSendOptions) async throws {
         switch state {
-        case .idle: throw MCPError.internalError("Transport not connected")
+        case .idle: throw MCPError.notConnected
         case .connected: outgoing.yield(data)
         case .closed: throw MCPError.connectionClosed
         }

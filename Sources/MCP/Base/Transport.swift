@@ -9,12 +9,14 @@ import struct Foundation.Data
 ///
 /// ## Contract
 ///
-/// - ``connect()`` throws when the transport is already connected, and after
-///   ``disconnect()``: a transport serves one connection. Create a new one to connect again.
+/// - ``connect()`` throws ``MCPError/alreadyConnected`` when the transport is already connected,
+///   and ``MCPError/connectionClosed`` after ``disconnect()``: a transport serves one connection.
+///   Create a new one to connect again.
 /// - ``disconnect()`` can be called any number of times, also before ``connect()``. It
 ///   finishes the stream that ``receive()`` returns.
-/// - ``send(_:options:)`` throws ``MCPError/connectionClosed`` after ``disconnect()``, and
-///   once the transport knows the peer can no longer read.
+/// - ``send(_:options:)`` throws ``MCPError/notConnected`` before ``connect()``, and
+///   ``MCPError/connectionClosed`` after ``disconnect()`` or once the transport knows the peer
+///   can no longer read.
 /// - ``receive()`` returns the same stream on every call. Iterate it from one task only: two
 ///   concurrent iterators of an `AsyncThrowingStream` trap. ``Client`` and ``Server`` iterate
 ///   it themselves, so a wrapper that taps the stream iterates the wrapped transport's stream
@@ -46,8 +48,9 @@ public protocol Transport: Actor {
 
     /// Opens the connection.
     ///
-    /// - Throws: An error when the connection cannot be opened, when the transport is
-    ///   already connected, or after ``disconnect()``.
+    /// - Throws: ``MCPError/alreadyConnected`` when the transport is already connected,
+    ///   ``MCPError/connectionClosed`` after ``disconnect()``, or another error when the
+    ///   connection cannot be opened.
     func connect() async throws
 
     /// Closes the connection and finishes the stream that ``receive()`` returns.
@@ -62,8 +65,9 @@ public protocol Transport: Actor {
     ///   - data: The encoded message, without framing.
     ///   - options: What the transport needs besides the bytes: the request the message
     ///     belongs to, and HTTP headers.
-    /// - Throws: ``MCPError/connectionClosed`` after ``disconnect()``, or once the transport
-    ///   knows the peer can no longer read; otherwise the error that stopped the send.
+    /// - Throws: ``MCPError/notConnected`` before ``connect()``, ``MCPError/connectionClosed``
+    ///   after ``disconnect()`` or once the transport knows the peer can no longer read, or
+    ///   another error that stopped the send.
     func send(_ data: Data, options: TransportSendOptions) async throws
 
     /// Returns the stream of messages from the peer.

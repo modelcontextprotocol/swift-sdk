@@ -607,9 +607,9 @@ public actor Server {
     ///     `initialize`. Behind ``StatelessHTTPServerTransport`` handshake
     ///     requests other than `initialize` are then refused with -32600.
     /// - Throws: The error ``Transport/connect()`` throws;
-    ///   ``MCPError/internalError(_:)`` when the server is already starting or running,
-    ///   or when ``stop()`` is called while `start` is preparing or connecting and
-    ///   `connect()` does not throw first. When `start` fails after beginning a run
+    ///   ``MCPError/alreadyConnected`` when the server is already starting or running;
+    ///   or ``MCPError/connectionClosed`` when ``stop()`` is called while `start` is
+    ///   preparing or connecting and `connect()` does not throw first. When `start` fails after beginning a run
     ///   without a ``stop()``, the run fails with the error: ``waitUntilFinished()``
     ///   throws it until the next `start`. A ``stop()`` meanwhile ends the run normally
     ///   instead.
@@ -632,7 +632,7 @@ public actor Server {
             }
         }
         guard loopOutcome != nil else {
-            throw MCPError.internalError("Server is already started")
+            throw MCPError.alreadyConnected
         }
         if connection != nil || task != nil {
             // A previous run ended on its own without stop(): tear down its
@@ -673,13 +673,13 @@ public actor Server {
         do {
             await transport.prepare(servingProtocolVersions: configuration.protocolVersions)
             guard !stopped() else {
-                throw MCPError.internalError("Server stopped while starting")
+                throw MCPError.connectionClosed
             }
             try await transport.connect()
             guard !stopped() else {
                 // stop() disconnects the transport, if it has not yet, and ends the run.
                 await transport.disconnect()
-                throw MCPError.internalError("Server stopped while starting")
+                throw MCPError.connectionClosed
             }
         } catch {
             // Fails the run's waiters with the error. After a stop(), that stop() ends
@@ -936,7 +936,7 @@ public actor Server {
         let phasesToCancel = self.outgoingRequestPhases
         self.outgoingRequestPhases = [:]
         for (_, entry) in pendingRequestsToCancel {
-            entry.pending.resume(throwing: MCPError.internalError("Server disconnected"))
+            entry.pending.resume(throwing: MCPError.connectionClosed)
         }
         for (_, phase) in phasesToCancel {
             if case .withdrawnWhileSending(let pending, _, _) = phase {
@@ -1848,10 +1848,13 @@ public actor Server {
 
     // MARK: - Sending
 
-    /// Send a response to a request
+    /// Send a response to a request.
+    ///
+    /// - Throws: ``MCPError/notConnected`` when the server is not started, or
+    ///   the error of encoding or sending the response.
     public func send<M: Method>(_ response: Response<M>) async throws {
         guard let connection = connection else {
-            throw MCPError.internalError("Server connection not initialized")
+            throw MCPError.notConnected
         }
 
         let responseData = try encoder.encode(response)
@@ -1870,6 +1873,9 @@ public actor Server {
     /// handshake request sends them on its request's stream. Every caller's
     /// matching stream receives them; use ``notify(_:where:)`` to reach only
     /// some callers.
+    ///
+    /// - Throws: ``MCPError/notConnected`` when the server is not started, or
+    ///   the error of encoding or sending the notification.
     public func notify<N: Notification>(_ notification: Message<N>) async throws {
         try await notify(notification, matching: nil)
     }
@@ -1883,6 +1889,9 @@ public actor Server {
     /// Behind ``StatelessHTTPServerTransport`` a handler of a handshake
     /// request sends it on its request's stream only when `recipients`
     /// accepts that request's context.
+    ///
+    /// - Throws: ``MCPError/notConnected`` when the server is not started, or
+    ///   the error of encoding or sending the notification.
     public func notify<N: Notification>(
         _ notification: Message<N>, where recipients: @escaping @Sendable (HandlerContext) -> Bool
     ) async throws {
@@ -1893,7 +1902,7 @@ public actor Server {
         _ notification: Message<N>, matching recipients: ((HandlerContext) -> Bool)?
     ) async throws {
         guard let connection = connection else {
-            throw MCPError.internalError("Server connection not initialized")
+            throw MCPError.notConnected
         }
 
         let notificationData = try encoder.encode(notification)
@@ -2023,7 +2032,7 @@ public actor Server {
         -> OpenSubscriptionStream.Result
     {
         guard let connection, let context = Server.currentHandlerContext else {
-            throw MCPError.internalError("Server connection not initialized")
+            throw MCPError.notConnected
         }
         func checkCapacity() throws {
             guard listeners.count < configuration.maximumSubscriptionStreams else {
@@ -2050,7 +2059,7 @@ public actor Server {
         // The server may have stopped, or be stopping, while the authorizer
         // or the task lookup ran.
         guard !isStopping, let current = self.connection, current === connection else {
-            throw MCPError.internalError("Server stopped")
+            throw MCPError.connectionClosed
         }
         let filter = honored(requested)
         var meta = Metadata()
@@ -2101,7 +2110,7 @@ public actor Server {
     /// Send a request to the client and return a Task for the response
     func send<M: Method>(_ request: Request<M>) throws -> Task<M.Result, Error> {
         guard let connection = connection else {
-            throw MCPError.internalError("Server connection not initialized")
+            throw MCPError.notConnected
         }
 
         if let refusal = serverRequestRefusal(M.name) {
@@ -2130,7 +2139,7 @@ public actor Server {
                     guard generation == self.connectionGeneration else {
                         // `stop()` ended the connection before the request was
                         // registered, and no longer resumes it.
-                        continuation.resume(throwing: MCPError.internalError("Server disconnected"))
+                        continuation.resume(throwing: MCPError.connectionClosed)
                         return
                     }
                     guard case .unsent = self.outgoingRequestPhases.removeValue(forKey: request.id) else {
@@ -2302,7 +2311,8 @@ public actor Server {
     ///   - toolChoice: Whether the model can, must, or must not use the tools.
     ///   - meta: Optional request metadata
     /// - Returns: The sampling result containing the model used, stop reason, role, and content
-    /// - Throws: ``MCPError/methodNotFound(_:)`` when the request has `tools`
+    /// - Throws: ``MCPError/notConnected`` when the server is not started;
+    ///   ``MCPError/methodNotFound(_:)`` when the request has `tools`
     ///   or `toolChoice` and the client did not declare `sampling.tools`. In
     ///   strict mode, also when the client did not declare `sampling`, or when
     ///   `includeContext` is not `none` and the client did not declare
@@ -2325,7 +2335,7 @@ public actor Server {
         meta: Metadata? = nil
     ) async throws -> CreateSamplingMessage.Result {
         guard connection != nil else {
-            throw MCPError.internalError("Server connection not initialized")
+            throw MCPError.notConnected
         }
 
         let params = CreateSamplingMessage.Parameters(
@@ -2394,7 +2404,8 @@ public actor Server {
     ///   - requestedSchema: Optional JSON schema describing the expected response
     ///   - meta: Optional request metadata
     /// - Returns: The elicitation result containing the action and optional content
-    /// - Throws: MCPError if the request fails; `CancellationError` when the
+    /// - Throws: ``MCPError/notConnected`` when the server is not started;
+    ///   ``MCPError`` if the request fails; `CancellationError` when the
     ///   task that awaits this method is cancelled before the client answers.
     /// - SeeAlso: https://modelcontextprotocol.io/docs/concepts/elicitation
     public func requestElicitation(
@@ -2404,7 +2415,7 @@ public actor Server {
         meta: Metadata? = nil
     ) async throws -> CreateElicitation.Result {
         guard connection != nil else {
-            throw MCPError.internalError("Server connection not initialized")
+            throw MCPError.notConnected
         }
 
         try validateClientCapability(\.elicitation, "Elicitation")
@@ -2449,7 +2460,8 @@ public actor Server {
     ///   - elicitationId: Unique identifier for this elicitation
     ///   - meta: Optional request metadata
     /// - Returns: The elicitation result containing the action and optional content
-    /// - Throws: MCPError if the request fails; `CancellationError` when the
+    /// - Throws: ``MCPError/notConnected`` when the server is not started;
+    ///   ``MCPError`` if the request fails; `CancellationError` when the
     ///   task that awaits this method is cancelled before the client answers.
     /// - SeeAlso: https://modelcontextprotocol.io/docs/concepts/elicitation
     public func requestElicitation(
@@ -2459,7 +2471,7 @@ public actor Server {
         meta: Metadata? = nil
     ) async throws -> CreateElicitation.Result {
         guard connection != nil else {
-            throw MCPError.internalError("Server connection not initialized")
+            throw MCPError.notConnected
         }
 
         try validateClientCapability(\.elicitation, "Elicitation")
@@ -2492,7 +2504,8 @@ public actor Server {
     ///   - level: The severity level of the log message
     ///   - logger: Optional logger name to identify the source
     ///   - data: Arbitrary JSON-serializable data for the log message
-    /// - Throws: MCPError if the server is not connected
+    /// - Throws: ``MCPError/notConnected`` if the server is not started, or a
+    ///   transport error.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/logging/
 @available(*, deprecated, message: "Logging is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, log to stderr (stdio) or use OpenTelemetry.")
     public func log(
@@ -2521,7 +2534,8 @@ public actor Server {
     ///   - level: The severity level of the log message
     ///   - logger: Optional logger name to identify the source
     ///   - data: Any codable data for the log message
-    /// - Throws: MCPError if the server is not connected or encoding fails
+    /// - Throws: ``MCPError/notConnected`` if the server is not started, or an
+    ///   encoding or transport error.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/logging/
     @available(*, deprecated, message: "Logging is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, log to stderr (stdio) or use OpenTelemetry.")
     public func log<T: Codable>(
@@ -2552,14 +2566,15 @@ public actor Server {
     /// `notifications/cancelled`.
     ///
     /// - Returns: Array of Root objects representing accessible directories/files
-    /// - Throws: MCPError if the client doesn't support roots or request fails;
+    /// - Throws: ``MCPError/notConnected`` when the server is not started;
+    ///   ``MCPError`` if the client doesn't support roots or request fails;
     ///   `CancellationError` when the task that awaits this method is
     ///   cancelled before the client answers.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/roots
     @available(*, deprecated, message: "Roots is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, pass directories or files in tool arguments, resource URIs or server configuration.")
     public func listRoots() async throws -> [Root] {
         guard connection != nil else {
-            throw MCPError.internalError("Server connection not initialized")
+            throw MCPError.notConnected
         }
 
         try validateClientCapability(\.roots, "Roots")
@@ -2674,7 +2689,7 @@ public actor Server {
             let responseData = try encoder.encode(replies)
 
             guard let connection = connection else {
-                throw MCPError.internalError("Server connection not initialized")
+                throw MCPError.notConnected
             }
 
             try await connection.send(responseData)
