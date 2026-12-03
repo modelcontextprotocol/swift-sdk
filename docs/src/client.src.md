@@ -22,7 +22,7 @@ This guide covers the `Client` actor: connecting at either protocol era, calling
 
 ## Connecting
 
-`Client(name:version:title:description:websiteUrl:icons:capabilities:configuration:)` describes the client. `connect(transport:)` connects the transport, starts the receive loop, opens the protocol connection and returns a `Client.ConnectionInfo` (see [Connection state](#connection-state)). The result is discardable. With the default configuration the client sends `server/discover` and connects at 2026-07-28 when the server serves it, and otherwise falls back to `initialize`.
+`Client(info:capabilities:configuration:)` describes the client with an `Implementation` (`name`, `version`, `title`, `description`, `websiteURL`, `icons`), its capabilities and its configuration. `connect(transport:)` connects the transport, starts the receive loop, opens the protocol connection and returns a `Client.ConnectionInfo` (see [Connection state](#connection-state)). The result is discardable. With the default configuration the client sends `server/discover` and connects at 2026-07-28 when the server serves it, and otherwise falls back to `initialize`.
 
 %include Examples/Snippets/Client/Client.swift connect
 
@@ -66,20 +66,19 @@ Use `.handshake` for a server that answers `server/discover` incorrectly, or to 
 
 ### Connection state
 
-After `connect`, these actor properties describe the server:
+After `connect`, `isConnected` is `true` and `connectionInfo` holds a `Client.ConnectionInfo` describing the server (the same value `connect` returns):
 
-| Property | 2025-11-25 | 2026-07-28 |
+| Field | 2025-11-25 | 2026-07-28 |
 |---|---|---|
-| `negotiatedProtocolVersion` | From the `initialize` result | The version `server/discover` accepted |
-| `serverCapabilities` | From the `initialize` result | From the `server/discover` result |
+| `protocolVersion` | From the `initialize` result | The version `server/discover` accepted |
+| `capabilities` | From the `initialize` result | From the `server/discover` result |
 | `serverInfo` | From the `initialize` result | From `_meta["io.modelcontextprotocol/serverInfo"]` of the discover result; `nil` when absent |
+| `instructions` | From the `initialize` result | From the `server/discover` result |
 | `isStateless` | `false` | `true` |
-
-`connect` returns the same information as a `Client.ConnectionInfo`.
 
 ### What changes at 2026-07-28
 
-When `isStateless` is `true`:
+When `connectionInfo?.isStateless` is `true`:
 
 - Every request carries `io.modelcontextprotocol/protocolVersion`, `clientCapabilities`, `clientInfo` and, when set, `logLevel` in `_meta`. Keys already present in the request's own `_meta` win.
 - `HTTPClientTransport` drops the session ID and the GET stream, and adds the `Mcp-Method` and `Mcp-Name` headers.
@@ -99,7 +98,7 @@ When `isStateless` is `true`:
 
 ### Strict mode
 
-With `isStrict: true`, `listTools`, `callTool`, `listPrompts`, `getPrompt`, `listResources`, `listResourceTemplates`, `readResource`, `subscribeToResource`, `unsubscribeFromResource` (2025-11-25 only), `setLoggingLevel` and both `complete` methods check `serverCapabilities` first. They throw `MCPError.methodNotFound` without sending anything when the capability is missing, and for resource subscriptions when `resources.subscribe` isn't `true`; before `connect` the detail is "Server capabilities not initialized". The default configuration sends the request and lets the server answer.
+With `isStrict: true`, `listTools`, `callTool`, `listPrompts`, `getPrompt`, `listResources`, `listResourceTemplates`, `readResource`, `subscribeToResource`, `unsubscribeFromResource` (2025-11-25 only), `setLoggingLevel` and both `complete` methods check `connectionInfo?.capabilities` first. They throw `MCPError.methodNotFound` without sending anything when the capability is missing, and for resource subscriptions when `resources.subscribe` isn't `true`; before `connect` the detail is "Server capabilities not initialized". The default configuration sends the request and lets the server answer.
 
 %include Examples/Snippets/Client/Client.swift strict
 
@@ -107,7 +106,7 @@ With `isStrict: true`, `listTools`, `callTool`, `listPrompts`, `getPrompt`, `lis
 
 %include Examples/Snippets/Client/Client.swift ping-disconnect
 
-`disconnect()` closes every `subscriptions/listen` stream, fails pending requests with `MCPError.connectionClosed`, stops the receive loop and disconnects the transport.
+`disconnect()` closes every `subscriptions/listen` stream, fails pending requests with `MCPError.connectionClosed`, stops the receive loop and disconnects the transport. `waitUntilDisconnected()` waits until the current connection ends, returning on `disconnect()` or a clean transport close and throwing any other error from the receive stream.
 
 A connected client must be disconnected. Its receive loop and inbound queue keep it, and its transport, alive until `disconnect()` or until the transport closes the connection; dropping the last reference to the client does not end the connection. A `connect(transport:)` that throws needs no `disconnect()`: it disconnects the transport and stops the receive loop itself.
 
@@ -373,7 +372,7 @@ A server that declares the skills extension (SEP-2640) serves skills: directorie
 
 | Call | Method | Notes |
 |---|---|---|
-| `listSkills(cursor:)`, `listAllSkills()` | `skills/list` | Entries: the `SKILL.md` URI, the frontmatter, the files with digests and sizes. The listing may be empty or partial |
+| `listSkills(cursor:)` | `skills/list` | Entries: the `SKILL.md` URI, the frontmatter, the files with digests and sizes. Page with `nextCursor`. The listing may be empty or partial |
 | `getSkill(uri:)` | `skills/get` | The entry of one skill, listed or not; -32602 for a URI that is not a skill |
 | `readResourceDirectory(uri:cursor:)` | `resources/directory/read` | Only when the server declares `directoryRead` |
 | `loadSkill(_:options:)`, `loadSkill(uri:options:)` | `resources/read` of `SKILL.md` | Verified; see below |
@@ -526,7 +525,7 @@ JSON-RPC batching is part of MCP 2025-03-26 only; 2025-06-18 removed it. Use it 
 | `experimental` | Non-standard features, as JSON values |
 | `extensions` | Protocol extensions keyed by identifier, with extension-defined settings (SEP-2133) |
 
-Declare a capability for each handler you register; nothing is inferred. `capabilities` and `configuration` are actor properties: set them in the initializer.
+Declare a capability for each handler you register; nothing is inferred. `capabilities` and `configuration` are `nonisolated` constants set in the initializer.
 
 %include Examples/Snippets/Client/Notifications.swift capabilities
 
@@ -535,7 +534,7 @@ Declare a capability for each handler you register; nothing is inferred. `capabi
 | Sent | Once, in `initialize` | In `_meta["io.modelcontextprotocol/clientCapabilities"]` of every request |
 | Checked by an SDK server | In strict mode, before it sends a request to the client | On every input-required result; -32021 when a capability is missing |
 
-The server's capabilities and extensions are in `serverCapabilities` after `connect`.
+The server's capabilities and extensions are in `connectionInfo?.capabilities` after `connect`.
 
 ## Errors
 

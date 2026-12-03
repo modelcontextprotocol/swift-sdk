@@ -50,11 +50,11 @@ private struct Connection {
         let log = previous?.log ?? CapturingLogHandler()
         let (clientEnd, serverEnd) = InMemoryTransport.makePair(
             logger: Logger(label: "test") { _ in log })
-        let server = previous?.server ?? Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = previous?.server ?? Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         let connection = Connection(
             server: server,
             client: Client(
-                name: "c", version: "1",
+                info: .init(name: "c", version: "1"),
                 capabilities: .init(sampling: .init(), elicitation: .init(), roots: .init()),
                 configuration: configuration),
             log: log)
@@ -205,7 +205,7 @@ struct RequestAssociationTests {
     func statelessOnlyServer() async throws {
         let (_, serverEnd) = InMemoryTransport.makePair()
         let server = Server(
-            name: "s", version: "1", capabilities: .init(),
+            info: .init(name: "s", version: "1"), capabilities: .init(),
             configuration: .init(protocolVersions: Version.stateless))
         try await server.start(transport: serverEnd)
         defer { Task { await server.stop() } }
@@ -217,7 +217,7 @@ struct RequestAssociationTests {
     @Test("Behind a sessionless transport a request outside a handler throws")
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func sessionlessOutsideHandler() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init())
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init())
         try await server.start(transport: StatelessHTTPServerTransport())
         defer { Task { await server.stop() } }
         #expect(

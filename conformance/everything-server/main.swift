@@ -56,8 +56,7 @@ actor ServerState {
 
 func createConformanceServer(state: ServerState, transport: any Transport) async -> Server {
     let server = Server(
-        name: "mcp-conformance-test-server",
-        version: "1.0.0",
+        info: .init(name: "mcp-conformance-test-server", version: "1.0.0"),
         capabilities: Server.Capabilities(
             completions: .init(),
             logging: .init(),

@@ -6,7 +6,7 @@ import MCP
 // snippet: tasks-server
 /// A server whose `report` tool runs as a task when the client can use one.
 func makeReportServer(tasks: TaskManager = TaskManager()) async -> Server {
-    let server = Server(name: "reports", version: "1.0.0", capabilities: .init(tools: .init()))
+    let server = Server(info: .init(name: "reports", version: "1.0.0"), capabilities: .init(tools: .init()))
     await server.serveTasks(with: tasks)
     await server.setHandler(for: ListTools.self) { _, _ in
         .init(tools: [

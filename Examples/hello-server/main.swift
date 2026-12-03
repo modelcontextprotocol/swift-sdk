@@ -14,8 +14,7 @@ import Foundation
 import MCP
 
 let server = Server(
-    name: "hello-server",
-    version: "1.0.0",
+    info: .init(name: "hello-server", version: "1.0.0"),
     capabilities: .init(tools: .init()))
 
 await server.setHandler(for: ListTools.self) { _, _ in

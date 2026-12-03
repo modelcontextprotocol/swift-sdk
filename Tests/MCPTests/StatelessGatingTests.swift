@@ -29,7 +29,7 @@ private func makeServer(
     admissionCheck: Server.AdmissionCheck? = nil
 ) async -> Server {
     let server = Server(
-        name: "gated", version: "1", capabilities: .init(tools: .init()), configuration: configuration,
+        info: .init(name: "gated", version: "1"), capabilities: .init(tools: .init()), configuration: configuration,
         admissionCheck: admissionCheck)
     await server.setHandler(for: CallTool.self) { _, context in
         await calls.record(context.clientInfo?.name)
@@ -141,7 +141,7 @@ struct StatelessGatingTests {
         // 2. An application Initialize handler is still gated by admissionCheck.
         let customHandlerRan = Calls()
         let customServer = Server(
-            name: "custom", version: "1",
+            info: .init(name: "custom", version: "1"),
             admissionCheck: { context in
                 guard context.clientInfo?.name == "allowed" else {
                     throw MCPError.invalidRequest("Blocked before custom initialize")
@@ -484,7 +484,7 @@ struct StatefulStatelessBoundaryTests {
 
     @Test("An empty _meta version on a session reaches the server and is -32602")
     func emptyMetaVersion() async throws {
-        let server = Server(name: "empty", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "empty", version: "1"), capabilities: .init(tools: .init()))
         await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
         let transport = StatefulHTTPServerTransport(validators: [])
         try await server.start(transport: transport)
@@ -727,7 +727,7 @@ struct StatelessTransportExchangeTests {
     @Test("A request cancelled with notifications/cancelled stops its handler and returns")
     func cancellationStopsHandler() async throws {
         let observed = CancellationObserved()
-        let server = Server(name: "cancel", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "cancel", version: "1"), capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { _, _ in
             await observed.started()
             do {

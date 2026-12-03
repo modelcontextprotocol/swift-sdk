@@ -12,7 +12,7 @@ The parameters of `Server.init`:
 
 | Parameter | Purpose |
 | --- | --- |
-| `name`, `version`, `title`, `description`, `websiteUrl`, `icons` | Sent as `serverInfo` in the `initialize` result, and as `_meta["io.modelcontextprotocol/serverInfo"]` on every stateless result, icons included: prefer `https` icon URLs to large `data:` URLs, which every result repeats. |
+| `info` | An `Implementation` (`name`, `version`, `title`, `description`, `websiteURL`, `icons`). Sent as `serverInfo` in the `initialize` result, and as `_meta["io.modelcontextprotocol/serverInfo"]` on every stateless result, icons included: prefer `https` icon URLs to large `data:` URLs, which every result repeats. |
 | `instructions` | Usage hints for the client's model. Sent in the `initialize` and `server/discover` results. |
 | `capabilities` | The features the server provides. See [Capabilities and extensions](#capabilities-and-extensions). |
 | `configuration` | `isStrict`, served protocol versions and cache hints. |
@@ -490,7 +490,7 @@ A Server Card is a public JSON document that describes a server before a client 
 
 %include Examples/Snippets/Server/ServerCards.swift server-card
 
-- `ServerCard(info:endpoint:protocolVersions:name:description:)` takes the identity from `Server.Info` and adds one Streamable HTTP remote. A card needs a name in reverse-DNS format with one `/`, such as `com.example/weather`, and a description of 1 to 100 characters. Give the server the same name: a client compares the card with the `serverInfo` it gets when it connects.
+- `ServerCard(info:endpoint:protocolVersions:name:description:)` takes the identity from `Implementation` and adds one Streamable HTTP remote. A card needs a name in reverse-DNS format with one `/`, such as `com.example/weather`, and a description of 1 to 100 characters. Give the server the same name: a client compares the card with the `serverInfo` it gets when it connects.
 - `ServerCardResponder` checks the card when you create it. It answers GET `<endpointPath>/server-card` with `application/mcp-server-card+json`, an `ETag`, `Cache-Control: public, max-age=3600` (`maxAge:`) and `Access-Control-Allow-Origin: *`. A GET with an `If-None-Match` that matches the `ETag` gets 304 and no body, `HEAD` gets the headers (with `Content-Length`), `OPTIONS` gets 204 for a CORS preflight, and other methods get 405.
 - Call `response(to:)` before the MCP endpoint, as the snippet does. When the card's path reaches a transport, put the responder first in its pipeline instead.
 - A card is public: put no credentials, internal hosts or user data in it, and serve it over https.
@@ -727,7 +727,7 @@ struct MCPService: Service {
     }
 }
 
-let server = Server(name: "MyServer", version: "1.0.0", capabilities: .init(tools: .init()))
+let server = Server(info: .init(name: "MyServer", version: "1.0.0"), capabilities: .init(tools: .init()))
 // Register your handlers here.
 let service = ServiceGroupConfiguration.ServiceConfiguration(
     service: MCPService(server: server),

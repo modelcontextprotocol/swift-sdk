@@ -34,7 +34,8 @@ let conformanceProtocolMode: Client.ProtocolMode = {
 /// A client configured for the harness leg.
 func makeConformanceClient(capabilities: Client.Capabilities = .init()) -> Client {
     Client(
-        name: "test-client", version: "1.0.0", capabilities: capabilities,
+        info: .init(name: "test-client", version: "1.0.0"),
+        capabilities: capabilities,
         configuration: .init(protocolMode: conformanceProtocolMode))
 }
 

@@ -11,9 +11,7 @@ A `Server` is an actor. You create it with a name, a version and the capabilitie
 ```swift
 func makeServer() -> Server {
     Server(
-        name: "weather",
-        version: "1.0.0",
-        title: "Weather",
+        info: .init(name: "weather", version: "1.0.0", title: "Weather"),
         instructions: "Use get_weather for current conditions.",
         capabilities: .init(
             logging: .init(),
@@ -27,7 +25,7 @@ The parameters of `Server.init`:
 
 | Parameter | Purpose |
 | --- | --- |
-| `name`, `version`, `title`, `description`, `websiteUrl`, `icons` | Sent as `serverInfo` in the `initialize` result, and as `_meta["io.modelcontextprotocol/serverInfo"]` on every stateless result, icons included: prefer `https` icon URLs to large `data:` URLs, which every result repeats. |
+| `info` | An `Implementation` (`name`, `version`, `title`, `description`, `websiteURL`, `icons`). Sent as `serverInfo` in the `initialize` result, and as `_meta["io.modelcontextprotocol/serverInfo"]` on every stateless result, icons included: prefer `https` icon URLs to large `data:` URLs, which every result repeats. |
 | `instructions` | Usage hints for the client's model. Sent in the `initialize` and `server/discover` results. |
 | `capabilities` | The features the server provides. See [Capabilities and extensions](#capabilities-and-extensions). |
 | `configuration` | `isStrict`, served protocol versions and cache hints. |
@@ -48,8 +46,7 @@ A server for handshake clients only lists `Version.handshake`:
 /// before `initialize`.
 func makeHandshakeOnlyServer() -> Server {
     Server(
-        name: "legacy",
-        version: "1.0.0",
+        info: .init(name: "legacy", version: "1.0.0"),
         capabilities: .init(tools: .init()),
         configuration: .init(
             isStrict: true,
@@ -576,7 +573,7 @@ actor ToolCatalog {
 
 func makeDynamicServer() async -> (Server, ToolCatalog) {
     let server = Server(
-        name: "dynamic", version: "1.0.0",
+        info: .init(name: "dynamic", version: "1.0.0"),
         // listChanged: true, or listen streams do not carry tool changes.
         capabilities: .init(tools: .init(listChanged: true)))
     let catalog = ToolCatalog(server: server)
@@ -798,8 +795,7 @@ func makeClusteredServer(
     authenticatedUser: @escaping @Sendable (HTTPRequest) -> String?
 ) throws -> Server {
     Server(
-        name: "deployer",
-        version: "1.0.0",
+        info: .init(name: "deployer", version: "1.0.0"),
         capabilities: .init(tools: .init()),
         requestStateProtection: try RequestStateProtection(
             keys: [currentKey, previousKey],  // keys[0] seals; every key verifies
@@ -841,7 +837,7 @@ final class StoredRequestState: RequestStateCodec, @unchecked Sendable {
 
 func makeServerWithStoredState() -> Server {
     Server(
-        name: "deployer", version: "1.0.0", capabilities: .init(tools: .init()),
+        info: .init(name: "deployer", version: "1.0.0"), capabilities: .init(tools: .init()),
         requestStateProtection: RequestStateProtection(codec: StoredRequestState()))
 }
 ```
@@ -854,7 +850,7 @@ func makeServerWithStoredState() -> Server {
 /// business logic, such as a page number.
 func makeServerWithPlainState() -> Server {
     Server(
-        name: "pager", version: "1.0.0", capabilities: .init(tools: .init()),
+        info: .init(name: "pager", version: "1.0.0"), capabilities: .init(tools: .init()),
         requestStateProtection: nil)
 }
 ```
@@ -877,7 +873,7 @@ One handler serves both. Set the server up with `serveTasks(with:)`, declare eac
 ```swift
 /// A server whose `report` tool runs as a task when the client can use one.
 func makeReportServer(tasks: TaskManager = TaskManager()) async -> Server {
-    let server = Server(name: "reports", version: "1.0.0", capabilities: .init(tools: .init()))
+    let server = Server(info: .init(name: "reports", version: "1.0.0"), capabilities: .init(tools: .init()))
     await server.serveTasks(with: tasks)
     await server.setHandler(for: ListTools.self) { _, _ in
         .init(tools: [
@@ -1005,7 +1001,7 @@ A skill is a directory of files with a `SKILL.md` at its root, whose YAML frontm
 /// `pdf-processing/SKILL.md`, `pdf-processing/references/FORMS.md`, ...
 func makeSkillsServer(directory: URL) async throws -> Server {
     let server = Server(
-        name: "docs", version: "1.0.0", capabilities: .init(resources: .init(listChanged: true)))
+        info: .init(name: "docs", version: "1.0.0"), capabilities: .init(resources: .init(listChanged: true)))
     var skills: [SkillPackage] = []
     for entry in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
         guard (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
@@ -1102,7 +1098,7 @@ A Server Card is a public JSON document that describes a server before a client 
 /// name is in reverse-DNS format, and the server uses the same name.
 func makeServerCard() throws -> ServerCardResponder {
     let card = ServerCard(
-        info: Server.Info(name: "com.example/weather", version: "1.2.0", title: "Weather"),
+        info: Implementation(name: "com.example/weather", version: "1.2.0", title: "Weather"),
         endpoint: URL(string: "https://mcp.example.com/mcp")!,
         protocolVersions: Server.Configuration.default.protocolVersions,
         description: "Current weather for a city.")
@@ -1118,7 +1114,7 @@ func route(_ request: HTTPRequest, card: ServerCardResponder, mcp: StatelessHTTP
 }
 ```
 
-- `ServerCard(info:endpoint:protocolVersions:name:description:)` takes the identity from `Server.Info` and adds one Streamable HTTP remote. A card needs a name in reverse-DNS format with one `/`, such as `com.example/weather`, and a description of 1 to 100 characters. Give the server the same name: a client compares the card with the `serverInfo` it gets when it connects.
+- `ServerCard(info:endpoint:protocolVersions:name:description:)` takes the identity from `Implementation` and adds one Streamable HTTP remote. A card needs a name in reverse-DNS format with one `/`, such as `com.example/weather`, and a description of 1 to 100 characters. Give the server the same name: a client compares the card with the `serverInfo` it gets when it connects.
 - `ServerCardResponder` checks the card when you create it. It answers GET `<endpointPath>/server-card` with `application/mcp-server-card+json`, an `ETag`, `Cache-Control: public, max-age=3600` (`maxAge:`) and `Access-Control-Allow-Origin: *`. A GET with an `If-None-Match` that matches the `ETag` gets 304 and no body, `HEAD` gets the headers (with `Content-Length`), `OPTIONS` gets 204 for a CORS preflight, and other methods get 405.
 - Call `response(to:)` before the MCP endpoint, as the snippet does. When the card's path reaches a transport, put the responder first in its pipeline instead.
 - A card is public: put no credentials, internal hosts or user data in it, and serve it over https.
@@ -1132,7 +1128,7 @@ MCP Apps (SEP-1865) lets a tool show its results in an interactive HTML view, wh
 /// A weather tool whose results a view renders, and a tool that only the view
 /// calls.
 func makeWeatherAppServer() async throws -> Server {
-    let server = Server(name: "weather", version: "1.0.0", capabilities: .init(tools: .init()))
+    let server = Server(info: .init(name: "weather", version: "1.0.0"), capabilities: .init(tools: .init()))
     let dashboard = try UIResource(
         uri: "ui://weather/dashboard.html", name: "dashboard", title: "Weather dashboard",
         html: "<!DOCTYPE html><html><body><div id=\"weather\"></div></body></html>",
@@ -1278,7 +1274,7 @@ The SDK fills in hints the handler leaves `nil`, from `Configuration.cacheHints`
 ```swift
 func makeCachingServer() -> Server {
     Server(
-        name: "catalog", version: "1.0.0",
+        info: .init(name: "catalog", version: "1.0.0"),
         capabilities: .init(resources: .init(), tools: .init()),
         configuration: .init(
             cacheHints: [
@@ -1359,7 +1355,7 @@ The eras choose the level differently:
 @available(*, deprecated, message: "Uses the deprecated logging API (SEP-2577)")
 func makeLoggingServer() async -> Server {
     let server = Server(
-        name: "deployer", version: "1.0.0",
+        info: .init(name: "deployer", version: "1.0.0"),
         capabilities: .init(logging: .init(), tools: .init()))
     await server.setHandler(for: CallTool.self) { _, context in
         try await context.log(level: .info, logger: "deploy", data: ["message": "starting"])
@@ -1450,7 +1446,7 @@ let auditExtension = "com.example/audit"
 
 func makeServerWithExtension() -> Server {
     Server(
-        name: "audited", version: "1.0.0",
+        info: .init(name: "audited", version: "1.0.0"),
         capabilities: .init(
             completions: .init(),
             tools: .init(listChanged: true),
@@ -1513,8 +1509,7 @@ Pass an `admissionCheck` (`Server.AdmissionCheck`) to `Server.init` to gate requ
 /// Creates a server with an admission check that runs for `initialize` and stateless requests.
 func makeAdmittedServer() -> Server {
     Server(
-        name: "example",
-        version: "1.0.0",
+        info: .init(name: "example", version: "1.0.0"),
         capabilities: .init(tools: .init()),
         admissionCheck: { context in
             guard context.clientInfo?.name != "blocked-client" else {
@@ -1578,7 +1573,7 @@ struct MCPService: Service {
     }
 }
 
-let server = Server(name: "MyServer", version: "1.0.0", capabilities: .init(tools: .init()))
+let server = Server(info: .init(name: "MyServer", version: "1.0.0"), capabilities: .init(tools: .init()))
 // Register your handlers here.
 let service = ServiceGroupConfiguration.ServiceConfiguration(
     service: MCPService(server: server),

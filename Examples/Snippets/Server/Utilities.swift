@@ -31,7 +31,7 @@ func registerCompletions(on server: Server) async {
 @available(*, deprecated, message: "Uses the deprecated logging API (SEP-2577)")
 func makeLoggingServer() async -> Server {
     let server = Server(
-        name: "deployer", version: "1.0.0",
+        info: .init(name: "deployer", version: "1.0.0"),
         capabilities: .init(logging: .init(), tools: .init()))
     await server.setHandler(for: CallTool.self) { _, context in
         try await context.log(level: .info, logger: "deploy", data: ["message": "starting"])

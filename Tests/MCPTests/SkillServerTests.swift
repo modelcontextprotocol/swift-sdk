@@ -298,7 +298,7 @@ struct SkillServerTests {
     private func server(
         listInResources: Bool = true, appResources: [Resource]? = nil, appPageSize: Int = 1
     ) async throws -> WireExchange {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         if let appResources {
             await server.setHandler(for: ListResources.self) { params, _ in
                 let start = Int(params.cursor ?? "0") ?? 0
@@ -437,7 +437,7 @@ struct SkillServerTests {
 
     @Test("resources/list: a paged catalog follows the application's last page")
     func compositePaged() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(resources: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(resources: .init()))
         await server.setHandler(for: ListResources.self) { params, _ in
             params.cursor == nil
                 ? .init(resources: [Resource(name: "one", uri: "app://1")], nextCursor: "next")
@@ -476,7 +476,7 @@ struct SkillServerTests {
 
     @Test("Without the extension, skills/* and resources/directory/read are -32601")
     func undeclared() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(resources: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(resources: .init()))
         let wire = WireExchange(server: server)
         try await wire.start()
         defer { Task { await wire.stop() } }

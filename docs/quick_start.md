@@ -45,8 +45,7 @@ import Foundation
 import MCP
 
 let server = Server(
-    name: "hello-server",
-    version: "1.0.0",
+    info: .init(name: "hello-server", version: "1.0.0"),
     capabilities: .init(tools: .init()))
 
 await server.setHandler(for: ListTools.self) { _, _ in
@@ -131,7 +130,7 @@ Then connect, list the tools and call `greet`:
 let transport = StdioTransport(
     input: FileDescriptor(rawValue: fromServer.fileHandleForReading.fileDescriptor),
     output: FileDescriptor(rawValue: toServer.fileHandleForWriting.fileDescriptor))
-let client = Client(name: "hello-client", version: "1.0.0")
+let client = Client(info: .init(name: "hello-client", version: "1.0.0"))
 try await client.connect(transport: transport)
 
 let tools = try await client.listTools().tools
@@ -190,7 +189,7 @@ func greetInProcess() async throws -> String {
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
 
-    let client = Client(name: "hello-client", version: "1.0.0")
+    let client = Client(info: .init(name: "hello-client", version: "1.0.0"))
     try await client.connect(transport: clientTransport)
     let content = try await client.callTool(name: "greet", arguments: ["name": "Swift"]).content
 
@@ -238,7 +237,7 @@ older servers:
 /// Connects to an MCP server over Streamable HTTP.
 func connectOverHTTP(to endpoint: URL) async throws -> Client {
     let transport = HTTPClientTransport(endpoint: endpoint)
-    let client = Client(name: "hello-client", version: "1.0.0")
+    let client = Client(info: .init(name: "hello-client", version: "1.0.0"))
     try await client.connect(transport: transport)
     return client
 }

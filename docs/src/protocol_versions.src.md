@@ -203,11 +203,11 @@ the `_meta` envelope of the requested version, then:
 
 %include Examples/Snippets/Guides/ProtocolVersions.swift versions-client-connect
 
-After `connect`, `negotiatedProtocolVersion`, `serverInfo`,
-`serverCapabilities` and `isStateless` describe the connection, and `connect`
-returns the same in a `Client.ConnectionInfo`. On a stateless connection,
-`serverInfo` comes from the `_meta` of the `server/discover` result and is
-`nil` when the server sent none.
+After `connect`, `client.connectionInfo` holds a `Client.ConnectionInfo`
+describing the connection (`protocolVersion`, `serverInfo`, `capabilities`,
+`instructions` and `isStateless`), the same value `connect` returns. On a
+stateless connection, `serverInfo` comes from the `_meta` of the
+`server/discover` result and is `nil` when the server sent none.
 
 ### Stateless connections
 

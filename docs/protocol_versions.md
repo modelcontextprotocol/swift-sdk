@@ -252,21 +252,21 @@ the `_meta` envelope of the requested version, then:
 /// Connects in automatic mode and reports the outcome.
 func connectAutomatically(over transport: any Transport) async throws -> (Client, String, Bool) {
     let client = Client(
-        name: "app", version: "1.0.0", configuration: .init(protocolMode: .automatic))
+        info: .init(name: "app", version: "1.0.0"), configuration: .init(protocolMode: .automatic))
     let result = try await client.connect(transport: transport)
-    // The same value as `client.negotiatedProtocolVersion`.
+    // The same value as `client.connectionInfo?.protocolVersion`.
     let version = result.protocolVersion
     // `true` after `server/discover`: every request then carries `_meta`.
-    let stateless = await client.isStateless
+    let stateless = await client.connectionInfo?.isStateless ?? false
     return (client, version, stateless)
 }
 ```
 
-After `connect`, `negotiatedProtocolVersion`, `serverInfo`,
-`serverCapabilities` and `isStateless` describe the connection, and `connect`
-returns the same in a `Client.ConnectionInfo`. On a stateless connection,
-`serverInfo` comes from the `_meta` of the `server/discover` result and is
-`nil` when the server sent none.
+After `connect`, `client.connectionInfo` holds a `Client.ConnectionInfo`
+describing the connection (`protocolVersion`, `serverInfo`, `capabilities`,
+`instructions` and `isStateless`), the same value `connect` returns. On a
+stateless connection, `serverInfo` comes from the `_meta` of the
+`server/discover` result and is `nil` when the server sent none.
 
 ### Stateless connections
 

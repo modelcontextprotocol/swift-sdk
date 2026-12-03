@@ -209,7 +209,7 @@ struct SamplingTests {
     @Test("Client sampling handler registration")
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testClientSamplingHandlerRegistration() async throws {
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         // Test that sampling handler can be registered
         let handlerClient = await client.withSamplingHandler { parameters in
@@ -497,13 +497,11 @@ struct SamplingIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "SamplingHandlerTestServer",
-            version: "1.0"
+            info: .init(name: "SamplingHandlerTestServer", version: "1.0")
         )
 
         let client = Client(
-            name: "SamplingHandlerTestClient",
-            version: "1.0",
+            info: .init(name: "SamplingHandlerTestClient", version: "1.0"),
             configuration: .handshake
         )
 
@@ -544,13 +542,11 @@ struct SamplingIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "SamplingRequestTestServer",
-            version: "1.0"
+            info: .init(name: "SamplingRequestTestServer", version: "1.0")
         )
 
         let client = Client(
-            name: "SamplingTestClient",
-            version: "1.0",
+            info: .init(name: "SamplingTestClient", version: "1.0"),
             configuration: .init(protocolMode: .handshake, maximumContextInclusion: allServers)
         )
 
@@ -715,14 +711,12 @@ struct SamplingIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "ErrorTestServer",
-            version: "1.0"
+            info: .init(name: "ErrorTestServer", version: "1.0")
         )
 
         // Client WITHOUT sampling capability
         let client = Client(
-            name: "ErrorTestClient",
-            version: "1.0",
+            info: .init(name: "ErrorTestClient", version: "1.0"),
             configuration: .handshake
         )
 
@@ -751,14 +745,12 @@ struct SamplingIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "StrictTestServer",
-            version: "1.0",
+            info: .init(name: "StrictTestServer", version: "1.0"),
             configuration: .strict
         )
 
         let client = Client(
-            name: "StrictTestClient",
-            version: "1.0",
+            info: .init(name: "StrictTestClient", version: "1.0"),
             capabilities: .init(sampling: .init()),
             configuration: .strictHandshake
         )
@@ -800,15 +792,13 @@ struct SamplingIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "StrictTestServer",
-            version: "1.0",
+            info: .init(name: "StrictTestServer", version: "1.0"),
             configuration: .strict
         )
 
         // Client WITHOUT sampling capability in strict mode
         let client = Client(
-            name: "StrictTestClient",
-            version: "1.0",
+            info: .init(name: "StrictTestClient", version: "1.0"),
             capabilities: .init(),
             configuration: .strictHandshake
         )
@@ -834,15 +824,13 @@ struct SamplingIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "NonStrictTestServer",
-            version: "1.0",
+            info: .init(name: "NonStrictTestServer", version: "1.0"),
             configuration: .default  // Non-strict mode
         )
 
         // Client WITHOUT sampling capability in non-strict mode
         let client = Client(
-            name: "NonStrictTestClient",
-            version: "1.0",
+            info: .init(name: "NonStrictTestClient", version: "1.0"),
             capabilities: .init(),
             configuration: .handshake
         )
@@ -1004,9 +992,9 @@ struct SamplingIntegrationTests {
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testCancellingRequestSamplingWithdrawsRequest() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        let server = Server(name: "SamplingCancelServer", version: "1.0")
+        let server = Server(info: .init(name: "SamplingCancelServer", version: "1.0"))
         let client = Client(
-            name: "SamplingCancelClient", version: "1.0",
+            info: .init(name: "SamplingCancelClient", version: "1.0"),
             capabilities: .init(sampling: .init()), configuration: .handshake)
         let started = Flag()
         let handlerCancelled = Flag()
@@ -1040,7 +1028,7 @@ struct SamplingIntegrationTests {
     @Test("Cancelling requestSampling sends notifications/cancelled for its request", .timeLimit(.minutes(1)))
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testCancellingRequestSamplingSendsCancelledNotification() async throws {
-        let server = Server(name: "SamplingCancelServer", version: "1.0")
+        let server = Server(info: .init(name: "SamplingCancelServer", version: "1.0"))
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let peer = RawPeer(clientEnd)
@@ -1067,7 +1055,7 @@ struct SamplingIntegrationTests {
     @Test("A request cancelled before it is sent is not sent", .timeLimit(.minutes(1)))
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testCancelledRequestSamplingIsNotSent() async throws {
-        let server = Server(name: "SamplingCancelServer", version: "1.0")
+        let server = Server(info: .init(name: "SamplingCancelServer", version: "1.0"))
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let peer = RawPeer(clientEnd)
@@ -1107,7 +1095,7 @@ struct SamplingContextInclusionCapTests {
         configuration: Client.Configuration, requested: Sampling.ContextInclusion?
     ) async throws -> [Sampling.ContextInclusion?] {
         let handshake = configuration.protocolMode == .handshake
-        let server = Server(name: "CapTestServer", version: "1.0", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "CapTestServer", version: "1.0"), capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { params, context in
             if handshake {
                 _ = try await context.requestSampling(
@@ -1122,7 +1110,7 @@ struct SamplingContextInclusionCapTests {
         try await server.start(transport: serverTransport)
 
         let client = Client(
-            name: "CapTestClient", version: "1.0",
+            info: .init(name: "CapTestClient", version: "1.0"),
             capabilities: .init(sampling: .init(context: .init())), configuration: configuration)
         let seen = Seen()
         await client.withSamplingHandler { parameters in

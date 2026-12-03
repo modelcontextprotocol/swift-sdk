@@ -27,7 +27,7 @@ actor ToolCatalog {
 
 func makeDynamicServer() async -> (Server, ToolCatalog) {
     let server = Server(
-        name: "dynamic", version: "1.0.0",
+        info: .init(name: "dynamic", version: "1.0.0"),
         // listChanged: true, or listen streams do not carry tool changes.
         capabilities: .init(tools: .init(listChanged: true)))
     let catalog = ToolCatalog(server: server)

@@ -30,7 +30,7 @@ private func makeServer(
     admissionCheck: Server.AdmissionCheck? = nil
 ) async -> Server {
     let server = Server(
-        name: "fixes", version: "1.0",
+        info: .init(name: "fixes", version: "1.0"),
         capabilities: .init(logging: .init(), tools: .init()), configuration: configuration,
         admissionCheck: admissionCheck)
     await server.setHandler(for: ListTools.self) { _, _ in
@@ -77,7 +77,7 @@ struct RequestLifecycleTests {
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let recorder = RecordingTransport(clientEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         try await client.connect(transport: recorder)
 
         for _ in 0..<20 {
@@ -109,7 +109,7 @@ struct RequestLifecycleTests {
         let server = await makeServer()
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         let listed = Flag()
         await client.addNotificationHandler(for: LogMessageNotification.self) { _ in
             _ = try await client.listTools()
@@ -130,7 +130,7 @@ struct RequestLifecycleTests {
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = Client(
-            name: "c", version: "1", capabilities: .init(sampling: .init()), configuration: .handshake)
+            info: .init(name: "c", version: "1"), capabilities: .init(sampling: .init()), configuration: .handshake)
         await client.withSamplingHandler { _ in
             let tools = try await client.listTools().tools
             return .init(model: "m", role: .assistant, content: .text("\(tools.count) tools"))
@@ -149,7 +149,7 @@ struct RequestLifecycleTests {
         try await serverEnd.connect()
         let replies = await serverEnd.receive()
         let client = Client(
-            name: "c", version: "1", capabilities: .init(roots: .init()), configuration: .handshake)
+            info: .init(name: "c", version: "1"), capabilities: .init(roots: .init()), configuration: .handshake)
         let started = Flag()
         let cancelled = Flag()
         await client.withRootsHandler {
@@ -194,7 +194,7 @@ struct RequestLifecycleTests {
         let server = await makeServer()
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         let handled = Flag()
         await client.addNotificationHandler(for: ProgressNotification.self) { _ in
             try await Task.sleep(for: .milliseconds(50))
@@ -209,7 +209,7 @@ struct RequestLifecycleTests {
 
     @Test("A response waits only for progress of its own token, not of a canonically equivalent one")
     func progressTokensMatchExactly() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { params, context in
             if params.name == "b" {
                 try await context.reportProgress(1)
@@ -218,7 +218,7 @@ struct RequestLifecycleTests {
         }
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         let entered = Flag()
         let gate = AsyncStream<Void>.makeStream()
         await client.addNotificationHandler(for: ProgressNotification.self) { _ in
@@ -253,7 +253,7 @@ struct RequestLifecycleTests {
         let server = await makeServer()
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         let finished = Flag()
         let gate = AsyncStream<RequestHandle<CallTool.Result>>.makeStream()
         await client.addNotificationHandler(for: LogMessageNotification.self) { _ in
@@ -279,7 +279,7 @@ struct RequestLifecycleTests {
         let server = await makeServer()
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         let answered = Flag()
         await client.addNotificationHandler(for: CancelledNotification.self) { _ in
             _ = try await client.callTool(name: "era")
@@ -297,7 +297,7 @@ struct RequestLifecycleTests {
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await serverEnd.connect()
         var incoming = await serverEnd.receive().makeAsyncIterator()
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         let connecting = Task { try await client.connect(transport: clientEnd) }
         let initialize = try JSONDecoder().decode(Value.self, from: try #require(await incoming.next()))
         let id = try #require(initialize.objectValue?["id"])
@@ -324,7 +324,7 @@ struct RequestLifecycleTests {
 
     @Test("cancelRequest during a later round of an exchange sends one notifications/cancelled")
     func cancelRoundOnce() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         let retried = Flag()
         let retryCancelled = Flag()
         await server.setHandler(for: CallTool.self) { params, _ in
@@ -343,10 +343,10 @@ struct RequestLifecycleTests {
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let recorder = RecordingTransport(clientEnd)
-        let client = Client(name: "c", version: "1", capabilities: .init(elicitation: .init()))
+        let client = Client(info: .init(name: "c", version: "1"), capabilities: .init(elicitation: .init()))
         await client.setElicitationHandler { _, _ in .init(action: .accept, content: [:]) }
         try await client.connect(transport: recorder)
-        #expect(await client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == true)
 
         let context = try await client.send(CallTool.request(.init(name: "slow")))
         #expect(await eventually { await retried.isSet })
@@ -369,7 +369,7 @@ struct RequestLifecycleTests {
         let (firstEnd, silentEnd) = InMemoryTransport.makePair()
         try await silentEnd.connect()
         var probes = await silentEnd.receive().makeAsyncIterator()
-        let client = Client(name: "c", version: "1")
+        let client = Client(info: .init(name: "c", version: "1"))
         let connecting = Task { try await client.connect(transport: firstEnd) }
         let discover = try JSONDecoder().decode(Value.self, from: try #require(await probes.next()))
         #expect(discover.objectValue?["method"] == "server/discover")
@@ -381,7 +381,7 @@ struct RequestLifecycleTests {
         let recorder = RecordingTransport(secondEnd)
         try await client.connect(transport: recorder)
         await #expect(throws: MCPError.connectionClosed) { try await connecting.value }
-        #expect(await client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == true)
         #expect(await !recorder.methods.contains(Initialize.name))
         await client.disconnect()
         await server.stop()
@@ -395,7 +395,7 @@ struct ServerToClientLimitTests {
     private func connected(
         configuration: Client.Configuration = .handshake, capabilities: Client.Capabilities = .init(roots: .init())
     ) async throws -> (Client, InMemoryTransport, AsyncThrowingStream<Data, Swift.Error>.Iterator) {
-        let client = Client(name: "c", version: "1", capabilities: capabilities, configuration: configuration)
+        let client = Client(info: .init(name: "c", version: "1"), capabilities: capabilities, configuration: configuration)
         let (serverEnd, incoming) = try await connect(client)
         return (client, serverEnd, incoming)
     }
@@ -557,7 +557,7 @@ struct ServerToClientLimitTests {
         logger: Logger? = nil, unblockOnDisconnect: Bool = true
     ) async throws -> (Client, StallingSendTransport, InMemoryTransport, AsyncThrowingStream<Data, Swift.Error>.Iterator)
     {
-        let client = Client(name: "c", version: "1", capabilities: capabilities, configuration: configuration)
+        let client = Client(info: .init(name: "c", version: "1"), capabilities: capabilities, configuration: configuration)
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         let stalling = StallingSendTransport(clientEnd, logger: logger, unblockOnDisconnect: unblockOnDisconnect)
         try await serverEnd.connect()
@@ -576,7 +576,7 @@ struct ServerToClientLimitTests {
 
     /// Connects a 2026-07-28 stateless client through a `StallingSendTransport`.
     private func connectedStatelessStalling() async throws -> (Client, StallingSendTransport, InMemoryTransport) {
-        let client = Client(name: "c", version: "1")
+        let client = Client(info: .init(name: "c", version: "1"))
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         let stalling = StallingSendTransport(clientEnd)
         try await serverEnd.connect()
@@ -807,7 +807,7 @@ struct ServerToClientLimitTests {
     @Test("Stateless incoming request flood against a stalled peer caps in-flight sends")
     func statelessRefusalFloodBounded() async throws {
         let (client, stalling, serverEnd) = try await connectedStatelessStalling()
-        #expect(await client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == true)
         let drained = Flag()
         await client.addNotificationHandler(for: LogMessageNotification.self) { _ in await drained.set() }
 
@@ -1095,10 +1095,10 @@ struct BatchTests {
         let server = await makeServer()
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", capabilities: .init(elicitation: .init()))
+        let client = Client(info: .init(name: "c", version: "1"), capabilities: .init(elicitation: .init()))
         await client.setElicitationHandler { _, _ in .init(action: .accept, content: [:]) }
         try await client.connect(transport: clientEnd)
-        #expect(await client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == true)
 
         var era: RequestHandle<CallTool.Result>?
         var confirm: RequestHandle<CallTool.Result>?
@@ -1119,7 +1119,7 @@ struct BatchTests {
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let recorder = RecordingTransport(clientEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         try await client.connect(transport: recorder)
 
         var tasks: [RequestHandle<CallTool.Result>] = []
@@ -1143,7 +1143,7 @@ struct BatchTests {
         let server = await makeServer()
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         try await client.connect(transport: clientEnd)
 
         var added: RequestHandle<CallTool.Result>?
@@ -1161,7 +1161,7 @@ struct BatchTests {
     @Test("A batch whose send fails rejects withBatch and the returned tasks")
     func sendFailure() async throws {
         let transport = MockTransport()
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
 
         let answer = Task {
             try await transport.waitForSentMessages()
@@ -1204,7 +1204,7 @@ struct BatchTests {
     /// A handshake client connected to a server with a `square` tool and a
     /// `greeting` prompt, the ones the `withBatch` doc examples use.
     private func connectDocExampleServer() async throws -> (Client, Server) {
-        let server = Server(name: "s", version: "1", capabilities: .init(prompts: .init(), tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(prompts: .init(), tools: .init()))
         await server.setHandler(for: CallTool.self) { params, _ in
             let n = params.arguments?["n"]?.intValue ?? 0
             return .init(content: [.text("\(n * n)")])
@@ -1214,7 +1214,7 @@ struct BatchTests {
         }
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         try await client.connect(transport: clientEnd)
         return (client, server)
     }
@@ -1222,7 +1222,7 @@ struct BatchTests {
     /// A handshake client on a `MockTransport` whose `initialize` is answered.
     private func connectMockClient() async throws -> (Client, MockTransport) {
         let transport = MockTransport()
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         try await connectAnsweringInitialize(client, over: transport)
         return (client, transport)
     }
@@ -1283,7 +1283,7 @@ struct BatchTests {
         let server = await makeServer()
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         try await client.connect(transport: clientEnd)
 
         let tasks = try await client.withBatch { batch in
@@ -1331,10 +1331,10 @@ struct BatchTests {
 
     @Test("The body of withBatch runs on the calling actor")
     func bodyRunsOnCaller() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         try await client.connect(transport: clientEnd)
 
         let caller = BatchCaller()
@@ -1369,10 +1369,10 @@ struct BatchTests {
     func batchOutlivesClientScope() async throws {
         let escaped: Client.Batch
         do {
-            let server = Server(name: "s", version: "1")
+            let server = Server(info: .init(name: "s", version: "1"))
             let (clientEnd, serverEnd) = InMemoryTransport.makePair()
             try await server.start(transport: serverEnd)
-            let client = Client(name: "c", version: "1", configuration: .handshake)
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
             try await client.connect(transport: clientEnd)
             escaped = try await client.withBatch { $0 }
             await client.disconnect()
@@ -1390,7 +1390,7 @@ struct BatchTests {
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let recorder = RecordingTransport(clientEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         try await client.connect(transport: recorder)
 
         let tasks = try await client.withBatch { batch in
@@ -1414,17 +1414,17 @@ struct BatchTests {
 
     @Test("A batch whose body returns normally after a reconnect fails with connectionClosed and sends nothing")
     func normalReturnAfterReconnect() async throws {
-        let firstServer = Server(name: "s1", version: "1")
+        let firstServer = Server(info: .init(name: "s1", version: "1"))
         let (firstClientEnd, firstServerEnd) = InMemoryTransport.makePair()
         try await firstServer.start(transport: firstServerEnd)
         let firstRecorder = RecordingTransport(firstClientEnd)
 
-        let secondServer = Server(name: "s2", version: "1")
+        let secondServer = Server(info: .init(name: "s2", version: "1"))
         let (secondClientEnd, secondServerEnd) = InMemoryTransport.makePair()
         try await secondServer.start(transport: secondServerEnd)
         let secondRecorder = RecordingTransport(secondClientEnd)
 
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         try await client.connect(transport: firstRecorder)
 
         var added: RequestHandle<Ping.Result>?
@@ -1453,7 +1453,7 @@ struct BatchTests {
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await serverEnd.connect()
         var incoming = await serverEnd.receive().makeAsyncIterator()
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         let connecting = Task { try await client.connect(transport: clientEnd) }
         let initialize = try JSONDecoder().decode(Value.self, from: try #require(await incoming.next()))
         let initID = try #require(initialize.objectValue?["id"])
@@ -1565,7 +1565,7 @@ struct ServerReplyTests {
     @Test("A strict server takes notifications/cancelled from a 2026-07-28 client")
     func strictStatelessCancel() async throws {
         let server = Server(
-            name: "strict", version: "1", capabilities: .init(tools: .init()), configuration: .strict)
+            info: .init(name: "strict", version: "1"), capabilities: .init(tools: .init()), configuration: .strict)
         let started = Flag()
         let cancelled = Flag()
         await server.setHandler(for: CallTool.self) { _, _ in
@@ -1580,9 +1580,9 @@ struct ServerReplyTests {
         }
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .automatic))
         try await client.connect(transport: clientEnd)
-        #expect(await client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == true)
         let context = try await client.startToolCall(name: "slow")
         #expect(await eventually { await started.isSet })
         try await client.cancelRequest(context.id)

@@ -18,7 +18,7 @@ struct ProtocolSnippetTests {
 
     @Test func handlerContextReportsTheEra() async throws {
         let server = await makeLifecycleServer()
-        let client = Client(name: "example-client", version: "1.0.0")
+        let client = Client(info: .init(name: "example-client", version: "1.0.0"))
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         try await client.connect(transport: clientTransport)
@@ -33,7 +33,7 @@ struct ProtocolSnippetTests {
         let server = makeAdmittingServer()
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(name: "blocked", version: "1.0.0", configuration: .init(protocolMode: mode))
+        let client = Client(info: .init(name: "blocked", version: "1.0.0"), configuration: .init(protocolMode: mode))
         await #expect(throws: MCPError.self) { try await client.connect(transport: clientTransport) }
         await client.disconnect()
         await server.stop()
@@ -113,8 +113,8 @@ struct ProtocolSnippetTests {
             Task { for await data in toClient { await clientTransport.deliver(data) } },
         ]
         defer { bridges.forEach { $0.cancel() } }
-        let server = Server(name: "example", version: "1.0.0")
-        let client = Client(name: "example-client", version: "1.0.0")
+        let server = Server(info: .init(name: "example", version: "1.0.0"))
+        let client = Client(info: .init(name: "example-client", version: "1.0.0"))
         try await server.start(transport: serverTransport)
         let result = try await client.connect(transport: clientTransport)
         #expect(result.serverInfo?.name == "example")
@@ -145,11 +145,11 @@ struct ProtocolSnippetTests {
     }
 
     @Test func resourceNotFoundIsMinus32602() async throws {
-        let server = Server(name: "example", version: "1.0.0", capabilities: .init(resources: .init()))
+        let server = Server(info: .init(name: "example", version: "1.0.0"), capabilities: .init(resources: .init()))
         await registerResourceNotFound(on: server)
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(name: "example-client", version: "1.0.0")
+        let client = Client(info: .init(name: "example-client", version: "1.0.0"))
         try await client.connect(transport: clientTransport)
         #expect(await classifyError(client) == -32602)
         await client.disconnect()

@@ -43,7 +43,7 @@
     let transport = StdioTransport(
         input: FileDescriptor(rawValue: fromServer.fileHandleForReading.fileDescriptor),
         output: FileDescriptor(rawValue: toServer.fileHandleForWriting.fileDescriptor))
-    let client = Client(name: "hello-client", version: "1.0.0")
+    let client = Client(info: .init(name: "hello-client", version: "1.0.0"))
     try await client.connect(transport: transport)
 
     let tools = try await client.listTools().tools

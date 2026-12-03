@@ -23,7 +23,7 @@ public enum Initialize: Method {
         /// The capabilities the client supports.
         public let capabilities: Client.Capabilities
         /// The name and version of the client implementation.
-        public let clientInfo: Client.Info
+        public let clientInfo: Implementation
 
         /// Creates `initialize` parameters.
         ///
@@ -31,7 +31,7 @@ public enum Initialize: Method {
         public init(
             protocolVersion: String = Version.latestHandshake,
             capabilities: Client.Capabilities,
-            clientInfo: Client.Info
+            clientInfo: Implementation
         ) {
             self.protocolVersion = protocolVersion
             self.capabilities = capabilities
@@ -51,7 +51,7 @@ public enum Initialize: Method {
                 try container.decodeIfPresent(Client.Capabilities.self, forKey: .capabilities)
                 ?? .init()
             clientInfo =
-                try container.decodeIfPresent(Client.Info.self, forKey: .clientInfo)
+                try container.decodeIfPresent(Implementation.self, forKey: .clientInfo)
                 ?? .init(name: "unknown", version: "0.0.0")
         }
     }
@@ -63,7 +63,7 @@ public enum Initialize: Method {
         /// The capabilities the server supports.
         public let capabilities: Server.Capabilities
         /// The name and version of the server implementation.
-        public let serverInfo: Server.Info
+        public let serverInfo: Implementation
         /// How to use the server, for inclusion in a model prompt.
         public let instructions: String?
         /// Result metadata.
@@ -80,7 +80,7 @@ public enum Initialize: Method {
         public init(
             protocolVersion: String,
             capabilities: Server.Capabilities,
-            serverInfo: Server.Info,
+            serverInfo: Implementation,
             instructions: String? = nil,
             meta: Metadata? = nil
         ) {
@@ -109,7 +109,7 @@ public enum Initialize: Method {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             protocolVersion = try container.decode(String.self, forKey: .protocolVersion)
             capabilities = try container.decode(Server.Capabilities.self, forKey: .capabilities)
-            serverInfo = try container.decode(Server.Info.self, forKey: .serverInfo)
+            serverInfo = try container.decode(Implementation.self, forKey: .serverInfo)
             instructions = try container.decodeIfPresent(String.self, forKey: .instructions)
             meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
         }

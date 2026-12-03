@@ -384,7 +384,7 @@ struct ProgressTests {
     @Test("Client notification updates should fire when server sends them")
     func testClientNotificationUpdates() async throws {
         let pair = InMemoryTransport.makePair()
-        let client = Client(name: "testClient", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "testClient", version: "1"), configuration: .handshake)
         let token = ProgressToken.random
 
         var progresses: [Double] = []
@@ -396,7 +396,7 @@ struct ProgressTests {
             }
         }
 
-        let server = Server(name: "testServer", version: "1")
+        let server = Server(info: .init(name: "testServer", version: "1"))
         let expectedToolCallResult = CallTool.Result(content: [.text("success")])
         await server.setHandler(for: CallTool.self) { _, context in
             for i in 1...5 {
@@ -442,7 +442,7 @@ struct ProgressTests {
     @Test("RequestHandle.progress yields updates in order, finishes at response, and notification handlers still run")
     func testRequestHandleProgressYieldsInOrderAndFinishesAtResponse() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { _, context in
             try await context.reportProgress(1, total: 3, message: "one")
             try await context.reportProgress(2, total: 3, message: "two")
@@ -458,7 +458,7 @@ struct ProgressTests {
         }
         let handlerSeen = Recorder()
 
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         await client.addNotificationHandler(for: ProgressNotification.self) { message in
             await handlerSeen.add(message.params.progress)
         }
@@ -483,14 +483,14 @@ struct ProgressTests {
     @Test("RequestHandle.progress yields nothing when request has no progress token")
     func testRequestHandleProgressWithoutTokenFinishesImmediately() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { _, _ in
             .init(content: [.text("ok")])
         }
         try await server.start(transport: serverTransport)
         defer { Task { await server.stop() } }
 
-        let client = Client(name: "c", version: "1")
+        let client = Client(info: .init(name: "c", version: "1"))
         _ = try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect() } }
 
@@ -509,7 +509,7 @@ struct ProgressTests {
         // 1. Server returns protocol error
         do {
             let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-            let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+            let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
             await server.setHandler(for: CallTool.self) { _, context in
                 try await context.reportProgress(1, total: 2)
                 throw MCPError.invalidParams("boom")
@@ -517,7 +517,7 @@ struct ProgressTests {
             try await server.start(transport: serverTransport)
             defer { Task { await server.stop() } }
 
-            let client = Client(name: "c", version: "1", configuration: .handshake)
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
             _ = try await client.connect(transport: clientTransport)
             defer { Task { await client.disconnect() } }
 
@@ -533,7 +533,7 @@ struct ProgressTests {
         // 2. Client cancels handle
         do {
             let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-            let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+            let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
             await server.setHandler(for: CallTool.self) { _, context in
                 try await context.reportProgress(1, total: 10)
                 try await Task.sleep(for: .seconds(60))
@@ -542,7 +542,7 @@ struct ProgressTests {
             try await server.start(transport: serverTransport)
             defer { Task { await server.stop() } }
 
-            let client = Client(name: "c", version: "1", configuration: .handshake)
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
             _ = try await client.connect(transport: clientTransport)
             defer { Task { await client.disconnect() } }
 
@@ -558,7 +558,7 @@ struct ProgressTests {
         // 3. Client disconnects while request is in flight
         do {
             let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-            let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+            let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
             await server.setHandler(for: CallTool.self) { _, context in
                 try await context.reportProgress(1, total: 10)
                 try await Task.sleep(for: .seconds(60))
@@ -567,7 +567,7 @@ struct ProgressTests {
             try await server.start(transport: serverTransport)
             defer { Task { await server.stop() } }
 
-            let client = Client(name: "c", version: "1", configuration: .handshake)
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
             _ = try await client.connect(transport: clientTransport)
 
             let handle = try await client.startToolCall(name: "slow", meta: Metadata(progressToken: .string("tok-disc")))
@@ -592,7 +592,7 @@ struct ProgressTests {
     @Test("RequestHandle.progress keeps one sequence across multi-round-trip rounds")
     func testRequestHandleProgressAcrossMRTRRounds() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { params, context in
             if params.inputResponses?["confirm"] == nil {
                 try await context.reportProgress(1, total: 2, message: "round-1")
@@ -605,7 +605,7 @@ struct ProgressTests {
         defer { Task { await server.stop() } }
 
         let client = Client(
-            name: "c", version: "1",
+            info: .init(name: "c", version: "1"),
             capabilities: .init(elicitation: .init(form: .init()))
         )
         await client.setElicitationHandler { _, _ in

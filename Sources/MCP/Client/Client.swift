@@ -36,11 +36,8 @@ public actor Client {
 
         /// The lowest log level to request on stateless (2026-07-28) connections,
         /// sent in each request's `_meta`. `nil` requests no log notifications.
-        /// Changing it to another value on ``Client/configuration`` sets
-        /// ``Client/logLevel`` for the following requests, as
-        /// ``Client/setLoggingLevel(_:)`` does. ``Client/setLoggingLevel(_:)``
-        /// does not change it, so assigning the value it already has does
-        /// nothing: a level set with ``Client/setLoggingLevel(_:)`` stays.
+        /// ``Client/connect(transport:)`` initializes ``Client/logLevel`` from this value;
+        /// call ``Client/setLoggingLevel(_:)`` to change it during a connection.
         ///
         /// > Important: Logging is deprecated by the specification (SEP-2577) and can be removed in
         ///   the first revision released on or after 2027-07-28. It works on every revision that has
@@ -371,65 +368,9 @@ public actor Client {
         }
     }
 
-    /// Implementation information
-    public struct Info: Hashable, Codable, Sendable {
-        /// The client name
-        public var name: String
-        /// A human-readable title for display purposes
-        public var title: String?
-        /// The client version
-        public var version: String
-        /// Optional description of the client
-        public var description: String?
-        /// Optional website URL for the client
-        public var websiteURL: String?
-
-        /// Renamed to ``websiteURL``.
-        @available(*, unavailable, renamed: "websiteURL")
-        public var websiteUrl: String? {
-            get { fatalError() }
-            set { fatalError() }
-        }
-
-        /// Optional set of sized icons for display in a user interface
-        public var icons: [Icon]?
-
-        /// Creates client implementation information.
-        public init(
-            name: String,
-            version: String,
-            title: String? = nil,
-            description: String? = nil,
-            websiteURL: String? = nil,
-            icons: [Icon]? = nil
-        ) {
-            self.name = name
-            self.title = title
-            self.version = version
-            self.description = description
-            self.websiteURL = websiteURL
-            self.icons = icons
-        }
-
-        /// Replaced by ``init(name:version:title:description:websiteURL:icons:)``.
-        @available(*, unavailable, renamed: "init(name:version:title:description:websiteURL:icons:)")
-        public init(
-            name: String,
-            version: String,
-            title: String? = nil,
-            description: String? = nil,
-            websiteUrl: String? = nil,
-            icons: [Icon]? = nil
-        ) {
-            fatalError()
-        }
-
-        private enum CodingKeys: String, CodingKey {
-            case name, title, version, description
-            case websiteURL = "websiteUrl"
-            case icons
-        }
-    }
+    /// Renamed to ``Implementation``.
+    @available(*, unavailable, renamed: "Implementation")
+    public typealias Info = Implementation
 
     /// The client capabilities
     public struct Capabilities: Hashable, Codable, Sendable {
@@ -562,38 +503,44 @@ public actor Client {
     /// The logger for the client
     var logger: Logger? { connection?.logger }
 
-    /// The client information
-    private let clientInfo: Client.Info
-    /// The client name
-    public nonisolated var name: String { clientInfo.name }
-    /// A human-readable client title
-    public nonisolated var title: String? { clientInfo.title }
-    /// The client version
-    public nonisolated var version: String { clientInfo.version }
+    /// The client's implementation information.
+    public nonisolated let info: Implementation
+    /// Replaced by ``info``.
+    @available(*, unavailable, message: "Use info.name")
+    public nonisolated var name: String { fatalError() }
+    /// Replaced by ``info``.
+    @available(*, unavailable, message: "Use info.title")
+    public nonisolated var title: String? { fatalError() }
+    /// Replaced by ``info``.
+    @available(*, unavailable, message: "Use info.version")
+    public nonisolated var version: String { fatalError() }
 
     /// The client capabilities
-    public var capabilities: Client.Capabilities
+    public nonisolated let capabilities: Client.Capabilities
     /// The client configuration
-    public var configuration: Configuration {
-        didSet {
-            if configuration.logLevel != oldValue.logLevel { logLevel = configuration.logLevel }
-        }
-    }
+    public nonisolated let configuration: Configuration
 
-    /// The server capabilities, known after ``connect(transport:)``.
-    public private(set) var serverCapabilities: Server.Capabilities?
-    /// The negotiated protocol version, known after ``connect(transport:)``.
-    public private(set) var negotiatedProtocolVersion: String?
-    /// The server implementation, known after ``connect(transport:)``. `nil`
-    /// on a 2026-07-28 connection to a server that does not send
-    /// `io.modelcontextprotocol/serverInfo`.
-    public private(set) var serverInfo: Server.Info?
+    /// What ``connect(transport:)`` learned about the server, or `nil` while
+    /// disconnected or before ``connect(transport:)`` returns.
+    public private(set) var connectionInfo: ConnectionInfo?
+    /// Whether the client has an open connection.
+    public var isConnected: Bool { connectionInfo != nil }
+
+    /// The server capabilities, known after negotiation.
+    var serverCapabilities: Server.Capabilities?
+    /// The negotiated protocol version, known after negotiation.
+    var negotiatedProtocolVersion: String?
+    /// The server implementation, known after negotiation.
+    private var serverInfo: Implementation?
     /// The lowest log level the server should send, carried in the `_meta` of
     /// every 2026-07-28 request: ``Configuration/logLevel``, until
-    /// ``setLoggingLevel(_:)`` or a change of `configuration.logLevel`
-    /// changes it. ``connect(transport:)`` starts from
+    /// ``setLoggingLevel(_:)`` changes it. ``connect(transport:)`` starts from
     /// `configuration.logLevel` again.
     public private(set) var logLevel: LogLevel?
+    /// Callers of ``waitUntilDisconnected()`` waiting for the current connection to end.
+    private var disconnectWaiters: [CheckedContinuation<Void, any Swift.Error>] = []
+    /// The ``waitUntilDisconnected()`` calls waiting for the connection to end. Tests wait on it.
+    var disconnectWaiterCount: Int { disconnectWaiters.count }
     /// The server instructions
     private var instructions: String?
     /// The background `subscriptions/listen` stream (2026-07-28): the list
@@ -658,7 +605,7 @@ public actor Client {
     private static let maxNotifiedTasks = 256
     /// Whether the connection uses a stateless revision (2026-07-28 and later),
     /// where every request carries its `_meta` envelope.
-    public var isStateless: Bool {
+    var isStateless: Bool {
         negotiatedProtocolVersion.map { Version.profile(for: $0).usesRequestMeta } ?? false
     }
 
@@ -791,6 +738,19 @@ public actor Client {
     /// Creates a client with its implementation information, capabilities
     /// and configuration.
     public init(
+        info: Implementation,
+        capabilities: Capabilities = Capabilities(),
+        configuration: Configuration = .default
+    ) {
+        self.info = info
+        self.capabilities = capabilities
+        self.configuration = configuration
+        self.logLevel = configuration.logLevel
+    }
+
+    /// Replaced by ``init(info:capabilities:configuration:)``.
+    @available(*, unavailable, message: "Pass the implementation: Client(info: Implementation(name:version:), ...)")
+    public init(
         name: String,
         version: String,
         title: String? = nil,
@@ -800,12 +760,13 @@ public actor Client {
         capabilities: Capabilities = Capabilities(),
         configuration: Configuration = .default
     ) {
-        self.clientInfo = Client.Info(
-            name: name, version: version, title: title,
-            description: description, websiteURL: websiteUrl, icons: icons)
-        self.capabilities = capabilities
-        self.configuration = configuration
-        self.logLevel = configuration.logLevel
+        fatalError()
+    }
+
+    /// Replaced by ``connect(transport:)``.
+    @available(*, unavailable, message: "connect(transport:) performs the initialize handshake")
+    public func initialize() async throws -> Initialize.Result {
+        fatalError()
     }
 
     /// What ``connect(transport:)`` learned about the server.
@@ -817,7 +778,7 @@ public actor Client {
         /// The server's implementation: from `initialize`, or from the
         /// `io.modelcontextprotocol/serverInfo` of `server/discover`. `nil` when
         /// a 2026-07-28 server does not send it.
-        public let serverInfo: Server.Info?
+        public let serverInfo: Implementation?
         /// The server's instructions, if any.
         public let instructions: String?
         /// Whether the connection is at 2026-07-28, without a handshake.
@@ -827,15 +788,15 @@ public actor Client {
         public init(
             protocolVersion: String,
             capabilities: Server.Capabilities,
-            serverInfo: Server.Info?,
-            instructions: String? = nil,
-            isStateless: Bool
+            serverInfo: Implementation?,
+            isStateless: Bool,
+            instructions: String? = nil
         ) {
             self.protocolVersion = protocolVersion
             self.capabilities = capabilities
             self.serverInfo = serverInfo
-            self.instructions = instructions
             self.isStateless = isStateless
+            self.instructions = instructions
         }
     }
 
@@ -883,6 +844,7 @@ public actor Client {
         let generation = connectionGeneration
         // A reconnect negotiates afresh; requests must not carry the
         // previous connection's stateless `_meta`.
+        connectionInfo = nil
         serverCapabilities = nil
         negotiatedProtocolVersion = nil
         serverInfo = nil
@@ -915,7 +877,7 @@ public actor Client {
         }
 
         logger?.debug(
-            "Client connected", metadata: ["name": "\(name)", "version": "\(version)"])
+            "Client connected", metadata: ["name": "\(info.name)", "version": "\(info.version)"])
 
         // Notification handlers run in arrival order, outside the receive
         // loop, so that a handler may await a request on this client.
@@ -1007,13 +969,36 @@ public actor Client {
         case .stateless(let version):
             try await discoverOrInitialize(version, fallback: false, generation: generation)
         }
-        refreshNotificationStream()
-        return ConnectionInfo(
+        guard connectionGeneration == generation else {
+            throw MCPError.connectionClosed
+        }
+        let connectionInfo = ConnectionInfo(
             protocolVersion: negotiatedProtocolVersion ?? "",
             capabilities: serverCapabilities ?? .init(),
             serverInfo: serverInfo,
-            instructions: instructions,
-            isStateless: isStateless)
+            isStateless: isStateless,
+            instructions: instructions)
+        self.connectionInfo = connectionInfo
+        refreshNotificationStream()
+        return connectionInfo
+    }
+
+    /// Waits until the current connection ends, and throws the error it ended with.
+    ///
+    /// Returns at once when the client is not connected. Otherwise, returns when
+    /// ``disconnect()`` finishes, when another ``connect(transport:)`` replaces the
+    /// connection, when the transport finishes its receive stream, or when the stream
+    /// throws ``MCPError/connectionClosed``. Throws any other error the receive stream
+    /// threw, wrapped in ``MCPError/transportError(_:)`` unless it is an ``MCPError``.
+    ///
+    /// The wait does not end when the calling task is cancelled: to close the connection
+    /// on cancellation, call ``disconnect()`` from a cancellation handler.
+    public func waitUntilDisconnected() async throws {
+        guard isConnected else { return }
+        try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<Void, any Swift.Error>) in
+            disconnectWaiters.append(continuation)
+        }
     }
 
     /// Disconnect the client and cancel all pending requests.
@@ -1058,6 +1043,7 @@ public actor Client {
         _ = await closed.task?.value
         logger?.debug("Client message loop task finished.")
 
+        closed.resumeDisconnectWaiters(with: .success(()))
         logger?.debug("Client disconnect complete.")
     }
 
@@ -1068,6 +1054,7 @@ public actor Client {
         let pendingRequests: [AnyPendingRequest]
         let resourceWaiters: [CheckedContinuation<Void, Swift.Error>]
         let taskWakeups: [ResponseSlot<Void>]
+        let disconnectWaiters: [CheckedContinuation<Void, any Swift.Error>]
 
         /// Fails the requests, `subscribeToResource` calls and task pollers
         /// that waited for the connection.
@@ -1080,6 +1067,13 @@ public actor Client {
             }
             for slot in taskWakeups {
                 slot.resolve(.failure(error))
+            }
+        }
+
+        /// Resumes callers of ``Client/waitUntilDisconnected()``.
+        func resumeDisconnectWaiters(with outcome: Result<Void, any Swift.Error>) {
+            for waiter in disconnectWaiters {
+                waiter.resume(with: outcome)
             }
         }
     }
@@ -1118,8 +1112,15 @@ public actor Client {
         let closed = ClosedConnection(
             transport: connection, task: task, pendingRequests: Array(pendingRequests.values),
             resourceWaiters: closeNotificationStream().waiters,
-            taskWakeups: taskWakeups.values.flatMap(\.values))
+            taskWakeups: taskWakeups.values.flatMap(\.values),
+            disconnectWaiters: disconnectWaiters)
 
+        self.disconnectWaiters = []
+        self.connectionInfo = nil
+        self.serverCapabilities = nil
+        self.negotiatedProtocolVersion = nil
+        self.serverInfo = nil
+        self.instructions = nil
         self.task = nil
         self.connection = nil
         self.pendingRequests = [:]
@@ -1181,6 +1182,7 @@ public actor Client {
         closed.task?.cancel()
         await closed.transport?.disconnect()
         closed.fail(with: MCPError.connectionClosed)
+        closed.resumeDisconnectWaiters(with: .success(()))
         return released
     }
 
@@ -1200,12 +1202,19 @@ public actor Client {
         } else {
             failure = .connectionClosed
         }
+        let disconnectOutcome: Result<Void, any Swift.Error> =
+            if case .connectionClosed = failure {
+                .success(())
+            } else {
+                .failure(failure)
+            }
         let closed = detachConnection(sparingCaller: false)
 
         // Close the transport before resuming the callers, so that a caller
         // that retries with the same transport gets its connect() error at once.
         await closed.transport?.disconnect()
         closed.fail(with: failure)
+        closed.resumeDisconnectWaiters(with: disconnectOutcome)
         closed.transport?.logger.warning(
             "Client connection closed by the transport",
             metadata: [
@@ -2420,7 +2429,7 @@ public actor Client {
             .init(
                 protocolVersion: Version.latestHandshake,
                 capabilities: capabilities,
-                clientInfo: clientInfo
+                clientInfo: info
             ))
 
         let result = try await send(request).value
@@ -2495,7 +2504,7 @@ public actor Client {
             declared.extensions = extensions
         }
         meta.clientCapabilities = declared
-        meta.clientInfo = clientInfo
+        meta.clientInfo = info
         meta.logLevel = logLevel
         if let existing {
             meta.fields.merge(existing.fields) { _, own in own }

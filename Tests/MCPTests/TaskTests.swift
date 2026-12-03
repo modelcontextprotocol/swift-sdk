@@ -31,12 +31,12 @@ struct TaskResultDecodingTests {
 
     @Test("tasks/result retains an undecodable result")
     func handshakeResult() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init())
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init())
         let malformed = self.malformed
         await server.setHandler(for: GetTaskPayload.self) { _, _ in malformed }
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect(); await server.stop() } }
 
@@ -53,7 +53,7 @@ struct TaskResultDecodingTests {
 
     @Test("A completed 2026-07-28 task retains an undecodable result")
     func statelessResult() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init())
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init())
         await server.serveTasks()
         let malformed = self.malformed
         await server.setHandler(for: GetTask.self) { params, _ in
@@ -64,7 +64,7 @@ struct TaskResultDecodingTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(
-            name: "c", version: "1",
+            info: .init(name: "c", version: "1"),
             configuration: .init(
                 protocolMode: .stateless(version: Version.v2026_07_28),
                 tasks: .init(minimumPollInterval: .milliseconds(5))))
@@ -420,7 +420,7 @@ private func makeTaskServer(
     versions: [String] = Version.stateless + Version.handshake
 ) async -> Server {
     let server = Server(
-        name: "tasks", version: "1", capabilities: .init(tools: .init()),
+        info: .init(name: "tasks", version: "1"), capabilities: .init(tools: .init()),
         configuration: .init(protocolVersions: versions))
     await server.serveTasks(with: manager)
     await server.setHandler(for: ListTools.self) { _, _ in .init(tools: TaskServer.tools) }
@@ -1011,7 +1011,7 @@ struct StatelessTaskServerTests {
     func externalCompletion() async throws {
         let manager = TaskManager()
         let ended = Flag()
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         await server.serveTasks(with: manager)
         await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [Tool(name: "job", description: nil, inputSchema: [:], execution: .init(taskSupport: .required))])
@@ -1049,7 +1049,7 @@ struct StatelessTaskServerTests {
     func externalFailure() async throws {
         let manager = TaskManager()
         let ended = Flag()
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         await server.serveTasks(with: manager)
         await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [Tool(name: "job", description: nil, inputSchema: [:], execution: .init(taskSupport: .required))])
@@ -1149,7 +1149,7 @@ struct StatelessTaskServerTests {
 
     @Test("A handler-registered task method is not replaced by serveTasks")
     func applicationHandlerWins() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         await server.setHandler(for: GetTask.self) { params, _ in
             TaskSnapshot(taskID: params.taskID, status: .completed, createdAt: "c", lastUpdatedAt: "c")
         }
@@ -1164,7 +1164,7 @@ struct StatelessTaskServerTests {
 
     @Test("A server without serveTasks answers task methods with -32601")
     func withoutTasks() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         let wire = WireExchange(server: server)
         try await wire.start()
         defer { Task { await wire.stop() } }
@@ -1178,7 +1178,7 @@ struct StatelessTaskServerTests {
 
     @Test("An input-required round may end in a task")
     func roundTripThenTask() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         await server.serveTasks()
         await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [Tool(name: "t", description: nil, inputSchema: [:], execution: .init(taskSupport: .required))])
@@ -1223,7 +1223,7 @@ struct StatelessHTTPTaskTests {
 
     @Test("Mcp-Name must carry the task id")
     func nameHeader() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         await server.serveTasks()
         let transport = StatelessHTTPServerTransport()
         try await server.start(transport: transport)
@@ -1263,7 +1263,7 @@ private func connectTaskClient(
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     let client = Client(
-        name: "c", version: "1",
+        info: .init(name: "c", version: "1"),
         capabilities: .init(elicitation: elicit == nil ? nil : .init()),
         configuration: .init(protocolMode: .stateless(version: Version.v2026_07_28), tasks: tasks))
     if let elicit {
@@ -1400,7 +1400,7 @@ struct ClientTaskTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(
-            name: "c", version: "1",
+            info: .init(name: "c", version: "1"),
             configuration: .init(protocolMode: .stateless(version: Version.v2026_07_28), tasks: .init()))
         try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect(); await server.stop() } }
@@ -1423,7 +1423,7 @@ struct ClientTaskTests {
     @Test("A task notification wakes only the poller of the task with the same code points")
     func taskNotificationsMatchExactly() async throws {
         let transport = MockTransport()
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         let initialize = Task {
             try await transport.waitForSentMessages()
             let data = try #require(await transport.sentMessages.last?.data(using: .utf8))
@@ -1873,7 +1873,7 @@ private func connectHandshakeClient(
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     let client = Client(
-        name: "c", version: "1",
+        info: .init(name: "c", version: "1"),
         capabilities: .init(elicitation: elicit == nil ? nil : .init()),
         configuration: .init(protocolMode: .handshake, tasks: tasks))
     if let elicit {
@@ -1893,7 +1893,7 @@ struct HandshakeClientTaskTests {
     func whenRequired() async throws {
         let (client, server) = try await connectHandshakeClient()
         defer { Task { await client.disconnect(); await server.stop() } }
-        #expect(await client.serverCapabilities?.tasks?.requests?.tools?.call != nil)
+        #expect(await client.connectionInfo?.capabilities.tasks?.requests?.tools?.call != nil)
         #expect(text(try await client.callTool(name: "must")) == "task")
         #expect(text(try await client.callTool(name: "slow")) == "inline")
     }
@@ -1985,7 +1985,7 @@ struct HandshakeClientTaskTests {
         try await server.start(transport: serverTransport)
         let transport = FlakyTransport(clientTransport)
         let client = Client(
-            name: "c", version: "1",
+            info: .init(name: "c", version: "1"),
             configuration: .init(protocolMode: .handshake, tasks: .init(requestedTimeToLive: requested)))
         try await client.connect(transport: transport)
         defer { Task { await client.disconnect(); await server.stop() } }
@@ -2005,7 +2005,7 @@ struct HandshakeClientTaskTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(
-            name: "c", version: "1", configuration: .init(protocolMode: .handshake, tasks: .init()))
+            info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .handshake, tasks: .init()))
         try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect(); await server.stop() } }
         await #expect(throws: MCPError.self) { try await client.callTool(name: "must") }
@@ -2020,7 +2020,7 @@ struct HandshakeClientTaskTests {
         #expect(text(try await client.callTool(name: "sometimes")) == "inline")
 
         // The next server lists `slow` without execution: a call with `task` gets -32601.
-        let next = Server(name: "next", version: "1", capabilities: .init(tools: .init()))
+        let next = Server(info: .init(name: "next", version: "1"), capabilities: .init(tools: .init()))
         await next.serveTasks(with: TaskManager())
         await next.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [Tool(name: "slow", description: nil, inputSchema: [:])])
@@ -2033,7 +2033,7 @@ struct HandshakeClientTaskTests {
         defer { Task { await next.stop() } }
         await client.disconnect()
         try await client.connect(transport: clientTransport)
-        #expect(await client.serverCapabilities?.tasks?.requests?.tools?.call != nil)
+        #expect(await client.connectionInfo?.capabilities.tasks?.requests?.tools?.call != nil)
         #expect(text(try await client.callTool(name: "slow")) == "inline")
     }
 }
@@ -2052,20 +2052,20 @@ struct TaskRevisionMatrixTests {
         try await server.start(transport: serverTransport)
         let stateless = Version.stateless.contains(version)
         let client = Client(
-            name: "c", version: "1",
+            info: .init(name: "c", version: "1"),
             configuration: .init(
                 protocolMode: stateless ? .stateless(version: version) : .handshake,
                 tasks: .init(minimumPollInterval: .milliseconds(5), augmentation: .whenSupported)))
         try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect(); await server.stop() } }
-        #expect(await client.negotiatedProtocolVersion == version)
+        #expect(await client.connectionInfo?.protocolVersion == version)
         let tools = try await client.listTools().tools
         let profile = Version.profile(for: version)
         let expected = profile.taskGeneration == nil ? "inline" : "task"
         #expect(text(try await client.callTool(name: "slow")) == expected)
         #expect(text(try await client.callTool(name: "must")) == expected)
         #expect(tools.contains { $0.execution != nil } == (profile.taskGeneration == .v1))
-        let declared = await client.serverCapabilities
+        let declared = await client.connectionInfo?.capabilities
         #expect((declared?.tasks != nil) == (profile.taskGeneration == .v1))
         #expect((declared?.extensions?[ExtensionID.tasks] != nil) == (profile.taskGeneration == .v2))
     }
@@ -2284,7 +2284,7 @@ struct LateTaskAnswerTests {
             }
         }
         defer { peer.cancel() }
-        let client = Client(name: "c", version: "1", configuration: answers.configuration)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: answers.configuration)
         try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect() } }
         _ = try await client.listTools()
@@ -2340,7 +2340,7 @@ struct LateTaskAnswerTests {
             }
         }
         defer { peer.cancel() }
-        let client = Client(name: "c", version: "1", configuration: answers.configuration)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: answers.configuration)
         try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect() } }
         _ = try await client.listTools()
@@ -2506,7 +2506,7 @@ private func encodedMessage(_ value: Value) throws -> String {
 struct TaskLifecycleEdgeTests {
     @Test("Task support is read from the caller's own tools/list, not an earlier caller's")
     func perCallerTaskSupport() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         await server.serveTasks()
         // Only caller b may run `special` as a task.
         await server.setHandler(for: ListTools.self) { _, context in
@@ -2537,7 +2537,7 @@ struct TaskLifecycleEdgeTests {
     func cancelsToolListPass() async throws {
         let started = Flag()
         let cancelled = Flag()
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         await server.serveTasks()
         await server.setHandler(for: ListTools.self) { _, _ in
             await started.set()
@@ -2879,7 +2879,7 @@ struct ClientTaskEdgeTests {
         try await server.start(transport: serverTransport)
         let transport = FlakyTransport(clientTransport)
         let client = Client(
-            name: "c", version: "1",
+            info: .init(name: "c", version: "1"),
             configuration: .init(
                 protocolMode: .stateless(version: Version.v2026_07_28), tasks: .init(minimumPollInterval: .milliseconds(5))))
         try await client.connect(transport: transport)
@@ -2897,7 +2897,7 @@ struct ClientTaskEdgeTests {
     }
     @Test("A task created already finished is read with tasks/get for its outcome")
     func createdFinished() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         let stamp = TaskTimestamp.string(from: Date())
         await server.setHandler(for: GetTask.self) { params, _ in
             var task = TaskSnapshot(
@@ -2920,7 +2920,7 @@ struct ClientTaskEdgeTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(
-            name: "c", version: "1",
+            info: .init(name: "c", version: "1"),
             configuration: .init(
                 protocolMode: .stateless(version: Version.v2026_07_28), tasks: .init(minimumPollInterval: .milliseconds(5))))
         try await client.connect(transport: clientTransport)
@@ -2938,7 +2938,7 @@ struct ClientTaskEdgeTests {
     @Test("A tools/call that fails to send is no longer awaited")
     func failedSendForgetsToolCall() async throws {
         let transport = MockTransport()
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         let initialize = Task {
             try await transport.waitForSentMessages()
             guard let sent = await transport.sentMessages.last,

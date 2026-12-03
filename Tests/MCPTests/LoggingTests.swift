@@ -209,10 +209,9 @@ struct LoggingTests {
     func testClientSetLoggingLevel() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init(logging: .init())
         )
 
@@ -251,10 +250,9 @@ struct LoggingTests {
     func testClientSetLoggingLevelFailsWithoutCapability() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .strictHandshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .strictHandshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init()  // No logging capability
         )
 
@@ -280,10 +278,9 @@ struct LoggingTests {
     func testServerLogMethod() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init(logging: .init())
         )
 
@@ -342,10 +339,9 @@ struct LoggingTests {
 
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init(logging: .init())
         )
 
@@ -407,10 +403,9 @@ struct LoggingTests {
     func testServerLogWithoutLoggerName() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init(logging: .init())
         )
 
@@ -458,10 +453,9 @@ struct LoggingTests {
     func testMultipleLogLevels() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init(logging: .init())
         )
 

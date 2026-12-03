@@ -24,7 +24,7 @@ public actor Server {
         ///
         /// Stateless requests (2026-07-28 and later) carry their client's
         /// capabilities and are never initialized; strict mode does not gate
-        /// them. To gate clients, pass an `admissionCheck` to ``Server/init(name:version:title:description:websiteUrl:icons:instructions:capabilities:configuration:requestStateProtection:admissionCheck:)``.
+        /// them. To gate clients, pass an `admissionCheck` to ``Server/init(info:instructions:capabilities:configuration:requestStateProtection:admissionCheck:)``.
         ///
         /// While the MCP specification requires clients to initialize the connection
         /// before sending other requests, some implementations may not follow this.
@@ -100,60 +100,9 @@ public actor Server {
         }
     }
 
-    /// Implementation information
-    public struct Info: Hashable, Codable, Sendable {
-        /// The server name
-        public let name: String
-        /// A human-readable server title for display
-        public let title: String?
-        /// The server version
-        public let version: String
-        /// Optional description of the server
-        public let description: String?
-        /// Optional website URL for the server
-        public let websiteURL: String?
-
-        /// Renamed to ``websiteURL``.
-        @available(*, unavailable, renamed: "websiteURL")
-        public var websiteUrl: String? { fatalError() }
-
-        /// Optional set of sized icons for display in a user interface
-        public let icons: [Icon]?
-
-        /// Creates the server implementation information.
-        public init(
-            name: String,
-            version: String,
-            title: String? = nil,
-            description: String? = nil,
-            websiteURL: String? = nil,
-            icons: [Icon]? = nil
-        ) {
-            self.name = name
-            self.title = title
-            self.version = version
-            self.description = description
-            self.websiteURL = websiteURL
-            self.icons = icons
-        }
-
-        /// Replaced by ``init(name:version:title:description:websiteURL:icons:)``.
-        @available(*, unavailable, renamed: "init(name:version:title:description:websiteURL:icons:)")
-        public init(
-            name: String,
-            version: String,
-            title: String? = nil,
-            description: String? = nil,
-            websiteUrl: String? = nil,
-            icons: [Icon]? = nil
-        ) { fatalError() }
-
-        private enum CodingKeys: String, CodingKey {
-            case name, title, version, description
-            case websiteURL = "websiteUrl"
-            case icons
-        }
-    }
+    /// Renamed to ``Implementation``.
+    @available(*, unavailable, renamed: "Implementation")
+    public typealias Info = Implementation
 
     /// Server capabilities.
     ///
@@ -374,8 +323,6 @@ public actor Server {
         }
     }
 
-    /// Server information
-    private let serverInfo: Server.Info
     /// The server connection
     private var connection: (any Transport)?
     /// The server logger
@@ -388,12 +335,17 @@ public actor Server {
     }()
     private let decoder = JSONDecoder()
 
-    /// The server name
-    public nonisolated var name: String { serverInfo.name }
-    /// A human-readable server title
-    public nonisolated var title: String? { serverInfo.title }
-    /// The server version
-    public nonisolated var version: String { serverInfo.version }
+    /// The server's implementation information.
+    public nonisolated let info: Implementation
+    /// Replaced by ``info``.
+    @available(*, unavailable, message: "Use info.name")
+    public nonisolated var name: String { fatalError() }
+    /// Replaced by ``info``.
+    @available(*, unavailable, message: "Use info.title")
+    public nonisolated var title: String? { fatalError() }
+    /// Replaced by ``info``.
+    @available(*, unavailable, message: "Use info.version")
+    public nonisolated var version: String { fatalError() }
     /// Instructions describing how to use the server and its features
     ///
     /// This can be used by clients to improve the LLM's understanding of
@@ -402,9 +354,9 @@ public actor Server {
     /// For example, this information MAY be added to the system prompt.
     public nonisolated let instructions: String?
     /// The server capabilities
-    public var capabilities: Capabilities
+    public private(set) var capabilities: Capabilities
     /// The server configuration
-    public var configuration: Configuration
+    public private(set) var configuration: Configuration
 
     /// Request handlers, by method name. A request selects one only by the
     /// same code points: `ExactString` keys.
@@ -485,7 +437,7 @@ public actor Server {
     /// Whether the server is initialized
     private var isInitialized = false
     /// The client information
-    private var clientInfo: Client.Info?
+    private var clientInfo: Implementation?
     /// The client capabilities
     private var clientCapabilities: Client.Capabilities?
     /// The protocol version
@@ -541,12 +493,7 @@ public actor Server {
     /// Creates a server.
     ///
     /// - Parameters:
-    ///   - name: The server name.
-    ///   - version: The server version.
-    ///   - title: A human-readable title for display.
-    ///   - description: What the server does, for display.
-    ///   - websiteUrl: The URL of the server's website.
-    ///   - icons: Icons for display in a user interface.
+    ///   - info: The server's name, version, and display details.
     ///   - instructions: How to use the server, for the client's model.
     ///   - capabilities: The features the server provides.
     ///   - configuration: Protocol and validation settings.
@@ -559,6 +506,26 @@ public actor Server {
     ///   - admissionCheck: An optional check that runs before requests not
     ///     covered by an initialized session. See ``AdmissionCheck``.
     public init(
+        info: Implementation,
+        instructions: String? = nil,
+        capabilities: Server.Capabilities = .init(),
+        configuration: Configuration = .default,
+        requestStateProtection: RequestStateProtection? = .ephemeral(),
+        admissionCheck: AdmissionCheck? = nil
+    ) {
+        self.info = info
+        self.capabilities = capabilities
+        self.configuration = configuration
+        self.instructions = instructions
+        self.admissionCheck = admissionCheck
+        self.requestStateBoundary = requestStateProtection.map {
+            RequestStateBoundary(protection: $0, audience: $0.audience ?? info.name)
+        }
+    }
+
+    /// Replaced by ``init(info:instructions:capabilities:configuration:requestStateProtection:admissionCheck:)``.
+    @available(*, unavailable, message: "Pass the implementation: Server(info: Implementation(name:version:), ...)")
+    public init(
         name: String,
         version: String,
         title: String? = nil,
@@ -567,25 +534,9 @@ public actor Server {
         icons: [Icon]? = nil,
         instructions: String? = nil,
         capabilities: Server.Capabilities = .init(),
-        configuration: Configuration = .default,
-        requestStateProtection: RequestStateProtection? = .ephemeral(),
-        admissionCheck: AdmissionCheck? = nil
+        configuration: Configuration = .default
     ) {
-        self.serverInfo = Server.Info(
-            name: name,
-            version: version,
-            title: title,
-            description: description,
-            websiteURL: websiteUrl,
-            icons: icons
-        )
-        self.capabilities = capabilities
-        self.configuration = configuration
-        self.instructions = instructions
-        self.admissionCheck = admissionCheck
-        self.requestStateBoundary = requestStateProtection.map {
-            RequestStateBoundary(protection: $0, audience: $0.audience ?? name)
-        }
+        fatalError()
     }
 
     /// Start the server
@@ -690,7 +641,7 @@ public actor Server {
         }
 
         logger?.debug(
-            "Server started", metadata: ["name": "\(name)", "version": "\(version)"]
+            "Server started", metadata: ["name": "\(info.name)", "version": "\(info.version)"]
         )
 
         // Start message handling loop
@@ -825,11 +776,11 @@ public actor Server {
     /// Replaced by the `admissionCheck` parameter of `Server.init`.
     @available(
         *, unavailable,
-        message: "Pass the check to Server.init(...admissionCheck:); it runs for initialize and for every stateless request"
+        message: "Pass the check to Server.init(info:...admissionCheck:); it runs for initialize and for every stateless request"
     )
     public func start(
         transport: any Transport,
-        initializeHook: @escaping @Sendable (Client.Info, Client.Capabilities) async throws -> Void
+        initializeHook: @escaping @Sendable (Implementation, Client.Capabilities) async throws -> Void
     ) async throws {
         fatalError()
     }
@@ -3140,14 +3091,14 @@ public actor Server {
             ? httpRequest : nil
         let cacheHint = configuration.cacheHints[request.method] ?? configuration.defaultCacheHint
         let annotate: @Sendable (Response<AnyMethod>) -> Response<AnyMethod> = {
-            [serverInfo] response in
+            [info] response in
             guard handlerContext.isStateless, case .success(let value) = response.result else {
                 return response
             }
             return Response(
                 id: response.id,
                 result: StatelessRequests.annotate(
-                    value, method: request.method, serverInfo: serverInfo, cacheHint: cacheHint))
+                    value, method: request.method, serverInfo: info, cacheHint: cacheHint))
         }
 
         // The admission check runs for `initialize`, for every 2026-07-28 request,
@@ -3628,7 +3579,7 @@ public actor Server {
             return Initialize.Result(
                 protocolVersion: negotiatedProtocolVersion,
                 capabilities: await self.advertisedCapabilities(for: negotiatedProtocolVersion),
-                serverInfo: self.serverInfo,
+                serverInfo: self.info,
                 instructions: self.instructions
             )
         }
@@ -3671,7 +3622,7 @@ public actor Server {
     }
 
     private func setInitialState(
-        clientInfo: Client.Info,
+        clientInfo: Implementation,
         clientCapabilities: Client.Capabilities,
         protocolVersion: String
     ) async {

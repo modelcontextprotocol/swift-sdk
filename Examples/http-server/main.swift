@@ -50,7 +50,7 @@ let serverVersion = "1.0.0"
 
 /// A server with one tool, `echo`. The same code serves both eras.
 func makeServer() async -> Server {
-    let server = Server(name: serverName, version: serverVersion, capabilities: .init(tools: .init()))
+    let server = Server(info: .init(name: serverName, version: serverVersion), capabilities: .init(tools: .init()))
     let echo = Tool(
         name: "echo", description: "Returns its input",
         inputSchema: ["type": "object", "properties": ["text": ["type": "string"]], "required": ["text"]])

@@ -6,9 +6,7 @@ import MCP
 // snippet: create-server
 func makeServer() -> Server {
     Server(
-        name: "weather",
-        version: "1.0.0",
-        title: "Weather",
+        info: .init(name: "weather", version: "1.0.0", title: "Weather"),
         instructions: "Use get_weather for current conditions.",
         capabilities: .init(
             logging: .init(),
@@ -23,8 +21,7 @@ func makeServer() -> Server {
 /// before `initialize`.
 func makeHandshakeOnlyServer() -> Server {
     Server(
-        name: "legacy",
-        version: "1.0.0",
+        info: .init(name: "legacy", version: "1.0.0"),
         capabilities: .init(tools: .init()),
         configuration: .init(
             isStrict: true,
@@ -49,8 +46,7 @@ func serve(_ server: Server, on transport: any Transport) async throws {
 /// Creates a server with an admission check that runs for `initialize` and stateless requests.
 func makeAdmittedServer() -> Server {
     Server(
-        name: "example",
-        version: "1.0.0",
+        info: .init(name: "example", version: "1.0.0"),
         capabilities: .init(tools: .init()),
         admissionCheck: { context in
             guard context.clientInfo?.name != "blocked-client" else {

@@ -8,7 +8,7 @@ struct ClientTests {
     @Test("Client connect and disconnect")
     func testClientConnectAndDisconnect() async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         #expect(await transport.isConnected == false)
 
@@ -46,7 +46,7 @@ struct ClientTests {
     )
     func testClientPing() async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         // Answer the initialize request once it is sent
         let initTask = Task {
@@ -92,7 +92,7 @@ struct ClientTests {
     func testClientConnectionFailure() async {
         let transport = MockTransport()
         await transport.setFailConnect(true)
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         do {
             try await client.connect(transport: transport)
@@ -111,7 +111,7 @@ struct ClientTests {
     @Test("Send failure handling")
     func testClientSendFailure() async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         // Set up a task to handle the initialize response
         let initTask = Task {
@@ -160,7 +160,7 @@ struct ClientTests {
     func testStrictConfiguration() async throws {
         let transport = MockTransport()
         let config = Client.Configuration.strictHandshake
-        let client = Client(name: "TestClient", version: "1.0", configuration: config)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: config)
 
         // Set up a task to handle the initialize response
         let initTask = Task {
@@ -208,7 +208,7 @@ struct ClientTests {
     func testNonStrictConfiguration() async throws {
         let transport = MockTransport()
         let config = Client.Configuration.handshake
-        let client = Client(name: "TestClient", version: "1.0", configuration: config)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: config)
 
         // Set up a task to handle the initialize response
         let initTask = Task {
@@ -269,7 +269,7 @@ struct ClientTests {
     @Test("Batch request - success")
     func testBatchRequestSuccess() async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         // Set up a task to handle the initialize response
         let initTask = Task {
@@ -348,7 +348,7 @@ struct ClientTests {
     @Test("Batch request - mixed success/error")
     func testBatchRequestMixed() async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         // Set up a task to handle the initialize response
         let initTask = Task {
@@ -427,7 +427,7 @@ struct ClientTests {
     @Test("Batch request - empty")
     func testBatchRequestEmpty() async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         // Set up a task to handle the initialize response
         let initTask = Task {
@@ -466,7 +466,7 @@ struct ClientTests {
     @Test("Notify method sends notifications")
     func testClientNotify() async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         // Set up a task to handle the initialize response
         let initTask = Task {
@@ -521,7 +521,7 @@ struct ClientTests {
     @Test("Initialize sends initialized notification")
     func testClientInitializeNotification() async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         // Answer the initialize request once it is sent
         let initTask = Task {
@@ -563,7 +563,7 @@ struct ClientTests {
         arguments: ["1999-01-01", Version.v2026_07_28])
     func testConnectRejectsUnsupportedProtocolVersion(version: String) async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         let responder = Task {
             try await transport.waitForSentMessages()
@@ -590,14 +590,14 @@ struct ClientTests {
         // Only the initialize request went out: no notifications/initialized.
         #expect(await transport.sentData.count == 1)
         #expect(await transport.isConnected == false)
-        #expect(await client.negotiatedProtocolVersion == nil)
-        #expect(await client.serverCapabilities == nil)
+        #expect(await client.connectionInfo == nil)
+        #expect(await !client.isConnected)
     }
 
     @Test("Race condition between send error and response")
     func testSendErrorResponseRace() async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         // Set up a task to handle the initialize response
         let initTask = Task {
@@ -657,7 +657,7 @@ struct ClientTests {
     @Test("Race condition between response and send error")
     func testResponseSendErrorRace() async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         // Set up a task to handle the initialize response
         let initTask = Task {
@@ -721,7 +721,7 @@ struct ClientTests {
     private func connectStrictClient(
         _ transport: MockTransport, serverCapabilities capabilities: Server.Capabilities
     ) async throws -> Client {
-        let client = Client(name: "c", version: "1", configuration: .strictHandshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .strictHandshake)
         try await connectAnsweringInitialize(client, over: transport, serverCapabilities: capabilities)
         return client
     }
@@ -778,13 +778,13 @@ struct ClientTests {
     @Test("At 2026-07-28 a strict client refuses subscribe: false and opens no listen stream")
     func strictStatelessSubscriptionRefused() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        let server = Server(name: "s", version: "1", capabilities: .init(resources: .init(subscribe: false)))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(resources: .init(subscribe: false)))
         await server.setHandler(for: ListResources.self) { _, _ in .init(resources: []) }
         try await server.start(transport: serverTransport)
         let recording = RecordingTransport(clientTransport)
-        let client = Client(name: "c", version: "1", configuration: Client.Configuration(isStrict: true))
+        let client = Client(info: .init(name: "c", version: "1"), configuration: Client.Configuration(isStrict: true))
         try await client.connect(transport: recording)
-        #expect(await client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == true)
 
         await #expect(throws: MCPError.methodNotFound("Resource subscription is not supported by the server")) {
             try await client.subscribeToResource(uri: "test://a")
@@ -861,7 +861,7 @@ struct ClientTests {
 
     @Test("Calling notify, send, withBatch, or subscribeToResource before connect throws notConnected")
     func testOperationsBeforeConnectThrowNotConnected() async throws {
-        let client = Client(name: "TestClient", version: "1.0")
+        let client = Client(info: .init(name: "TestClient", version: "1.0"))
 
         await #expect(throws: MCPError.notConnected) {
             try await client.notify(InitializedNotification.message())
@@ -880,10 +880,10 @@ struct ClientTests {
     @Test("Batch.add after withBatch returns throws requestFinished")
     func testLateBatchAddThrowsRequestFinished() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        let server = Server(name: "TestServer", version: "1.0")
+        let server = Server(info: .init(name: "TestServer", version: "1.0"))
         try await server.start(transport: serverTransport)
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         _ = try await client.connect(transport: clientTransport)
 
         let escaped = try await client.withBatch { $0 }
@@ -914,11 +914,11 @@ struct ClientUndecodableResponseTests {
     @Test("A malformed result keeps its raw value and decoding error")
     func malformedResult() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        let server = Server(name: "s", version: "1", capabilities: .init())
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init())
         await server.setHandler(for: ServerResult.self) { _, _ in ["count": "not a number"] }
         try await server.start(transport: serverTransport)
 
-        let client = Client(name: "c", version: "1")
+        let client = Client(info: .init(name: "c", version: "1"))
         try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect(); await server.stop() } }
 
@@ -984,7 +984,7 @@ struct ClientUndecodableResponseTests {
 
     /// A handshake client connected to `transport`, which answers initialize.
     private func connect(_ transport: MockTransport) async throws -> Client {
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         let answer = Task {
             try await transport.waitForSentMessages()
             let data = try #require(await transport.sentMessages.last?.data(using: .utf8))
@@ -1083,7 +1083,7 @@ struct ClientHandlerNameTests {
     @Test("A request handler answers only its method's exact name, not a canonically equivalent one")
     func methodHandlersMatchExactly() async throws {
         let transport = MockTransport()
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         await client.setHandler(for: KelvinRun.self) { _, _ in Empty() }
         try await connect(client, transport)
         let before = await transport.sentMessages.count
@@ -1103,7 +1103,7 @@ struct ClientHandlerNameTests {
     @Test("A notification handler runs only for its exact name, not a canonically equivalent one")
     func notificationHandlersMatchExactly() async throws {
         let transport = MockTransport()
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         let notes = AsyncStream<String>.makeStream()
         await client.addNotificationHandler(for: KelvinNote.self) { message in notes.continuation.yield(message.params.tag) }
         try await connect(client, transport)
@@ -1130,7 +1130,7 @@ struct ClientHandlerNameTests {
         do {
             let seen = SeenContexts()
             let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-            let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+            let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
             await server.setHandler(for: CallTool.self) { _, context in
                 let result = try await context.requestElicitation(
                     message: "Name?",
@@ -1142,7 +1142,7 @@ struct ClientHandlerNameTests {
             defer { Task { await server.stop() } }
 
             let client = Client(
-                name: "c", version: "1",
+                info: .init(name: "c", version: "1"),
                 capabilities: .init(elicitation: .init(form: .init())),
                 configuration: .handshake
             )
@@ -1170,7 +1170,7 @@ struct ClientHandlerNameTests {
         do {
             let seen = SeenContexts()
             let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-            let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+            let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
             await server.setHandler(for: CallTool.self) { params, _ in
                 if params.inputResponses?["confirm"] != nil {
                     return .init(content: [.text("done")])
@@ -1183,7 +1183,7 @@ struct ClientHandlerNameTests {
             defer { Task { await server.stop() } }
 
             let client = Client(
-                name: "c", version: "1",
+                info: .init(name: "c", version: "1"),
                 capabilities: .init(elicitation: .init(form: .init()))
             )
             await client.setElicitationHandler { _, context in
@@ -1207,7 +1207,7 @@ struct ClientHandlerNameTests {
         do {
             let seen = SeenContexts()
             let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-            let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+            let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
             await server.serveTasks()
             await server.setHandler(for: ListTools.self) { _, _ in
                 .init(tools: [
@@ -1232,7 +1232,7 @@ struct ClientHandlerNameTests {
             defer { Task { await server.stop() } }
 
             let client = Client(
-                name: "c", version: "1",
+                info: .init(name: "c", version: "1"),
                 capabilities: .init(elicitation: .init(form: .init())),
                 configuration: .init(tasks: .init())
             )
@@ -1269,13 +1269,13 @@ struct ClientHandlerNameTests {
         let log = OrderLog()
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(
-            name: "s", version: "1",
+            info: .init(name: "s", version: "1"),
             capabilities: .init(tools: .init(listChanged: true))
         )
         try await server.start(transport: serverTransport)
         defer { Task { await server.stop() } }
 
-        let client = Client(name: "c", version: "1")
+        let client = Client(info: .init(name: "c", version: "1"))
         _ = try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect() } }
 
@@ -1303,5 +1303,157 @@ struct ClientHandlerNameTests {
         // Removing the last list-changed handler closes the background listen stream.
         await second.remove()
         #expect(await eventually { await server.openSubscriptionCount == 0 })
+    }
+}
+
+@Suite("Client connection state and waitUntilDisconnected", .timeLimit(.minutes(2)))
+struct ClientConnectionStateTests {
+    /// Whether a wait returned, rather than throwing or timing out.
+    private static func returned(_ outcome: Outcome<Void>) -> Bool {
+        if case .returned = outcome { return true }
+        return false
+    }
+
+    @Test("connectionInfo and isConnected reflect connect, disconnect, and transport close")
+    func connectionInfoLifecycle() async throws {
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
+        #expect(await client.connectionInfo == nil)
+        #expect(await !client.isConnected)
+
+        let first = EndableTransport(mode: .shared)
+        let firstInfo = try await client.connect(transport: first)
+        #expect(await client.connectionInfo == firstInfo)
+        #expect(await client.isConnected)
+        #expect(firstInfo.protocolVersion == Version.latestHandshake)
+        #expect(firstInfo.serverInfo == Implementation(name: "TestServer", version: "1.0"))
+        #expect(!firstInfo.isStateless)
+
+        await client.disconnect()
+        #expect(await client.connectionInfo == nil)
+        #expect(await !client.isConnected)
+
+        let second = EndableTransport(mode: .shared)
+        let secondInfo = try await client.connect(transport: second)
+        #expect(await client.connectionInfo == secondInfo)
+        #expect(await client.isConnected)
+
+        await second.finishStream()
+        #expect(await eventually { await !client.isConnected })
+        #expect(await client.connectionInfo == nil)
+    }
+
+    @Test("waitUntilDisconnected returns at once when not connected")
+    func waitWhenNotConnectedReturnsAtOnce() async throws {
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
+        let beforeConnect = await outcome(within: .seconds(30)) { try await client.waitUntilDisconnected() }
+        #expect(Self.returned(beforeConnect), "Got \(beforeConnect)")
+
+        let transport = EndableTransport(mode: .shared)
+        try await client.connect(transport: transport)
+        await client.disconnect()
+
+        let afterDisconnect = await outcome(within: .seconds(30)) { try await client.waitUntilDisconnected() }
+        #expect(Self.returned(afterDisconnect), "Got \(afterDisconnect)")
+    }
+
+    @Test("disconnect() makes a waiter return, even when the stream never ends")
+    func disconnectReturns() async throws {
+        let transport = EndableTransport(mode: .shared, finishesStreamOnDisconnect: false)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
+        try await client.connect(transport: transport)
+        let waiting = Task { try await client.waitUntilDisconnected() }
+        #expect(await eventually { await client.disconnectWaiterCount == 1 })
+
+        await client.disconnect()
+        let result = await outcome(within: .seconds(30)) { try await waiting.value }
+        #expect(Self.returned(result), "Got \(result)")
+        let later = await outcome(within: .seconds(30)) { try await client.waitUntilDisconnected() }
+        #expect(Self.returned(later), "Got \(later)")
+    }
+
+    @Test("Ending the transport stream cleanly or with connectionClosed makes waitUntilDisconnected return")
+    func streamCloseReturns() async throws {
+        for error in [nil, MCPError.connectionClosed] as [(any Swift.Error)?] {
+            let transport = EndableTransport(mode: .shared)
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
+            try await client.connect(transport: transport)
+            let waiting = Task { try await client.waitUntilDisconnected() }
+            #expect(await eventually { await client.disconnectWaiterCount == 1 })
+
+            await transport.finishStream(throwing: error)
+            let result = await outcome(within: .seconds(30)) { try await waiting.value }
+            #expect(Self.returned(result), "Got \(result)")
+            #expect(await client.connectionInfo == nil)
+            #expect(await !client.isConnected)
+            let later = await outcome(within: .seconds(30)) { try await client.waitUntilDisconnected() }
+            #expect(Self.returned(later), "Got \(later)")
+            await client.disconnect()
+        }
+    }
+
+    @Test("A non-connectionClosed transport stream error makes waitUntilDisconnected throw it")
+    func streamErrorThrows() async throws {
+        struct StreamFailure: Error {}
+
+        // An MCPError is thrown as-is to every waiter.
+        do {
+            let transport = EndableTransport(mode: .shared)
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
+            try await client.connect(transport: transport)
+            let first = Task { try await client.waitUntilDisconnected() }
+            let second = Task { try await client.waitUntilDisconnected() }
+            #expect(await eventually { await client.disconnectWaiterCount == 2 })
+
+            let failure = MCPError.transportError(POSIXError(.ECONNRESET))
+            await transport.finishStream(throwing: failure)
+            for waiter in [first, second] {
+                let result = await outcome(within: .seconds(30)) { try await waiter.value }
+                #expect(result.mcpError == failure, "Got \(result)")
+            }
+            #expect(await client.connectionInfo == nil)
+            #expect(await !client.isConnected)
+            await client.disconnect()
+        }
+
+        // A non-MCPError is wrapped in MCPError.transportError.
+        do {
+            let transport = EndableTransport(mode: .shared)
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
+            try await client.connect(transport: transport)
+            let waiting = Task { try await client.waitUntilDisconnected() }
+            #expect(await eventually { await client.disconnectWaiterCount == 1 })
+
+            await transport.finishStream(throwing: StreamFailure())
+            let result = await outcome(within: .seconds(30)) { try await waiting.value }
+            #expect(result.mcpError == .transportError(StreamFailure()), "Got \(result)")
+            await client.disconnect()
+        }
+    }
+
+    @Test("A cancelled waiter keeps waiting until the connection ends, and gets the connection's outcome")
+    func cancelledWaiterKeepsWaiting() async throws {
+        let transport = EndableTransport(mode: .shared)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
+        try await client.connect(transport: transport)
+        let waiting = Task { try await client.waitUntilDisconnected() }
+        #expect(await eventually { await client.disconnectWaiterCount == 1 })
+        // A caller already cancelled when it calls waits too.
+        let cancelledFirst = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await client.waitUntilDisconnected()
+        }
+        #expect(await eventually { await client.disconnectWaiterCount == 2 })
+
+        waiting.cancel()
+        let early = await outcome(within: .milliseconds(250)) { try await waiting.value }
+        #expect(early.didTimeOut, "Got \(early)")
+        #expect(await client.disconnectWaiterCount == 2)
+
+        await transport.finishStream(throwing: MCPError.internalError("later"))
+        for waiter in [waiting, cancelledFirst] {
+            let result = await outcome(within: .seconds(30)) { try await waiter.value }
+            #expect(result.mcpError == .internalError("later"), "Got \(result)")
+        }
+        await client.disconnect()
     }
 }

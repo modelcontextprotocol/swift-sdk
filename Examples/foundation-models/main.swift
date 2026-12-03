@@ -260,8 +260,7 @@ import MCP
             ]
 
             let server = Server(
-                name: "checklist-foundation-models",
-                version: "1.0.0",
+                info: .init(name: "checklist-foundation-models", version: "1.0.0"),
                 capabilities: .init(tools: .init()))
 
             await server.setHandler(for: ListTools.self) { _, _ in
@@ -368,7 +367,7 @@ import MCP
         let server = try await toolset.makeMCPServer()
         try await server.start(transport: serverTransport)
 
-        let client = Client(name: "opencode-example-client", version: "1.0.0")
+        let client = Client(info: .init(name: "opencode-example-client", version: "1.0.0"))
         _ = try await client.connect(transport: clientTransport)
 
         let exported = try await client.listTools().tools

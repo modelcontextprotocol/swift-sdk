@@ -8,7 +8,13 @@ import MCP
 /// file it refers to.
 func answerRefund(_ client: Client) async throws -> String? {
     // The listing alone: names, descriptions and manifests, no file content.
-    let skills = try await client.listAllSkills()
+    var skills: [Skill] = []
+    var cursor: String?
+    repeat {
+        let page = try await client.listSkills(cursor: cursor)
+        skills += page.skills
+        cursor = page.nextCursor
+    } while cursor != nil
     guard let entry = skills.first(where: { $0.name == "refunds" }) else { return nil }
     do {
         // Reads SKILL.md, and checks its size, digest and frontmatter.

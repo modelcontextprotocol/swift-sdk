@@ -15,7 +15,7 @@ struct ServerTests {
     @Test("Start and stop server")
     func testServerStartAndStop() async throws {
         let transport = MockTransport()
-        let server = Server(name: "TestServer", version: "1.0")
+        let server = Server(info: .init(name: "TestServer", version: "1.0"))
 
         #expect(await transport.isConnected == false)
         try await server.start(transport: transport)
@@ -40,8 +40,10 @@ struct ServerTests {
 
         // Start the server
         let server: Server = Server(
-            name: "TestServer",
-            version: "1.0"
+            info: .init(
+                name: "TestServer",
+                version: "1.0"
+            )
         )
         try await server.start(transport: transport)
 
@@ -78,12 +80,14 @@ struct ServerTests {
             ),
         ]
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
-            title: "Test Server",
-            description: "A server used for testing",
-            websiteUrl: "https://example.com",
-            icons: icons,
+            info: .init(
+                name: "TestServer",
+                version: "1.0",
+                title: "Test Server",
+                description: "A server used for testing",
+                websiteURL: "https://example.com",
+                icons: icons
+            ),
             instructions: "Use this server for tests"
         )
 
@@ -124,8 +128,7 @@ struct ServerTests {
 
         let state = TestState()
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             admissionCheck: { context in
                 #expect(context.clientInfo?.name == "TestClient")
                 #expect(context.clientInfo?.version == "1.0")
@@ -165,8 +168,7 @@ struct ServerTests {
         let transport = MockTransport()
 
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             admissionCheck: { context in
                 if context.clientInfo?.name == "BlockedClient" {
                     throw MCPError.invalidRequest("Client not allowed")
@@ -217,8 +219,7 @@ struct ServerTests {
         let servers = ServerList()
         func connect(_ name: String) async throws -> Client {
             let server = Server(
-                name: "TestServer",
-                version: "1.0",
+                info: .init(name: "TestServer", version: "1.0"),
                 admissionCheck: { context in
                     await seen.add(context.clientInfo?.name ?? "")
                     if context.clientInfo?.name == "BlockedClient" {
@@ -229,14 +230,14 @@ struct ServerTests {
             await servers.add(server)
             let (clientTransport, serverTransport) = InMemoryTransport.makePair()
             try await server.start(transport: serverTransport)
-            let client = Client(name: name, version: "1.0", configuration: .init(protocolMode: mode))
+            let client = Client(info: .init(name: name, version: "1.0"), configuration: .init(protocolMode: mode))
             try await client.connect(transport: clientTransport)
             return client
         }
 
         let allowed = try await connect("AllowedClient")
         let expectedVersion = mode == .handshake ? Version.v2025_11_25 : Version.v2026_07_28
-        #expect(await allowed.negotiatedProtocolVersion == expectedVersion)
+        #expect(await allowed.connectionInfo?.protocolVersion == expectedVersion)
         await allowed.disconnect()
 
         do {
@@ -257,7 +258,7 @@ struct ServerTests {
     @Test("JSON-RPC batch processing")
     func testJSONRPCBatchProcessing() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        let server = Server(name: "TestServer", version: "1.0")
+        let server = Server(info: .init(name: "TestServer", version: "1.0"))
 
         // Connect the client's end; server.start connects the server's.
         try await clientTransport.connect()
@@ -416,11 +417,11 @@ struct ServerDefaultHandlerTests {
         weak var weakServer: Server?
         weak var weakClient: Client?
         do {
-            let server = Server(name: "s", version: "1", capabilities: .init(logging: .init(), tools: .init()))
+            let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(logging: .init(), tools: .init()))
             await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
             let (clientTransport, serverTransport) = InMemoryTransport.makePair()
             try await server.start(transport: serverTransport)
-            let client = Client(name: "c", version: "1", configuration: .handshake)
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
             try await client.connect(transport: clientTransport)
             _ = try await client.listTools()
             await client.disconnect()
@@ -439,7 +440,7 @@ struct ServerDefaultHandlerTests {
 
     @Test("start keeps a handler registered before it")
     func startKeepsHandlers() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         let pinged = AsyncStream<Void>.makeStream()
         await server.setHandler(for: Ping.self) { _, _ in
             pinged.continuation.yield()
@@ -447,7 +448,7 @@ struct ServerDefaultHandlerTests {
         }
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         try await client.connect(transport: clientTransport)
         try await client.ping()
         // The handler ran before the response: without it, next() returns nil.
@@ -461,7 +462,7 @@ struct ServerDefaultHandlerTests {
     @Test("logging/setLevel filters log messages on a handshake connection")
     @available(*, deprecated, message: "Tests the deprecated logging API (SEP-2577)")
     func setLevelFilters() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(logging: .init(), tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(logging: .init(), tools: .init()))
         await server.setHandler(for: CallTool.self) { _, context in
             try await context.log(level: .debug, data: "hidden")
             try await context.log(level: .warning, data: "shown")
@@ -469,7 +470,7 @@ struct ServerDefaultHandlerTests {
         }
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         let received = AsyncStream<String>.makeStream()
         await client.addNotificationHandler(for: LogMessageNotification.self) { message in
             received.continuation.yield(message.params.data.stringValue ?? "")
@@ -506,13 +507,13 @@ struct ServerDefaultHandlerTests {
     @Test("A handler answers only its method's exact name, not a canonically equivalent one")
     func handlersMatchMethodNamesExactly() async throws {
         #expect(KelvinRun.name == KelvinSignRun.name, "the names must be canonically equivalent")
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         await server.setHandler(for: KelvinRun.self) { _, _ in Empty() }
         let notes = AsyncStream<String>.makeStream()
         await server.addNotificationHandler(for: KelvinNote.self) { message in notes.continuation.yield(message.params.tag) }
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         try await client.connect(transport: clientTransport)
 
         _ = try await client.send(KelvinRun.request(.init())).value
@@ -538,7 +539,7 @@ struct ServerDefaultHandlerTests {
 struct ServerLifecycleTests {
     @Test("restarting a server keeps one notifications/cancelled handler")
     func oneCancellationHandler() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let log = LogCollector()
         for round in 0..<3 {
             let (clientTransport, serverTransport) = InMemoryTransport.makePair(
@@ -559,7 +560,7 @@ struct ServerLifecycleTests {
 
     @Test("stop cancels the handlers still running")
     func stopCancelsHandlers() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         let (started, startedSink) = AsyncStream<Void>.makeStream()
         let (ended, endedSink) = AsyncStream<Bool>.makeStream()
         await server.setHandler(for: CallTool.self) { _, _ in
@@ -594,7 +595,7 @@ struct ServerLifecycleTests {
 
     @Test("a restarted server serves a new handshake client")
     func restartServesNewHandshake() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         let (contexts, sink) = AsyncStream<Server.HandlerContext>.makeStream()
         await server.setHandler(for: ListTools.self) { _, context in
             sink.yield(context)
@@ -602,9 +603,9 @@ struct ServerLifecycleTests {
         }
         var seen = contexts.makeAsyncIterator()
         let first = Client(
-            name: "first", version: "1", capabilities: .init(sampling: .init()), configuration: .handshake)
+            info: .init(name: "first", version: "1"), capabilities: .init(sampling: .init()), configuration: .handshake)
         let second = Client(
-            name: "second", version: "2", capabilities: .init(roots: .init(listChanged: true)),
+            info: .init(name: "second", version: "2"), capabilities: .init(roots: .init(listChanged: true)),
             configuration: .handshake)
         for client in [first, second] {
             let isSecond = client === second
@@ -627,7 +628,7 @@ struct ServerLifecycleTests {
 
     @Test("a request received before stop() is not answered on the next connection")
     func staleRequestNotAnsweredAfterRestart() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { params, _ in
             .init(content: [.text(params.name)])
         }
@@ -662,7 +663,7 @@ struct ServerLifecycleTests {
     @Test("a batch finished while stop() disconnects is not sent")
     func staleBatchNotSent() async throws {
         let server = Server(
-            name: "s", version: "1", capabilities: .init(tools: .init()), configuration: .strict)
+            info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()), configuration: .strict)
         let (started, startedSink) = AsyncStream<Void>.makeStream()
         await server.setHandler(for: CallTool.self) { params, _ in
             if params.name == "slow" {
@@ -702,7 +703,7 @@ struct ServerLifecycleTests {
     @Test("a request to the client sent while stop() disconnects fails")
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func requestDuringStopFails() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let transport = EndableTransport(mode: .shared)
         try await server.start(transport: transport)
         await transport.holdNextDisconnect()
@@ -723,7 +724,7 @@ struct ServerLifecycleTests {
 
     @Test("Starting an already started server throws alreadyConnected")
     func startTwiceThrowsAlreadyConnected() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let first = EndableTransport(mode: .shared)
         let second = EndableTransport(mode: .shared)
         try await server.start(transport: first)
@@ -735,7 +736,7 @@ struct ServerLifecycleTests {
 
     @Test("Calling notify before start throws notConnected")
     func notifyBeforeStartThrowsNotConnected() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         await #expect(throws: MCPError.notConnected) {
             try await server.notify(ToolListChangedNotification.message())
         }
@@ -743,7 +744,7 @@ struct ServerLifecycleTests {
 
     @Test("stop() while starting or connected fails waiters with connectionClosed")
     func stopFailsStartingAndPendingRequestsWithConnectionClosed() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
 
         let first = EndableTransport(mode: .shared)
         await first.holdNextConnect()
@@ -835,7 +836,7 @@ struct ServerCompletionTests {
             try? reader.close()
             try? output.close()
         }
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         try await server.start(transport: StdioTransport(input: input, output: output, logger: nil))
 
         let outcome = await outcome(within: .seconds(30)) { try await server.waitUntilFinished() }
@@ -853,7 +854,7 @@ struct ServerCompletionTests {
             try? reader.close()
             try? output.close()
         }
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         try await server.start(transport: StdioTransport(input: input, output: output, logger: nil))
 
         try writer.close()
@@ -865,7 +866,7 @@ struct ServerCompletionTests {
     @Test("stop() makes a waiter return, though the stream never ends, and so does a later call")
     func stopReturns() async throws {
         let transport = EndableTransport(mode: .shared, finishesStreamOnDisconnect: false)
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         try await server.start(transport: transport)
         let waiting = Task { try await server.waitUntilFinished() }
         #expect(await eventually { await server.completionWaiterCount == 1 })
@@ -880,7 +881,7 @@ struct ServerCompletionTests {
     @Test("stop() over an InMemoryTransport makes a waiter return")
     func stopOverInMemoryReturns() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         try await server.start(transport: serverTransport)
         let waiting = Task { try await server.waitUntilFinished() }
         #expect(await eventually { await server.completionWaiterCount == 1 })
@@ -894,7 +895,7 @@ struct ServerCompletionTests {
     @Test("An InMemoryTransport's peer disconnecting makes waitUntilFinished return")
     func inMemoryPeerDisconnectReturns() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         try await server.start(transport: serverTransport)
 
         // The server's stream finishes with connectionClosed: the peer closed the connection.
@@ -907,7 +908,7 @@ struct ServerCompletionTests {
     @Test("A stream that throws connectionClosed makes waitUntilFinished return, for every waiter")
     func connectionClosedReturns() async throws {
         let transport = EndableTransport(mode: .shared)
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         try await server.start(transport: transport)
         let waiting = Task { try await server.waitUntilFinished() }
         #expect(await eventually { await server.completionWaiterCount == 1 })
@@ -923,7 +924,7 @@ struct ServerCompletionTests {
     @Test("A stream that throws another transport error makes waitUntilFinished throw it")
     func otherTransportErrorThrows() async throws {
         let transport = EndableTransport(mode: .shared)
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         try await server.start(transport: transport)
 
         await transport.finishStream(throwing: MCPError.transportError(Errno.connectionReset))
@@ -935,7 +936,7 @@ struct ServerCompletionTests {
     @Test("Every waiter gets the stream's error, and later calls throw it at once, also after stop()")
     func everyWaiterGetsTheError() async throws {
         let transport = EndableTransport(mode: .shared)
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         try await server.start(transport: transport)
         let first = Task { try await server.waitUntilFinished() }
         let second = Task { try await server.waitUntilFinished() }
@@ -957,7 +958,7 @@ struct ServerCompletionTests {
     @Test("A cancelled waiter keeps waiting until the loop ends, and gets the loop's outcome")
     func cancelledWaiterKeepsWaiting() async throws {
         let transport = EndableTransport(mode: .shared)
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         try await server.start(transport: transport)
         let waiting = Task { try await server.waitUntilFinished() }
         #expect(await eventually { await server.completionWaiterCount == 1 })
@@ -985,10 +986,10 @@ struct ServerCompletionTests {
     @Test("The documented run pattern, cancelled, returns only once stop() has ended the listen streams and disconnected")
     func cancelledRunPatternWaitsForStop() async throws {
         let server = Server(
-            name: "s", version: "1", capabilities: .init(tools: .init(listChanged: true)))
+            info: .init(name: "s", version: "1"), capabilities: .init(tools: .init(listChanged: true)))
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(name: "c", version: "1", configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .automatic))
         await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in }
         try await client.connect(transport: clientTransport)
         #expect(await eventually { await server.openSubscriptionCount == 1 })
@@ -1018,7 +1019,7 @@ struct ServerCompletionTests {
     @Test("A stop() during another waits for it; the waiter returns only once the transport is disconnected")
     func concurrentStopsWaitForDisconnect() async throws {
         let transport = EndableTransport(mode: .shared)
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         try await server.start(transport: transport)
         let waiting = Task { try await server.waitUntilFinished() }
         #expect(await eventually { await server.completionWaiterCount == 1 })
@@ -1058,7 +1059,7 @@ struct ServerCompletionTests {
 
     @Test("A wait begun while a restart connects throws start()'s error when connect() fails")
     func waitDuringFailedStartThrowsItsError() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let first = EndableTransport(mode: .shared)
         try await server.start(transport: first)
         await first.finishStream()
@@ -1083,7 +1084,7 @@ struct ServerCompletionTests {
 
     @Test("A wait begun while a restart connects gets the new loop's outcome, not the previous error")
     func waitDuringStartGetsTheNewLoopsOutcome() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let first = EndableTransport(mode: .shared)
         try await server.start(transport: first)
         await first.finishStream(throwing: MCPError.internalError("old"))
@@ -1110,7 +1111,7 @@ struct ServerCompletionTests {
 
     @Test("After a failed start(), a wait throws its error, not the previous run's, until the next start()")
     func waitAfterFailedStartThrowsItsError() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let first = EndableTransport(mode: .shared)
         try await server.start(transport: first)
         await first.finishStream(throwing: MCPError.internalError("old"))
@@ -1142,7 +1143,7 @@ struct ServerCompletionTests {
 
     @Test("A stop() while start() connects ends the run normally once disconnected; start() throws")
     func stopDuringStartEndsTheRunNormally() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let transport = EndableTransport(mode: .shared)
         await transport.holdNextConnect()
         let starting = Task { try await server.start(transport: transport) }
@@ -1173,7 +1174,7 @@ struct ServerCompletionTests {
 
     @Test("A start() during a stop() waits for it: the stopped run's waiter returns once disconnected")
     func startDuringStopWaitsForIt() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let first = EndableTransport(mode: .shared, finishesStreamOnDisconnect: false)
         try await server.start(transport: first)
         let waiting = Task { try await server.waitUntilFinished() }
@@ -1212,7 +1213,7 @@ struct ServerCompletionTests {
 
     @Test("A stop() while start() connects ends the run normally when connect() fails")
     func stopDuringFailedStartEndsTheRunNormally() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let transport = EndableTransport(mode: .shared)
         await transport.holdNextConnect()
         let starting = Task { try await server.start(transport: transport) }
@@ -1240,7 +1241,7 @@ struct ServerCompletionTests {
 
     @Test("A stop() while prepare() is suspended skips connect() and ends the run normally")
     func stopDuringPrepareSkipsConnect() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let transport = EndableTransport(mode: .shared)
         let enteredPrepare = Flag()
         let (releasePrepareStream, releasePrepare) = AsyncStream<Void>.makeStream()
@@ -1269,7 +1270,7 @@ struct ServerCompletionTests {
 
     @Test("Restarting after a natural stream end tears down the previous connection before starting the next")
     func restartAfterNaturalStreamEndTearsDownPreviousConnection() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init(listChanged: true)))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init(listChanged: true)))
         let handlerEntered = Flag()
         let handlerCancelled = Flag()
         let (releaseHandlerStream, releaseHandler) = AsyncStream<Void>.makeStream()
@@ -1336,8 +1337,7 @@ struct ServerCompletionTests {
     @Test("Restarting after a natural stream end resets handshake state for strict mode")
     func restartAfterNaturalStreamEndResetsHandshakeState() async throws {
         let server = Server(
-            name: "s",
-            version: "1",
+            info: .init(name: "s", version: "1"),
             capabilities: .init(tools: .init()),
             configuration: .strict
         )
@@ -1346,7 +1346,7 @@ struct ServerCompletionTests {
         // Run 1: complete a handshake over InMemoryTransport, then close the client end.
         let (clientTransport1, serverTransport1) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport1)
-        let client1 = Client(name: "c1", version: "1", configuration: .handshake)
+        let client1 = Client(info: .init(name: "c1", version: "1"), configuration: .handshake)
         _ = try await client1.connect(transport: clientTransport1)
         _ = try await client1.listTools()
         await client1.disconnect()
@@ -1377,7 +1377,7 @@ struct ServerCompletionTests {
 
     @Test("Concurrent start() and stop() queue behind teardown during a restart after natural stream end")
     func concurrentCallsQueueBehindRestartTeardown() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let first = EndableTransport(mode: .shared)
         try await server.start(transport: first)
         await first.finishStream()
@@ -1412,7 +1412,7 @@ struct ServerCompletionTests {
 
     @Test("A receive stream ending while stop() tears down listen streams does not settle waitUntilFinished early")
     func streamEndingWhileStopSuspendsDoesNotSettleEarly() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init(listChanged: true)))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init(listChanged: true)))
         let transport = EndableTransport(mode: .shared)
         try await server.start(transport: transport)
         await transport.deliverFromServer(Self.listenRequest)
@@ -1451,7 +1451,7 @@ struct ServerCompletionTests {
 
     @Test("Overlapping start() calls fail without disturbing the active run")
     func overlappingStartsThrowWithoutDisturbingActiveRun() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let first = EndableTransport(mode: .shared)
         await first.holdNextConnect()
         let starting = Task { try await server.start(transport: first) }
@@ -1484,7 +1484,7 @@ struct ServerCompletionTests {
 
     @Test("When two start() calls queue behind stop(), only one starts and the other throws")
     func twoStartsQueuedBehindStopOnlyOneRuns() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let first = EndableTransport(mode: .shared, finishesStreamOnDisconnect: false)
         try await server.start(transport: first)
 
@@ -1512,7 +1512,7 @@ struct ServerCompletionTests {
 
     @Test("A stop() queued behind a start() on an active stop() stops the new run before returning")
     func stopQueuedBehindStartStopsTheNewRun() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let first = EndableTransport(mode: .shared, finishesStreamOnDisconnect: false)
         try await server.start(transport: first)
 
@@ -1546,7 +1546,7 @@ struct ServerCompletionTests {
 
     @Test("A stop() queued ahead of a start() on an active stop() returns first and lets the start() run")
     func stopQueuedAheadOfStartReturnsThenStartRuns() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let first = EndableTransport(mode: .shared, finishesStreamOnDisconnect: false)
         try await server.start(transport: first)
 
@@ -1572,7 +1572,7 @@ struct ServerCompletionTests {
 
     @Test("A fresh stop() queuing while start() waiters drain still stops the newly started run")
     func freshStopWhileStartWaitersDrainStopsNewRun() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let first = EndableTransport(mode: .shared, finishesStreamOnDisconnect: false)
         try await server.start(transport: first)
 
@@ -1625,7 +1625,7 @@ struct ServerCompletionTests {
 
     @Test("A failed start() clears connection so send fails and stop() does not disconnect it")
     func failedStartClearsConnection() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let transport = EndableTransport(mode: .shared)
         await transport.holdNextConnect()
         let starting = Task { try await server.start(transport: transport) }
@@ -1644,7 +1644,7 @@ struct ServerCompletionTests {
     @Test("A CancellationError from the stream of a running server makes waitUntilFinished throw it")
     func streamCancellationErrorThrows() async throws {
         let transport = EndableTransport(mode: .shared)
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         try await server.start(transport: transport)
 
         // Not a stop(): the loop isn't cancelled, so the stream failed.
@@ -1656,7 +1656,7 @@ struct ServerCompletionTests {
 
     @Test("A wait after a restart waits for the new loop, not the outcome of the one before")
     func restartWaitsForTheNewLoop() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let failing = EndableTransport(mode: .shared)
         try await server.start(transport: failing)
         await failing.finishStream(throwing: MCPError.internalError("boom"))
@@ -1676,7 +1676,7 @@ struct ServerCompletionTests {
 
     @Test("Before the first start, waitUntilFinished returns at once")
     func waitBeforeStartReturns() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let outcome = await outcome(within: .seconds(30)) { try await server.waitUntilFinished() }
         #expect(Self.returned(outcome), "Got \(outcome)")
     }

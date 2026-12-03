@@ -164,7 +164,7 @@ func callInBatch(_ client: Client) async throws -> [CallTool.Result] {
 func connectWithCapabilities(transport: any Transport) async throws -> (Client, [String: Value]?) {
     // snippet: capabilities
     let client = Client(
-        name: "my-client", version: "1.0.0",
+        info: .init(name: "my-client", version: "1.0.0"),
         capabilities: .init(
             sampling: .init(tools: .init()),
             elicitation: .init(form: .init(), url: .init()),
@@ -172,7 +172,7 @@ func connectWithCapabilities(transport: any Transport) async throws -> (Client, 
             extensions: ["com.example/audit": ["level": "full"]]))
     try await client.connect(transport: transport)
 
-    let server = await client.serverCapabilities
+    let server = await client.connectionInfo?.capabilities
     if let audit = server?.extensions?["com.example/audit"] {
         print("the server supports com.example/audit: \(audit)")
     }

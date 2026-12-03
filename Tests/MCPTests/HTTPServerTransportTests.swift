@@ -322,7 +322,7 @@ private actor HeldElicitation {
     func cancel() { task?.cancel() }
 
     static func makeServer(holding held: HeldElicitation) async -> Server {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { _, context in
             let elicitation = Task {
                 try await context.requestElicitation(message: "Confirm?", requestedSchema: .init())
@@ -1254,7 +1254,7 @@ struct StatefulHTTPServerTransportTests {
     @available(*, deprecated, message: "listRoots is deprecated by SEP-2577")
     func testInvalidAnswerFailsServerRequest() async throws {
         let transport = makeStatefulTransport()
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         try await server.start(transport: transport)
 
         let initialize =
@@ -1285,7 +1285,7 @@ struct StatefulHTTPServerTransportTests {
     @available(*, deprecated, message: "listRoots is deprecated by SEP-2577")
     func testAnswerWithMethodResolvesServerRequest() async throws {
         let transport = makeStatefulTransport()
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         try await server.start(transport: transport)
 
         let initialize =
@@ -1422,7 +1422,7 @@ struct StatefulHTTPServerTransportTests {
 
         let held = HeldElicitation()
         let handlerResumed = Flag()
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { _, context in
             let elicitation = Task {
                 try await context.requestElicitation(message: "Confirm?", requestedSchema: .init())
@@ -1495,7 +1495,7 @@ struct StatefulHTTPServerTransportTests {
         .timeLimit(.minutes(1)))
     func testParentCancellationRoutesWithdrawalToGetStream() async throws {
         let transport = makeStatefulTransport()
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         let handlerCancelled = Flag()
         await server.setHandler(for: CallTool.self) { _, context in
             do {
@@ -1549,7 +1549,7 @@ struct StatefulHTTPServerTransportTests {
         .timeLimit(.minutes(1)))
     func testParentCancellationReplaysWithdrawalWithoutGetStream() async throws {
         let transport = makeStatefulTransport()
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         let handlerCancelled = Flag()
         await server.setHandler(for: CallTool.self) { _, context in
             do {
@@ -2400,7 +2400,7 @@ struct StatelessHTTPServerTransportTests {
         .timeLimit(.minutes(1)))
     func testParentCancellationCancelsHandlerAndDropsWithdrawal() async throws {
         let transport = makeStatelessTransport()
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         let handlerCancelled = Flag()
         await server.setHandler(for: CallTool.self) { _, context in
             do {
@@ -2880,7 +2880,7 @@ struct ServerHandlerContextTests {
         let captured = Captured()
 
         let transport = makeStatelessTransport()
-        let server = Server(name: "TestServer", version: "1.0")
+        let server = Server(info: .init(name: "TestServer", version: "1.0"))
 
         await server.setHandler(for: CallTool.self) { _, context in
             await captured.record(
@@ -2928,7 +2928,7 @@ struct ServerHandlerContextTests {
     func testHandlerNotificationsCarryRelatedRequestID() async throws {
         let transport = MockTransport()
         let server = Server(
-            name: "TestServer", version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init(logging: .init(), tools: .init())
         )
         await server.setHandler(for: CallTool.self) { _, context in
@@ -2951,7 +2951,7 @@ struct ServerHandlerContextTests {
     @Test("Handler requests to the client carry the originating request ID")
     func testHandlerRequestsCarryRelatedRequestID() async throws {
         let transport = MockTransport()
-        let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "TestServer", version: "1.0"), capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { _, context in
             _ = try await context.requestElicitation(message: "Confirm?")
             return CallTool.Result(content: [.text("ok", annotations: nil, meta: nil)])
@@ -2980,7 +2980,7 @@ struct ServerHandlerContextTests {
         let captured = Captured()
 
         let transport = MockTransport()
-        let server = Server(name: "TestServer", version: "1.0")
+        let server = Server(info: .init(name: "TestServer", version: "1.0"))
 
         // Start first — `start` calls registerDefaultHandlers which would otherwise
         // clobber our override.

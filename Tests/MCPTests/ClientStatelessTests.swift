@@ -12,7 +12,7 @@ private func makeStatelessServer(
     versions: [String] = Version.stateless + Version.handshake
 ) async -> Server {
     let server = Server(
-        name: "discoverable", version: "3.1.4", instructions: "Hello",
+        info: .init(name: "discoverable", version: "3.1.4"), instructions: "Hello",
         capabilities: .init(logging: .init(), tools: .init()),
         configuration: .init(protocolVersions: versions))
     await server.setHandler(for: ListTools.self) { _, context in
@@ -29,7 +29,7 @@ private func connectClient(
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     let client = Client(
-        name: "probe", version: "1.0",
+        info: .init(name: "probe", version: "1.0"),
         configuration: .init(protocolMode: mode, logLevel: logLevel))
     let result = try await client.connect(transport: clientTransport)
     return (client, result)
@@ -46,10 +46,10 @@ struct ClientStatelessTests {
         #expect(result.protocolVersion == Version.v2026_07_28)
         #expect(result.serverInfo?.name == "discoverable")
         #expect(result.instructions == "Hello")
-        #expect(await client.isStateless)
-        #expect(await client.negotiatedProtocolVersion == Version.v2026_07_28)
-        #expect(await client.serverInfo?.version == "3.1.4")
-        #expect(await client.serverCapabilities?.tools != nil)
+        #expect(await client.connectionInfo?.isStateless == true)
+        #expect(await client.connectionInfo?.protocolVersion == Version.v2026_07_28)
+        #expect(await client.connectionInfo?.serverInfo?.version == "3.1.4")
+        #expect(await client.connectionInfo?.capabilities.tools != nil)
 
         // Every request carries the _meta envelope.
         let tools = try await client.listTools().tools
@@ -63,7 +63,7 @@ struct ClientStatelessTests {
         defer { Task { await client.disconnect(); await server.stop() } }
 
         #expect(result.protocolVersion == Version.v2025_11_25)
-        #expect(await !client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == false)
         let tools = try await client.listTools().tools
         #expect(tools.first?.name == "false|probe|-")
     }
@@ -83,7 +83,7 @@ struct ClientStatelessTests {
         let result = try await client.connect(transport: clientTransport)
 
         #expect(result.protocolVersion == Version.v2025_11_25)
-        #expect(await !client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == false)
         // Requests no longer carry the stateless _meta envelope.
         let tools = try await client.listTools().tools
         #expect(tools.first?.name == "false|probe|-")
@@ -96,7 +96,7 @@ struct ClientStatelessTests {
         defer { Task { await client.disconnect(); await server.stop() } }
 
         #expect(result.protocolVersion == Version.v2025_11_25)
-        #expect(await !client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == false)
     }
 
     @Test("Pinned stateless mode fails when the server does not serve it")
@@ -128,25 +128,28 @@ struct ClientStatelessTests {
         #expect(tools.first?.name == "true|probe|error")
     }
 
-    @Test("Changing configuration.logLevel after init stamps the new level")
+    @Test("configuration.logLevel sets the initial stateless log level and setLoggingLevel overrides it")
     @available(*, deprecated, message: "Tests the deprecated logging API (SEP-2577)")
-    func testConfigurationLogLevelChange() async throws {
+    func testConfigurationLogLevelAndSetLoggingLevel() async throws {
         let server = await makeStatelessServer()
-        let (client, _) = try await connectClient(server, mode: .automatic, logLevel: .warning)
+        let (client, _) = try await connectClient(server, mode: .automatic, logLevel: .debug)
         defer { Task { await client.disconnect(); await server.stop() } }
 
-        func setLevel(_ level: LogLevel?, on client: isolated Client) { client.configuration.logLevel = level }
-        await setLevel(.debug, on: client)
+        #expect(client.configuration.logLevel == .debug)
+        #expect(await client.logLevel == .debug)
         #expect(try await client.listTools().tools.first?.name == "true|probe|debug")
 
-        // A configuration change to another value replaces the level of
-        // setLoggingLevel; assigning the value it already has does not.
         try await client.setLoggingLevel(.error)
+        #expect(client.configuration.logLevel == .debug)
+        #expect(await client.logLevel == .error)
         #expect(try await client.listTools().tools.first?.name == "true|probe|error")
-        await setLevel(.debug, on: client)
-        #expect(try await client.listTools().tools.first?.name == "true|probe|error")
-        await setLevel(nil, on: client)
-        #expect(try await client.listTools().tools.first?.name == "true|probe|-")
+
+        let quietServer = await makeStatelessServer()
+        let (quietClient, _) = try await connectClient(quietServer, mode: .automatic, logLevel: nil)
+        defer { Task { await quietClient.disconnect(); await quietServer.stop() } }
+        #expect(quietClient.configuration.logLevel == nil)
+        #expect(await quietClient.logLevel == nil)
+        #expect(try await quietClient.listTools().tools.first?.name == "true|probe|-")
     }
 
     @Test("A reconnect starts from configuration.logLevel")
@@ -219,7 +222,7 @@ private struct HeaderRecordLogHandler: LogHandler {
 struct ClientToolHeaderCacheTests {
     private func server(_ listing: ToolListing) async -> Server {
         let server = Server(
-            name: "headers", version: "1", capabilities: .init(tools: .init()),
+            info: .init(name: "headers", version: "1"), capabilities: .init(tools: .init()),
             configuration: .init(protocolVersions: Version.stateless + Version.handshake))
         await server.setHandler(for: ListTools.self) { _, _ in
             let name = await listing.next()
@@ -247,7 +250,7 @@ struct ClientToolHeaderCacheTests {
 
     @Test("Every valid tool of a page is recorded before an invalid one is reported")
     func recordedBeforeWarning() async throws {
-        let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
         let (records, sink) = AsyncStream<[String]>.makeStream()
         let transport = MockTransport(
             logger: Logger(label: "test.header-record") { _ in HeaderRecordLogHandler(client: client, sink: sink) })
@@ -297,7 +300,7 @@ struct ClientCustomTransportHeaderTests {
     @Test("A wrapping transport receives the Mcp-Param headers of a stateless tools/call")
     func wrapperReceivesParameterHeaders() async throws {
         let server = Server(
-            name: "headers", version: "1", capabilities: .init(tools: .init()),
+            info: .init(name: "headers", version: "1"), capabilities: .init(tools: .init()),
             configuration: .init(protocolVersions: Version.stateless + Version.handshake))
         await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [
@@ -317,9 +320,9 @@ struct ClientCustomTransportHeaderTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let transport = HeaderForwardingTransport(clientTransport)
-        let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
         try await client.connect(transport: transport)
-        #expect(await client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == true)
 
         _ = try await client.listTools()
         _ = try await client.callTool(name: "route", arguments: ["region": "Zürich", "count": 3, "note": "n"])
@@ -337,7 +340,7 @@ struct ClientDiscoveryNegotiationTests {
     @Test("-32022 is retried once with a listed stateless version")
     func testRetryOnUnsupportedVersion() async throws {
         let transport = MockTransport()
-        let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
         let connecting = Task { try await client.connect(transport: transport) }
 
         let first = try await sent(transport, count: 1)
@@ -355,14 +358,14 @@ struct ClientDiscoveryNegotiationTests {
 
         let result = try await connecting.value
         #expect(result.serverInfo?.name == "mock")
-        #expect(await client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == true)
         await client.disconnect()
     }
 
     @Test("A server without serverInfo connects with nil serverInfo")
     func testDiscoverWithoutServerInfo() async throws {
         let transport = MockTransport()
-        let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
         let connecting = Task { try await client.connect(transport: transport) }
         let first = try await sent(transport, count: 1)
         try await reply(
@@ -370,7 +373,7 @@ struct ClientDiscoveryNegotiationTests {
             #""result":{"supportedVersions":["2026-07-28"],"capabilities":{},"instructions":"Be brief","resultType":"complete"}"#)
         let connection = try await connecting.value
         #expect(connection.serverInfo == nil)
-        #expect(await client.serverInfo == nil)
+        #expect(await client.connectionInfo?.serverInfo == nil)
         #expect(connection.isStateless)
         #expect(connection.protocolVersion == "2026-07-28")
         #expect(connection.instructions == "Be brief")
@@ -380,7 +383,7 @@ struct ClientDiscoveryNegotiationTests {
     @Test("Method not found on server/discover falls back to initialize")
     func testFallbackOnMethodNotFound() async throws {
         let transport = MockTransport()
-        let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
         let connecting = Task { try await client.connect(transport: transport) }
 
         let first = try await sent(transport, count: 1)
@@ -394,14 +397,14 @@ struct ClientDiscoveryNegotiationTests {
 
         let result = try await connecting.value
         #expect(result.serverInfo?.name == "old")
-        #expect(await !client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == false)
         await client.disconnect()
     }
 
     @Test("-32022 listing only handshake versions falls back to initialize")
     func testFallbackOnHandshakeOnly() async throws {
         let transport = MockTransport()
-        let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
         let connecting = Task { try await client.connect(transport: transport) }
 
         let first = try await sent(transport, count: 1)
@@ -521,7 +524,7 @@ struct ClientDiscoveryNegotiationTests {
                 return (response, try JSONEncoder().encode(body))
             }
 
-            let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+            let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
             try await client.connect(transport: transport)
             #expect(try await client.listTools().tools.map(\.name) == ["route"])
             _ = try await client.callTool(name: "route", arguments: ["region": "Zürich", "count": 3, "note": "n"])

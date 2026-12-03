@@ -7,7 +7,7 @@ import MCP
 
 private func makeServer() async -> Server {
     let server = Server(
-        name: "fuzz", version: "1.0.0",
+        info: .init(name: "fuzz", version: "1.0.0"),
         capabilities: .init(logging: .init(), prompts: .init(), resources: .init(subscribe: true), tools: .init()))
     await server.setHandler(for: ListTools.self) { _, _ in
         .init(tools: [

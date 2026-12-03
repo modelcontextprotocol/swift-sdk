@@ -1425,7 +1425,7 @@ import Testing
             #expect(Client.LanguageModelTool.text(of: emptyErr) == "Error: Tool call failed.")
 
             // Description fallback chain and visibility check on LanguageModelTool.init.
-            let client = Client(name: "test", version: "1.0")
+            let client = Client(info: .init(name: "test", version: "1.0"))
             let schema: Value = ["type": "object"]
             let titleTool = MCP.Tool(name: "t1", title: "Title 1", description: nil, inputSchema: schema)
             #expect(try Client.LanguageModelTool(titleTool, client: client).description == "Title 1")
@@ -1481,7 +1481,7 @@ import Testing
             let recorder = ArgumentRecorder()
 
             let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-            let server = Server(name: "test", version: "1.0", capabilities: .init(tools: .init()))
+            let server = Server(info: .init(name: "test", version: "1.0"), capabilities: .init(tools: .init()))
             await server.setHandler(for: ListTools.self) { _, _ in .init(tools: tools) }
             await server.setHandler(for: CallTool.self) { params, _ in
                 switch params.name {
@@ -1496,7 +1496,7 @@ import Testing
             }
             try await server.start(transport: serverTransport)
 
-            let client = Client(name: "test", version: "1.0", configuration: configuration)
+            let client = Client(info: .init(name: "test", version: "1.0"), configuration: configuration)
             _ = try await client.connect(transport: clientTransport)
 
             let offered = try await client.languageModelTools { tool, args in
@@ -1552,7 +1552,7 @@ import Testing
             do {
                 let counter = PageCounter()
                 let (ct, st) = InMemoryTransport.makePair()
-                let server = Server(name: "test", version: "1.0", capabilities: .init(tools: .init()))
+                let server = Server(info: .init(name: "test", version: "1.0"), capabilities: .init(tools: .init()))
                 await server.setHandler(for: ListTools.self) { params, _ in
                     _ = await counter.record(params.cursor)
                     if params.cursor == nil {
@@ -1561,7 +1561,7 @@ import Testing
                     return .init(tools: [toolB], nextCursor: "")
                 }
                 try await server.start(transport: st)
-                let client = Client(name: "test", version: "1.0")
+                let client = Client(info: .init(name: "test", version: "1.0"))
                 _ = try await client.connect(transport: ct)
                 let listed = try await client.languageModelTools()
                 #expect(listed.map(\.name) == ["a", "b"])
@@ -1574,13 +1574,13 @@ import Testing
             do {
                 let counter = PageCounter()
                 let (ct, st) = InMemoryTransport.makePair()
-                let server = Server(name: "test", version: "1.0", capabilities: .init(tools: .init()))
+                let server = Server(info: .init(name: "test", version: "1.0"), capabilities: .init(tools: .init()))
                 await server.setHandler(for: ListTools.self) { params, _ in
                     _ = await counter.record(params.cursor)
                     return .init(tools: [toolA], nextCursor: "same")
                 }
                 try await server.start(transport: st)
-                let client = Client(name: "test", version: "1.0")
+                let client = Client(info: .init(name: "test", version: "1.0"))
                 _ = try await client.connect(transport: ct)
                 let listed = try await client.languageModelTools()
                 #expect(listed.map(\.name) == ["a"])
@@ -1593,13 +1593,13 @@ import Testing
             do {
                 let counter = PageCounter()
                 let (ct, st) = InMemoryTransport.makePair()
-                let server = Server(name: "test", version: "1.0", capabilities: .init(tools: .init()))
+                let server = Server(info: .init(name: "test", version: "1.0"), capabilities: .init(tools: .init()))
                 await server.setHandler(for: ListTools.self) { params, _ in
                     let n = await counter.record(params.cursor)
                     return .init(tools: [MCP.Tool(name: "t\(n)", description: nil, inputSchema: schema)], nextCursor: "c\(n)")
                 }
                 try await server.start(transport: st)
-                let client = Client(name: "test", version: "1.0")
+                let client = Client(info: .init(name: "test", version: "1.0"))
                 _ = try await client.connect(transport: ct)
                 let listed = try await client.languageModelTools()
                 #expect(listed.count == 100)

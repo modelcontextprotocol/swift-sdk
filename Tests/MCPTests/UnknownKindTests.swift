@@ -62,13 +62,13 @@ struct UnknownKindTests {
     @Test("A tool can return an unknown block, and the client receives it")
     func endToEnd() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         let body: Value = ["type": "hologram", "uri": "holo://1"]
         await server.setHandler(for: CallTool.self) { _, _ in
             .init(content: [.unknown(type: "hologram", body)])
         }
         try await server.start(transport: serverTransport)
-        let client = Client(name: "c", version: "1")
+        let client = Client(info: .init(name: "c", version: "1"))
         try await client.connect(transport: clientTransport)
         let content = try await client.callTool(name: "show").content
         #expect(content == [.unknown(type: "hologram", body)])
@@ -159,13 +159,13 @@ struct UnknownKindTests {
     @Test("A tool's unknown block with a data: URL string reaches the client as written")
     func unknownBlockDataURLEndToEnd() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         let body: Value = ["type": "hologram", "src": "data:,hi"]
         await server.setHandler(for: CallTool.self) { _, _ in
             .init(content: [.unknown(type: "hologram", body)])
         }
         try await server.start(transport: serverTransport)
-        let client = Client(name: "c", version: "1")
+        let client = Client(info: .init(name: "c", version: "1"))
         try await client.connect(transport: clientTransport)
         let content = try await client.callTool(name: "show").content
         #expect(content == [.unknown(type: "hologram", body)])

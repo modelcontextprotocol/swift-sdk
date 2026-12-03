@@ -271,7 +271,7 @@ struct AppServerTests {
     private func server(
         views: [UIResource], listInResources: Bool = true, appResources: [Resource]? = nil, skills: Bool = false
     ) async throws -> WireExchange {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         if let appResources {
             await server.setHandler(for: ListResources.self) { params, _ in
                 let start = Int(params.cursor ?? "0") ?? 0
@@ -452,7 +452,7 @@ struct AppServerTests {
     {
         // The views' page has no hints: it counts with the server's hint.
         let server = Server(
-            name: "s", version: "1", capabilities: .init(tools: .init()),
+            info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()),
             configuration: .init(cacheHints: [ListResources.name: .init(timeToLive: .milliseconds(7200), scope: .public)]))
         await server.setHandler(for: ListResources.self) { _, _ in
             .init(
@@ -479,7 +479,7 @@ struct AppServerTests {
         ])
     func mergedCacheHintsDefault(hint: CacheHint?, ttlMs: Int, cacheScope: String) async throws {
         let server = Server(
-            name: "s", version: "1", capabilities: .init(tools: .init()),
+            info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()),
             configuration: .init(cacheHints: hint.map { [ListResources.name: $0] } ?? [:]))
         await server.setHandler(for: ListResources.self) { _, _ in
             .init(resources: [Resource(name: "one", uri: "app://1")])
@@ -508,7 +508,7 @@ struct AppServerTests {
 
     @Test("A second serveAppResources replaces the views; the views stay before the skills", arguments: [true, false])
     func replaced(listSecond: Bool) async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         await server.serveAppResources([try view("ui://old")])
         await server.serveSkills(
             from: InMemorySkillCatalog([
@@ -532,12 +532,12 @@ struct AppClientTests {
         views: [UIResource] = [], configuration: Client.Configuration = .default,
         capabilities: Client.Capabilities = .init(), customize: (Server) async -> Void = { _ in }
     ) async throws -> (Client, Server) {
-        let server = Server(name: "s", version: "1", capabilities: .init(resources: .init(), tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(resources: .init(), tools: .init()))
         await customize(server)
         if !views.isEmpty { await server.serveAppResources(views) }
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(name: "c", version: "1", capabilities: capabilities, configuration: configuration)
+        let client = Client(info: .init(name: "c", version: "1"), capabilities: capabilities, configuration: configuration)
         try await client.connect(transport: clientTransport)
         return (client, server)
     }

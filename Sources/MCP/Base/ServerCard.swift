@@ -82,7 +82,7 @@ public struct ServerCard: Hashable, Codable, Sendable {
     /// in reverse-DNS format. Use the same name in `info`: a client compares
     /// the card with the `serverInfo` it gets when it connects.
     public init(
-        info: Server.Info,
+        info: Implementation,
         endpoint: URL,
         protocolVersions: [String],
         name: String? = nil,

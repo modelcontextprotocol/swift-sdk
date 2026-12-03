@@ -16,7 +16,7 @@ private func makeServer(
     admissionCheck: Server.AdmissionCheck? = nil
 ) async -> Server {
     let server = Server(
-        name: "stateless", version: "2.0.0", instructions: "Use the tools.",
+        info: .init(name: "stateless", version: "2.0.0"), instructions: "Use the tools.",
         capabilities: capabilities, configuration: configuration, admissionCheck: admissionCheck)
     await server.setHandler(for: ListTools.self) { _, _ in
         .init(tools: [Tool(name: "echo", description: nil, inputSchema: ["type": "object"])])
@@ -72,7 +72,7 @@ struct StatelessServerTests {
 
     @Test("serverInfo keeps a data: icon as written")
     func testServerInfoDataIcon() throws {
-        let info = Server.Info(
+        let info = Implementation(
             name: "stateless", version: "2.0.0", icons: [Icon(src: "data:,hi", mimeType: "text/plain")])
         let annotated = StatelessRequests.annotate(
             .object([:]), method: ListTools.name, serverInfo: info, cacheHint: .init(timeToLive: .zero, scope: .private))
@@ -762,7 +762,7 @@ struct StatelessHTTPTests {
 
     @Test("Without a tools/list handler, calls with Mcp-Param headers are refused")
     func testParameterHeadersWithoutToolList() async throws {
-        let server = Server(name: "stateless", version: "2.0.0", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "stateless", version: "2.0.0"), capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { params, _ in
             .init(content: [.text(params.name, annotations: nil, meta: nil)])
         }
@@ -860,7 +860,7 @@ struct StatelessHTTPTests {
 
         // Canonically equivalent argument key ("r\u00E9gion" vs "re\u0301gion", or "\u212Aey" vs "Key")
         // must be rejected whether the header is omitted or sent.
-        let keyServer = Server(name: "key-headers", version: "1.0", capabilities: .init(tools: .init()))
+        let keyServer = Server(info: .init(name: "key-headers", version: "1.0"), capabilities: .init(tools: .init()))
         await keyServer.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [
                 Tool(
@@ -917,7 +917,7 @@ struct StatelessHTTPTests {
     @Test("listen streams carry the client's id and end when the client goes away")
     func testListenOverHTTP() async throws {
         let server = Server(
-            name: "listen", version: "1.0", capabilities: .init(tools: .init(listChanged: true)))
+            info: .init(name: "listen", version: "1.0"), capabilities: .init(tools: .init(listChanged: true)))
         let transport = try await start(server)
         defer { Task { await server.stop() } }
 
@@ -972,7 +972,7 @@ struct StatelessHTTPTests {
     @Test("listen without text/event-stream in Accept is refused with 406")
     func testListenNeedsSSE() async throws {
         let server = Server(
-            name: "listen", version: "1.0", capabilities: .init(tools: .init(listChanged: true)))
+            info: .init(name: "listen", version: "1.0"), capabilities: .init(tools: .init(listChanged: true)))
         let transport = try await start(server)
         defer { Task { await server.stop() } }
 
@@ -988,7 +988,7 @@ struct StatelessHTTPTests {
     @Test("Open SSE streams carry keep-alive comments")
     func testKeepAlive() async throws {
         let server = Server(
-            name: "listen", version: "1.0", capabilities: .init(tools: .init(listChanged: true)))
+            info: .init(name: "listen", version: "1.0"), capabilities: .init(tools: .init(listChanged: true)))
         let transport = StatelessHTTPServerTransport(
             validators: [
                 AcceptHeaderValidator(mode: .requiresJSON), ContentTypeValidator(), ProtocolVersionValidator(),

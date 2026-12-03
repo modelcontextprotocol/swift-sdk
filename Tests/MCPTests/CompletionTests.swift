@@ -282,10 +282,9 @@ struct CompletionTests {
     func testClientCompleteForPrompt() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init(completions: .init())
         )
 
@@ -311,7 +310,7 @@ struct CompletionTests {
 
         try await server.start(transport: serverTransport)
         let initResult = try await client.connect(transport: clientTransport)
-        #expect(await client.negotiatedProtocolVersion == Version.v2025_11_25)
+        #expect(await client.connectionInfo?.protocolVersion == Version.v2025_11_25)
 
         // Verify completions capability is advertised
         #expect(initResult.capabilities.completions != nil)
@@ -335,10 +334,9 @@ struct CompletionTests {
     func testClientCompleteForResource() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init(completions: .init())
         )
 
@@ -364,7 +362,7 @@ struct CompletionTests {
 
         try await server.start(transport: serverTransport)
         _ = try await client.connect(transport: clientTransport)
-        #expect(await client.negotiatedProtocolVersion == Version.v2025_11_25)
+        #expect(await client.connectionInfo?.protocolVersion == Version.v2025_11_25)
 
         // Request completions for resource
         let result = try await client.complete(
@@ -385,10 +383,9 @@ struct CompletionTests {
     func testClientCompleteWithContext() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init(completions: .init())
         )
 
@@ -410,7 +407,7 @@ struct CompletionTests {
 
         try await server.start(transport: serverTransport)
         _ = try await client.connect(transport: clientTransport)
-        #expect(await client.negotiatedProtocolVersion == Version.v2025_11_25)
+        #expect(await client.connectionInfo?.protocolVersion == Version.v2025_11_25)
 
         // Request completions with resolved arguments
         let result = try await client.complete(
@@ -432,16 +429,15 @@ struct CompletionTests {
     func testClientCompleteFailsWithoutCapability() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .strictHandshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .strictHandshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init()  // No completions capability
         )
 
         try await server.start(transport: serverTransport)
         let initResult = try await client.connect(transport: clientTransport)
-        #expect(await client.negotiatedProtocolVersion == Version.v2025_11_25)
+        #expect(await client.connectionInfo?.protocolVersion == Version.v2025_11_25)
 
         // Verify completions capability is NOT advertised
         #expect(initResult.capabilities.completions == nil)
@@ -463,10 +459,9 @@ struct CompletionTests {
     func testEmptyCompletionValues() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init(completions: .init())
         )
 
@@ -483,7 +478,7 @@ struct CompletionTests {
 
         try await server.start(transport: serverTransport)
         _ = try await client.connect(transport: clientTransport)
-        #expect(await client.negotiatedProtocolVersion == Version.v2025_11_25)
+        #expect(await client.connectionInfo?.protocolVersion == Version.v2025_11_25)
 
         let result = try await client.complete(
             promptName: "test",
@@ -503,10 +498,9 @@ struct CompletionTests {
     func testMaximumCompletionValues() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init(completions: .init())
         )
 
@@ -524,7 +518,7 @@ struct CompletionTests {
 
         try await server.start(transport: serverTransport)
         _ = try await client.connect(transport: clientTransport)
-        #expect(await client.negotiatedProtocolVersion == Version.v2025_11_25)
+        #expect(await client.connectionInfo?.protocolVersion == Version.v2025_11_25)
 
         let result = try await client.complete(
             promptName: "test",
@@ -546,10 +540,9 @@ struct CompletionTests {
     func testFuzzyMatchingScenario() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init(completions: .init())
         )
 
@@ -572,7 +565,7 @@ struct CompletionTests {
 
         try await server.start(transport: serverTransport)
         _ = try await client.connect(transport: clientTransport)
-        #expect(await client.negotiatedProtocolVersion == Version.v2025_11_25)
+        #expect(await client.connectionInfo?.protocolVersion == Version.v2025_11_25)
 
         // Test with "p" prefix
         let result1 = try await client.complete(
@@ -606,10 +599,9 @@ struct CompletionTests {
     func testClientCompleteStateless() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0")
+        let client = Client(info: .init(name: "TestClient", version: "1.0"))
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init(completions: .init())
         )
 
@@ -623,7 +615,7 @@ struct CompletionTests {
 
         try await server.start(transport: serverTransport)
         let initResult = try await client.connect(transport: clientTransport)
-        #expect(await client.negotiatedProtocolVersion == Version.v2026_07_28)
+        #expect(await client.connectionInfo?.protocolVersion == Version.v2026_07_28)
         #expect(initResult.capabilities.completions != nil)
 
         let result = try await client.complete(
@@ -644,10 +636,9 @@ struct CompletionTests {
     func testClientCompletePreservesMeta() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init(completions: .init())
         )
 

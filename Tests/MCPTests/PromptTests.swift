@@ -579,8 +579,7 @@ struct PromptIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "PromptTestServer",
-            version: "1.0",
+            info: .init(name: "PromptTestServer", version: "1.0"),
             capabilities: .init(prompts: .init())
         )
 
@@ -590,8 +589,7 @@ struct PromptIntegrationTests {
         }
 
         let client = Client(
-            name: "PromptTestClient",
-            version: "1.0",
+            info: .init(name: "PromptTestClient", version: "1.0"),
             configuration: .handshake
         )
 
@@ -613,8 +611,7 @@ struct PromptIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "PromptTestServer",
-            version: "1.0",
+            info: .init(name: "PromptTestServer", version: "1.0"),
             capabilities: .init(prompts: .init())
         )
 
@@ -645,8 +642,7 @@ struct PromptIntegrationTests {
         }
 
         let client = Client(
-            name: "PromptTestClient",
-            version: "1.0",
+            info: .init(name: "PromptTestClient", version: "1.0"),
             configuration: .handshake
         )
 
@@ -668,8 +664,7 @@ struct PromptIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "PromptTestServer",
-            version: "1.0",
+            info: .init(name: "PromptTestServer", version: "1.0"),
             capabilities: .init(prompts: .init())
         )
 
@@ -690,8 +685,7 @@ struct PromptIntegrationTests {
         }
 
         let client = Client(
-            name: "PromptTestClient",
-            version: "1.0",
+            info: .init(name: "PromptTestClient", version: "1.0"),
             configuration: .handshake
         )
 
@@ -716,8 +710,7 @@ struct PromptIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "PromptTestServer",
-            version: "1.0",
+            info: .init(name: "PromptTestServer", version: "1.0"),
             capabilities: .init(prompts: .init())
         )
 
@@ -739,8 +732,7 @@ struct PromptIntegrationTests {
         }
 
         let client = Client(
-            name: "PromptTestClient",
-            version: "1.0",
+            info: .init(name: "PromptTestClient", version: "1.0"),
             configuration: .handshake
         )
 
@@ -762,8 +754,7 @@ struct PromptIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "PromptTestServer",
-            version: "1.0",
+            info: .init(name: "PromptTestServer", version: "1.0"),
             capabilities: .init(prompts: .init())
         )
 
@@ -788,8 +779,7 @@ struct PromptIntegrationTests {
         }
 
         let client = Client(
-            name: "PromptTestClient",
-            version: "1.0",
+            info: .init(name: "PromptTestClient", version: "1.0"),
             configuration: .handshake
         )
 
@@ -811,8 +801,7 @@ struct PromptIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "PromptTestServer",
-            version: "1.0",
+            info: .init(name: "PromptTestServer", version: "1.0"),
             capabilities: .init(prompts: .init())
         )
 
@@ -839,8 +828,7 @@ struct PromptIntegrationTests {
         }
 
         let client = Client(
-            name: "PromptTestClient",
-            version: "1.0",
+            info: .init(name: "PromptTestClient", version: "1.0"),
             configuration: .handshake
         )
 
@@ -873,13 +861,11 @@ struct PromptIntegrationTests {
 
         // Server WITHOUT prompts capability
         let server = Server(
-            name: "PromptTestServer",
-            version: "1.0"
+            info: .init(name: "PromptTestServer", version: "1.0")
         )
 
         let client = Client(
-            name: "PromptTestClient",
-            version: "1.0",
+            info: .init(name: "PromptTestClient", version: "1.0"),
             configuration: .handshake
         )
 
@@ -900,8 +886,7 @@ struct PromptIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "StrictPromptTestServer",
-            version: "1.0",
+            info: .init(name: "StrictPromptTestServer", version: "1.0"),
             capabilities: .init(prompts: .init()),
             configuration: .strict
         )
@@ -916,8 +901,7 @@ struct PromptIntegrationTests {
         }
 
         let client = Client(
-            name: "StrictPromptTestClient",
-            version: "1.0",
+            info: .init(name: "StrictPromptTestClient", version: "1.0"),
             configuration: .strictHandshake
         )
 
@@ -940,15 +924,13 @@ struct PromptIntegrationTests {
 
         // Server WITHOUT prompts capability in strict mode
         let server = Server(
-            name: "StrictPromptTestServer",
-            version: "1.0",
+            info: .init(name: "StrictPromptTestServer", version: "1.0"),
             capabilities: .init(),
             configuration: .strict
         )
 
         let client = Client(
-            name: "StrictPromptTestClient",
-            version: "1.0",
+            info: .init(name: "StrictPromptTestClient", version: "1.0"),
             configuration: .strictHandshake
         )
 
@@ -970,8 +952,7 @@ struct PromptIntegrationTests {
 
         // Server WITHOUT prompts capability in non-strict mode
         let server = Server(
-            name: "NonStrictPromptTestServer",
-            version: "1.0",
+            info: .init(name: "NonStrictPromptTestServer", version: "1.0"),
             capabilities: .init(),
             configuration: .default
         )
@@ -986,8 +967,7 @@ struct PromptIntegrationTests {
         }
 
         let client = Client(
-            name: "NonStrictPromptTestClient",
-            version: "1.0",
+            info: .init(name: "NonStrictPromptTestClient", version: "1.0"),
             configuration: .handshake
         )
 

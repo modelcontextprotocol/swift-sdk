@@ -12,7 +12,7 @@ private func makeRoundTripServer(
     calls: Counter = Counter()
 ) async -> Server {
     let server = Server(
-        name: "mrtr", version: "1.0",
+        info: .init(name: "mrtr", version: "1.0"),
         capabilities: .init(prompts: .init(), resources: .init(), tools: .init()),
         requestStateProtection: protection)
     await server.setHandler(for: CallTool.self) { params, _ in
@@ -88,7 +88,7 @@ private func connect(
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     let client = Client(
-        name: "probe", version: "1.0", capabilities: capabilities,
+        info: .init(name: "probe", version: "1.0"), capabilities: capabilities,
         configuration: .init(protocolMode: mode, multiRoundTrip: multiRoundTrip))
     await configure(client)
     try await client.connect(transport: clientTransport)
@@ -336,7 +336,7 @@ struct MultiRoundTripTests {
         let server = await makeRoundTripServer(calls: calls)
         let client = try await connect(server) { await answerEverything($0, elicitations: elicitations) }
         defer { Task { await client.disconnect(); await server.stop() } }
-        #expect(await client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == true)
 
         let content = try await client.callTool(name: "confirm").content
         // The handler sees the plaintext state it wrote.
@@ -445,7 +445,7 @@ struct MultiRoundTripTests {
 
     /// A server whose `speak` tool asks for an elicitation of an unknown mode.
     private func makeUnknownModeServer() async -> Server {
-        let server = Server(name: "mrtr", version: "1.0", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "mrtr", version: "1.0"), capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { params, _ in
             if params.inputResponses?["voice"] != nil {
                 return .init(content: [.text("answered", annotations: nil, meta: nil)])
@@ -500,7 +500,7 @@ struct MultiRoundTripTests {
         "An input request of an unknown method reaches the client's handler for it, and its result the tool",
         arguments: [Client.ProtocolMode.automatic, .handshake])
     func testUnknownInputRequestEndToEnd(mode: Client.ProtocolMode) async throws {
-        let server = Server(name: "mrtr", version: "1.0", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "mrtr", version: "1.0"), capabilities: .init(tools: .init()))
         let request: Value = ["taskId": "t1", "src": "data:,hi"]
         let response: Value = ["approved": true, "note": "data:,ok"]
         await server.setHandler(for: CallTool.self) { params, _ in
@@ -529,7 +529,7 @@ struct MultiRoundTripTests {
         arguments: [Client.ProtocolMode.automatic, .handshake])
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testDataURLStringsInKnownKinds(mode: Client.ProtocolMode) async throws {
-        let server = Server(name: "mrtr", version: "1.0", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "mrtr", version: "1.0"), capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { params, _ in
             guard let sampled = params.inputResponses?["model"]?.sampling else {
                 return .inputRequired(["model": .sampling(.init(messages: [.user(.text("data:,hello"))], maxTokens: 10))])
@@ -613,7 +613,7 @@ struct MultiRoundTripTests {
             await answerEverything($0, elicitations: elicitations)
         }
         defer { Task { await client.disconnect(); await server.stop() } }
-        #expect(await !client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == false)
 
         let content = try await client.callTool(name: "confirm").content
         #expect(content == [.text("accept pending:confirm")])
@@ -694,7 +694,7 @@ struct MultiRoundTripTests {
     @Test("The client refuses a result with more input requests than the limit, before any handler runs")
     @available(*, deprecated, message: "Uses the deprecated roots and sampling APIs (SEP-2577)")
     func testInputRequestLimit() async throws {
-        let server = Server(name: "many", version: "1.0", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "many", version: "1.0"), capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { _, _ in
             var requests: [String: InputRequest] = [:]
             for index in 0..<17 { requests["e\(index)"] = .elicitation(message: "Q\(index)?") }
@@ -781,7 +781,7 @@ struct MultiRoundTripTests {
     @Test("The handshake bridge waits between state-only rounds")
     func testBridgeBackoff() async throws {
         let calls = Counter()
-        let server = Server(name: "poll", version: "1.0", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "poll", version: "1.0"), capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { _, _ in
             await calls.increment()
             if await calls.value < 3 { return .inputRequired(requestState: "working") }
@@ -994,7 +994,7 @@ private actor AskProgress {
 /// calls `release()`.
 private func makeLateAskingServer() async -> (Server, AskProgress) {
     let progress = AskProgress()
-    let server = Server(name: "late", version: "1.0", capabilities: .init(tools: .init()))
+    let server = Server(info: .init(name: "late", version: "1.0"), capabilities: .init(tools: .init()))
     await server.setHandler(for: CallTool.self) { params, _ in
         if params.inputResponses != nil {
             return .init(content: [.text("answered", annotations: nil, meta: nil)])

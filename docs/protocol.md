@@ -27,21 +27,20 @@ With `.handshake`, or after an `.automatic` fallback, the client sends `initiali
 
 ```swift
 let client = Client(
-    name: "example-client", version: "1.0.0",
+    info: .init(name: "example-client", version: "1.0.0"),
     configuration: .init(protocolMode: .handshake))
 let result = try await client.connect(transport: clientTransport)
 print(result.protocolVersion)  // 2025-11-25
-print(await client.isStateless)  // false
+print(await client.connectionInfo?.isStateless ?? false)  // false
 ```
 
-After `connect` returns, `client.negotiatedProtocolVersion`, `client.serverInfo` and `client.serverCapabilities` are set. On the server, the client's info and capabilities are kept for the connection and passed to every handler.
+After `connect` returns, `client.connectionInfo` holds the server's `protocolVersion`, `serverInfo`, `capabilities`, `instructions` and `isStateless`. On the server, the client's info and capabilities are kept for the connection and passed to every handler.
 
 `Server.init` takes an optional `admissionCheck` (`Server.AdmissionCheck`) that runs before requests not covered by an initialized session. Throw from it to refuse the request:
 
 ```swift
 let server = Server(
-    name: "example",
-    version: "1.0.0",
+    info: .init(name: "example", version: "1.0.0"),
     admissionCheck: { context in
         guard context.clientInfo?.name != "blocked" else {
             throw MCPError.invalidRequest("Client not allowed")
@@ -79,18 +78,18 @@ At 2026-07-28 there is no handshake. A client may send `server/discover` to lear
 Other transport errors are thrown in every mode: authorization failures, 408, 429, 5xx, `transportError`, and errors that are not `MCPError`, such as a `URLError`.
 
 ```swift
-let client = Client(name: "example-client", version: "1.0.0")  // protocolMode: .automatic
+let client = Client(info: .init(name: "example-client", version: "1.0.0"))  // protocolMode: .automatic
 
 let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 try await server.start(transport: serverTransport)
 let result = try await client.connect(transport: clientTransport)
 
 print(result.protocolVersion)  // 2026-07-28
-print(await client.isStateless)  // true
-print(await client.serverInfo?.name ?? "")  // example
+print(await client.connectionInfo?.isStateless ?? false)  // true
+print(await client.connectionInfo?.serverInfo?.name ?? "")  // example
 ```
 
-`connect` returns a `Client.ConnectionInfo` in both eras: `protocolVersion`, `capabilities`, `serverInfo`, `instructions` and `isStateless`. After discovery it is built from the `server/discover` result, so code that reads `result.capabilities` works unchanged; `serverInfo` is `nil` when the server sends no `io.modelcontextprotocol/serverInfo`. `client.isStateless` is `true` when the negotiated version uses per-request `_meta`.
+`connect` returns a `Client.ConnectionInfo` in both eras: `protocolVersion`, `capabilities`, `serverInfo`, `instructions` and `isStateless`, and stores it on `client.connectionInfo`. After discovery it is built from the `server/discover` result, so code that reads `result.capabilities` works unchanged; `serverInfo` is `nil` when the server sends no `io.modelcontextprotocol/serverInfo`. `isStateless` is `true` when the negotiated version uses per-request `_meta`.
 
 To end a connection, disconnect the client and stop the server. `disconnect()` first closes the client's open listen streams, fails pending requests with `MCPError.connectionClosed`, and disconnects the transport. `stop()` closes the server's listen streams and fails its pending requests to the client with `MCPError.connectionClosed`.
 
@@ -107,18 +106,18 @@ At 2026-07-28 every request carries its context in `params._meta`. The keys are 
 |---|---|---|---|---|
 | `protocolVersion` | `io.modelcontextprotocol/protocolVersion` | `protocolVersion: String?` | client, every request | yes |
 | `clientCapabilities` | `io.modelcontextprotocol/clientCapabilities` | `clientCapabilities: Client.Capabilities?` | client, every request | yes |
-| `clientInfo` | `io.modelcontextprotocol/clientInfo` | `clientInfo: Client.Info?` | client, every request | no |
+| `clientInfo` | `io.modelcontextprotocol/clientInfo` | `clientInfo: Implementation?` | client, every request | no |
 | `logLevel` | `io.modelcontextprotocol/logLevel` | `logLevel: LogLevel?` | client, when `Configuration.logLevel` is set | no |
-| `serverInfo` | `io.modelcontextprotocol/serverInfo` | `serverInfo: Server.Info?` | server, every stateless result | no |
+| `serverInfo` | `io.modelcontextprotocol/serverInfo` | `serverInfo: Implementation?` | server, every stateless result | no |
 | `subscriptionID` | `io.modelcontextprotocol/subscriptionId` | `subscriptionID: ID?` | server, on listen streams | yes, on those messages |
 
-The client adds the envelope itself when `isStateless` is `true`. Keys that a request already has in `_meta`, such as a `progressToken`, are kept; on a conflict the caller's value wins. To build a request by hand, set the keys on `Metadata` and pass it as `meta:` to any `Method.request(...)` factory. `Request.meta` is merged into `params._meta` when encoded.
+The client adds the envelope itself when `connectionInfo?.isStateless` is `true`. Keys that a request already has in `_meta`, such as a `progressToken`, are kept; on a conflict the caller's value wins. To build a request by hand, set the keys on `Metadata` and pass it as `meta:` to any `Method.request(...)` factory. `Request.meta` is merged into `params._meta` when encoded.
 
 ```swift
 var meta = Metadata()
 meta.protocolVersion = Version.v2026_07_28
 meta.clientCapabilities = Client.Capabilities()
-meta.clientInfo = Client.Info(name: "raw-client", version: "1.0.0")
+meta.clientInfo = Implementation(name: "raw-client", version: "1.0.0")
 meta.logLevel = .info
 let request = DiscoverServer.request(.init(), meta: meta)
 
@@ -182,7 +181,7 @@ Stateless results are annotated before they are sent: `resultType: "complete"` u
 
 ```swift
 let server = Server(
-    name: "example", version: "1.0.0",
+    info: .init(name: "example", version: "1.0.0"),
     configuration: .init(protocolVersions: [Version.v2026_07_28, Version.v2025_11_25]))
 ```
 
@@ -192,7 +191,7 @@ A stateless request for a version the server does not serve fails with -32022 `M
 
 ```swift
 let client = Client(
-    name: "example-client", version: "1.0.0",
+    info: .init(name: "example-client", version: "1.0.0"),
     configuration: .init(protocolMode: .stateless(version: Version.v2026_07_28)))
 do {
     try await client.connect(transport: clientTransport)
@@ -234,7 +233,7 @@ Build the request with `HTTPRequest(method:headerFields:body:path:)`, passing th
 A server started by its client reads requests from stdin and writes responses to stdout. Write logs to stderr, never to stdout.
 
 ```swift
-let server = Server(name: "example", version: "1.0.0", capabilities: .init(tools: .init()))
+let server = Server(info: .init(name: "example", version: "1.0.0"), capabilities: .init(tools: .init()))
 try await server.start(transport: StdioTransport())
 try await server.waitUntilFinished()
 ```
@@ -255,7 +254,7 @@ try process.run()
 let transport = StdioTransport(
     input: FileDescriptor(rawValue: fromServer.fileHandleForReading.fileDescriptor),
     output: FileDescriptor(rawValue: toServer.fileHandleForWriting.fileDescriptor))
-let client = Client(name: "example-client", version: "1.0.0")
+let client = Client(info: .init(name: "example-client", version: "1.0.0"))
 try await client.connect(transport: transport)
 ```
 
@@ -272,7 +271,7 @@ let transport = HTTPClientTransport(
     requestModifier: { request in
         request.setValue("example/1.0", forHTTPHeaderField: "User-Agent")
     })
-let client = Client(name: "example-client", version: "1.0.0")
+let client = Client(info: .init(name: "example-client", version: "1.0.0"))
 try await client.connect(transport: transport)
 ```
 
@@ -506,8 +505,8 @@ On the server, `StatelessHTTPServerTransport` checks `Mcp-Method` and `Mcp-Name`
 
 ```swift
 let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-let server = Server(name: "example", version: "1.0.0")
-let client = Client(name: "example-client", version: "1.0.0")
+let server = Server(info: .init(name: "example", version: "1.0.0"))
+let client = Client(info: .init(name: "example-client", version: "1.0.0"))
 try await server.start(transport: serverTransport)
 try await client.connect(transport: clientTransport)
 ```
@@ -646,7 +645,7 @@ On the server there is nothing to register: every `Server` has a built-in listen
 
 ```swift
 let server = Server(
-    name: "example", version: "1.0.0",
+    info: .init(name: "example", version: "1.0.0"),
     capabilities: .init(tools: .init(listChanged: true)))
 ```
 
@@ -1039,7 +1038,7 @@ At 2026-07-28 an input-required result (SEP-2322) may carry `requestState`, whic
 
 ```swift
 let server = Server(
-    name: "example", version: "1.0.0",
+    info: .init(name: "example", version: "1.0.0"),
     requestStateProtection: try RequestStateProtection(
         keys: [key],  // at least 32 random bytes, shared by every instance
         principal: { context in  // bind state to the authenticated user

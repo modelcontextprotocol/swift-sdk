@@ -19,7 +19,7 @@ struct ClientReceiveLoopTerminationTests {
     private static let completionLimit: Duration = .seconds(10)
 
     private func connectedClient(_ transport: EndableTransport) async throws -> Client {
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         try await client.connect(transport: transport)
         return client
     }
@@ -250,7 +250,7 @@ struct ClientReceiveLoopTerminationTests {
     @Test("connect() fails when the receive stream ends before initialize is answered")
     func connectFailsWhenStreamEndsDuringInitialize() async throws {
         let transport = EndableTransport(mode: .shared, respondsToInitialize: false)
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         let connecting = Task { try await client.connect(transport: transport) }
         try await transport.waitUntilSent(Initialize.name)
@@ -266,11 +266,11 @@ struct ClientReceiveLoopTerminationTests {
     @Test("A request in flight on a stateless connection fails when the receive stream ends")
     func statelessInFlightRequestFailsWhenStreamEnds() async throws {
         let transport = EndableTransport(mode: .freshPerReceive, servesStateless: true)
-        let client = Client(name: "TestClient", version: "1.0")
+        let client = Client(info: .init(name: "TestClient", version: "1.0"))
         // Opens the background listen stream.
         await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in }
         try await client.connect(transport: transport)
-        #expect(await client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == true)
         let opened = await outcome(within: Self.completionLimit) {
             while await client.notificationStream == nil {
                 try await Task.sleep(for: .milliseconds(5))
@@ -296,7 +296,7 @@ struct ClientReceiveLoopTerminationTests {
     @Test("connect() fails when the receive stream ends before server/discover is answered")
     func automaticConnectFailsWhenStreamEndsDuringDiscovery() async throws {
         let transport = EndableTransport(mode: .shared, respondsToInitialize: false)
-        let client = Client(name: "TestClient", version: "1.0")
+        let client = Client(info: .init(name: "TestClient", version: "1.0"))
 
         let connecting = Task { try await client.connect(transport: transport) }
         try await transport.waitUntilSent(DiscoverServer.name)
@@ -335,7 +335,7 @@ struct ClientReceiveLoopTerminationTests {
             try? clientInput.close()
         }
         let transport = StdioTransport(input: clientInput, output: clientOutput, logger: nil)
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         // Answers initialize, then reads notifications/initialized and the ping.
         // Its reads block, so it runs off the cooperative pool: on the pool it
@@ -391,7 +391,7 @@ struct ClientReceiveLoopTerminationTests {
         }
         let transport = StdioTransport(
             input: FileDescriptor(rawValue: clientInput), output: clientOutput, logger: nil)
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         // Answers initialize, reads notifications/initialized and the ping, then resets the
         // connection. Its reads block, so it runs off the cooperative pool.
@@ -442,7 +442,7 @@ struct ClientReceiveLoopTerminationTests {
             await serverTransport.disconnect()
         }
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         try await client.connect(transport: clientTransport)
         let context = try await client.send(Ping.request())
 

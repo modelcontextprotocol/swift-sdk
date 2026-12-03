@@ -103,7 +103,7 @@ struct ServerCardFormatTests {
 
     @Test("A card from the server's implementation information")
     func builder() throws {
-        let info = Server.Info(
+        let info = Implementation(
             name: "com.example/weather", version: "1.2.0", title: "Weather", description: "Current weather for a city.")
         let card = ServerCard(
             info: info, endpoint: URL(string: "https://example.com/mcp")!,

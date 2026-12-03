@@ -254,8 +254,7 @@ struct RootsTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "test-server",
-            version: "1.0.0",
+            info: .init(name: "test-server", version: "1.0.0"),
             configuration: .strict
         )
 
@@ -265,8 +264,7 @@ struct RootsTests {
         ]
 
         let client = Client(
-            name: "test-client",
-            version: "1.0.0",
+            info: .init(name: "test-client", version: "1.0.0"),
             capabilities: Client.Capabilities(
                 roots: Client.Capabilities.Roots(listChanged: true)
             ),
@@ -297,15 +295,13 @@ struct RootsTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "test-server",
-            version: "1.0.0",
+            info: .init(name: "test-server", version: "1.0.0"),
             configuration: .strict
         )
 
         // Client has NO roots capability (default empty capabilities)
         let client = Client(
-            name: "test-client",
-            version: "1.0.0",
+            info: .init(name: "test-client", version: "1.0.0"),
             configuration: .handshake
         )
 
@@ -329,8 +325,7 @@ struct RootsTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "test-server",
-            version: "1.0.0",
+            info: .init(name: "test-server", version: "1.0.0"),
             configuration: .default  // Non-strict mode
         )
 
@@ -338,8 +333,7 @@ struct RootsTests {
 
         // Client has NO roots capability but registers handler anyway
         let client = Client(
-            name: "test-client",
-            version: "1.0.0",
+            info: .init(name: "test-client", version: "1.0.0"),
             configuration: .handshake
         )
 
@@ -366,13 +360,11 @@ struct RootsTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "test-server",
-            version: "1.0.0"
+            info: .init(name: "test-server", version: "1.0.0")
         )
 
         let client = Client(
-            name: "test-client",
-            version: "1.0.0",
+            info: .init(name: "test-client", version: "1.0.0"),
             capabilities: Client.Capabilities(
                 roots: Client.Capabilities.Roots(listChanged: true)
             ),
@@ -406,14 +398,12 @@ struct RootsTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "test-server",
-            version: "1.0.0",
+            info: .init(name: "test-server", version: "1.0.0"),
             configuration: .default
         )
 
         let client = Client(
-            name: "test-client",
-            version: "1.0.0",
+            info: .init(name: "test-client", version: "1.0.0"),
             capabilities: Client.Capabilities(
                 roots: Client.Capabilities.Roots(listChanged: true)
             ),
@@ -442,15 +432,13 @@ struct RootsTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "test-server",
-            version: "1.0.0"
+            info: .init(name: "test-server", version: "1.0.0")
         )
 
         nonisolated(unsafe) var count = 0
 
         let client = Client(
-            name: "test-client",
-            version: "1.0.0",
+            info: .init(name: "test-client", version: "1.0.0"),
             capabilities: Client.Capabilities(
                 roots: Client.Capabilities.Roots(listChanged: true)
             ),
@@ -488,9 +476,9 @@ struct RootsTests {
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func testCancellingListRootsWithdrawsRequest() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        let server = Server(name: "test-server", version: "1.0.0")
+        let server = Server(info: .init(name: "test-server", version: "1.0.0"))
         let client = Client(
-            name: "test-client", version: "1.0.0",
+            info: .init(name: "test-client", version: "1.0.0"),
             capabilities: Client.Capabilities(roots: Client.Capabilities.Roots(listChanged: true)),
             configuration: .handshake)
         let started = Flag()

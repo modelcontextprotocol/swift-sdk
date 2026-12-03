@@ -13,10 +13,21 @@ private func connectedClient(_ args: [String]) async throws -> Client {
     return client
 }
 
+private func listAllSkills(from client: Client) async throws -> [Skill] {
+    var skills: [Skill] = []
+    var cursor: String?
+    repeat {
+        let page = try await client.listSkills(cursor: cursor)
+        skills += page.skills
+        cursor = page.nextCursor
+    } while cursor != nil
+    return skills
+}
+
 /// Builds the registry from the listing alone: no file is read.
 func runSkillsListingScenario(_ args: [String]) async throws {
     let client = try await connectedClient(args)
-    let skills = try await client.listAllSkills()
+    let skills = try await listAllSkills(from: client)
     for skill in skills {
         print("skill \(skill.name ?? "?"): \(skill.description ?? "")")
     }
@@ -28,7 +39,7 @@ func runSkillsListingScenario(_ args: [String]) async throws {
 /// files is read.
 func runSkillsLoadingScenario(_ args: [String]) async throws {
     let client = try await connectedClient(args)
-    for skill in try await client.listAllSkills() {
+    for skill in try await listAllSkills(from: client) {
         do {
             let loaded = try await client.loadSkill(skill)
             _ = try await loaded.read(path: "references/FORMS.md")

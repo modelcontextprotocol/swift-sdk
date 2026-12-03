@@ -53,7 +53,8 @@ func responseBody(_ response: HTTPResponse) -> Data? {
 /// Keeps the previous behavior: serve `initialize` clients only.
 func makeHandshakeOnlyServer() -> Server {
     Server(
-        name: "legacy", version: "1.0.0", capabilities: .init(tools: .init()),
+        info: .init(name: "legacy", version: "1.0.0"),
+        capabilities: .init(tools: .init()),
         configuration: .init(protocolVersions: Version.handshake))
 }
 // endsnippet
@@ -62,7 +63,7 @@ func makeHandshakeOnlyServer() -> Server {
 /// Keeps the previous behavior: connect with `initialize` only.
 func makeHandshakeClient() -> Client {
     Client(
-        name: "app", version: "1.0.0",
+        info: .init(name: "app", version: "1.0.0"),
         configuration: .init(protocolMode: .handshake))
 }
 // endsnippet

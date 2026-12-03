@@ -26,11 +26,11 @@ struct DeprecationNoticeTests {
             for index in 0..<count {
                 let logger = quietFirst && index == 0 ? nil : Logger(label: "test") { _ in log }
                 let (clientEnd, serverEnd) = InMemoryTransport.makePair(logger: logger)
-                let server = Server(name: "s", version: "1", capabilities: serverCapabilities)
+                let server = Server(info: .init(name: "s", version: "1"), capabilities: serverCapabilities)
                 await server.setHandler(for: CallTool.self) { _, _ in .init(content: []) }
                 try await server.start(transport: serverEnd)
                 let client = Client(
-                    name: "c", version: "1", capabilities: capabilities, configuration: .init(protocolMode: mode))
+                    info: .init(name: "c", version: "1"), capabilities: capabilities, configuration: .init(protocolMode: mode))
                 try await client.connect(transport: clientEnd)
                 if call { _ = try await client.callTool(name: "t") }
                 await client.disconnect()

@@ -25,7 +25,7 @@ With `.handshake`, or after an `.automatic` fallback, the client sends `initiali
 
 %include Examples/Snippets/Protocol/Lifecycle.swift lifecycle-handshake
 
-After `connect` returns, `client.negotiatedProtocolVersion`, `client.serverInfo` and `client.serverCapabilities` are set. On the server, the client's info and capabilities are kept for the connection and passed to every handler.
+After `connect` returns, `client.connectionInfo` holds the server's `protocolVersion`, `serverInfo`, `capabilities`, `instructions` and `isStateless`. On the server, the client's info and capabilities are kept for the connection and passed to every handler.
 
 `Server.init` takes an optional `admissionCheck` (`Server.AdmissionCheck`) that runs before requests not covered by an initialized session. Throw from it to refuse the request:
 
@@ -61,7 +61,7 @@ Other transport errors are thrown in every mode: authorization failures, 408, 42
 
 %include Examples/Snippets/Protocol/Lifecycle.swift lifecycle-automatic
 
-`connect` returns a `Client.ConnectionInfo` in both eras: `protocolVersion`, `capabilities`, `serverInfo`, `instructions` and `isStateless`. After discovery it is built from the `server/discover` result, so code that reads `result.capabilities` works unchanged; `serverInfo` is `nil` when the server sends no `io.modelcontextprotocol/serverInfo`. `client.isStateless` is `true` when the negotiated version uses per-request `_meta`.
+`connect` returns a `Client.ConnectionInfo` in both eras: `protocolVersion`, `capabilities`, `serverInfo`, `instructions` and `isStateless`, and stores it on `client.connectionInfo`. After discovery it is built from the `server/discover` result, so code that reads `result.capabilities` works unchanged; `serverInfo` is `nil` when the server sends no `io.modelcontextprotocol/serverInfo`. `isStateless` is `true` when the negotiated version uses per-request `_meta`.
 
 To end a connection, disconnect the client and stop the server. `disconnect()` first closes the client's open listen streams, fails pending requests with `MCPError.connectionClosed`, and disconnects the transport. `stop()` closes the server's listen streams and fails its pending requests to the client with `MCPError.connectionClosed`.
 
@@ -75,12 +75,12 @@ At 2026-07-28 every request carries its context in `params._meta`. The keys are 
 |---|---|---|---|---|
 | `protocolVersion` | `io.modelcontextprotocol/protocolVersion` | `protocolVersion: String?` | client, every request | yes |
 | `clientCapabilities` | `io.modelcontextprotocol/clientCapabilities` | `clientCapabilities: Client.Capabilities?` | client, every request | yes |
-| `clientInfo` | `io.modelcontextprotocol/clientInfo` | `clientInfo: Client.Info?` | client, every request | no |
+| `clientInfo` | `io.modelcontextprotocol/clientInfo` | `clientInfo: Implementation?` | client, every request | no |
 | `logLevel` | `io.modelcontextprotocol/logLevel` | `logLevel: LogLevel?` | client, when `Configuration.logLevel` is set | no |
-| `serverInfo` | `io.modelcontextprotocol/serverInfo` | `serverInfo: Server.Info?` | server, every stateless result | no |
+| `serverInfo` | `io.modelcontextprotocol/serverInfo` | `serverInfo: Implementation?` | server, every stateless result | no |
 | `subscriptionID` | `io.modelcontextprotocol/subscriptionId` | `subscriptionID: ID?` | server, on listen streams | yes, on those messages |
 
-The client adds the envelope itself when `isStateless` is `true`. Keys that a request already has in `_meta`, such as a `progressToken`, are kept; on a conflict the caller's value wins. To build a request by hand, set the keys on `Metadata` and pass it as `meta:` to any `Method.request(...)` factory. `Request.meta` is merged into `params._meta` when encoded.
+The client adds the envelope itself when `connectionInfo?.isStateless` is `true`. Keys that a request already has in `_meta`, such as a `progressToken`, are kept; on a conflict the caller's value wins. To build a request by hand, set the keys on `Metadata` and pass it as `meta:` to any `Method.request(...)` factory. `Request.meta` is merged into `params._meta` when encoded.
 
 %include Examples/Snippets/Protocol/Lifecycle.swift lifecycle-meta-keys
 

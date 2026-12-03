@@ -67,12 +67,12 @@ let pinnedMode = Client.Configuration(protocolMode: .stateless(version: Version.
 /// Connects in automatic mode and reports the outcome.
 func connectAutomatically(over transport: any Transport) async throws -> (Client, String, Bool) {
     let client = Client(
-        name: "app", version: "1.0.0", configuration: .init(protocolMode: .automatic))
+        info: .init(name: "app", version: "1.0.0"), configuration: .init(protocolMode: .automatic))
     let result = try await client.connect(transport: transport)
-    // The same value as `client.negotiatedProtocolVersion`.
+    // The same value as `client.connectionInfo?.protocolVersion`.
     let version = result.protocolVersion
     // `true` after `server/discover`: every request then carries `_meta`.
-    let stateless = await client.isStateless
+    let stateless = await client.connectionInfo?.isStateless ?? false
     return (client, version, stateless)
 }
 // endsnippet

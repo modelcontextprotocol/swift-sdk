@@ -457,8 +457,8 @@ struct EnvelopeMetaTests {
     func testMetaAccessors() throws {
         var meta = Metadata()
         meta.clientCapabilities = Client.Capabilities(roots: .init(listChanged: true))
-        meta.clientInfo = Client.Info(name: "c", version: "1")
-        meta.serverInfo = Server.Info(name: "s", version: "2")
+        meta.clientInfo = Implementation(name: "c", version: "1")
+        meta.serverInfo = Implementation(name: "s", version: "2")
         meta.logLevel = .error
 
         let decoded = try JSONDecoder().decode(Metadata.self, from: JSONEncoder().encode(meta))
@@ -467,7 +467,7 @@ struct EnvelopeMetaTests {
         #expect(decoded.serverInfo?.version == "2")
         #expect(decoded.logLevel == .error)
 
-        meta.clientInfo = Client.Info(name: "c", version: "1", icons: [Icon(src: "data:,abc")])
+        meta.clientInfo = Implementation(name: "c", version: "1", icons: [Icon(src: "data:,abc")])
         let info = try #require(json(meta)[MetaKey.clientInfo] as? [String: Any])
         #expect((info["icons"] as? [[String: Any]])?.first?["src"] as? String == "data:,abc")
 
@@ -803,15 +803,10 @@ struct QualifiedProtocolNamesTests {
 struct AcronymWireKeyGoldenTests {
     @Test("Renamed acronym properties keep their wire JSON keys")
     func renamedAcronymPropertiesKeepWireKeys() throws {
-        let clientInfo = Client.Info(name: "c", version: "1", websiteURL: "https://example.com")
-        let clientInfoWire = try wireString(clientInfo)
-        #expect(clientInfoWire == #"{"name":"c","version":"1","websiteUrl":"https://example.com"}"#)
-        #expect(try JSONDecoder().decode(Client.Info.self, from: Data(clientInfoWire.utf8)) == clientInfo)
-
-        let serverInfo = Server.Info(name: "s", version: "1", websiteURL: "https://example.com")
-        let serverInfoWire = try wireString(serverInfo)
-        #expect(serverInfoWire == #"{"name":"s","version":"1","websiteUrl":"https://example.com"}"#)
-        #expect(try JSONDecoder().decode(Server.Info.self, from: Data(serverInfoWire.utf8)) == serverInfo)
+        let implementation = Implementation(name: "c", version: "1", websiteURL: "https://example.com")
+        let implementationWire = try wireString(implementation)
+        #expect(implementationWire == #"{"name":"c","version":"1","websiteUrl":"https://example.com"}"#)
+        #expect(try JSONDecoder().decode(Implementation.self, from: Data(implementationWire.utf8)) == implementation)
 
         let toolResult = Sampling.ToolResultContent(toolUseID: "tu-1", content: [])
         let toolResultWire = try wireString(toolResult)

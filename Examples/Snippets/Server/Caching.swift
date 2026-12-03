@@ -5,7 +5,7 @@ import MCP
 // snippet: cache-configuration
 func makeCachingServer() -> Server {
     Server(
-        name: "catalog", version: "1.0.0",
+        info: .init(name: "catalog", version: "1.0.0"),
         capabilities: .init(resources: .init(), tools: .init()),
         configuration: .init(
             cacheHints: [

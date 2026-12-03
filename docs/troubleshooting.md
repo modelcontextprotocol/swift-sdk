@@ -161,11 +161,11 @@ reaches the peer as -32603 with the error's description.
 | Detail | Cause | Fix |
 |---|---|---|
 | `<method> is not available at protocol version 2026-07-28` | The method was removed at 2026-07-28: `initialize`, `ping`, `logging/setLevel`, `resources/subscribe`, `resources/unsubscribe`. | Use the client methods, which switch per era: `ping()` sends `server/discover`, `setLoggingLevel(_:)` sets the `_meta` level, `subscribeToResource(uri:)` opens a listen stream. |
-| `<method>: capability not declared by the server` | A stateless request for a feature whose capability the server does not declare. | Declare the capability in `Server(capabilities:)`. |
+| `<method>: capability not declared by the server` | A stateless request for a feature whose capability the server does not declare. | Declare the capability in `Server(info:capabilities:)`. |
 | `<method> requires protocol version 2026-07-28 or later` | `server/discover` or `subscriptions/listen` in the handshake era. | Connect with `.automatic`, the default; see [protocol_versions.md](protocol_versions.md#protocol-modes). |
 | `Unknown method: <method>` | No handler is registered. `Server` has no built-in handler for `logging/setLevel`, `resources/subscribe` or `resources/unsubscribe`. On the client, a server request without a client handler: for example an elicitation the server sends for an input-required result. | Register the handler with `setHandler(for:_:)`, or on the client `setElicitationHandler(_:)`, `withSamplingHandler`, `withRootsHandler`. |
-| `<Feature> is not supported by the server` | A `strict` client checked the server's capabilities before sending. | Check `serverCapabilities` first, or use the default configuration. |
-| `<Feature> is not supported by the client` | A `strict` server checked the client's capabilities before a server request. | Declare the capability in `Client(capabilities:)`. |
+| `<Feature> is not supported by the server` | A `strict` client checked the server's capabilities before sending. | Check `connectionInfo?.capabilities` first, or use the default configuration. |
+| `<Feature> is not supported by the client` | A `strict` server checked the client's capabilities before a server request. | Declare the capability in `Client(info:capabilities:)`. |
 | `No handler registered for <method>` | The client received an input request it has no handler for. | Register the handler. |
 
 ### -32602 Invalid params
@@ -240,7 +240,7 @@ or roots. `data.requiredCapabilities` lists them, and
 `MCPError.missingRequiredClientCapabilities` carries them as
 `Client.Capabilities`.
 
-- Client: declare the capability in `Client(capabilities:)` and register the
+- Client: declare the capability in `Client(info:capabilities:)` and register the
   matching handler.
 - Server: check `context.clientCapabilities` before
   asking, and return a result that works without the input.

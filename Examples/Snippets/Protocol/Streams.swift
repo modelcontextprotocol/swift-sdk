@@ -7,11 +7,11 @@ import MCP
 func listenForToolChanges() async throws -> SubscriptionFilter {
     // snippet: listen-server
     let server = Server(
-        name: "example", version: "1.0.0",
+        info: .init(name: "example", version: "1.0.0"),
         capabilities: .init(tools: .init(listChanged: true)))
     // endsnippet
     await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
-    let client = Client(name: "example-client", version: "1.0.0")
+    let client = Client(info: .init(name: "example-client", version: "1.0.0"))
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     try await client.connect(transport: clientTransport)
@@ -44,7 +44,7 @@ func listenForToolChanges() async throws -> SubscriptionFilter {
 /// stream for `public://a` and `private://b` serves.
 func listenToPublicResources() async throws -> [String] {
     let server = Server(
-        name: "example", version: "1.0.0",
+        info: .init(name: "example", version: "1.0.0"),
         capabilities: .init(resources: .init(subscribe: true)))
     // snippet: listen-authorizer
     await server.setSubscriptionAuthorizer { filter, context in
@@ -54,7 +54,7 @@ func listenToPublicResources() async throws -> [String] {
     }
     // endsnippet
     let client = Client(
-        name: "example-client", version: "1.0.0",
+        info: .init(name: "example-client", version: "1.0.0"),
         configuration: .init(protocolMode: .automatic))
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)

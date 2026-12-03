@@ -37,7 +37,7 @@ private let invalidVersions = [
 ]
 
 private func makeServer() async -> Server {
-    let server = Server(name: "ids", version: "1.0", capabilities: .init(tools: .init()))
+    let server = Server(info: .init(name: "ids", version: "1.0"), capabilities: .init(tools: .init()))
     await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
     return server
 }
@@ -643,7 +643,7 @@ struct StatefulHTTPRequestIDTests {
 struct ClientRequestIDTests {
     /// A handshake client connected to `transport`, whose server has tools.
     private func connect(_ transport: MockTransport) async throws -> Client {
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         let answer = Task {
             try await transport.waitForSentMessages()
             let data = try #require(await transport.sentMessages.last?.data(using: .utf8))

@@ -170,8 +170,7 @@ func makeClusteredServer(
     authenticatedUser: @escaping @Sendable (HTTPRequest) -> String?
 ) throws -> Server {
     Server(
-        name: "deployer",
-        version: "1.0.0",
+        info: .init(name: "deployer", version: "1.0.0"),
         capabilities: .init(tools: .init()),
         requestStateProtection: try RequestStateProtection(
             keys: [currentKey, previousKey],  // keys[0] seals; every key verifies
@@ -204,7 +203,7 @@ final class StoredRequestState: RequestStateCodec, @unchecked Sendable {
 
 func makeServerWithStoredState() -> Server {
     Server(
-        name: "deployer", version: "1.0.0", capabilities: .init(tools: .init()),
+        info: .init(name: "deployer", version: "1.0.0"), capabilities: .init(tools: .init()),
         requestStateProtection: RequestStateProtection(codec: StoredRequestState()))
 }
 // endsnippet
@@ -215,7 +214,7 @@ func makeServerWithStoredState() -> Server {
 /// business logic, such as a page number.
 func makeServerWithPlainState() -> Server {
     Server(
-        name: "pager", version: "1.0.0", capabilities: .init(tools: .init()),
+        info: .init(name: "pager", version: "1.0.0"), capabilities: .init(tools: .init()),
         requestStateProtection: nil)
 }
 // endsnippet

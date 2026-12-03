@@ -10,8 +10,8 @@ import Synchronization
 ///   let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 ///
 ///   // Use with client and server
-///   let client = Client(name: "MyApp", version: "1.0.0")
-///   let server = Server(name: "MyServer", version: "1.0.0")
+///   let client = Client(info: .init(name: "MyApp", version: "1.0.0"))
+///   let server = Server(info: .init(name: "MyServer", version: "1.0.0"))
 ///
 ///   try await client.connect(transport: clientTransport)
 ///   try await server.start(transport: serverTransport)

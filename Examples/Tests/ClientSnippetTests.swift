@@ -67,7 +67,7 @@ private func makeDemoServer(
     configuration: Server.Configuration = .default
 ) async -> Server {
     let server = Server(
-        name: "demo", version: "1.0", capabilities: capabilities, configuration: configuration)
+        info: .init(name: "demo", version: "1.0"), capabilities: capabilities, configuration: configuration)
 
     // Two pages of tools.
     await server.setHandler(for: ListTools.self) { params, _ in
@@ -182,7 +182,7 @@ private func connected(
 ) async throws -> (Server, Client) {
     let server = await makeDemoServer()
     let client = Client(
-        name: "test", version: "1.0", capabilities: capabilities,
+        info: .init(name: "test", version: "1.0"), capabilities: capabilities,
         configuration: .init(protocolMode: mode))
     try await client.connect(transport: try await start(server))
     return (server, client)
@@ -216,7 +216,7 @@ struct ClientSnippetTests {
         let (client, result) = try await connectWithDefaults(transport: try await start(server))
         #expect(result.protocolVersion == Version.v2026_07_28)
         #expect(result.serverInfo?.name == "demo")
-        #expect(await client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == true)
         try await pingAndDisconnect(client)
         await server.stop()
     }
@@ -226,7 +226,7 @@ struct ClientSnippetTests {
         let server = await makeDemoServer(configuration: .init(protocolVersions: Version.handshake))
         let (client, result) = try await connectWithDefaults(transport: try await start(server))
         #expect(result.protocolVersion == Version.v2025_11_25)
-        #expect(await client.isStateless == false)
+        #expect(await client.connectionInfo?.isStateless == false)
         await client.disconnect()
         await server.stop()
     }
@@ -235,9 +235,10 @@ struct ClientSnippetTests {
     func connectAutomatic() async throws {
         let server = await makeDemoServer()
         let client = try await connectAutomatically(transport: try await start(server))
-        #expect(await client.negotiatedProtocolVersion == Version.v2026_07_28)
-        #expect(await client.isStateless)
-        #expect(await client.serverInfo?.name == "demo")
+        let info = await client.connectionInfo
+        #expect(info?.protocolVersion == Version.v2026_07_28)
+        #expect(info?.isStateless == true)
+        #expect(info?.serverInfo?.name == "demo")
         try await pingAndDisconnect(client)
         await server.stop()
     }
@@ -246,8 +247,9 @@ struct ClientSnippetTests {
     func connectAutomaticFallback() async throws {
         let server = await makeDemoServer(configuration: .init(protocolVersions: Version.handshake))
         let client = try await connectAutomatically(transport: try await start(server))
-        #expect(await client.negotiatedProtocolVersion == Version.v2025_11_25)
-        #expect(await client.isStateless == false)
+        let info = await client.connectionInfo
+        #expect(info?.protocolVersion == Version.v2025_11_25)
+        #expect(info?.isStateless == false)
         await client.disconnect()
         await server.stop()
     }
@@ -385,7 +387,7 @@ struct ClientSnippetTests {
         let server = await makeDemoServer()
         let (client, content) = try await deployWithConfirmation(transport: try await start(server), mode: mode)
         #expect(texts(content) == ["deployed"])
-        #expect(await client.isStateless == (mode != .handshake))
+        #expect(await client.connectionInfo?.isStateless == (mode != .handshake))
         await client.disconnect()
         await server.stop()
     }
@@ -403,7 +405,7 @@ struct ClientSnippetTests {
     func multiRoundTripDisabled() async throws {
         let server = await makeDemoServer()
         let client = Client(
-            name: "test", version: "1.0", capabilities: .init(elicitation: .init()),
+            info: .init(name: "test", version: "1.0"), capabilities: .init(elicitation: .init()),
             configuration: .init(protocolMode: .automatic, multiRoundTrip: .init(isEnabled: false)))
         try await client.connect(transport: try await start(server))
         await #expect(throws: MCPError.self) {
@@ -478,7 +480,7 @@ struct ClientSnippetTests {
         let (server, client) = try await connected(.automatic)
         try await receiveLogs(client, into: LogInbox())
         #expect(await client.logLevel == .info)
-        #expect(await client.configuration.logLevel == nil)
+        #expect(client.configuration.logLevel == nil)
         await client.disconnect()
         await server.stop()
     }
@@ -518,7 +520,7 @@ struct ClientSnippetTests {
         let server = await makeDemoServer()
         let (client, extensions) = try await connectWithCapabilities(transport: try await start(server))
         #expect(extensions?["com.example/audit"] != nil)
-        #expect(await client.capabilities.extensions?["com.example/audit"] == ["level": "full"])
+        #expect(client.capabilities.extensions?["com.example/audit"] == ["level": "full"])
         await client.disconnect()
         await server.stop()
     }
@@ -556,9 +558,9 @@ struct ClientSnippetTests {
 struct ClientSkillSnippetTests {
     @Test("A skill loaded and its template read", arguments: bothEras)
     func refunds(mode: Client.ProtocolMode) async throws {
-        let server = Server(name: "billing", version: "1", capabilities: .init(resources: .init()))
+        let server = Server(info: .init(name: "billing", version: "1"), capabilities: .init(resources: .init()))
         await server.serveSkills(from: InMemorySkillCatalog([try makeRefundsSkill()]))
-        let client = Client(name: "test", version: "1.0", configuration: .init(protocolMode: mode))
+        let client = Client(info: .init(name: "test", version: "1.0"), configuration: .init(protocolMode: mode))
         try await client.connect(transport: try await start(server))
         let answer = try #require(try await answerRefund(client))
         #expect(answer.contains("Answer with the template") && answer.contains("your refund is on its way"))
@@ -571,7 +573,7 @@ struct ClientSkillSnippetTests {
 struct ClientAppSnippetTests {
     @Test("The host gets the model's tools and the views", arguments: bothEras)
     func host(mode: Client.ProtocolMode) async throws {
-        let server = Server(name: "weather", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "weather", version: "1"), capabilities: .init(tools: .init()))
         let view = try UIResource(
             uri: "ui://weather/view", name: "view", html: "<html>view</html>",
             ui: UIResourceMetadata(prefersBorder: true))
@@ -586,9 +588,9 @@ struct ClientAppSnippetTests {
             // The host declares the extension in both eras.
             .init(tools: context.clientUISettings == UIExtensionSettings() ? tools : [])
         }
-        let capabilities = await makeAppHost().capabilities
+        let capabilities = makeAppHost().capabilities
         let client = Client(
-            name: "host", version: "1.0", capabilities: capabilities, configuration: .init(protocolMode: mode))
+            info: .init(name: "host", version: "1.0"), capabilities: capabilities, configuration: .init(protocolMode: mode))
         try await client.connect(transport: try await start(server))
         let (model, views) = try await appTools(client)
         #expect(model.map(\.name) == ["show", "plain"])

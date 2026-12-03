@@ -111,13 +111,13 @@ struct ToolNameWarningTests {
         let log = CapturingLogHandler()
         let (clientEnd, serverEnd) = InMemoryTransport.makePair(
             logger: Logger(label: "test") { _ in log })
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         let names = listed
         await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: names.map { Tool(name: $0, description: nil, inputSchema: ["type": "object"]) })
         }
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .init(protocolMode: mode))
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: mode))
         try await client.connect(transport: clientEnd)
         defer { Task { await client.disconnect(); await server.stop() } }
 
@@ -136,13 +136,13 @@ struct ToolNameWarningTests {
     @Test("A reconnected client and a restarted server warn again", arguments: [false, true])
     func reconnect(handshake: Bool) async throws {
         let log = CapturingLogHandler()
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         let names = listed
         await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: names.map { Tool(name: $0, description: nil, inputSchema: ["type": "object"]) })
         }
         // At 2026-07-28, or over a second `initialize` after the restart.
-        let client = Client(name: "c", version: "1", configuration: handshake ? .handshake : .default)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: handshake ? .handshake : .default)
         for round in 1...2 {
             let (clientEnd, serverEnd) = InMemoryTransport.makePair(
                 logger: Logger(label: "test") { _ in log })

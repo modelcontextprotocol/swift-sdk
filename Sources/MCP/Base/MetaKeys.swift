@@ -33,7 +33,7 @@ extension Metadata {
     }
 
     /// `io.modelcontextprotocol/clientInfo`; `nil` when absent or invalid.
-    public var clientInfo: Client.Info? {
+    public var clientInfo: Implementation? {
         get { decodeField(MetaKey.clientInfo) }
         set { encodeField(newValue, MetaKey.clientInfo) }
     }
@@ -49,7 +49,7 @@ extension Metadata {
     }
 
     /// `io.modelcontextprotocol/serverInfo`; `nil` when absent or invalid.
-    public var serverInfo: Server.Info? {
+    public var serverInfo: Implementation? {
         get { decodeField(MetaKey.serverInfo) }
         set { encodeField(newValue, MetaKey.serverInfo) }
     }

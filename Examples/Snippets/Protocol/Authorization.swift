@@ -212,7 +212,7 @@ func registerUserAwareTool(on server: Server) async {
 func serverWithSharedRequestStateKey(key: Data) throws -> Server {
     // snippet: security-request-state
     let server = Server(
-        name: "example", version: "1.0.0",
+        info: .init(name: "example", version: "1.0.0"),
         requestStateProtection: try RequestStateProtection(
             keys: [key],  // at least 32 random bytes, shared by every instance
             principal: { context in  // bind state to the authenticated user

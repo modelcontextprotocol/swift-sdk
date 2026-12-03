@@ -9,7 +9,7 @@ private func makeListenServer(
         prompts: .init(listChanged: true), resources: .init(subscribe: true, listChanged: true),
         tools: .init(listChanged: true))
 ) -> Server {
-    Server(name: "listen", version: "1.0", capabilities: capabilities)
+    Server(info: .init(name: "listen", version: "1.0"), capabilities: capabilities)
 }
 
 /// Connects a stateless client to `server` over an in-memory pair.
@@ -18,7 +18,7 @@ private func connect(
 ) async throws -> Client {
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
-    let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: mode))
+    let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: mode))
     try await client.connect(transport: clientTransport)
     return client
 }
@@ -75,7 +75,7 @@ private func within<T: Sendable>(
 /// Connects a stateless client through `transport`, answering
 /// `server/discover` with `capabilities`.
 private func connect(_ transport: ListenScript, capabilities: String) async throws -> Client {
-    let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+    let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
     let connecting = Task { try await client.connect(transport: transport) }
     let discover = try await transport.message(1)
     try await transport.reply(
@@ -413,7 +413,7 @@ struct SubscriptionTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(
-            name: "probe", version: "1.0",
+            info: .init(name: "probe", version: "1.0"),
             capabilities: .init(extensions: [ExtensionID.tasks: [:]]),
             configuration: .init(protocolMode: .automatic))
         defer { Task { await client.disconnect(); await server.stop() } }
@@ -447,7 +447,7 @@ struct SubscriptionTests {
         let server = makeListenServer()
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
         defer { Task { await client.disconnect(); await server.stop() } }
 
         let inbox = Inbox()
@@ -509,7 +509,7 @@ struct SubscriptionTests {
         let server = makeListenServer()
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
         defer { Task { await client.disconnect(); await server.stop() } }
 
         let inbox = Inbox()
@@ -703,7 +703,7 @@ struct SubscriptionTests {
     @Test("A background stream that fails is reopened after a delay")
     func testFailedStreamReopens() async throws {
         let transport = ListenScript()
-        let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
         let connecting = Task { try await client.connect(transport: transport) }
         let discover = try await transport.message(1)
         try await transport.reply(
@@ -961,7 +961,7 @@ struct SubscriptionTests {
     @Test("Server caps listen streams and resource URIs, and removes duplicates")
     func testServerLimits() async throws {
         let server = Server(
-            name: "listen", version: "1.0",
+            info: .init(name: "listen", version: "1.0"),
             capabilities: .init(resources: .init(subscribe: true), tools: .init(listChanged: true)),
             configuration: .init(maximumSubscriptionStreams: 1, maximumResourceSubscriptions: 2))
         let client = try await connect(server)

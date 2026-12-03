@@ -99,7 +99,7 @@ struct MetaFieldsTests {
         let result = Initialize.Result(
             protocolVersion: "2024-11-05",
             capabilities: Server.Capabilities(),
-            serverInfo: Server.Info(name: "test", version: "1.0"),
+            serverInfo: Implementation(name: "test", version: "1.0"),
             instructions: "Test server",
             meta: meta
         )

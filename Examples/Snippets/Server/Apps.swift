@@ -7,7 +7,7 @@ import MCP
 /// A weather tool whose results a view renders, and a tool that only the view
 /// calls.
 func makeWeatherAppServer() async throws -> Server {
-    let server = Server(name: "weather", version: "1.0.0", capabilities: .init(tools: .init()))
+    let server = Server(info: .init(name: "weather", version: "1.0.0"), capabilities: .init(tools: .init()))
     let dashboard = try UIResource(
         uri: "ui://weather/dashboard.html", name: "dashboard", title: "Weather dashboard",
         html: "<!DOCTYPE html><html><body><div id=\"weather\"></div></body></html>",

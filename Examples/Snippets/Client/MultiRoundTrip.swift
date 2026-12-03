@@ -9,7 +9,7 @@ func deployWithConfirmation(transport: any Transport, mode: Client.ProtocolMode)
 {
     // snippet: mrtr-auto
     let client = Client(
-        name: "my-client", version: "1.0.0",
+        info: .init(name: "my-client", version: "1.0.0"),
         capabilities: .init(elicitation: .init()),
         configuration: .init(protocolMode: mode, multiRoundTrip: .init(maximumRounds: 5)))
 
@@ -40,7 +40,7 @@ func runModel(_ params: CreateSamplingMessage.Parameters) async throws -> Create
 func deployManually(transport: any Transport) async throws -> CallTool.Result {
     // snippet: mrtr-manual
     let client = Client(
-        name: "my-client", version: "1.0.0",
+        info: .init(name: "my-client", version: "1.0.0"),
         capabilities: .init(sampling: .init(), elicitation: .init(), roots: .init()),
         configuration: .init(multiRoundTrip: .init(isEnabled: false)))
     try await client.connect(transport: transport)

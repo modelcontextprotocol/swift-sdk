@@ -148,7 +148,7 @@ struct ElicitationTests {
 
     @Test("Client elicitation handler registration")
     func testClientElicitationHandlerRegistration() async throws {
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         await client.setElicitationHandler { parameters, _ in
             if case .form(let formParams) = parameters {
@@ -258,13 +258,11 @@ struct ElicitationIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "FormTestServer",
-            version: "1.0"
+            info: .init(name: "FormTestServer", version: "1.0")
         )
 
         let client = Client(
-            name: "FormTestClient",
-            version: "1.0",
+            info: .init(name: "FormTestClient", version: "1.0"),
             capabilities: .init(elicitation: .init()),
             configuration: .handshake
         )
@@ -323,13 +321,11 @@ struct ElicitationIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "URLTestServer",
-            version: "1.0"
+            info: .init(name: "URLTestServer", version: "1.0")
         )
 
         let client = Client(
-            name: "URLTestClient",
-            version: "1.0",
+            info: .init(name: "URLTestClient", version: "1.0"),
             capabilities: .init(elicitation: .init(url: .init())),
             configuration: .handshake
         )
@@ -377,13 +373,11 @@ struct ElicitationIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "DeclineTestServer",
-            version: "1.0"
+            info: .init(name: "DeclineTestServer", version: "1.0")
         )
 
         let client = Client(
-            name: "DeclineTestClient",
-            version: "1.0",
+            info: .init(name: "DeclineTestClient", version: "1.0"),
             capabilities: .init(elicitation: .init()),
             configuration: .handshake
         )
@@ -413,13 +407,11 @@ struct ElicitationIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "ErrorTestServer",
-            version: "1.0"
+            info: .init(name: "ErrorTestServer", version: "1.0")
         )
 
         let client = Client(
-            name: "ErrorTestClient",
-            version: "1.0",
+            info: .init(name: "ErrorTestClient", version: "1.0"),
             configuration: .handshake
         )
 
@@ -443,14 +435,12 @@ struct ElicitationIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "StrictTestServer",
-            version: "1.0",
+            info: .init(name: "StrictTestServer", version: "1.0"),
             configuration: .strict
         )
 
         let client = Client(
-            name: "StrictTestClient",
-            version: "1.0",
+            info: .init(name: "StrictTestClient", version: "1.0"),
             capabilities: .init(elicitation: .init()),
             configuration: .strictHandshake
         )
@@ -484,15 +474,13 @@ struct ElicitationIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "StrictTestServer",
-            version: "1.0",
+            info: .init(name: "StrictTestServer", version: "1.0"),
             configuration: .strict
         )
 
         // Client WITHOUT elicitation capability in strict mode
         let client = Client(
-            name: "StrictTestClient",
-            version: "1.0",
+            info: .init(name: "StrictTestClient", version: "1.0"),
             capabilities: .init(),
             configuration: .strictHandshake
         )
@@ -517,15 +505,13 @@ struct ElicitationIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "NonStrictTestServer",
-            version: "1.0",
+            info: .init(name: "NonStrictTestServer", version: "1.0"),
             configuration: .default  // Non-strict mode
         )
 
         // Client WITHOUT elicitation capability in non-strict mode
         let client = Client(
-            name: "NonStrictTestClient",
-            version: "1.0",
+            info: .init(name: "NonStrictTestClient", version: "1.0"),
             capabilities: .init(),
             configuration: .handshake
         )
@@ -601,13 +587,11 @@ struct ElicitationIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "SequentialTestServer",
-            version: "1.0"
+            info: .init(name: "SequentialTestServer", version: "1.0")
         )
 
         let client = Client(
-            name: "SequentialTestClient",
-            version: "1.0",
+            info: .init(name: "SequentialTestClient", version: "1.0"),
             capabilities: .init(elicitation: .init()),
             configuration: .handshake
         )
@@ -649,9 +633,9 @@ struct ElicitationIntegrationTests {
         .timeLimit(.minutes(1)), arguments: [false, true])
     func testCancellingRequestElicitationWithdrawsRequest(url: Bool) async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        let server = Server(name: "ElicitationCancelServer", version: "1.0")
+        let server = Server(info: .init(name: "ElicitationCancelServer", version: "1.0"))
         let client = Client(
-            name: "ElicitationCancelClient", version: "1.0",
+            info: .init(name: "ElicitationCancelClient", version: "1.0"),
             capabilities: .init(elicitation: .init(form: .init(), url: .init())), configuration: .handshake)
         let started = Flag()
         let handlerCancelled = Flag()
@@ -695,7 +679,7 @@ struct ElicitationIntegrationTests {
         .timeLimit(.minutes(1)))
     func testCancellingToolCallWithdrawsElicitation() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        let server = Server(name: "ElicitationCancelServer", version: "1.0", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "ElicitationCancelServer", version: "1.0"), capabilities: .init(tools: .init()))
         let toolCancelled = Flag()
         await server.setHandler(for: CallTool.self) { _, context in
             do {
@@ -707,7 +691,7 @@ struct ElicitationIntegrationTests {
             return CallTool.Result(content: [])
         }
         let client = Client(
-            name: "ElicitationCancelClient", version: "1.0",
+            info: .init(name: "ElicitationCancelClient", version: "1.0"),
             capabilities: .init(elicitation: .init()), configuration: .handshake)
         let started = Flag()
         let handlerCancelled = Flag()

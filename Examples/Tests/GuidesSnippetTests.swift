@@ -13,7 +13,7 @@ import Testing
 /// A server with the era tool and the given configuration.
 private func eraServer(_ configuration: Server.Configuration = .init()) async -> Server {
     let server = Server(
-        name: "eras", version: "1.0.0", capabilities: .init(tools: .init()),
+        info: .init(name: "eras", version: "1.0.0"), capabilities: .init(tools: .init()),
         configuration: configuration)
     await registerEraTool(on: server)
     return server
@@ -97,7 +97,7 @@ struct GuidesSnippetTests {
         (Client.ProtocolMode.handshake, "true"), (Client.ProtocolMode.automatic, "false"),
     ])
     func serverRequestsAllowed(mode: Client.ProtocolMode, expected: String) async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { _, context in
             .init(content: [.text("\(canSendServerRequests(context))")])
         }
@@ -115,7 +115,7 @@ struct GuidesSnippetTests {
         let (client, version, stateless) = try await connectAutomatically(over: clientEnd)
         #expect(version == Version.v2026_07_28)
         #expect(stateless)
-        #expect(await client.negotiatedProtocolVersion == version)
+        #expect(await client.connectionInfo?.protocolVersion == version)
         await client.disconnect()
         await server.stop()
     }
@@ -137,7 +137,7 @@ struct GuidesSnippetTests {
         let server = await eraServer(handshakeOnly)
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: pinnedMode)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: pinnedMode)
         await #expect(throws: MCPError.unsupportedProtocolVersion(
             supported: Version.handshake, requested: Version.v2026_07_28)
         ) {
@@ -151,7 +151,7 @@ struct GuidesSnippetTests {
         let server = await eraServer()
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .init(protocolMode: .stateless(version: "2099-01-01")))
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .stateless(version: "2099-01-01")))
         do {
             try await client.connect(transport: clientEnd)
             Issue.record("connect should fail")
@@ -169,7 +169,7 @@ struct GuidesSnippetTests {
         let server = await eraServer()
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: handshakeMode)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: handshakeMode)
         #expect(try await client.connect(transport: clientEnd).protocolVersion == Version.v2025_11_25)
         await client.disconnect()
         await server.stop()
@@ -190,7 +190,7 @@ struct GuidesSnippetTests {
         let refusing = await eraServer(statelessOnly)
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await refusing.start(transport: serverEnd)
-        let legacy = Client(name: "c", version: "1", configuration: handshakeMode)
+        let legacy = Client(info: .init(name: "c", version: "1"), configuration: handshakeMode)
         await #expect(throws: MCPError.unsupportedProtocolVersion(
             supported: Version.stateless, requested: Version.v2025_11_25)
         ) {
@@ -206,7 +206,7 @@ struct GuidesSnippetTests {
 
         let modern = await eraServer(statelessOnly)
         let client = try await connectInMemory(to: modern, mode: .automatic)
-        #expect(await client.negotiatedProtocolVersion == Version.v2026_07_28)
+        #expect(await client.connectionInfo?.protocolVersion == Version.v2026_07_28)
         await client.disconnect()
         await modern.stop()
     }
@@ -282,7 +282,7 @@ struct GuidesSnippetTests {
         try await both.start(transport: bothServerEnd)
         let handshake = makeHandshakeClient()
         #expect(try await handshake.connect(transport: bothClientEnd).protocolVersion == Version.v2025_11_25)
-        #expect(await handshake.isStateless == false)
+        #expect(await handshake.connectionInfo?.isStateless == false)
         await handshake.disconnect()
         await both.stop()
     }
@@ -345,7 +345,7 @@ struct GuidesSnippetTests {
     func calculatorEras(mode: Client.ProtocolMode) async throws {
         let server = await makeCalculatorServer()
         let client = try await connectInMemory(to: server, mode: mode)
-        #expect(await client.isStateless == (mode == .automatic))
+        #expect(await client.connectionInfo?.isStateless == (mode == .automatic))
 
         let content = try await client.callTool(name: "add", arguments: ["a": 1, "b": 1]).content
         #expect(content == [.text("2")])
@@ -385,7 +385,7 @@ struct GuidesSnippetTests {
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let log = WireLog(clientEnd, logger: makeDebugLogger())
-        let client = Client(name: "c", version: "1")
+        let client = Client(info: .init(name: "c", version: "1"))
         try await client.connect(transport: log)
         let lines = await log.lines
         #expect(lines.first?.hasPrefix("send: ") == true)
@@ -456,7 +456,7 @@ struct GuidesSnippetTests {
 
     @Test("A slow call times out")
     func timeout() async throws {
-        let server = Server(name: "slow", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "slow", version: "1"), capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { _, _ in
             try await Task.sleep(for: .seconds(30))
             return .init(content: [])
@@ -471,12 +471,12 @@ struct GuidesSnippetTests {
 
     @Test("Input requests work in both eras", arguments: [Client.ProtocolMode.handshake, .automatic])
     func eraNeutralInput(mode: Client.ProtocolMode) async throws {
-        let server = Server(name: "files", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "files", version: "1"), capabilities: .init(tools: .init()))
         await registerConfirmTool(on: server)
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = Client(
-            name: "c", version: "1", capabilities: .init(elicitation: .init()),
+            info: .init(name: "c", version: "1"), capabilities: .init(elicitation: .init()),
             configuration: .init(protocolMode: mode))
         await client.setElicitationHandler { _, _ in .init(action: .accept) }
         try await client.connect(transport: clientEnd)
@@ -487,7 +487,7 @@ struct GuidesSnippetTests {
 
     @Test("Missing client capabilities at 2026-07-28 are -32021")
     func missingCapabilities() async throws {
-        let server = Server(name: "files", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "files", version: "1"), capabilities: .init(tools: .init()))
         await registerConfirmTool(on: server)
         let client = try await connectInMemory(to: server, mode: .automatic)
         await #expect(throws: MCPError.missingRequiredClientCapabilities(
@@ -502,7 +502,7 @@ struct GuidesSnippetTests {
 
     @Test("A handshake client without the elicitation capability gets -32021")
     func missingCapabilityAtHandshake() async throws {
-        let server = Server(name: "files", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "files", version: "1"), capabilities: .init(tools: .init()))
         await registerConfirmTool(on: server)
         let client = try await connectInMemory(to: server)
         do {
@@ -518,7 +518,7 @@ struct GuidesSnippetTests {
     @Test("Server requests at 2026-07-28 are -32600")
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func serverRequestAtStateless() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { _, context in
             _ = try await context.requestSampling(messages: [], maxTokens: 10)
             return .init(content: [])
@@ -536,7 +536,7 @@ struct GuidesSnippetTests {
 
     @Test("A forged requestState is -32602")
     func forgedState() async throws {
-        let server = Server(name: "files", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "files", version: "1"), capabilities: .init(tools: .init()))
         await registerConfirmTool(on: server)
         let client = try await connectInMemory(to: server, mode: .automatic)
         await #expect(throws: MCPError.invalidParams("Invalid or expired requestState")) {

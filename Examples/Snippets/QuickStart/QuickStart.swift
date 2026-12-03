@@ -5,7 +5,7 @@ import MCP
 
 /// The HelloServer example's server, without a transport.
 func makeGreetServer() async -> Server {
-    let server = Server(name: "hello-server", version: "1.0.0", capabilities: .init(tools: .init()))
+    let server = Server(info: .init(name: "hello-server", version: "1.0.0"), capabilities: .init(tools: .init()))
     await server.setHandler(for: ListTools.self) { _, _ in
         ListTools.Result(tools: [
             Tool(
@@ -27,7 +27,7 @@ func greetInProcess() async throws -> String {
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
 
-    let client = Client(name: "hello-client", version: "1.0.0")
+    let client = Client(info: .init(name: "hello-client", version: "1.0.0"))
     try await client.connect(transport: clientTransport)
     let content = try await client.callTool(name: "greet", arguments: ["name": "Swift"]).content
 
@@ -62,7 +62,7 @@ func respond(to request: HTTPRequest, using transport: StatelessHTTPServerTransp
 /// Connects to an MCP server over Streamable HTTP.
 func connectOverHTTP(to endpoint: URL) async throws -> Client {
     let transport = HTTPClientTransport(endpoint: endpoint)
-    let client = Client(name: "hello-client", version: "1.0.0")
+    let client = Client(info: .init(name: "hello-client", version: "1.0.0"))
     try await client.connect(transport: transport)
     return client
 }

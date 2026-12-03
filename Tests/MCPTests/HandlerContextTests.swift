@@ -244,8 +244,7 @@ struct HandlerContextTests {
     func activeContextOperationsHandshake() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(
-            name: "test-server",
-            version: "1.0",
+            info: .init(name: "test-server", version: "1.0"),
             capabilities: .init(logging: .init(), resources: .init(listChanged: true), tools: .init()),
             configuration: .strict
         )
@@ -286,8 +285,7 @@ struct HandlerContextTests {
         defer { Task { await server.stop() } }
 
         let client = Client(
-            name: "test-client",
-            version: "1.0",
+            info: .init(name: "test-client", version: "1.0"),
             capabilities: .init(
                 sampling: .init(),
                 elicitation: .init(form: .init(), url: .init())
@@ -347,8 +345,7 @@ struct HandlerContextTests {
     func statelessOperationsAndRefusal() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(
-            name: "stateless-server",
-            version: "1.0",
+            info: .init(name: "stateless-server", version: "1.0"),
             capabilities: .init(logging: .init(), tools: .init())
         )
 
@@ -419,8 +416,7 @@ struct HandlerContextTests {
         defer { Task { await server.stop() } }
 
         let client = Client(
-            name: "stateless-client",
-            version: "1.0",
+            info: .init(name: "stateless-client", version: "1.0"),
             configuration: .init(logLevel: .warning)
         )
         await client.addNotificationHandler(for: LogMessageNotification.self) { message in
@@ -440,8 +436,7 @@ struct HandlerContextTests {
         let captured = CapturedValue<Server.HandlerContext>()
 
         let server = Server(
-            name: "test-server",
-            version: "1.0",
+            info: .init(name: "test-server", version: "1.0"),
             capabilities: .init(logging: .init(), resources: .init(listChanged: true), tools: .init())
         )
         await server.setHandler(for: CallTool.self) { _, context in
@@ -501,8 +496,7 @@ struct HandlerContextTests {
             let captured = CapturedValue<Server.HandlerContext>()
 
             let server = Server(
-                name: "stdio-server",
-                version: "1.0",
+                info: .init(name: "stdio-server", version: "1.0"),
                 capabilities: .init(logging: .init(), resources: .init(listChanged: true), tools: .init())
             )
             await server.setHandler(for: CallTool.self) { _, context in
@@ -542,8 +536,7 @@ struct HandlerContextTests {
         let captured = CapturedValue<Server.HandlerContext>()
 
         let server = Server(
-            name: "stateful-http",
-            version: "1.0",
+            info: .init(name: "stateful-http", version: "1.0"),
             capabilities: .init(logging: .init(), resources: .init(listChanged: true), tools: .init())
         )
         await server.setHandler(for: CallTool.self) { _, context in
@@ -630,8 +623,7 @@ struct HandlerContextTests {
         let captured = CapturedValue<Server.HandlerContext>()
 
         let server = Server(
-            name: "stateless-http",
-            version: "1.0",
+            info: .init(name: "stateless-http", version: "1.0"),
             capabilities: .init(logging: .init(), resources: .init(listChanged: true), tools: .init())
         )
         await server.setHandler(for: CallTool.self) { _, context in
@@ -684,8 +676,7 @@ struct HandlerContextTests {
         let detachedOutcome = CapturedValue<Bool>()
 
         let server = Server(
-            name: "detached-server",
-            version: "1.0",
+            info: .init(name: "detached-server", version: "1.0"),
             capabilities: .init(logging: .init(), resources: .init(listChanged: true), tools: .init())
         )
         await server.setHandler(for: CallTool.self) { _, context in
@@ -707,8 +698,7 @@ struct HandlerContextTests {
         defer { Task { await server.stop() } }
 
         let client = Client(
-            name: "detached-client",
-            version: "1.0",
+            info: .init(name: "detached-client", version: "1.0"),
             capabilities: .init(sampling: .init(), elicitation: .init(form: .init(), url: .init())),
             configuration: .handshake
         )
@@ -733,8 +723,7 @@ struct HandlerContextTests {
         let detachedChecked = TestGate()
 
         let server = Server(
-            name: "cancel-server",
-            version: "1.0",
+            info: .init(name: "cancel-server", version: "1.0"),
             capabilities: .init(logging: .init(), resources: .init(listChanged: true), tools: .init())
         )
         await server.setHandler(for: CallTool.self) { _, context in
@@ -790,8 +779,7 @@ struct HandlerContextTests {
     func orderingRaceNotificationsPrecedeResponse() async throws {
         let (peerTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(
-            name: "race-server",
-            version: "1.0",
+            info: .init(name: "race-server", version: "1.0"),
             capabilities: .init(tools: .init())
         )
         await server.setHandler(for: CallTool.self) { _, context in
@@ -856,8 +844,7 @@ struct HandlerContextTests {
         let (peerTransport, serverTransport) = InMemoryTransport.makePair()
         let manager = TaskManager()
         let server = Server(
-            name: "task-progress-server",
-            version: "1.0",
+            info: .init(name: "task-progress-server", version: "1.0"),
             capabilities: .init(tools: .init())
         )
         await server.serveTasks(with: manager)
@@ -1019,8 +1006,7 @@ struct HandlerContextTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let manager = TaskManager()
         let server = Server(
-            name: "task-url-elicit",
-            version: "1.0",
+            info: .init(name: "task-url-elicit", version: "1.0"),
             capabilities: .init(tools: .init())
         )
         await server.serveTasks(with: manager)
@@ -1050,8 +1036,7 @@ struct HandlerContextTests {
 
         let receivedURL = CapturedValue<String>()
         let client = Client(
-            name: "url-client",
-            version: "1.0",
+            info: .init(name: "url-client", version: "1.0"),
             capabilities: .init(elicitation: .init(form: .init(), url: .init())),
             configuration: .handshake
         )
@@ -1073,8 +1058,7 @@ struct HandlerContextTests {
     func setHandlerReplacesDefaults() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(
-            name: "override-server",
-            version: "1.0",
+            info: .init(name: "override-server", version: "1.0"),
             capabilities: .init(tools: .init())
         )
         let customInitCalled = Flag()
@@ -1115,7 +1099,7 @@ struct HandlerContextTests {
             return Empty()
         }
 
-        let client = Client(name: "client", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "client", version: "1.0"), configuration: .handshake)
         let initResult = try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect() } }
 
@@ -1136,7 +1120,7 @@ struct HandlerContextTests {
     @Test("addNotificationHandler runs handlers in order and remove() unregisters idempotently")
     func addNotificationHandlerOrderAndRemoval() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        let server = Server(name: "notif-server", version: "1.0")
+        let server = Server(info: .init(name: "notif-server", version: "1.0"))
 
         let log = Mutex<[String]>([])
         let first = await server.addNotificationHandler(for: RootsListChangedNotification.self) { _ in
@@ -1149,7 +1133,7 @@ struct HandlerContextTests {
         try await server.start(transport: serverTransport)
         defer { Task { await server.stop() } }
 
-        let client = Client(name: "notif-client", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "notif-client", version: "1.0"), configuration: .handshake)
         _ = try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect() } }
 
@@ -1175,8 +1159,7 @@ struct HandlerContextTests {
         // 1. MockTransport: server.notify records relatedRequestID == nil, context.notify records requestID.
         let mock = MockTransport()
         let server = Server(
-            name: "assoc-server",
-            version: "1.0",
+            info: .init(name: "assoc-server", version: "1.0"),
             capabilities: .init(resources: .init(listChanged: true), tools: .init())
         )
         await server.setHandler(for: CallTool.self) { _, context in
@@ -1202,8 +1185,7 @@ struct HandlerContextTests {
         // 2. StatefulHTTPServerTransport: server.notify goes to GET stream, context.notify goes to POST stream.
         let transport = StatefulHTTPServerTransport(validators: [])
         let httpServer = Server(
-            name: "http-assoc-server",
-            version: "1.0",
+            info: .init(name: "http-assoc-server", version: "1.0"),
             capabilities: .init(tools: .init())
         )
         await httpServer.setHandler(for: CallTool.self) { _, context in
@@ -1275,7 +1257,7 @@ struct HandlerContextTests {
     func stopDuringRequestElicitation() async throws {
         // 1. Handler awaiting context.requestElicitation receives CancellationError when stop() runs.
         let (peer1, server1Transport) = InMemoryTransport.makePair()
-        let server1 = Server(name: "stop-handler", version: "1.0", capabilities: .init(tools: .init()))
+        let server1 = Server(info: .init(name: "stop-handler", version: "1.0"), capabilities: .init(tools: .init()))
         let handlerError = CapturedValue<String>()
         await server1.setHandler(for: CallTool.self) { _, context in
             do {
@@ -1305,7 +1287,7 @@ struct HandlerContextTests {
 
         // 2. Non-handler caller awaiting server.requestElicitation receives MCPError.connectionClosed when stop() runs.
         let (peer2, server2Transport) = InMemoryTransport.makePair()
-        let server2 = Server(name: "stop-outside", version: "1.0")
+        let server2 = Server(info: .init(name: "stop-outside", version: "1.0"))
         try await server2.start(transport: server2Transport)
         try await peer2.connect()
         defer { Task { await peer2.disconnect() } }
@@ -1376,14 +1358,14 @@ struct HandlerContextTests {
             files: ["SKILL.md": Data("---\nname: demo\ndescription: Demo skill\n---\n# Demo\n".utf8)]
         )
         let catalog = RecordingCatalog(base: InMemorySkillCatalog([pkg]))
-        let server = Server(name: "skill-ctx", version: "1.0")
+        let server = Server(info: .init(name: "skill-ctx", version: "1.0"))
         await server.serveSkills(from: catalog)
 
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         defer { Task { await server.stop() } }
 
-        let client = Client(name: "skill-caller", version: "1.0")
+        let client = Client(info: .init(name: "skill-caller", version: "1.0"))
         _ = try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect() } }
 

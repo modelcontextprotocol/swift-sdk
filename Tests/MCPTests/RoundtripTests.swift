@@ -36,8 +36,7 @@ struct RoundtripTests {
         )
 
         let server = Server(
-            name: "TestServer",
-            version: "1.0.0",
+            info: .init(name: "TestServer", version: "1.0.0"),
             capabilities: .init(
                 prompts: .init(),
                 resources: .init(),
@@ -96,7 +95,7 @@ struct RoundtripTests {
             return ReadResource.Result(contents: [.text("Hello, World!", uri: request.uri)])
         }
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         try await server.start(transport: serverTransport)
 

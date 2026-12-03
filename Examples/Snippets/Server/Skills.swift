@@ -8,7 +8,7 @@ import MCP
 /// `pdf-processing/SKILL.md`, `pdf-processing/references/FORMS.md`, ...
 func makeSkillsServer(directory: URL) async throws -> Server {
     let server = Server(
-        name: "docs", version: "1.0.0", capabilities: .init(resources: .init(listChanged: true)))
+        info: .init(name: "docs", version: "1.0.0"), capabilities: .init(resources: .init(listChanged: true)))
     var skills: [SkillPackage] = []
     for entry in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
         guard (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }

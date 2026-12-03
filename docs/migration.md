@@ -923,7 +923,8 @@ Requests without that key are served as before. To keep the previous behavior:
 /// Keeps the previous behavior: serve `initialize` clients only.
 func makeHandshakeOnlyServer() -> Server {
     Server(
-        name: "legacy", version: "1.0.0", capabilities: .init(tools: .init()),
+        info: .init(name: "legacy", version: "1.0.0"),
+        capabilities: .init(tools: .init()),
         configuration: .init(protocolVersions: Version.handshake))
 }
 ```
@@ -952,7 +953,7 @@ keeps the previous behavior with `.handshake`:
 /// Keeps the previous behavior: connect with `initialize` only.
 func makeHandshakeClient() -> Client {
     Client(
-        name: "app", version: "1.0.0",
+        info: .init(name: "app", version: "1.0.0"),
         configuration: .init(protocolMode: .handshake))
 }
 ```

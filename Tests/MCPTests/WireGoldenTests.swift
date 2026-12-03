@@ -7,7 +7,7 @@ import Testing
 struct WireGoldenTests {
     private func makeServer() async -> Server {
         let server = Server(
-            name: "golden", version: "1.0.0",
+            info: .init(name: "golden", version: "1.0.0"),
             capabilities: .init(resources: .init(), tools: .init()))
         await server.setHandler(for: ReadResource.self) { params, _ in
             throw MCPError.resourceNotFound(uri: params.uri)
@@ -98,7 +98,7 @@ struct WireGoldenTests {
 
     @Test("resources/read sends a binary item as base64 in blob")
     func testBinaryResource() async throws {
-        let server = Server(name: "golden", version: "1.0.0", capabilities: .init(resources: .init()))
+        let server = Server(info: .init(name: "golden", version: "1.0.0"), capabilities: .init(resources: .init()))
         await server.setHandler(for: ReadResource.self) { _, _ in
             .init(contents: [.binary(Data([0xFF, 0xFE, 0xFD, 0x00]), uri: "file:///b.bin")])
         }
@@ -120,7 +120,7 @@ struct WireGoldenTests {
 
     @Test("tools/call sends image bytes as base64 data")
     func testImageContent() async throws {
-        let server = Server(name: "golden", version: "1.0.0", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "golden", version: "1.0.0"), capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { _, _ in
             .init(content: [.image(Data([0x89, 0x50, 0x4E, 0x47]), mimeType: "image/png")])
         }
@@ -221,6 +221,56 @@ struct WireGoldenTests {
         #expect(kind == "future_widget")
         expectWire(try Value(encoding: unknown), matches: try wireJSON(unknownWire))
     }
+
+    @Test("Implementation encodes identically as clientInfo in Initialize.Parameters and serverInfo in Initialize.Result")
+    func testImplementationWireGolden() throws {
+        let info = Implementation(
+            name: "example",
+            version: "1.2.3",
+            title: "Example",
+            description: "An example implementation",
+            websiteURL: "https://example.com",
+            icons: [
+                Icon(
+                    src: "https://example.com/icon.png",
+                    mimeType: "image/png",
+                    sizes: ["48x48"],
+                    theme: .light
+                )
+            ]
+        )
+        let expectedInfoWire =
+            #"{"description":"An example implementation","icons":[{"mimeType":"image/png","sizes":["48x48"],"src":"https://example.com/icon.png","theme":"light"}],"name":"example","title":"Example","version":"1.2.3","websiteUrl":"https://example.com"}"#
+        let expectedInfo = try wireJSON(expectedInfoWire)
+        #expect(try wireString(info) == expectedInfoWire)
+
+        let params = Initialize.Parameters(
+            protocolVersion: Version.v2025_11_25,
+            capabilities: .init(),
+            clientInfo: info
+        )
+        let paramsWire = try wireString(params)
+        #expect(paramsWire.contains(#""clientInfo":\#(expectedInfoWire)"#))
+        #expect(!paramsWire.contains("websiteURL"))
+        let paramsValue = try wireJSON(paramsWire)
+        let clientInfoValue = try #require(paramsValue.objectValue?["clientInfo"])
+        #expect(clientInfoValue == expectedInfo)
+        #expect(try JSONDecoder().decode(Initialize.Parameters.self, from: Data(paramsWire.utf8)) == params)
+
+        let result = Initialize.Result(
+            protocolVersion: Version.v2025_11_25,
+            capabilities: .init(),
+            serverInfo: info
+        )
+        let resultWire = try wireString(result)
+        #expect(resultWire.contains(#""serverInfo":\#(expectedInfoWire)"#))
+        #expect(!resultWire.contains("websiteURL"))
+        let resultValue = try wireJSON(resultWire)
+        let serverInfoValue = try #require(resultValue.objectValue?["serverInfo"])
+        #expect(serverInfoValue == expectedInfo)
+        #expect(clientInfoValue == serverInfoValue)
+        #expect(try JSONDecoder().decode(Initialize.Result.self, from: Data(resultWire.utf8)) == result)
+    }
 }
 
 @Suite("Data URL String Tests")
@@ -234,7 +284,7 @@ struct DataURLStringTests {
     @Test("A typed string that is a data: URL reaches the handler and the peer as written")
     func testServerKeepsDataURLStrings() async throws {
         let server = Server(
-            name: "s", version: "1", capabilities: .init(resources: .init(), tools: .init()))
+            info: .init(name: "s", version: "1"), capabilities: .init(resources: .init(), tools: .init()))
         let seen = StringRecorder()
         await server.setHandler(for: ReadResource.self) { params, _ in
             await seen.record(params.uri)
@@ -265,7 +315,7 @@ struct DataURLStringTests {
     /// returns the argument in a text block and in `structuredContent`, and
     /// checks the argument and the reply.
     private func expectEcho(_ string: String, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         let seen = ValueRecorder()
         await server.setHandler(for: CallTool.self) { params, _ in
             await seen.record(params.arguments?["blob"])
@@ -304,12 +354,12 @@ struct DataURLStringTests {
     @Test("The client reads a data: URL text block as sent")
     func testClientKeepsDataURLStrings() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { _, _ in
             .init(content: [.text("data:,hello")], structuredContent: .string("data:,hi"))
         }
         try await server.start(transport: serverTransport)
-        let client = Client(name: "c", version: "1")
+        let client = Client(info: .init(name: "c", version: "1"))
         defer { Task { await client.disconnect(); await server.stop() } }
         _ = try await client.connect(transport: clientTransport)
 

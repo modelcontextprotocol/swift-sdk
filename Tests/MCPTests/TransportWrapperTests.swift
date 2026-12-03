@@ -304,7 +304,7 @@ struct TransportWrapperForwardingTests {
             let host = WrappedServerProtocol.host(.handshake)
             // Starts with an older version, so only didNegotiate can set 2025-11-25.
             let transport = WrappedServerProtocol.transport(host: host, protocolVersion: Version.v2025_06_18)
-            let client = Client(name: "c", version: "1", configuration: .handshake)
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
             let result = try await client.connect(transport: PassThrough(transport))
             #expect(result.protocolVersion == Version.v2025_11_25)
             try await client.ping()
@@ -324,7 +324,7 @@ struct TransportWrapperForwardingTests {
             let transport = WrappedServerProtocol.transport(
                 host: host, opensStandaloneStream: true, sessionIDWaitTimeout: .seconds(3600))
             let wrapper = SessionIDAtNegotiation(transport)
-            let client = Client(name: "c", version: "1")
+            let client = Client(info: .init(name: "c", version: "1"))
             let result = try await client.connect(transport: wrapper)
             #expect(result.protocolVersion == Version.v2026_07_28)
             // The server set Mcp-Session-Id on its reply to server/discover, a 2026-07-28
@@ -352,7 +352,7 @@ struct TransportWrapperForwardingTests {
                 let start = ContinuousClock.now
                 let transport = WrappedServerProtocol.transport(
                     host: host, opensStandaloneStream: true, sessionIDWaitTimeout: timeout)
-                let client = Client(name: "c", version: "1")
+                let client = Client(info: .init(name: "c", version: "1"))
                 let result = try await client.connect(transport: PassThrough(transport))
                 guard ContinuousClock.now < start + timeout else {
                     await client.disconnect()
@@ -380,7 +380,7 @@ struct TransportWrapperForwardingTests {
         func cancellationClosesPOST() async throws {
             let host = WrappedServerProtocol.host(.stateless)
             let transport = WrappedServerProtocol.transport(host: host)
-            let client = Client(name: "c", version: "1")
+            let client = Client(info: .init(name: "c", version: "1"))
             _ = try await client.connect(transport: PassThrough(transport))
 
             let call = try await client.startToolCall(name: "slow", arguments: [:])
@@ -407,7 +407,7 @@ struct TransportWrapperForwardingTests {
                 let authorizer = HeldSignInAuthorizer()
                 let transport = WrappedServerProtocol.transport(host: host, authorizer: authorizer)
                 let client = Client(
-                    name: "c", version: "1",
+                    info: .init(name: "c", version: "1"),
                     configuration: .init(protocolMode: .automatic, discoveryTimeout: timeout))
                 let connecting = Task { try await client.connect(transport: PassThrough(transport)) }
 
@@ -444,7 +444,7 @@ struct TransportWrapperForwardingTests {
         @Test("A handler behind a wrapped stateful transport reads httpRequest")
         func statefulHTTPContext() async throws {
             let transport = StatefulHTTPServerTransport()
-            let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+            let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
             let captured = CapturedAuthorization()
             await server.setHandler(for: CallTool.self) { _, context in
                 await captured.set(context.httpRequest?.value(forHeader: "Authorization"))
@@ -476,7 +476,7 @@ struct TransportWrapperForwardingTests {
             // A strict server refuses requests before `initialize`, unless the
             // transport is sessionless.
             let server = Server(
-                name: "s", version: "1", capabilities: .init(tools: .init()), configuration: .init(isStrict: true))
+                info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()), configuration: .init(isStrict: true))
             await server.setHandler(for: ListTools.self) { _, _ in
                 .init(tools: [Tool(name: "t", description: nil, inputSchema: ["type": "object"])])
             }
@@ -493,7 +493,7 @@ struct TransportWrapperForwardingTests {
         @Test("prepare reaches a wrapped stateless transport: -32022 lists the server's versions")
         func prepareReachesStatelessTransport() async throws {
             let transport = StatelessHTTPServerTransport()
-            let server = Server(name: "s", version: "1", configuration: .init(protocolVersions: ["2026-07-28"]))
+            let server = Server(info: .init(name: "s", version: "1"), configuration: .init(protocolVersions: ["2026-07-28"]))
             try await server.start(transport: PassThrough(transport))
             defer { Task { await server.stop() } }
 

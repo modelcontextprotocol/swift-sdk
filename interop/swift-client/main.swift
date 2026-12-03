@@ -469,7 +469,7 @@ struct Battery: Sendable {
             ("prompts-list-changed", "test_trigger_prompt_change", "promptsChanged", "prompts"),
         ] {
             await check(id) {
-                let capabilities = await client.serverCapabilities
+                let capabilities = await client.connectionInfo?.capabilities
                 let declared =
                     capability == "tools" ? capabilities?.tools?.listChanged : capabilities?.prompts?.listChanged
                 guard declared == true else { throw Skip("the server does not declare \(capability).listChanged") }
@@ -484,7 +484,7 @@ struct Battery: Sendable {
         }
 
         await check("resource-subscribe") {
-            guard await client.serverCapabilities?.resources?.subscribe == true else {
+            guard await client.connectionInfo?.capabilities.resources?.subscribe == true else {
                 throw Skip("the server does not declare resources.subscribe")
             }
             try await client.subscribeToResource(uri: "test://watched-resource")
@@ -689,7 +689,7 @@ extension Battery {
         }
 
         await check("task-list", only: .handshake) {
-            guard await client.serverCapabilities?.tasks?.list != nil else {
+            guard await client.connectionInfo?.capabilities.tasks?.list != nil else {
                 throw Skip("the server does not declare tasks.list")
             }
             var listed: Set<String> = []
@@ -801,7 +801,7 @@ func makeClient(_ options: Options, _ counters: Counters, tasks: Bool = false, a
         sampling: .init(), elicitation: .init(form: .init()), roots: .init(listChanged: false))
     if apps { capabilities.ui = UIExtensionSettings() }
     let client = Client(
-        name: "swift-interop-client", version: "1.0.0",
+        info: .init(name: "swift-interop-client", version: "1.0.0"),
         capabilities: capabilities,
         configuration: .init(
             protocolMode: mode, logLevel: .debug,
@@ -920,9 +920,10 @@ func run() async throws -> Int32 {
         emit(["check": "connect", "status": "fail", "detail": "\(error)"])
         return 1
     }
-    let version = await client.negotiatedProtocolVersion ?? "?"
-    let server = await client.serverInfo
-    let era: Era = await client.isStateless ? .stateless : .handshake
+    let connectionInfo = await client.connectionInfo
+    let version = connectionInfo?.protocolVersion ?? "?"
+    let server = connectionInfo?.serverInfo
+    let era: Era = connectionInfo?.isStateless == true ? .stateless : .handshake
     emit([
         "meta": [
             "client": "swift", "era": era.rawValue, "protocolVersion": version,

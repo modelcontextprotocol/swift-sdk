@@ -56,11 +56,11 @@ private struct AlteredCatalog: SkillCatalog {
 private func connect(
     _ catalog: some SkillCatalog, declare: Bool = true, configuration: Client.Configuration = .default
 ) async throws -> (Client, Server) {
-    let server = Server(name: "s", version: "1", capabilities: .init(resources: .init()))
+    let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(resources: .init()))
     if declare { await server.serveSkills(from: catalog) }
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
-    let client = Client(name: "c", version: "1", configuration: configuration)
+    let client = Client(info: .init(name: "c", version: "1"), configuration: configuration)
     try await client.connect(transport: clientTransport)
     return (client, server)
 }
@@ -81,7 +81,13 @@ struct SkillClientTests {
         let (client, server) = try await connect(catalog)
         defer { Task { await client.disconnect(); await server.stop() } }
         #expect(await client.serverSkills == SkillsExtensionSettings(directoryRead: true))
-        let skills = try await client.listAllSkills()
+        var skills: [Skill] = []
+        var skillCursor: String?
+        repeat {
+            let page = try await client.listSkills(cursor: skillCursor)
+            skills += page.skills
+            skillCursor = page.nextCursor
+        } while skillCursor != nil
         #expect(skills.map(\.uri) == ["skill://pdf/SKILL.md"])
         #expect(try await client.getSkill(uri: "skill://pdf/SKILL.md") == skills.first)
         await #expect(throws: MCPError.self) { try await client.getSkill(uri: "skill://other/SKILL.md") }
@@ -268,22 +274,21 @@ struct SkillClientTests {
         #expect(try loaded.contents(ofDirectory: "references").files.map(\.uri) == [listedURI])
     }
 
-    @Test("listAllSkills stops after its page limit when every cursor is new")
-    func endlessListing() async throws {
-        struct Endless: SkillCatalog {
-            let skill: Skill
-            func listSkills(cursor: String?, context: Server.HandlerContext) async throws -> ListSkills.Result {
-                .init(skills: [skill], nextCursor: String((Int(cursor ?? "0") ?? 0) + 1))
-            }
-            func skill(uri: String, context: Server.HandlerContext) async throws -> Skill? { nil }
-            func readResource(uri: String, context: Server.HandlerContext) async throws -> ReadResource.Result? { nil }
-        }
-        let context = Server.HandlerContext(requestID: 1, method: ListSkills.name)
-        let skill = try #require(
-            try await InMemorySkillCatalog([try pdfPackage()]).listSkills(cursor: nil, context: context).skills.first)
-        let (client, server) = try await connect(Endless(skill: skill))
+    @Test("listSkills pages with cursor")
+    func pagedListing() async throws {
+        let secondManifest = data("---\nname: csv\ndescription: Parse CSV files\n---\n")
+        let second = try SkillPackage(path: "csv", files: ["SKILL.md": secondManifest])
+        let catalog = InMemorySkillCatalog([try pdfPackage(), second], pageSize: 1)
+        let (client, server) = try await connect(catalog)
         defer { Task { await client.disconnect(); await server.stop() } }
-        #expect(try await client.listAllSkills().count == Client.maximumSkillPages)
+
+        let first = try await client.listSkills()
+        #expect(first.skills.map(\.uri) == ["skill://pdf/SKILL.md"])
+        let cursor = try #require(first.nextCursor)
+
+        let next = try await client.listSkills(cursor: cursor)
+        #expect(next.skills.map(\.uri) == ["skill://csv/SKILL.md"])
+        #expect(next.nextCursor == nil)
     }
 
     @Test("A dynamic skill reads nothing outside its root, dot segments included")
@@ -332,7 +337,7 @@ struct SkillClientTests {
             (Value.object([:]), "text"), (["text": "a", "blob": "YQ=="], "blob"), (["blob": "YQ==YQ=="], "blob"),
         ] as [(Value, String)])
     func malformedContentItem(body: Value, key: String) async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(resources: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(resources: .init()))
         await server.serveSkills(from: UnreadableCatalog(base: InMemorySkillCatalog([try pdfPackage()])))
         await server.setHandler(for: RawResult<ReadResource>.self) { params, _ in
             var item = body.objectValue ?? [:]
@@ -341,7 +346,7 @@ struct SkillClientTests {
         }
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(name: "c", version: "1")
+        let client = Client(info: .init(name: "c", version: "1"))
         try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect(); await server.stop() } }
 

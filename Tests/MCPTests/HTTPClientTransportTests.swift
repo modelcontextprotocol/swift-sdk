@@ -1228,7 +1228,7 @@ import Testing
                 logger: nil
             )
 
-            let client = Client(name: "TestClient", version: "1.0.0", configuration: .handshake)
+            let client = Client(info: .init(name: "TestClient", version: "1.0.0"), configuration: .handshake)
 
             // Use an actor to track request sequence
             actor RequestTracker {
@@ -4227,7 +4227,7 @@ import Testing
                     url: endpoint, statusCode: 202, httpVersion: "HTTP/1.1", headerFields: [:])!
                 return (response, Data())
             }
-            let client = Client(name: "c", version: "1", configuration: .init(protocolMode: .automatic))
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .automatic))
             try await client.connect(transport: transport)
 
             #expect(await transport.sessionID == "hs-sess")
@@ -4794,7 +4794,7 @@ import Testing
             let server = ReleaseTestServer(postStatus: 500) { _ in .open }
             var transport: HTTPClientTransport? = server.makeTransport(
                 opensStandaloneStream: true, sessionIDWaitTimeout: .milliseconds(50))
-            var client: Client? = Client(name: "test", version: "1.0", configuration: configuration)
+            var client: Client? = Client(info: .init(name: "test", version: "1.0"), configuration: configuration)
             do {
                 let connecting = try #require(transport)
                 await #expect(throws: (any Swift.Error).self) {

@@ -62,7 +62,7 @@ private let initializeResult =
 struct AutomaticConnectionFailureTests {
     private func client(timeout: Duration? = .seconds(10), mode: Client.ProtocolMode = .automatic) -> Client {
         Client(
-            name: "probe", version: "1.0",
+            info: .init(name: "probe", version: "1.0"),
             configuration: .init(protocolMode: mode, discoveryTimeout: timeout))
     }
 
@@ -116,7 +116,7 @@ struct AutomaticConnectionFailureTests {
         #expect(initialize["method"] == "initialize")
         try await transport.reply(to: initialize, initializeResult)
         #expect(try await connecting.value.serverInfo?.name == "old")
-        #expect(await !client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == false)
         await client.disconnect()
     }
 
@@ -132,7 +132,7 @@ struct AutomaticConnectionFailureTests {
             #""result":{"supportedVersions":["2026-07-28"],"capabilities":{},"resultType":"complete"}"#)
         try await transport.reply(to: initialize, initializeResult)
         #expect(try await connecting.value.protocolVersion == Version.v2025_11_25)
-        #expect(await !client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == false)
         await client.disconnect()
     }
 
@@ -193,7 +193,7 @@ struct AutomaticConnectionFailureTests {
             _ = try await connecting.value
         }
         #expect(await transport.methods == ["server/discover", "initialize"])
-        #expect(await client.negotiatedProtocolVersion == nil)
+        #expect(await client.connectionInfo == nil)
         await client.disconnect()
     }
 
@@ -228,7 +228,7 @@ struct AutomaticConnectionFailureTests {
             }
             return supported == ["2026-07-28"] && requested == "2027-01-01"
         }
-        #expect(await !client.isStateless)
+        #expect(await client.connectionInfo == nil)
         await client.disconnect()
     }
 }
@@ -465,7 +465,7 @@ struct OutgoingMessageTests {
                 return reply(
                     503, #"{"jsonrpc":"2.0","id":"\#(id)","error":{"code":-32000,"message":"Connection closed"}}"#)
             }
-            let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+            let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
 
             await #expect {
                 try await client.connect(transport: transport)
@@ -595,7 +595,7 @@ struct OutgoingMessageTests {
                 endpoint: URL(string: "http://127.0.0.1:9/mcp")!, configuration: configuration,
                 opensStandaloneStream: false)
             let client = Client(
-                name: "probe", version: "1.0",
+                info: .init(name: "probe", version: "1.0"),
                 configuration: .init(protocolMode: .automatic, discoveryTimeout: .milliseconds(100)))
 
             let result = try await client.connect(transport: transport)
@@ -803,7 +803,7 @@ struct OutgoingMessageTests {
             transport = ChallengedDiscoverProtocol.transport(
                 host: host, authorizer: authorizer, requestModifier: signIn)
             client = Client(
-                name: "probe", version: "1.0",
+                info: .init(name: "probe", version: "1.0"),
                 configuration: .init(protocolMode: .automatic, discoveryTimeout: timeout))
             self.timeout = timeout
         }

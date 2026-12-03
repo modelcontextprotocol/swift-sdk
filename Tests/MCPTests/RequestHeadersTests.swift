@@ -217,12 +217,12 @@ struct RequestHeadersTests {
         #expect(try MCPRequestHeaders.parameters(in: schema).isEmpty)
 
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        let server = Server(name: "deep", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "deep", version: "1"), capabilities: .init(tools: .init()))
         await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [Tool(name: "deep", description: nil, inputSchema: schema)])
         }
         try await server.start(transport: serverTransport)
-        let client = Client(name: "c", version: "1")
+        let client = Client(info: .init(name: "c", version: "1"))
         _ = try await client.connect(transport: clientTransport)
         #expect(try await client.listTools().tools.map(\.name) == ["deep"])
         await client.disconnect()
@@ -281,7 +281,7 @@ struct RepeatedRequestHeaderTests {
     /// POSTs `tools/list` at 2026-07-28 with `headers` added to a server
     /// that serves it.
     private func post(_ headers: [String: String]) async throws -> HTTPResponse {
-        let server = Server(name: "headers", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "headers", version: "1"), capabilities: .init(tools: .init()))
         await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
         let transport = StatelessHTTPServerTransport()
         try await server.start(transport: transport)
@@ -363,7 +363,7 @@ struct HeaderFieldLineTests {
     /// Sends `body` with `fields` to a server with a `route` tool that
     /// mirrors `region` into `Mcp-Param-Region`.
     private func post(_ body: String, fields: [(name: String, value: String)]) async throws -> HTTPResponse {
-        let server = Server(name: "fields", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "fields", version: "1"), capabilities: .init(tools: .init()))
         let route = Tool(
             name: "route", description: nil,
             inputSchema: ["type": "object", "properties": ["region": ["type": "string", "x-mcp-header": "Region"]]])

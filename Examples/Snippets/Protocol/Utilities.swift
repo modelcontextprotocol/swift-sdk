@@ -4,7 +4,7 @@ import MCP
 
 /// Starts a slow tool call, cancels it, and reports what each side saw.
 func cancelSlowCall(protocolMode: Client.ProtocolMode = .handshake) async throws -> (client: String, server: String) {
-    let server = Server(name: "example", version: "1.0.0", capabilities: .init(tools: .init()))
+    let server = Server(info: .init(name: "example", version: "1.0.0"), capabilities: .init(tools: .init()))
     let (started, didStart) = AsyncStream<Void>.makeStream()
     let (outcomes, outcome) = AsyncStream<String>.makeStream()
     // snippet: cancellation-server
@@ -20,7 +20,7 @@ func cancelSlowCall(protocolMode: Client.ProtocolMode = .handshake) async throws
     }
     // endsnippet
     let client = Client(
-        name: "example-client", version: "1.0.0", configuration: .init(protocolMode: protocolMode))
+        info: .init(name: "example-client", version: "1.0.0"), configuration: .init(protocolMode: protocolMode))
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     try await client.connect(transport: clientTransport)
@@ -57,7 +57,7 @@ func pingServer(_ client: Client) async throws {
 
 /// A tool that reports progress, and a client that prints it. Returns the reports.
 func reportProgress() async throws -> [String] {
-    let server = Server(name: "example", version: "1.0.0", capabilities: .init(tools: .init()))
+    let server = Server(info: .init(name: "example", version: "1.0.0"), capabilities: .init(tools: .init()))
     // snippet: progress-server
     await server.setHandler(for: CallTool.self) { _, context in
         for step in 1...3 {
@@ -66,7 +66,7 @@ func reportProgress() async throws -> [String] {
         return .init(content: [])
     }
     // endsnippet
-    let client = Client(name: "example-client", version: "1.0.0")
+    let client = Client(info: .init(name: "example-client", version: "1.0.0"))
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     try await client.connect(transport: clientTransport)

@@ -65,7 +65,7 @@ private func modelAnswer(_ params: CreateSamplingMessage.Parameters) -> CreateSa
 @available(*, deprecated, message: "Uses the deprecated sampling API (SEP-2577)")
 private func makeServer(configuration: Server.Configuration = .default) async -> Server {
     let server = Server(
-        name: "sampler", version: "1.0", capabilities: .init(tools: .init()), configuration: configuration)
+        info: .init(name: "sampler", version: "1.0"), capabilities: .init(tools: .init()), configuration: configuration)
     await server.setHandler(for: CallTool.self) { params, context in
         switch params.name {
         case "direct":
@@ -127,7 +127,7 @@ private func connect(
     let (clientEnd, serverEnd) = InMemoryTransport.makePair()
     try await server.start(transport: serverEnd)
     let client = Client(
-        name: "c", version: "1", capabilities: capabilities, configuration: .init(protocolMode: mode))
+        info: .init(name: "c", version: "1"), capabilities: capabilities, configuration: .init(protocolMode: mode))
     await client.withSamplingHandler { params in
         await samplings.increment()
         return modelAnswer(params)
@@ -654,7 +654,7 @@ private struct ScriptedServer {
         try await serverEnd.connect()
         var incoming = await serverEnd.receive().makeAsyncIterator()
         let samplings = Counter()
-        let client = Client(name: "c", version: "1", capabilities: capabilities, configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), capabilities: capabilities, configuration: .handshake)
         await client.withSamplingHandler { params in
             await samplings.increment()
             return modelAnswer(params)
@@ -744,7 +744,7 @@ struct SamplingToolClientTests {
     func statelessRefusal() async throws {
         // A server built on another SDK could ask anyway; the Swift server
         // answers -32021 first, so decode the input request here.
-        let client = Client(name: "c", version: "1", capabilities: .init(sampling: .init()))
+        let client = Client(info: .init(name: "c", version: "1"), capabilities: .init(sampling: .init()))
         let samplings = Counter()
         await client.withSamplingHandler { params in
             await samplings.increment()

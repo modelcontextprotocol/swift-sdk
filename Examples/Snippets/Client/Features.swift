@@ -17,7 +17,7 @@ actor Workspace {
 func connectWithRoots(transport: any Transport, workspace: Workspace) async throws -> Client {
     // snippet: roots
     let client = Client(
-        name: "my-client", version: "1.0.0",
+        info: .init(name: "my-client", version: "1.0.0"),
         capabilities: .init(roots: .init(listChanged: true)))
     await client.withRootsHandler {
         await workspace.roots
@@ -43,7 +43,7 @@ func generate(_ prompt: String, system: String?, maxTokens: Int) async throws ->
 func connectWithSampling(transport: any Transport) async throws -> Client {
     // snippet: sampling
     let client = Client(
-        name: "my-client", version: "1.0.0",
+        info: .init(name: "my-client", version: "1.0.0"),
         capabilities: .init(sampling: .init()))
     await client.withSamplingHandler { params in
         // Show the request to the user here, and let them edit or reject it.
@@ -82,7 +82,7 @@ func userAgreesToOpen(_ url: String, _ message: String) async -> Bool { true }
 func connectWithElicitation(transport: any Transport) async throws -> Client {
     // snippet: elicitation
     let client = Client(
-        name: "my-client", version: "1.0.0",
+        info: .init(name: "my-client", version: "1.0.0"),
         capabilities: .init(elicitation: .init(form: .init(), url: .init())))
     await client.setElicitationHandler { params, _ in
         switch params {

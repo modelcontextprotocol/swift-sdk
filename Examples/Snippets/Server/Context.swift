@@ -37,7 +37,7 @@ let auditExtension = "com.example/audit"
 
 func makeServerWithExtension() -> Server {
     Server(
-        name: "audited", version: "1.0.0",
+        info: .init(name: "audited", version: "1.0.0"),
         capabilities: .init(
             completions: .init(),
             tools: .init(listChanged: true),

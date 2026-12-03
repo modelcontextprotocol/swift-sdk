@@ -66,6 +66,6 @@ public enum DiscoverServer: Method {
         }
 
         /// The server that produced the result, from `_meta`.
-        public var serverInfo: Server.Info? { meta?.serverInfo }
+        public var serverInfo: Implementation? { meta?.serverInfo }
     }
 }

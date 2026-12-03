@@ -21,7 +21,7 @@ import MCP
 }
 
 func makeCalculatorServer() async -> Server {
-    let server = Server(name: "calculator", version: "1.0.0", capabilities: .init(tools: .init()))
+    let server = Server(info: .init(name: "calculator", version: "1.0.0"), capabilities: .init(tools: .init()))
     await server.setHandler(for: CallTool.self) { params, _ in try await addNumbers(params) }
     return server
 }
@@ -46,7 +46,7 @@ func connectInMemory(
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     let client = Client(
-        name: "test-client", version: "1.0.0", capabilities: capabilities,
+        info: .init(name: "test-client", version: "1.0.0"), capabilities: capabilities,
         configuration: .init(protocolMode: mode))
     try await client.connect(transport: clientTransport)
     return client

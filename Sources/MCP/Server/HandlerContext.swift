@@ -86,7 +86,7 @@ extension Server {
         public let clientCapabilities: Client.Capabilities?
 
         /// The client implementation, if it identified itself.
-        public let clientInfo: Client.Info?
+        public let clientInfo: Implementation?
 
         /// The lowest log level the client wants for this request (2026-07-28). Stateless
         /// requests that omit it receive no log notifications.
@@ -125,7 +125,7 @@ extension Server {
             httpRequest: HTTPRequest? = nil,
             protocolVersion: String? = nil,
             clientCapabilities: Client.Capabilities? = nil,
-            clientInfo: Client.Info? = nil,
+            clientInfo: Implementation? = nil,
             logLevel: LogLevel? = nil,
             isStateless: Bool = false
         ) {
@@ -152,7 +152,7 @@ extension Server {
             httpRequest: HTTPRequest?,
             protocolVersion: String?,
             clientCapabilities: Client.Capabilities?,
-            clientInfo: Client.Info?,
+            clientInfo: Implementation?,
             logLevel: LogLevel?,
             isStateless: Bool
         ) {

@@ -8,7 +8,7 @@ import MCP
 /// name is in reverse-DNS format, and the server uses the same name.
 func makeServerCard() throws -> ServerCardResponder {
     let card = ServerCard(
-        info: Server.Info(name: "com.example/weather", version: "1.2.0", title: "Weather"),
+        info: Implementation(name: "com.example/weather", version: "1.2.0", title: "Weather"),
         endpoint: URL(string: "https://mcp.example.com/mcp")!,
         protocolVersions: Server.Configuration.default.protocolVersions,
         description: "Current weather for a city.")

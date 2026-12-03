@@ -268,27 +268,6 @@ extension Client {
         return try await send(ListSkills.request(.init(cursor: cursor))).value
     }
 
-    /// Lists every skill, following `nextCursor` until the last page. Stops
-    /// at a cursor seen before, or after 1000 pages: the listing is then
-    /// partial, as any listing may be. Page with ``listSkills(cursor:)`` to
-    /// read a larger catalog.
-    public func listAllSkills() async throws -> [Skill] {
-        var skills: [Skill] = []
-        var cursor: String?
-        var seen = Set<String>()
-        var pages = 0
-        repeat {
-            let page = try await listSkills(cursor: cursor)
-            pages += 1
-            skills += page.skills
-            cursor = page.nextCursor.flatMap { $0.isEmpty || !seen.insert($0).inserted ? nil : $0 }
-        } while cursor != nil && pages < Self.maximumSkillPages
-        return skills
-    }
-
-    /// The most pages ``listAllSkills()`` reads.
-    static let maximumSkillPages = 1_000
-
     /// Gets the entry of the skill whose `SKILL.md` is at `uri`
     /// (`skills/get`), listed or not.
     ///

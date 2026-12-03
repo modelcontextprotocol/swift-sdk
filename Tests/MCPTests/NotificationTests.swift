@@ -190,7 +190,7 @@ struct NotificationTests {
         #expect(decodedStruct == StructNote.message())
 
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        let server = Server(name: "test-server", version: "1.0")
+        let server = Server(info: .init(name: "test-server", version: "1.0"))
         try await server.start(transport: serverTransport)
 
         actor Recorder {
@@ -199,7 +199,7 @@ struct NotificationTests {
         }
         let recorder = Recorder()
 
-        let client = Client(name: "test-client", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "test-client", version: "1.0"), configuration: .handshake)
         await client.addNotificationHandler(for: EnumNote.self) { message in
             await recorder.record(message.method)
         }

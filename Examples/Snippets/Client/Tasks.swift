@@ -7,7 +7,7 @@ import MCP
 func buildReport(transport: any Transport, mode: Client.ProtocolMode) async throws -> (Client, [ContentBlock]) {
     // snippet: client-tasks
     let client = Client(
-        name: "my-client", version: "1.0.0",
+        info: .init(name: "my-client", version: "1.0.0"),
         capabilities: .init(elicitation: .init()),
         configuration: .init(
             protocolMode: mode,

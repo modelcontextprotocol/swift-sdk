@@ -10,7 +10,7 @@ enum RequestEra: Sendable, Equatable {
 struct StatelessRequestInfo: Sendable, Equatable {
     let protocolVersion: String
     let clientCapabilities: Client.Capabilities
-    let clientInfo: Client.Info?
+    let clientInfo: Implementation?
     let logLevel: LogLevel?
 }
 
@@ -121,7 +121,7 @@ enum StatelessRequests {
     /// Adds the members every stateless result carries, unless the handler set them:
     /// `resultType`, `_meta.serverInfo` and, for cacheable methods, cache hints.
     static func annotate(
-        _ result: Value, method: String, serverInfo: Server.Info, cacheHint: CacheHint
+        _ result: Value, method: String, serverInfo: Implementation, cacheHint: CacheHint
     ) -> Value {
         guard case .object(var object) = result else { return result }
         if object[ResultKeys.resultType] == nil {

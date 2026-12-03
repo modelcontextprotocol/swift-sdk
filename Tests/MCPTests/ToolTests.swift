@@ -513,13 +513,13 @@ struct ToolTests {
 
     @Test("A tool result with a non-base64 image fails with ResultDecodingError")
     func clientRefusesInvalidImage() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         await server.setHandler(for: RawResult<CallTool>.self) { _, _ in
             ["content": [["type": "image", "data": "%%%", "mimeType": "image/png"]]]
         }
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(name: "c", version: "1")
+        let client = Client(info: .init(name: "c", version: "1"))
         try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect(); await server.stop() } }
 
