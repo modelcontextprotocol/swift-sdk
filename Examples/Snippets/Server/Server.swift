@@ -27,7 +27,7 @@ func makeHandshakeOnlyServer() -> Server {
         version: "1.0.0",
         capabilities: .init(tools: .init()),
         configuration: .init(
-            strict: true,
+            isStrict: true,
             protocolVersions: Version.handshake))
 }
 // endsnippet
@@ -43,7 +43,7 @@ func serve(_ server: Server, on transport: any Transport) async throws {
         }
     }
     try await withTaskCancellationHandler {
-        try await server.waitUntilCompleted()
+        try await server.waitUntilFinished()
     } onCancel: {
         Task { await server.stop() }
     }

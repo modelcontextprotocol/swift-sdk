@@ -150,9 +150,9 @@ struct ResourceTests {
         #expect(result.contents.count == 2)
     }
 
-    @Test("ResourceSubscribe parameters validation")
-    func testResourceSubscribeParameters() throws {
-        let params = ResourceSubscribe.Parameters(uri: "file://test.txt")
+    @Test("SubscribeToResource parameters validation")
+    func testSubscribeToResourceParameters() throws {
+        let params = SubscribeToResource.Parameters(uri: "file://test.txt")
         #expect(params.uri == "file://test.txt")
     }
 
@@ -160,12 +160,30 @@ struct ResourceTests {
     func testSubscriptionParametersWire() throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let subscribe = try encoder.encode(ResourceSubscribe.Parameters(uri: "test://a"))
-        let unsubscribe = try encoder.encode(ResourceUnsubscribe.Parameters(uri: "test://a"))
+        let subscribe = try encoder.encode(SubscribeToResource.Parameters(uri: "test://a"))
+        let unsubscribe = try encoder.encode(UnsubscribeFromResource.Parameters(uri: "test://a"))
         #expect(String(decoding: subscribe, as: UTF8.self) == #"{"uri":"test://a"}"#)
         #expect(String(decoding: unsubscribe, as: UTF8.self) == #"{"uri":"test://a"}"#)
-        let decoded = try JSONDecoder().decode(ResourceUnsubscribe.Parameters.self, from: unsubscribe)
-        #expect(decoded == ResourceUnsubscribe.Parameters(uri: "test://a"))
+        let decoded = try JSONDecoder().decode(UnsubscribeFromResource.Parameters.self, from: unsubscribe)
+        #expect(decoded == UnsubscribeFromResource.Parameters(uri: "test://a"))
+    }
+
+    @Test("resources/subscribe and resources/unsubscribe parameters round-trip with _meta")
+    func testSubscriptionParametersMetaWire() throws {
+        let meta = Metadata(additionalFields: ["k": "v"])
+        let subscribe = SubscribeToResource.Parameters(uri: "a", meta: meta)
+        let subscribeWire = try wireString(subscribe)
+        #expect(subscribeWire == #"{"_meta":{"k":"v"},"uri":"a"}"#)
+        let decodedSubscribe = try JSONDecoder().decode(
+            SubscribeToResource.Parameters.self, from: Data(subscribeWire.utf8))
+        #expect(decodedSubscribe == subscribe)
+
+        let unsubscribe = UnsubscribeFromResource.Parameters(uri: "a", meta: meta)
+        let unsubscribeWire = try wireString(unsubscribe)
+        #expect(unsubscribeWire == #"{"_meta":{"k":"v"},"uri":"a"}"#)
+        let decodedUnsubscribe = try JSONDecoder().decode(
+            UnsubscribeFromResource.Parameters.self, from: Data(unsubscribeWire.utf8))
+        #expect(decodedUnsubscribe == unsubscribe)
     }
 
     @Test("ResourceUpdatedNotification parameters validation")

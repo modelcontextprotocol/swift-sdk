@@ -212,7 +212,7 @@ struct InMemorySkillCatalogTests {
         #expect(second.nextCursor == nil)
         await #expect(throws: MCPError.invalidParams("Invalid cursor")) { try await catalog.listSkills(cursor: "x") }
 
-        await catalog.setSkills([try package("a"), try package("d"), try package("a", ["new.md": data("n")])])
+        await catalog.replaceSkills(with: [try package("a"), try package("d"), try package("a", ["new.md": data("n")])])
         #expect(try await catalog.listSkills(cursor: nil).skills.map(\.name) == ["d", "a"])
         #expect(await catalog.readResource(uri: "skill://a/new.md") != nil)
     }
@@ -245,7 +245,7 @@ struct InMemorySkillCatalogTests {
         let first = try package("a", ["x.md": data("one"), "old.md": data("o")])
         let second = try package("a", ["x.md": data("two")])
         let replaced = InMemorySkillCatalog()
-        await replaced.setSkills([first, second])
+        await replaced.replaceSkills(with: [first, second])
         for catalog in [InMemorySkillCatalog([first, second]), replaced] {
             #expect(await catalog.skills.count == 1)
             let entry = try #require(await catalog.skill(uri: "skill://a/SKILL.md"))

@@ -527,7 +527,7 @@ struct ServerSnippetTests {
     @Test("Tasks: a principal binds tasks to callers; an external job completes its task")
     func taskManagerAndExternalJob() async throws {
         let manager = makeTaskManager { request in request.header("Authorization") }
-        #expect(manager.configuration.maxActiveTasksPerPrincipal == 10)
+        #expect(manager.configuration.maximumActiveTasksPerPrincipal == 10)
         #expect(manager.bindsPrincipals)
         let context = Server.HandlerContext(
             id: 1, httpContext: HTTPRequest(method: "POST", headers: ["Authorization": "alice"]))

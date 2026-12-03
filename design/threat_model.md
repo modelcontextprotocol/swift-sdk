@@ -45,7 +45,7 @@ the transport would misread. The stateful transport adds `SessionValidator`. Aut
 opt-in: `BearerTokenValidator` and `ProtectedResourceMetadataValidator`.
 
 **Era confusion.** A request with a 2026-07-28 `_meta` version cannot bypass `initializeHook` or
-`strict`. With a hook and no `statelessRequestHook`, stateless requests are refused with -32022, as
+`isStrict`. With a hook and no `statelessRequestHook`, stateless requests are refused with -32022, as
 they are by the stateful transport. The stateless transport answers a header that differs from
 `_meta` with -32020. Methods removed at 2026-07-28 are -32601 there, so a stateless request cannot change
 per-connection state ([stateless.md](stateless.md)).
@@ -53,7 +53,7 @@ per-connection state ([stateless.md](stateless.md)).
 **Cross-client isolation.** `StatelessHTTPServerTransport` replaces each request id with
 `mcp-http-<uuid>` and restores it on the way out, so a client cannot address another's response,
 cancellation or listen stream. `withSubscriptionAuthorizer` narrows or refuses a listen filter, and
-`notify(_:to:)` targets callers ([subscriptions.md](subscriptions.md)).
+`notify(_:where:)` targets callers ([subscriptions.md](subscriptions.md)).
 
 **`requestState`.** Sealed with AES-GCM under a random nonce; the key id and version prefix are
 authenticated. It is bound to the method, the name or URI, a hash of the arguments, the audience
@@ -72,7 +72,7 @@ schema cannot be resolved. Tool schemas are cached per `tools/list` handler
 |---|---|
 | Messages buffered per stateless exchange | `StatelessHTTPServerTransport.maxBufferedMessages` (1024) |
 | Replay store per stateful session | 1000 events and 16 MiB (`eventStoreCapacity`, `eventStoreByteCapacity`) |
-| Listen streams per server, URIs per stream | `maxSubscriptionStreams` (1000), `maxResourceSubscriptions` (256), 4096-byte URIs |
+| Listen streams per server, URIs per stream | `maximumSubscriptionStreams` (1000), `maximumResourceSubscriptions` (256), 4096-byte URIs |
 | `x-mcp-header` annotations, schema depth | 64, 32 |
 | `tools/list` pages read to resolve a schema | 100 |
 | Bridged multi round-trip rounds | 10 |

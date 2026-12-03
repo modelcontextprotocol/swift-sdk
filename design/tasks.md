@@ -67,7 +67,7 @@ a task runs, an in-memory cache is authoritative and store writes are serialized
 input (`ResponseSlot` per `requestInput` call), the work's Swift `Task` and change waiters stay
 in memory: a task is a durable handle, not durable execution.
 
-Limits: `maxActiveTasks`, `maxActiveTasksPerPrincipal` (only with a principal), default and
+Limits: `maximumActiveTasks`, `maximumActiveTasksPerPrincipal` (only with a principal), default and
 maximum TTL (a v1 requested `ttl` is clamped). Expiry on access, plus a sweep of the store
 every 64 creations, and of the running tasks before a limit refuses a call; an expired task's
 work is cancelled and its change waiters woken. At a limit, a `required` tool or a v1 augmented
@@ -112,13 +112,13 @@ caller's context, so a per-caller list is honored:
 | `required` | -32601 when not augmented | -32021 for non-declaring clients |
 
 `runAsTask` creates a task when the runtime accepts one and runs the body inline otherwise. The
-work runs without `Server.currentHandlerContext`; `TaskContext.request` carries the creating
+work runs without `Server.currentHandlerContext`; `TaskContext.handlerContext` carries the creating
 request's context. `requestInput` namespaces keys (`key`, `key#2`, ...) so a key is never
 reused in a task's lifetime. Inline, the body asks through the handshake bridge (server
 requests), or fails with -32021 at 2026-07-28, where inline work cannot ask: tools that ask
 mid-run should be `required`. A `requestInput` call the work cancels withdraws its requests.
-External jobs finish the task with `TaskManager.complete(_:with:)` or `fail(_:with:)`, which
-also cancel the work; the body waits with `TaskContext.untilFinished()`.
+External jobs finish the task with `TaskManager.complete(id:with:)` or `fail(id:with:)`, which
+also cancel the work; the body waits with `TaskContext.waitUntilFinished()`.
 
 ### Serving each revision
 

@@ -660,41 +660,65 @@ public enum ResourceListChangedNotification: Notification {
 
 /// Clients can subscribe to specific resources and receive notifications when they change.
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#subscriptions
-public enum ResourceSubscribe: Method {
+public enum SubscribeToResource: Method {
     public static let name: String = "resources/subscribe"
 
     /// The parameters of `resources/subscribe`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The URI of the resource to subscribe to.
         public let uri: String
+        /// Optional request metadata.
+        public var meta: Metadata?
 
         /// Creates the parameters for the resource at `uri`.
-        public init(uri: String) {
+        public init(uri: String, meta: Metadata? = nil) {
             self.uri = uri
+            self.meta = meta
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case uri
+            case meta = "_meta"
         }
     }
 
     public typealias Result = Empty
 }
 
+/// Renamed to ``SubscribeToResource``.
+@available(*, unavailable, renamed: "SubscribeToResource")
+public typealias ResourceSubscribe = SubscribeToResource
+
 /// Sent from the client to request cancellation of resources/updated notifications from the server. This should follow a previous resources/subscribe request.
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#subscriptions
-public enum ResourceUnsubscribe: Method {
+public enum UnsubscribeFromResource: Method {
     public static let name: String = "resources/unsubscribe"
 
     /// The parameters of `resources/unsubscribe`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The URI of the resource to unsubscribe from.
         public let uri: String
+        /// Optional request metadata.
+        public var meta: Metadata?
 
         /// Creates the parameters for the resource at `uri`.
-        public init(uri: String) {
+        public init(uri: String, meta: Metadata? = nil) {
             self.uri = uri
+            self.meta = meta
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case uri
+            case meta = "_meta"
         }
     }
 
     public typealias Result = Empty
 }
+
+/// Renamed to ``UnsubscribeFromResource``.
+@available(*, unavailable, renamed: "UnsubscribeFromResource")
+public typealias ResourceUnsubscribe = UnsubscribeFromResource
 
 /// When a resource changes, servers that declared the updated capability SHOULD send a notification to subscribed clients.
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#subscriptions

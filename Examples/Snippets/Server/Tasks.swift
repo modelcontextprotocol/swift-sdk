@@ -42,8 +42,8 @@ func makeTaskManager(authenticatedUser: @escaping @Sendable (HTTPRequest) -> Str
             defaultTimeToLive: .seconds(600),  // when the client asks for none
             maximumTimeToLive: .seconds(3600),  // a longer requested ttl is shortened
             pollInterval: .seconds(2),
-            maxActiveTasks: 200,
-            maxActiveTasksPerPrincipal: 10)
+            maximumActiveTasks: 200,
+            maximumActiveTasksPerPrincipal: 10)
     ) { context in
         // Never a header the client sets itself, such as X-User-ID.
         context.httpContext.flatMap(authenticatedUser)
@@ -62,9 +62,9 @@ func startExternalJob(
             throw MCPError.invalidRequest("\(name) runs only as a task")
         }
         submit(name) { output in
-            try? await manager.complete(id, with: CallTool.Result(content: [.text(text: output)]))
+            try? await manager.complete(id: id, with: CallTool.Result(content: [.text(text: output)]))
         }
-        return try await task.untilFinished()
+        try await task.waitUntilFinished()
     }
 }
 // endsnippet

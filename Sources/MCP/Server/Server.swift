@@ -10,10 +10,10 @@ public actor Server {
     /// The server configuration
     public struct Configuration: Hashable, Codable, Sendable {
         /// The default configuration.
-        public static let `default` = Configuration(strict: false)
+        public static let `default` = Configuration(isStrict: false)
 
         /// The strict configuration.
-        public static let strict = Configuration(strict: true)
+        public static let strict = Configuration(isStrict: true)
 
         /// When strict mode is enabled, the server:
         /// - Requires handshake-era clients to send an initialize request before
@@ -30,7 +30,7 @@ public actor Server {
         /// before sending other requests, some implementations may not follow this.
         /// Disabling strict mode allows the server to be more lenient with non-compliant
         /// clients, though this may lead to undefined behavior.
-        public var strict: Bool
+        public var isStrict: Bool
 
         /// The protocol versions the server serves, newest first.
         ///
@@ -49,33 +49,35 @@ public actor Server {
 
         /// The most `subscriptions/listen` streams open at once. Further
         /// streams are refused with -32600.
-        public var maxSubscriptionStreams: Int
+        public var maximumSubscriptionStreams: Int
 
         /// The most resource URIs, and separately the most task IDs, that one
         /// `subscriptions/listen` stream may name. A stream that names more
         /// of either is refused with -32602.
-        public var maxResourceSubscriptions: Int
+        public var maximumResourceSubscriptions: Int
 
         /// Creates a server configuration.
         public init(
-            strict: Bool = false,
+            isStrict: Bool = false,
             protocolVersions: [String] = Version.stateless + Version.handshake,
             cacheHints: [String: CacheHint] = [:],
             defaultCacheHint: CacheHint = .uncached,
-            maxSubscriptionStreams: Int = 1000,
-            maxResourceSubscriptions: Int = 256
+            maximumSubscriptionStreams: Int = 1000,
+            maximumResourceSubscriptions: Int = 256
         ) {
-            self.strict = strict
+            self.isStrict = isStrict
             self.protocolVersions = protocolVersions
             self.cacheHints = cacheHints
             self.defaultCacheHint = defaultCacheHint
-            self.maxSubscriptionStreams = maxSubscriptionStreams
-            self.maxResourceSubscriptions = maxResourceSubscriptions
+            self.maximumSubscriptionStreams = maximumSubscriptionStreams
+            self.maximumResourceSubscriptions = maximumResourceSubscriptions
         }
 
         private enum CodingKeys: String, CodingKey {
-            case strict, protocolVersions, cacheHints, defaultCacheHint
-            case maxSubscriptionStreams, maxResourceSubscriptions
+            case isStrict = "strict"
+            case protocolVersions, cacheHints, defaultCacheHint
+            case maximumSubscriptionStreams = "maxSubscriptionStreams"
+            case maximumResourceSubscriptions = "maxResourceSubscriptions"
         }
 
         /// Decodes a configuration; keys added after `strict` take their
@@ -83,18 +85,18 @@ public actor Server {
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             let defaults = Configuration()
-            strict = try container.decode(Bool.self, forKey: .strict)
+            isStrict = try container.decode(Bool.self, forKey: .isStrict)
             protocolVersions =
                 try container.decodeIfPresent([String].self, forKey: .protocolVersions) ?? defaults.protocolVersions
             cacheHints = try container.decodeIfPresent([String: CacheHint].self, forKey: .cacheHints) ?? [:]
             defaultCacheHint =
                 try container.decodeIfPresent(CacheHint.self, forKey: .defaultCacheHint) ?? defaults.defaultCacheHint
-            maxSubscriptionStreams =
-                try container.decodeIfPresent(Int.self, forKey: .maxSubscriptionStreams)
-                ?? defaults.maxSubscriptionStreams
-            maxResourceSubscriptions =
-                try container.decodeIfPresent(Int.self, forKey: .maxResourceSubscriptions)
-                ?? defaults.maxResourceSubscriptions
+            maximumSubscriptionStreams =
+                try container.decodeIfPresent(Int.self, forKey: .maximumSubscriptionStreams)
+                ?? defaults.maximumSubscriptionStreams
+            maximumResourceSubscriptions =
+                try container.decodeIfPresent(Int.self, forKey: .maximumResourceSubscriptions)
+                ?? defaults.maximumResourceSubscriptions
         }
     }
 
@@ -464,14 +466,14 @@ public actor Server {
     private var stopWaiters: [CheckedContinuation<Void, Never>] = []
     /// The task for the message handling loop
     private var task: Task<Void, Never>?
-    /// How the last run ended, for ``waitUntilCompleted()``: `nil` from the moment
+    /// How the last run ended, for ``waitUntilFinished()``: `nil` from the moment
     /// ``start(transport:initializeHook:statelessRequestHook:)`` begins a run until its
     /// loop ends, `stop()` ends it, or `start` fails. Before the first start it is a normal
     /// end, so a wait returns at once.
     private var loopOutcome: Result<Void, any Swift.Error>? = .success(())
     /// Counts the runs started, so the end of a replaced run doesn't settle the current one.
     private var loopRun = 0
-    /// The callers of ``waitUntilCompleted()`` waiting for the current run to end.
+    /// The callers of ``waitUntilFinished()`` waiting for the current run to end.
     private var loopWaiters: [CheckedContinuation<Void, any Swift.Error>] = []
     /// Whether ``start(transport:initializeHook:statelessRequestHook:)`` got an initialize hook.
     private var hasInitializeHook = false
@@ -551,7 +553,7 @@ public actor Server {
     /// server neither records the client's info and capabilities nor counts
     /// as initialized: list-changed and resource-updated notifications are
     /// not sent on the connection, and with
-    /// ``Configuration/strict-swift.property`` later requests are refused.
+    /// ``Configuration/isStrict`` later requests are refused.
     ///
     /// A call while ``stop()`` is in progress waits until that `stop()` has
     /// disconnected its transport, and then begins a new run.
@@ -574,7 +576,7 @@ public actor Server {
     ///   ``MCPError/internalError(_:)`` when the server is already starting or running,
     ///   or when ``stop()`` is called while `start` is preparing or connecting and
     ///   `connect()` does not throw first. When `start` fails after beginning a run
-    ///   without a ``stop()``, the run fails with the error: ``waitUntilCompleted()``
+    ///   without a ``stop()``, the run fails with the error: ``waitUntilFinished()``
     ///   throws it until the next `start`. A ``stop()`` meanwhile ends the run normally
     ///   instead.
     public func start(
@@ -610,7 +612,7 @@ public actor Server {
                 await tearDownConnection()
             }
         }
-        // A new run begins: from here on waitUntilCompleted() waits for it, not for the
+        // A new run begins: from here on waitUntilFinished() waits for it, not for the
         // outcome of the run before.
         loopRun += 1
         let run = loopRun
@@ -788,7 +790,7 @@ public actor Server {
         }
     }
 
-    /// Settles ``waitUntilCompleted()`` for run `run`: every waiter returns, or throws
+    /// Settles ``waitUntilFinished()`` for run `run`: every waiter returns, or throws
     /// `error`. Does nothing when a later start replaced the run, or the loop, ``stop()``
     /// or a failed start already settled it.
     private func loopDidEnd(run: Int, error: (any Swift.Error)?) {
@@ -834,7 +836,7 @@ public actor Server {
     /// stops that run too before returning.
     public func stop() async {
         // A second stop() would find no connection and release the waiters of
-        // waitUntilCompleted() while the first one is still disconnecting.
+        // waitUntilFinished() while the first one is still disconnecting.
         if isStopping || isDrainingStopWaiters {
             var resumedFromQueue = false
             while isStopping || (isDrainingStopWaiters && !resumedFromQueue) {
@@ -945,7 +947,7 @@ public actor Server {
     ///
     /// ```swift
     /// try await withTaskCancellationHandler {
-    ///     try await server.waitUntilCompleted()
+    ///     try await server.waitUntilFinished()
     /// } onCancel: {
     ///     Task { await server.stop() }
     /// }
@@ -968,7 +970,7 @@ public actor Server {
     /// - Throws: The error the transport's receive stream threw, other than
     ///   ``MCPError/connectionClosed``, or the error
     ///   ``start(transport:initializeHook:statelessRequestHook:)`` threw for this run.
-    public func waitUntilCompleted() async throws {
+    public func waitUntilFinished() async throws {
         if let loopOutcome { return try loopOutcome.get() }
         try await withCheckedThrowingContinuation {
             (continuation: CheckedContinuation<Void, any Swift.Error>) in
@@ -976,7 +978,11 @@ public actor Server {
         }
     }
 
-    /// The ``waitUntilCompleted()`` calls waiting for the loop to end. Tests wait on it.
+    /// Renamed to ``waitUntilFinished()``.
+    @available(*, unavailable, renamed: "waitUntilFinished()")
+    public func waitUntilCompleted() async throws { fatalError() }
+
+    /// The ``waitUntilFinished()`` calls waiting for the loop to end. Tests wait on it.
     var completionWaiterCount: Int { loopWaiters.count }
 
     /// The ``stop()`` and `start` calls waiting for the stop in progress. Tests wait on it.
@@ -1200,13 +1206,13 @@ public actor Server {
         }
         switch generation {
         case .v2:
-            try await manager.cancel(record.id)
+            try await manager.cancel(id: record.id)
             return CancelTask.Result()
         case .v1:
             guard !record.status.isTerminal else {
                 throw MCPError.invalidParams("The task is already \(record.snapshot(detailed: false).status)")
             }
-            let cancelled = try await manager.cancel(record.id) ?? record
+            let cancelled = try await manager.cancel(id: record.id) ?? record
             return CancelTask.Result(task: cancelled.snapshot(detailed: false))
         }
     }
@@ -1541,7 +1547,7 @@ public actor Server {
                                 metadata: ["method": "\(M.name)", "error": "\(error)"])
                             throw MCPError.internalError("Could not check requestState")
                         }
-                        if !fresh { throw InvalidRequestState("replayed") }
+                        if !fresh { throw InvalidRequestStateError("replayed") }
                     }
                     params = params.retrying(inputResponses: params.inputResponses, requestState: verified.state)
                 } catch let error as MCPError {
@@ -1551,7 +1557,7 @@ public actor Server {
                 } catch {
                     await logger?.warning(
                         "requestState rejected",
-                        metadata: ["method": "\(M.name)", "reason": "\((error as? InvalidRequestState)?.reason ?? "\(error)")"])
+                        metadata: ["method": "\(M.name)", "reason": "\((error as? InvalidRequestStateError)?.reason ?? "\(error)")"])
                     throw RequestStateBoundary.rejection
                 }
             }
@@ -1828,7 +1834,7 @@ public actor Server {
     /// sent only there: without an `initialize` session they are not sent on
     /// the connection. Behind ``StatelessHTTPServerTransport`` a handler of a
     /// handshake request sends them on its request's stream. Every caller's
-    /// matching stream receives them; use ``notify(_:to:)`` to reach only
+    /// matching stream receives them; use ``notify(_:where:)`` to reach only
     /// some callers.
     public func notify<N: Notification>(_ notification: Message<N>) async throws {
         try await notify(notification, matching: nil)
@@ -1844,7 +1850,7 @@ public actor Server {
     /// request sends it on its request's stream only when `recipients`
     /// accepts that request's context.
     public func notify<N: Notification>(
-        _ notification: Message<N>, to recipients: @escaping @Sendable (HandlerContext) -> Bool
+        _ notification: Message<N>, where recipients: @escaping @Sendable (HandlerContext) -> Bool
     ) async throws {
         try await notify(notification, matching: recipients)
     }
@@ -1879,7 +1885,7 @@ public actor Server {
         let resources: Set<ExactString>
         /// `filter.taskIDs`, for lookups by the same code points.
         let tasks: Set<ExactString>
-        /// The caller, for ``notify(_:to:)``.
+        /// The caller, for ``notify(_:where:)``.
         let context: HandlerContext
         let events: AsyncStream<SubscriptionEvent>.Continuation
     }
@@ -1955,9 +1961,9 @@ public actor Server {
         if let uris = requested.resourceSubscriptions {
             var seen: Set<ExactString> = []
             let unique = uris.filter { seen.insert(ExactString($0)).inserted }
-            guard unique.count <= configuration.maxResourceSubscriptions else {
+            guard unique.count <= configuration.maximumResourceSubscriptions else {
                 throw MCPError.invalidParams(
-                    "A listen stream may name at most \(configuration.maxResourceSubscriptions) resources")
+                    "A listen stream may name at most \(configuration.maximumResourceSubscriptions) resources")
             }
             guard unique.allSatisfy({ $0.utf8.count <= Self.maxSubscriptionURILength }) else {
                 throw MCPError.invalidParams(
@@ -1968,9 +1974,9 @@ public actor Server {
         if let ids = requested.taskIDs {
             var seen: Set<ExactString> = []
             let unique = ids.filter { seen.insert(ExactString($0)).inserted }
-            guard unique.count <= configuration.maxResourceSubscriptions else {
+            guard unique.count <= configuration.maximumResourceSubscriptions else {
                 throw MCPError.invalidParams(
-                    "A listen stream may name at most \(configuration.maxResourceSubscriptions) tasks")
+                    "A listen stream may name at most \(configuration.maximumResourceSubscriptions) tasks")
             }
             guard unique.allSatisfy({ $0.utf8.count <= Self.maxSubscriptionURILength }) else {
                 throw MCPError.invalidParams("Task ids may have at most \(Self.maxSubscriptionURILength) bytes")
@@ -1989,7 +1995,7 @@ public actor Server {
             throw MCPError.internalError("Server connection not initialized")
         }
         func checkCapacity() throws {
-            guard listeners.count < configuration.maxSubscriptionStreams else {
+            guard listeners.count < configuration.maximumSubscriptionStreams else {
                 throw MCPError.invalidRequest("Too many open \(SubscriptionsListen.name) streams")
             }
         }
@@ -2740,7 +2746,7 @@ public actor Server {
             // The client SHOULD NOT send requests other than pings before the
             // server has responded to the initialize request. Without a
             // session there is nothing to initialize.
-            if configuration.strict, !isInitialized, !isSessionless,
+            if configuration.isStrict, !isInitialized, !isSessionless,
                 request.method != Initialize.name, request.method != Ping.name
             {
                 return try await reject(.invalidRequest("Server is not initialized"))
@@ -2977,7 +2983,7 @@ public actor Server {
                 let taskID = value.objectValue?["taskId"]?.stringValue
                     ?? value.objectValue?["task"]?.objectValue?["taskId"]?.stringValue
             {
-                _ = try? await manager.cancel(taskID)
+                _ = try? await manager.cancel(id: taskID)
                 return nil
             }
             // `stop()` ended the connection while the handler ran.
@@ -3191,7 +3197,7 @@ public actor Server {
         // error. A connection that served a stateless request has a
         // 2026-07-28 client, which never initializes, and a cancellation is
         // always let through.
-        if configuration.strict, !isInitialized, !isSessionless, !servedStatelessRequest,
+        if configuration.isStrict, !isInitialized, !isSessionless, !servedStatelessRequest,
             message.method != InitializedNotification.name, message.method != CancelledNotification.name
         {
             logger?.warning(
@@ -3275,7 +3281,7 @@ public actor Server {
         _ name: String, evenIfNotStrict: Bool = false,
         _ isDeclared: (Client.Capabilities) -> Bool
     ) throws {
-        guard configuration.strict || evenIfNotStrict else { return }
+        guard configuration.isStrict || evenIfNotStrict else { return }
         guard let capabilities = Server.currentHandlerContext?.clientCapabilities
             ?? clientCapabilities
         else {

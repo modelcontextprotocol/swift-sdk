@@ -50,11 +50,11 @@ actor WatchedResources {
 func registerSubscriptions(on server: Server, watched: WatchedResources) async {
     // 2025-11-25 and earlier. At 2026-07-28 these methods answer -32601 and
     // clients use subscriptions/listen, which the SDK serves.
-    await server.withMethodHandler(ResourceSubscribe.self) { params in
+    await server.withMethodHandler(SubscribeToResource.self) { params in
         await watched.add(params.uri)
         return Empty()
     }
-    await server.withMethodHandler(ResourceUnsubscribe.self) { params in
+    await server.withMethodHandler(UnsubscribeFromResource.self) { params in
         await watched.remove(params.uri)
         return Empty()
     }

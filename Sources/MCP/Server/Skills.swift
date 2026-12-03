@@ -336,7 +336,7 @@ public struct SkillPackage: Sendable {
 ///
 /// Every directory of the skills' namespace is a directory resource: each
 /// skill's root and subdirectories, and the prefixes of skill paths, such
-/// as `skill://acme` for `acme/billing/refunds`. After ``setSkills(_:)``
+/// as `skill://acme` for `acme/billing/refunds`. After ``replaceSkills(with:)``
 /// changes the catalog, send a `ResourceListChangedNotification`, and declare
 /// `resources: .init(listChanged: true)` when you create the server:
 /// ``Server/withSkills(_:listInResources:)`` declares `resources` without it.
@@ -364,7 +364,7 @@ public actor InMemorySkillCatalog: SkillCatalog {
 
     /// Replaces the skills. A later package with the same skill URI as an
     /// earlier one replaces it.
-    public func setSkills(_ skills: [SkillPackage]) {
+    public func replaceSkills(with skills: [SkillPackage]) {
         self.skills = Self.deduplicated(skills)
         (bySkillURI, directories) = Self.index(self.skills)
     }

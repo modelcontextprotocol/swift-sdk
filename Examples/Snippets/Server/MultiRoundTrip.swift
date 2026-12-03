@@ -197,7 +197,7 @@ final class StoredRequestState: RequestStateCodec, @unchecked Sendable {
 
     func unseal(_ token: String) throws -> Data {
         guard let payload = lock.withLock({ payloads[token] }) else {
-            throw InvalidRequestState("unknown handle")
+            throw InvalidRequestStateError("unknown handle")
         }
         return payload
     }

@@ -735,16 +735,34 @@ struct ServerConfigurationCodingTests {
     func decodesOldConfiguration() throws {
         let configuration = try JSONDecoder().decode(
             Server.Configuration.self, from: Data(#"{"strict":true}"#.utf8))
-        #expect(configuration == Server.Configuration(strict: true))
+        #expect(configuration == Server.Configuration(isStrict: true))
     }
 
     @Test("A configuration round-trips")
     func roundTrips() throws {
         let configuration = Server.Configuration(
-            strict: true, protocolVersions: Version.handshake,
+            isStrict: true, protocolVersions: Version.handshake,
             cacheHints: ["tools/list": CacheHint(timeToLive: .seconds(1), scope: .public)],
             defaultCacheHint: CacheHint(timeToLive: .milliseconds(5), scope: .private))
         let data = try JSONEncoder().encode(configuration)
         #expect(try JSONDecoder().decode(Server.Configuration.self, from: data) == configuration)
+    }
+
+    @Test("Server.Configuration preserves saved wire keys for isStrict and subscription limits")
+    func preservesSavedWireKeys() throws {
+        let configuration = Server.Configuration(
+            isStrict: true,
+            maximumSubscriptionStreams: 8,
+            maximumResourceSubscriptions: 32
+        )
+        let wire = try wireString(configuration)
+        #expect(wire.contains(#""strict":true"#))
+        #expect(wire.contains(#""maxSubscriptionStreams":8"#))
+        #expect(wire.contains(#""maxResourceSubscriptions":32"#))
+        let decoded = try JSONDecoder().decode(Server.Configuration.self, from: Data(wire.utf8))
+        #expect(decoded == configuration)
+        #expect(decoded.isStrict)
+        #expect(decoded.maximumSubscriptionStreams == 8)
+        #expect(decoded.maximumResourceSubscriptions == 32)
     }
 }

@@ -18,7 +18,7 @@ enum StatelessRequests {
     /// Methods that do not exist at 2026-07-28 and later.
     static let removedMethods: Set<String> = [
         Initialize.name, Ping.name, SetLoggingLevel.name,
-        ResourceSubscribe.name, ResourceUnsubscribe.name,
+        SubscribeToResource.name, UnsubscribeFromResource.name,
         GetTaskPayload.name, ListTasks.name,
     ]
 

@@ -73,7 +73,7 @@ await server.withMethodHandler(CallTool.self) { params in
 try await server.start(transport: StdioTransport())
 do {
     // Returns when standard input closes; throws when reading it fails.
-    try await server.waitUntilCompleted()
+    try await server.waitUntilFinished()
 } catch {
     FileHandle.standardError.write(Data("hello-server: \(error)\n".utf8))
     exit(1)
@@ -85,7 +85,7 @@ do {
 - Throwing an `MCPError` sends a JSON-RPC error. A tool failure that the model
   should see is a result with `isError: true` instead; see [server.md](server.md#errors-and-iserror).
 - `start(transport:)` connects the transport and returns. The server handles
-  messages in a background task; `waitUntilCompleted()` waits until that task
+  messages in a background task; `waitUntilFinished()` waits until that task
   ends, and throws when reading standard input failed, so the server exits
   with status 1.
 - The server serves both protocol eras: `initialize` clients and stateless

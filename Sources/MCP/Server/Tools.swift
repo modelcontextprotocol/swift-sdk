@@ -665,9 +665,10 @@ public enum CallTool: Method {
         /// Creates a result whose structured content is `structuredContent` encoded as JSON.
         ///
         /// - Throws: An error when `structuredContent` cannot be encoded.
-        public init<Output: Codable>(
+        @_disfavoredOverload
+        public init(
             content: [Tool.Content] = [],
-            structuredContent: Output,
+            structuredContent: some Encodable,
             isError: Bool? = nil,
             meta: Metadata? = nil
         ) throws {

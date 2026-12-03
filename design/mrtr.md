@@ -115,7 +115,7 @@ The bridge, for handshake clients:
   concurrently in a task group. The requests carry the call's id as `relatedRequestID`, so over
   HTTP they travel on the call's SSE stream.
 - Checks the requests against the session's client capabilities, as at 2026-07-28, whatever
-  `strict` says (-32021).
+  `isStrict` says (-32021).
 - A client error fails the call with -32603 that names the method. Cancelling the call cancels
   the task group; each outstanding request is removed from the pending responses and withdrawn
   with `notifications/cancelled`.
@@ -224,7 +224,7 @@ public protocol RequestStateCodec: Sendable {
 ```
 
 A codec must provide integrity and should provide confidentiality. `unseal` must throw
-`InvalidRequestState` for any token it did not mint unchanged. Both methods are synchronous:
+`InvalidRequestStateError` for any token it did not mint unchanged. Both methods are synchronous:
 cache key material instead of calling a key service per token.
 
 Why sealing is on by default:

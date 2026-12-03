@@ -30,14 +30,14 @@ The parameters of `Server.init`:
 | `name`, `version`, `title`, `description`, `websiteUrl`, `icons` | Sent as `serverInfo` in the `initialize` result, and as `_meta["io.modelcontextprotocol/serverInfo"]` on every stateless result, icons included: prefer `https` icon URLs to large `data:` URLs, which every result repeats. |
 | `instructions` | Usage hints for the client's model. Sent in the `initialize` and `server/discover` results. |
 | `capabilities` | The features the server provides. See [Capabilities and extensions](#capabilities-and-extensions). |
-| `configuration` | `strict`, served protocol versions and cache hints. |
+| `configuration` | `isStrict`, served protocol versions and cache hints. |
 | `requestStateProtection` | How `requestState` is sealed. See [Protecting requestState](#protecting-requeststate). |
 
 `Server.Configuration` has these fields:
 
 | Field | Default | Effect |
 | --- | --- | --- |
-| `strict` | `false` | Handshake era only: requests other than `initialize` and `ping` before `initialize` fail with -32600 "Server is not initialized", and notifications before it are ignored. Server-to-client requests check the client's declared capabilities. No effect behind a `StatelessHTTPServerTransport`. |
+| `isStrict` | `false` | Handshake era only: requests other than `initialize` and `ping` before `initialize` fail with -32600 "Server is not initialized", and notifications before it are ignored. Server-to-client requests check the client's declared capabilities. No effect behind a `StatelessHTTPServerTransport`. |
 | `protocolVersions` | `Version.stateless + Version.handshake` | The revisions the server serves, newest first. `initialize` negotiates among the handshake revisions in this list. With no handshake revision, `initialize` and every handshake-era request fail with -32022. |
 | `cacheHints`, `defaultCacheHint` | `[:]`, `.uncached` | See [Cacheable results](#cacheable-results). |
 
@@ -52,7 +52,7 @@ func makeHandshakeOnlyServer() -> Server {
         version: "1.0.0",
         capabilities: .init(tools: .init()),
         configuration: .init(
-            strict: true,
+            isStrict: true,
             protocolVersions: Version.handshake))
 }
 ```
@@ -75,7 +75,7 @@ The two eras behave as follows:
 | Methods of undeclared capabilities | The handler runs if one is registered | -32601 "capability not declared by the server" |
 | Server-to-client requests | Allowed | -32600. Return input requests instead. |
 | Results | As the handler returns them | The SDK adds `resultType`, `_meta.serverInfo` and cache hints |
-| `Configuration.strict` | Applies | Does not apply |
+| `Configuration.isStrict` | Applies | Does not apply |
 
 Classification errors:
 
@@ -522,11 +522,11 @@ actor WatchedResources {
 func registerSubscriptions(on server: Server, watched: WatchedResources) async {
     // 2025-11-25 and earlier. At 2026-07-28 these methods answer -32601 and
     // clients use subscriptions/listen, which the SDK serves.
-    await server.withMethodHandler(ResourceSubscribe.self) { params in
+    await server.withMethodHandler(SubscribeToResource.self) { params in
         await watched.add(params.uri)
         return Empty()
     }
-    await server.withMethodHandler(ResourceUnsubscribe.self) { params in
+    await server.withMethodHandler(UnsubscribeFromResource.self) { params in
         await watched.remove(params.uri)
         return Empty()
     }
@@ -690,7 +690,7 @@ The same handler serves earlier clients. For a handshake client, the SDK fulfill
 
 - The bridge calls the handler at most 10 times. When the 10th call still asks for input, the call fails with -32603 "tools/call asked for input 10 times" (or the method name of the call).
 - A result with only `requestState` is retried after 50 ms, doubling up to 250 ms, as a 2026-07-28 client does.
-- The bridge checks the client's declared capabilities as at 2026-07-28, whatever `strict` says: a request the client cannot fulfill fails the call with -32021 before anything is sent.
+- The bridge checks the client's declared capabilities as at 2026-07-28, whatever `isStrict` says: a request the client cannot fulfill fails the call with -32021 before anything is sent.
 - A failing client request fails the original call with -32603 "The client failed `<method>`: ...".
 - When the client cancels the call, the outstanding requests are withdrawn with `notifications/cancelled`, and the handler is not called again.
 - Batched requests are handled off the receive loop, so a batched call can wait for the client's answers.
@@ -817,7 +817,7 @@ func makeClusteredServer(
 
 A token is `v1.` followed by base64url(key id ‖ nonce ‖ ciphertext ‖ tag).
 
-To use your own scheme, for example keys from a key service, implement `RequestStateCodec`. `seal` and `unseal` are synchronous, so cache key material. `unseal` throws `InvalidRequestState` for a token it did not mint unchanged. The SDK still adds and checks the claims (expiry, binding, audience, principal) inside the payload.
+To use your own scheme, for example keys from a key service, implement `RequestStateCodec`. `seal` and `unseal` are synchronous, so cache key material. `unseal` throws `InvalidRequestStateError` for a token it did not mint unchanged. The SDK still adds and checks the claims (expiry, binding, audience, principal) inside the payload.
 
 ```swift
 /// Keeps the state on the server and gives the client a random handle.
@@ -834,7 +834,7 @@ final class StoredRequestState: RequestStateCodec, @unchecked Sendable {
 
     func unseal(_ token: String) throws -> Data {
         guard let payload = lock.withLock({ payloads[token] }) else {
-            throw InvalidRequestState("unknown handle")
+            throw InvalidRequestStateError("unknown handle")
         }
         return payload
     }
@@ -910,7 +910,7 @@ func makeReportServer(tasks: TaskManager = TaskManager()) async -> Server {
 | `requestInput(_:)`, `elicit(message:requestedSchema:)` | Asks the client and waits. In a task the requests are reported with the task; inline they go to the client directly (handshake), or fail with -32021 at 2026-07-28, where inline work cannot ask. The SDK renames a key the task used before. |
 | `setStatusMessage(_:)` | Sets the task's `statusMessage`. |
 | `reportProgress(_:total:message:)` | Progress for the call's token: for the task's lifetime at 2025-11-25, nothing in a 2026-07-28 task. |
-| `isTask`, `taskID`, `request` | Whether the work runs as a task, its id, and the context of the request that started it. |
+| `isTask`, `taskID`, `handlerContext` | Whether the work runs as a task, its id, and the context of the request that started it. |
 
 The work's outcome becomes the task's: a returned result completes it (a 2025-11-25 task with an `isError` result fails), an `MCPError` fails it as is, any other error fails it with -32603, and cancelling the task cancels the work.
 
@@ -939,8 +939,8 @@ func makeTaskManager(authenticatedUser: @escaping @Sendable (HTTPRequest) -> Str
             defaultTimeToLive: .seconds(600),  // when the client asks for none
             maximumTimeToLive: .seconds(3600),  // a longer requested ttl is shortened
             pollInterval: .seconds(2),
-            maxActiveTasks: 200,
-            maxActiveTasksPerPrincipal: 10)
+            maximumActiveTasks: 200,
+            maximumActiveTasksPerPrincipal: 10)
     ) { context in
         // Never a header the client sets itself, such as X-User-ID.
         context.httpContext.flatMap(authenticatedUser)
@@ -953,15 +953,15 @@ func makeTaskManager(authenticatedUser: @escaping @Sendable (HTTPRequest) -> Str
 | `defaultTimeToLive` | 1 hour | A task's lifetime when the client asks for none |
 | `maximumTimeToLive` | 24 hours | A longer lifetime the client asks for is shortened |
 | `pollInterval` | 1 second | The interval suggested to clients |
-| `maxActiveTasks` | 1000 | At the limit, a `required` tool or a 2025-11-25 call with `task` fails with -32603 "Too many tasks are running"; any other call runs inline |
-| `maxActiveTasksPerPrincipal` | 100 | The same, per principal; only with a principal |
+| `maximumActiveTasks` | 1000 | At the limit, a `required` tool or a 2025-11-25 call with `task` fails with -32603 "Too many tasks are running"; any other call runs inline |
+| `maximumActiveTasksPerPrincipal` | 100 | The same, per principal; only with a principal |
 | `sendsStatusNotifications` | `true` | 2025-11-25: the server that created a task sends `notifications/tasks/status` when its status changes |
 
 Without `principal`, any client that knows a task id can read, answer and cancel the task. Ids carry 128 random bits, and 2025-11-25 clients cannot list tasks. With one, a task is visible only to the principal that created it (-32602, as for an unknown task, to anyone else), and 2025-11-25 clients may list theirs. A caller `principal` returns `nil` for gets no tasks: a `required` tool fails with -32603, any other runs inline, and it sees and lists none. A task is a durable handle, not durable execution: its work runs in this process. After a restart, a stored task that was working has no work behind it.
 
 ### Work outside the task
 
-Work that another system runs, such as a job queue, finishes the task itself with `TaskManager.complete(_:with:)` or `fail(_:with:)`. Both also end the task's work, which waits with `untilFinished()`:
+Work that another system runs, such as a job queue, finishes the task itself with `TaskManager.complete(id:with:)` or `fail(id:with:)`. Both also end the task's work, which waits with `waitUntilFinished()`:
 
 ```swift
 /// Hands the work to a job system, which completes the task when the job ends.
@@ -974,9 +974,9 @@ func startExternalJob(
             throw MCPError.invalidRequest("\(name) runs only as a task")
         }
         submit(name) { output in
-            try? await manager.complete(id, with: CallTool.Result(content: [.text(text: output)]))
+            try? await manager.complete(id: id, with: CallTool.Result(content: [.text(text: output)]))
         }
-        return try await task.untilFinished()
+        try await task.waitUntilFinished()
     }
 }
 ```
@@ -1065,7 +1065,7 @@ Creating a package checks the skill and throws `SkillPackage.ValidationError` fo
 
 The package computes the entry: every file with the SHA-256 and length of its bytes, `SKILL.md` first, and the frontmatter as JSON. The frontmatter is read as YAML 1.2 with the core schema, as the other implementations read it: `yes` and `2024-01-01` stay strings. Read from a directory, files whose names start with `.` are skipped, and so are links that lead out of the directory or to a file under such a name inside it. Files are sent as `text` when they are UTF-8 with a textual MIME type, chosen from the extension, and as `blob` otherwise.
 
-`InMemorySkillCatalog` serves packages, 100 to a page, and reads every directory of the namespace: each skill's root and subdirectories, and the prefixes of the paths, such as `skill://acme`. Of packages with the same skill URI, the last one is served. A cursor it did not issue, or past the end, is -32602. After `setSkills(_:)`, send a `ResourceListChangedNotification`, and declare `resources: .init(listChanged: true)`, as the snippet above does: `withSkills` declares `resources` without it, and listen streams carry the notification only when it is declared.
+`InMemorySkillCatalog` serves packages, 100 to a page, and reads every directory of the namespace: each skill's root and subdirectories, and the prefixes of the paths, such as `skill://acme`. Of packages with the same skill URI, the last one is served. A cursor it did not issue, or past the end, is -32602. After `replaceSkills(with:)`, send a `ResourceListChangedNotification`, and declare `resources: .init(listChanged: true)`, as the snippet above does: `withSkills` declares `resources` without it, and listen streams carry the notification only when it is declared.
 
 ### Custom catalogs
 
@@ -1492,7 +1492,7 @@ func registerPagedTools(on server: Server, tools: [Tool], pageSize: Int = 50) as
 
 ## Lifecycle
 
-`start(transport:initializeHook:statelessRequestHook:)` registers the built-in handlers, connects the transport and starts the receive loop. It returns once the loop is running. `waitUntilCompleted()` returns when the loop ends normally: when the transport finishes its receive stream, for example when stdin closes, when the stream throws `MCPError.connectionClosed` because the peer closed the connection, and after `stop()`. It throws any other error the stream throws, for example `MCPError.transportError` when a read from stdin fails, so a stdio server can exit with a failure status. Every caller gets the same outcome, and a call after the end gets it at once. Each `start` begins a new run, after any `stop()` in progress has disconnected its transport: from then on a call waits for that run, and a call before then gets the stopped run's outcome. When `start` throws after beginning a run, for example because the transport fails to connect, the wait throws the same error until the next `start`; a `start` while a run is already active throws without affecting it. A `stop()` while `start` is still connecting ends the run normally instead, and `start` throws. Cancelling the caller doesn't end the wait: to stop the server on cancellation, call `stop()` from a cancellation handler, as below, and the wait returns once `stop()` has disconnected the transport. `stop()` ends the listen streams, cancels the loop, fails pending server-to-client requests with -32603 "Server disconnected" and disconnects the transport. A `stop()` or `start` called while a `stop()` is in progress waits until that one has disconnected the transport.
+`start(transport:initializeHook:statelessRequestHook:)` registers the built-in handlers, connects the transport and starts the receive loop. It returns once the loop is running. `waitUntilFinished()` returns when the loop ends normally: when the transport finishes its receive stream, for example when stdin closes, when the stream throws `MCPError.connectionClosed` because the peer closed the connection, and after `stop()`. It throws any other error the stream throws, for example `MCPError.transportError` when a read from stdin fails, so a stdio server can exit with a failure status. Every caller gets the same outcome, and a call after the end gets it at once. Each `start` begins a new run, after any `stop()` in progress has disconnected its transport: from then on a call waits for that run, and a call before then gets the stopped run's outcome. When `start` throws after beginning a run, for example because the transport fails to connect, the wait throws the same error until the next `start`; a `start` while a run is already active throws without affecting it. A `stop()` while `start` is still connecting ends the run normally instead, and `start` throws. Cancelling the caller doesn't end the wait: to stop the server on cancellation, call `stop()` from a cancellation handler, as below, and the wait returns once `stop()` has disconnected the transport. `stop()` ends the listen streams, cancels the loop, fails pending server-to-client requests with -32603 "Server disconnected" and disconnects the transport. A `stop()` or `start` called while a `stop()` is in progress waits until that one has disconnected the transport.
 
 ```swift
 /// Serves until the transport closes or, when the calling task is cancelled, until the
@@ -1505,7 +1505,7 @@ func serve(_ server: Server, on transport: any Transport) async throws {
         }
     }
     try await withTaskCancellationHandler {
-        try await server.waitUntilCompleted()
+        try await server.waitUntilFinished()
     } onCancel: {
         Task { await server.stop() }
     }
@@ -1556,7 +1556,7 @@ struct MCPService: Service {
         // Returns when the transport closes, or once `stop()` has disconnected it; throws
         // when the transport fails.
         try await withTaskCancellationOrGracefulShutdownHandler {
-            try await server.waitUntilCompleted()
+            try await server.waitUntilFinished()
         } onCancelOrGracefulShutdown: {
             Task { await server.stop() }
         }

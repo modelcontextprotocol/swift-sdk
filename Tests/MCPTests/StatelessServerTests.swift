@@ -561,7 +561,7 @@ struct StatelessHTTPTests {
         #expect(body.objectValue?["result"] != nil)
     }
 
-    @Test("notify(_:to:) asks recipients about the handshake request whose stream it would use")
+    @Test("notify(_:where:) asks recipients about the handshake request whose stream it would use")
     func testSessionlessListChangedRecipients() async throws {
         let server = await makeServer()
         await server.withMethodHandler(CallTool.self) { [weak server] _ in

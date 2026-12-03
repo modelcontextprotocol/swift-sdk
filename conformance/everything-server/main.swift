@@ -451,12 +451,12 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
         }
     }
 
-    await server.withMethodHandler(ResourceSubscribe.self) { params in
+    await server.withMethodHandler(SubscribeToResource.self) { params in
         await state.subscribe(to: params.uri)
         return Empty()
     }
 
-    await server.withMethodHandler(ResourceUnsubscribe.self) { params in
+    await server.withMethodHandler(UnsubscribeFromResource.self) { params in
         await state.unsubscribe(from: params.uri)
         return Empty()
     }
@@ -525,7 +525,7 @@ struct MCPHTTPServer {
             let transport = StdioTransport()
             let server = await createConformanceServer(state: ServerState(), transport: transport)
             try await server.start(transport: transport)
-            try await server.waitUntilCompleted()
+            try await server.waitUntilFinished()
             return
         }
         var port = 3001

@@ -888,7 +888,7 @@ struct StatelessTaskServerTests {
 
         // Owner isolation in lookup, list, and per-principal capacity.
         let ownerManager = TaskManager(
-            configuration: .init(maxActiveTasks: 10, maxActiveTasksPerPrincipal: 1)
+            configuration: .init(maximumActiveTasks: 10, maximumActiveTasksPerPrincipal: 1)
         ) { $0.clientInfo?.name }
         let createdForKelvin = try #require(
             try await ownerManager.create(
@@ -1007,7 +1007,7 @@ struct StatelessTaskServerTests {
         #expect(done["result"]?.objectValue?["content"] == [["type": "text", "text": "gave up"]])
     }
 
-    @Test("Work handed to another system: complete(_:with:) finishes the task and ends the work")
+    @Test("Work handed to another system: complete(id:with:) finishes the task and ends the work")
     func externalCompletion() async throws {
         let manager = TaskManager()
         let ended = Flag()
@@ -1019,7 +1019,7 @@ struct StatelessTaskServerTests {
         await server.withMethodHandler(CallTool.self) { _ in
             try await Server.runAsTask { task in
                 do {
-                    return try await task.untilFinished()
+                    try await task.waitUntilFinished()
                 } catch {
                     await ended.set()
                     throw error
@@ -1032,7 +1032,7 @@ struct StatelessTaskServerTests {
         let created = try await wire.send(
             message(id: 1, method: CallTool.name, params: ["name": "job"], capabilities: tasksCapabilities))
         let id = try #require(created.first?.objectValue?["result"]?.objectValue?["taskId"]?.stringValue)
-        try await manager.complete(id, with: .init(content: [.text(text: "from the job")]))
+        try await manager.complete(id: id, with: .init(content: [.text(text: "from the job")]))
         let got = try await wire.send(
             message(id: 2, method: GetTask.name, params: ["taskId": .string(id)], capabilities: tasksCapabilities))
         let task = try #require(got.first?.objectValue?["result"]?.objectValue)
@@ -1041,8 +1041,44 @@ struct StatelessTaskServerTests {
         let deadline = ContinuousClock.now + .seconds(30)
         while await !ended.isSet, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         #expect(await ended.isSet)
-        try await manager.fail(id, with: .internalError("late"))
+        await manager.fail(id: id, with: .internalError("late"))
         #expect(try await manager.record(id: id)?.status == .completed)
+    }
+
+    @Test("Work handed to another system: fail(id:with:) fails the task without throwing and ends waitUntilFinished()")
+    func externalFailure() async throws {
+        let manager = TaskManager()
+        let ended = Flag()
+        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        await server.withTasks(manager)
+        await server.withMethodHandler(ListTools.self) { _ in
+            .init(tools: [Tool(name: "job", description: nil, inputSchema: [:], execution: .init(taskSupport: .required))])
+        }
+        await server.withMethodHandler(CallTool.self) { _ in
+            try await Server.runAsTask { context in
+                do {
+                    try await context.waitUntilFinished()
+                } catch {
+                    await ended.set()
+                    throw error
+                }
+            }
+        }
+        let wire = WireExchange(server: server)
+        try await wire.start()
+        defer { Task { await wire.stop() } }
+        let created = try await wire.send(
+            message(id: 1, method: CallTool.name, params: ["name": "job"], capabilities: tasksCapabilities))
+        let id = try #require(created.first?.objectValue?["result"]?.objectValue?["taskId"]?.stringValue)
+        await manager.fail(id: id, with: .internalError("job failed"))
+        let got = try await wire.send(
+            message(id: 2, method: GetTask.name, params: ["taskId": .string(id)], capabilities: tasksCapabilities))
+        let task = try #require(got.first?.objectValue?["result"]?.objectValue)
+        #expect(task["status"] == "failed")
+        #expect(task["statusMessage"]?.stringValue?.contains("job failed") == true)
+        let deadline = ContinuousClock.now + .seconds(30)
+        while await !ended.isSet, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await ended.isSet)
     }
 
     @Test("A failed task says why in its status message")
@@ -1055,7 +1091,7 @@ struct StatelessTaskServerTests {
 
     @Test("Without a principal hook only the overall limit applies")
     func noPrincipalLimit() async throws {
-        let manager = TaskManager(configuration: .init(maxActiveTasks: 3, maxActiveTasksPerPrincipal: 1))
+        let manager = TaskManager(configuration: .init(maximumActiveTasks: 3, maximumActiveTasksPerPrincipal: 1))
         let server = try await TaskServer(manager: manager)
         defer { Task { await server.stop() } }
         for _ in 0..<3 {
@@ -1063,7 +1099,7 @@ struct StatelessTaskServerTests {
         }
         #expect(try await server.call("slow")["content"] == [["type": "text", "text": "inline"]])
 
-        let bound = TaskManager(configuration: .init(maxActiveTasksPerPrincipal: 1)) { _ in "one" }
+        let bound = TaskManager(configuration: .init(maximumActiveTasksPerPrincipal: 1)) { _ in "one" }
         let other = try await TaskServer(manager: bound)
         defer { Task { await other.stop() } }
         #expect(try await other.call("slow", ["seconds": 30])["resultType"] == "task")
@@ -1079,7 +1115,7 @@ struct StatelessTaskServerTests {
 
     @Test("At the task limit an optional tool runs inline and a required one fails")
     func capacity() async throws {
-        let manager = TaskManager(configuration: .init(maxActiveTasks: 1))
+        let manager = TaskManager(configuration: .init(maximumActiveTasks: 1))
         let server = try await TaskServer(manager: manager)
         defer { Task { await server.stop() } }
         let first = try await server.call("slow", ["seconds": 30])
@@ -1302,7 +1338,7 @@ struct ClientTaskTests {
         #expect(created.resultType == .task)
         let handle = client.taskHandle(for: task)
         #expect(try await handle.snapshot().status == .working)
-        try await manager.cancel(task.taskID)
+        try await manager.cancel(id: task.taskID)
         await #expect(throws: TaskCancelledError(taskID: task.taskID, statusMessage: "The task was cancelled")) {
             try await handle.result()
         }
@@ -1933,7 +1969,7 @@ struct HandshakeClientTaskTests {
         }
         try await Task.sleep(for: .milliseconds(50))
         let start = ContinuousClock.now
-        try await manager.cancel(task.taskID)
+        try await manager.cancel(id: task.taskID)
         await #expect(throws: TaskCancelledError.self) { try await drive.value }
         #expect(ContinuousClock.now - start < .seconds(5))
     }
@@ -2165,7 +2201,7 @@ struct TaskNotificationTests {
         #expect(params["_meta"]?.objectValue?[MetaKey.subscriptionID] == 500)
     }
 
-    @Test("2026-07-28: complete(_:with:) and the task notification keep data: URL strings as written")
+    @Test("2026-07-28: complete(id:with:) and the task notification keep data: URL strings as written")
     func listenDataStrings() async throws {
         let manager = TaskManager()
         let server = try await TaskServer(manager: manager)
@@ -2175,7 +2211,7 @@ struct TaskNotificationTests {
             message(
                 id: 500, method: SubscriptionsListen.name,
                 params: ["notifications": ["taskIds": [.string(id)]]], capabilities: tasksCapabilities))
-        try await manager.complete(id, with: TaskServer.dataResult)
+        try await manager.complete(id: id, with: TaskServer.dataResult)
         let note = try await sentMessage(server.wire) {
             $0.objectValue?["method"] == "notifications/tasks"
                 && $0.objectValue?["params"]?.objectValue?["status"] == "completed"
@@ -2527,7 +2563,7 @@ struct TaskLifecycleEdgeTests {
 
     @Test("At the task limit, expired tasks are reclaimed before a call is refused")
     func limitReclaimsExpired() async throws {
-        let server = try await TaskServer(manager: TaskManager(configuration: .init(maxActiveTasks: 2)))
+        let server = try await TaskServer(manager: TaskManager(configuration: .init(maximumActiveTasks: 2)))
         defer { Task { await server.stop() } }
         for _ in 0..<2 {
             #expect(try await server.call("slow", ["seconds": 30, "ttlMs": 200])["resultType"] == "task")

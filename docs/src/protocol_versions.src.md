@@ -111,13 +111,13 @@ Then the server checks the method:
 | Era | Check | Error |
 |---|---|---|
 | Handshake | `server/discover` and `subscriptions/listen` | -32601 |
-| Handshake | With `Configuration.strict`, a request other than `initialize` or `ping` before `initialize` | -32600 |
+| Handshake | With `Configuration.isStrict`, a request other than `initialize` or `ping` before `initialize` | -32600 |
 | Stateless | `initialize`, `ping`, `logging/setLevel`, `resources/subscribe`, `resources/unsubscribe` | -32601 |
 | Stateless | A method of a capability the server does not declare: `tools/*` without `tools`, `prompts/*` without `prompts`, `resources/*` without `resources`, `completion/complete` without `completions` | -32601 |
 | Both | No handler for the method | -32601 |
 
 A handshake-era request is served whether or not the client sent `initialize`,
-unless `strict` is set.
+unless `isStrict` is set.
 
 ### What a handler sees
 

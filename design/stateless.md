@@ -77,7 +77,7 @@ level stamped into `_meta`, and `notifyRootsChanged()` does nothing.
 |---|---|---|
 | 1. `classify(_meta, served:)` | no version, or a handshake version | other version: -32602 for invalid `_meta`, -32022 if not served |
 | 2. Method gate | `server/discover`, `subscriptions/listen` → -32601 | `initialize`, `ping`, `logging/setLevel`, `resources/subscribe`, `resources/unsubscribe` → -32601 |
-| 3. Lifecycle | `strict`: requests other than `initialize`/`ping` need `initialize` (-32600) | none; `strict` does not apply |
+| 3. Lifecycle | `isStrict`: requests other than `initialize`/`ping` need `initialize` (-32600) | none; `isStrict` does not apply |
 | 4. Capability gate | none | `tools/*`, `prompts/*`, `resources/*`, `completion/complete` need the capability → -32601 |
 | 5. Handler lookup | -32601 `Unknown method` | same |
 | 6. `HandlerContext` | fields from `initialize` | fields from `_meta`; `isStateless = true` |

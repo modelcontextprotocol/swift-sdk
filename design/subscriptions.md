@@ -68,7 +68,7 @@ stream.
 - Maps the notification to a `SubscriptionEvent` by method; only `resources/updated` reads its
   parameters. Other notifications are sent as before.
 - Yields the event to every listener whose filter matches (`resourceUpdated` matches by URI).
-  `notify(_:to:)` yields it only to listeners whose `HandlerContext` the closure accepts.
+  `notify(_:where:)` yields it only to listeners whose `HandlerContext` the closure accepts.
 - Sends it on the connection only when the server has completed `initialize`. Without a
   handshake there is no connection-level stream to send it on.
 
@@ -194,4 +194,4 @@ transport, and again afterwards for a call made while it was closing. After `dis
 - With `bufferingNewest(256)`, a consumer that falls behind on many distinct URIs loses older
   `resources/updated` events, not only duplicates.
 - On handshake connections the SDK does not track `resources/subscribe`. The application
-  registers `ResourceSubscribe` and `ResourceUnsubscribe` handlers and decides whom to notify.
+  registers `SubscribeToResource` and `UnsubscribeFromResource` handlers and decides whom to notify.

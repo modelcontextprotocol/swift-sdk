@@ -2537,7 +2537,7 @@ public actor Client {
         try requireServerFlag(\.resources?.subscribe, "Resource subscription")
         guard isStateless else {
             let generation = connectionGeneration
-            let request = ResourceSubscribe.request(.init(uri: uri))
+            let request = SubscribeToResource.request(.init(uri: uri))
             _ = try await send(request).value
             if connectionGeneration == generation { handshakeSubscriptions.insert(ExactString(uri)) }
             return
@@ -2607,7 +2607,7 @@ public actor Client {
         guard isStateless else {
             try requireServerFlag(\.resources?.subscribe, "Resource subscription")
             let generation = connectionGeneration
-            let request = ResourceUnsubscribe.request(.init(uri: uri))
+            let request = UnsubscribeFromResource.request(.init(uri: uri))
             _ = try await send(request).value
             if connectionGeneration == generation { handshakeSubscriptions.remove(ExactString(uri)) }
             return

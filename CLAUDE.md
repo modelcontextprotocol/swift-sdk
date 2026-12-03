@@ -88,7 +88,7 @@ some requests to flow server→client.
 **`Sources/MCP/Server/Server.swift`** — `Server` is an `actor`. Owns capability negotiation and
 handler registration (`withMethodHandler`). `Tools.swift`, `Resources.swift`, `Prompts.swift`,
 `Completion.swift` and `Logging.swift` define the `Method` types and their wire models.
-`Configuration.strict` controls whether the server rejects requests from a client that hasn't sent
+`Configuration.isStrict` controls whether the server rejects requests from a client that hasn't sent
 `initialize` yet.
 
 **`conformance/everything-{client,server}`** — two executables (`MCPConformanceClient`, `MCPConformanceServer`)
@@ -161,8 +161,8 @@ send these headers (the `statelessRequest` test helper derives them).
 Listen streams (SEP-2575): `Server.serveListen` is the built-in `subscriptions/listen`
 handler (`listeners` registry; ack first; events from `notify`, which sends list-changed and
 resource-updated notifications on the connection only for initialize sessions).
-`withSubscriptionAuthorizer` narrows or refuses filters; `notify(_:to:)` targets callers;
-`maxSubscriptionStreams` / `maxResourceSubscriptions` cap streams and URIs.
+`withSubscriptionAuthorizer` narrows or refuses filters; `notify(_:where:)` targets callers;
+`maximumSubscriptionStreams` / `maximumResourceSubscriptions` cap streams and URIs.
 `StatelessHTTPServerTransport` restores the client id in `subscriptionId`, cancels a request
 whose SSE consumer goes away, refuses listen without SSE (406) and sends `: keep-alive`
 comments. `Client.listen(for:)` returns a `Subscription`; the client keeps one background

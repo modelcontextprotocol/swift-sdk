@@ -213,10 +213,10 @@ struct RequestStateTests {
 
         var tampered = Array(token)
         tampered[tampered.count - 3] = tampered[tampered.count - 3] == "A" ? "B" : "A"
-        #expect(throws: InvalidRequestState.self) { try codec.unseal(String(tampered)) }
-        #expect(throws: InvalidRequestState.self) { try codec.unseal(token + "-TAMPERED") }
-        #expect(throws: InvalidRequestState.self) { try codec.unseal("v2." + token.dropFirst(3)) }
-        #expect(throws: InvalidRequestState.self) { try codec.unseal("garbage") }
+        #expect(throws: InvalidRequestStateError.self) { try codec.unseal(String(tampered)) }
+        #expect(throws: InvalidRequestStateError.self) { try codec.unseal(token + "-TAMPERED") }
+        #expect(throws: InvalidRequestStateError.self) { try codec.unseal("v2." + token.dropFirst(3)) }
+        #expect(throws: InvalidRequestStateError.self) { try codec.unseal("garbage") }
     }
 
     @Test("Keys rotate: every key unseals, the first seals")
@@ -226,7 +226,7 @@ struct RequestStateTests {
         let rotated = try AESGCMRequestStateCodec(keys: [other, key])
         #expect(try rotated.unseal(token) == Data("x".utf8))
         let retired = try AESGCMRequestStateCodec(keys: [other])
-        #expect(throws: InvalidRequestState.self) { try retired.unseal(token) }
+        #expect(throws: InvalidRequestStateError.self) { try retired.unseal(token) }
         #expect(try old.unseal(try AESGCMRequestStateCodec(keys: [key, other]).seal(Data("y".utf8))) == Data("y".utf8))
 
         #expect(throws: MCPError.self) { try AESGCMRequestStateCodec(keys: []) }
@@ -259,7 +259,7 @@ struct RequestStateTests {
                 _ = try body()
                 return nil
             } catch {
-                return (error as? InvalidRequestState)?.reason
+                return (error as? InvalidRequestStateError)?.reason
             }
         }
         #expect(reason { try boundary.unseal(token, method: GetPrompt.name, binding: binding, context: alice, now: now) } == "request binding")
@@ -288,7 +288,7 @@ struct RequestStateTests {
                 _ = try body()
                 return nil
             } catch {
-                return (error as? InvalidRequestState)?.reason
+                return (error as? InvalidRequestStateError)?.reason
             }
         }
         #expect(reason { try boundary.unseal(token, method: "\(sign)/run", binding: { binding }, context: nil) } == "request binding")
@@ -312,7 +312,7 @@ struct RequestStateTests {
         #expect(first.expiry.timeIntervalSinceNow > 590)
 
         var computed = 0
-        #expect(throws: InvalidRequestState.self) {
+        #expect(throws: InvalidRequestStateError.self) {
             try boundary.unseal("v1.garbage", method: CallTool.name, binding: {
                 computed += 1
                 return binding

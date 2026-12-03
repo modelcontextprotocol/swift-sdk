@@ -92,7 +92,7 @@ await server.withMethodHandler(CallTool.self) { params in
 try await server.start(transport: StdioTransport())
 do {
     // Returns when standard input closes; throws when reading it fails.
-    try await server.waitUntilCompleted()
+    try await server.waitUntilFinished()
 } catch {
     FileHandle.standardError.write(Data("hello-server: \(error)\n".utf8))
     exit(1)

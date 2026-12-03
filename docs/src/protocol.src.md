@@ -33,7 +33,7 @@ After `connect` returns, `client.negotiatedProtocolVersion`, `client.serverInfo`
 
 The hook runs only for `initialize`. Stateless requests do not reach it; pass a `statelessRequestHook` too, which runs before each of them with the client info and capabilities from its `_meta`, or check `Server.currentHandlerContext?.clientInfo` in handlers. With an initialize hook and no stateless hook, stateless requests are refused with -32022, so clients fall back to `initialize`.
 
-With `Server.Configuration.strict` set (`.strict`), the server rejects requests other than `initialize` and `ping` that arrive before `initialize`, with -32600 "Server is not initialized", and ignores notifications other than `notifications/initialized`. The default is lenient. A second `initialize` on one connection fails with -32600 "Server is already initialized". Behind a `StatelessHTTPServerTransport`, which has no connection or session, every `initialize` is answered, the server keeps no client state, and `strict` does not apply to handshake requests. No session ties a later request to the `initialize` that passed the hook, so there the `statelessRequestHook` runs before every other handshake request, with no client info and empty capabilities; with an initialize hook and no stateless hook, those requests are refused with -32600.
+With `Server.Configuration.isStrict` set (`.strict`), the server rejects requests other than `initialize` and `ping` that arrive before `initialize`, with -32600 "Server is not initialized", and ignores notifications other than `notifications/initialized`. The default is lenient. A second `initialize` on one connection fails with -32600 "Server is already initialized". Behind a `StatelessHTTPServerTransport`, which has no connection or session, every `initialize` is answered, the server keeps no client state, and `isStrict` does not apply to handshake requests. No session ties a later request to the `initialize` that passed the hook, so there the `statelessRequestHook` runs before every other handshake request, with no client info and empty capabilities; with an initialize hook and no stateless hook, those requests are refused with -32600.
 
 A server never answers a notification. A message that is not valid JSON gets a parse error (-32700) with `"id": null`. Valid JSON that is not a JSON-RPC message gets -32600. One with a string `method` carries its `id` when that is a string or an integer, on every transport. Any other one carries `"id": null` over HTTP; on the stream transports it carries its `id` when that is a string or an integer and it is not a response. A response that cannot be read fails the request of the server it names. On the stream transports and in a batch it gets -32600 with `"id": null`. Over HTTP it gets 400 with -32600 and `"id": null` when its `jsonrpc` is not `"2.0"`, and 202 when only its content cannot be read, such as an error without its `code`. An empty batch gets -32600 with `"id": null`. An error response with `"id": null`, a client's answer to a request it could not read, is accepted, and answers no request unless one has the id `""`. In a batch, each invalid item gets its own -32600, and a response answers the server's request it names and gets no reply. A request whose id is already in progress, from an earlier message or an earlier item of the same batch, gets -32600 and runs no handler; the request that has the id is not affected. An id is free again once its response is sent; a listen stream the server closes keeps its id until the `notifications/cancelled` that follows its result.
 
@@ -169,7 +169,7 @@ A server started by its client reads requests from stdin and writes responses to
 
 %include Examples/Snippets/Protocol/Transports.swift transport-stdio-server
 
-`waitUntilCompleted()` returns when the message loop ends, which happens when stdin closes, and throws `MCPError.transportError` with the error when a read from stdin fails.
+`waitUntilFinished()` returns when the message loop ends, which happens when stdin closes, and throws `MCPError.transportError` with the error when a read from stdin fails.
 
 The SDK has no process-launching transport. A client starts the server itself and passes the pipe file descriptors to `StdioTransport(input:output:logger:)`:
 
@@ -393,13 +393,13 @@ On the server there is nothing to register: every `Server` has a built-in listen
 
 %include Examples/Snippets/Protocol/Streams.swift listen-notify
 
-`notify` publishes list-changed and resource-updated notifications to every matching listen stream, of every caller; `notify(_:to:)` reaches only the streams whose caller's `HandlerContext` the closure accepts. It also sends them on the connection, but only after an `initialize` handshake; at 2026-07-28 they go only to listen streams. Behind `StatelessHTTPServerTransport`, a handler of a handshake request sends them on its request's stream; `notify(_:to:)` does so only when the closure accepts that request's context. Over `StatelessHTTPServerTransport` the transport rewrites the internal request id in `subscriptionId` back to the client's id.
+`notify` publishes list-changed and resource-updated notifications to every matching listen stream, of every caller; `notify(_:where:)` reaches only the streams whose caller's `HandlerContext` the closure accepts. It also sends them on the connection, but only after an `initialize` handshake; at 2026-07-28 they go only to listen streams. Behind `StatelessHTTPServerTransport`, a handler of a handshake request sends them on its request's stream; `notify(_:where:)` does so only when the closure accepts that request's context. Over `StatelessHTTPServerTransport` the transport rewrites the internal request id in `subscriptionId` back to the client's id.
 
 By default any caller may listen to any list change and resource URI. To restrict streams per caller, set an authorizer: it runs before the acknowledgement with the requested filter and the caller's `HandlerContext` (including `httpContext`), and returns the filter to serve or throws an `MCPError` to refuse the stream:
 
 %include Examples/Snippets/Protocol/Streams.swift listen-authorizer
 
-`Server.Configuration.maxSubscriptionStreams` (1000) caps the open streams and `maxResourceSubscriptions` (256) the URIs, and the task ids, of one stream; duplicates are dropped before the acknowledgement.
+`Server.Configuration.maximumSubscriptionStreams` (1000) caps the open streams and `maximumResourceSubscriptions` (256) the URIs, and the task ids, of one stream; duplicates are dropped before the acknowledgement.
 
 ### Listening from the client
 
@@ -434,8 +434,8 @@ Errors:
 | -32601 from the server | A handshake-era request for `subscriptions/listen`. |
 | -32600 from `subscribeToResource` | The server did not honor the URI (no `resources.subscribe`). |
 | -32603 "ended before it was acknowledged" | The server answered the listen request without an acknowledgement. |
-| -32600 "Too many open subscriptions/listen streams" | The server has `maxSubscriptionStreams` streams open. |
-| -32602 from the server | The filter names more than `maxResourceSubscriptions` URIs, or a URI longer than 4096 bytes. |
+| -32600 "Too many open subscriptions/listen streams" | The server has `maximumSubscriptionStreams` streams open. |
+| -32602 from the server | The filter names more than `maximumResourceSubscriptions` URIs, or a URI longer than 4096 bytes. |
 | HTTP 406 | A listen POST whose `Accept` lacks `text/event-stream`. |
 
 ## Authorization

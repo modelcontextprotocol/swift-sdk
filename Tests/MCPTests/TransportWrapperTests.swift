@@ -480,7 +480,7 @@ struct TransportWrapperForwardingTests {
             // A strict server refuses requests before `initialize`, unless the
             // transport is sessionless.
             let server = Server(
-                name: "s", version: "1", capabilities: .init(tools: .init()), configuration: .init(strict: true))
+                name: "s", version: "1", capabilities: .init(tools: .init()), configuration: .init(isStrict: true))
             await server.withMethodHandler(ListTools.self) { _ in
                 .init(tools: [Tool(name: "t", description: nil, inputSchema: ["type": "object"])])
             }

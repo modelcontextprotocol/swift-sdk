@@ -549,8 +549,8 @@ struct SubscriptionTests {
     @Test("subscribedResourceURIs lists handshake subscriptions until unsubscribe or disconnect")
     func testHandshakeSubscribedResourceURIs() async throws {
         let server = makeListenServer()
-        await server.withMethodHandler(ResourceSubscribe.self) { _ in Empty() }
-        await server.withMethodHandler(ResourceUnsubscribe.self) { _ in Empty() }
+        await server.withMethodHandler(SubscribeToResource.self) { _ in Empty() }
+        await server.withMethodHandler(UnsubscribeFromResource.self) { _ in Empty() }
         let client = try await connect(server, mode: .handshake)
         defer { Task { await server.stop() } }
 
@@ -568,8 +568,8 @@ struct SubscriptionTests {
     @Test("Handshake subscriptions keep canonically equivalent URIs distinct")
     func testHandshakeSubscriptionsMatchExactScalars() async throws {
         let server = makeListenServer()
-        await server.withMethodHandler(ResourceSubscribe.self) { _ in Empty() }
-        await server.withMethodHandler(ResourceUnsubscribe.self) { _ in Empty() }
+        await server.withMethodHandler(SubscribeToResource.self) { _ in Empty() }
+        await server.withMethodHandler(UnsubscribeFromResource.self) { _ in Empty() }
         let client = try await connect(server, mode: .handshake)
         defer { Task { await client.disconnect(); await server.stop() } }
 
@@ -599,11 +599,11 @@ struct SubscriptionTests {
     @Test("A refused resources/subscribe isn't listed, and a refused resources/unsubscribe keeps its URI")
     func testHandshakeRefusedSubscription() async throws {
         let server = makeListenServer()
-        await server.withMethodHandler(ResourceSubscribe.self) { params in
+        await server.withMethodHandler(SubscribeToResource.self) { params in
             guard params.uri == "test://a" else { throw MCPError.invalidParams("No resource at \(params.uri)") }
             return Empty()
         }
-        await server.withMethodHandler(ResourceUnsubscribe.self) { _ in
+        await server.withMethodHandler(UnsubscribeFromResource.self) { _ in
             throw MCPError.internalError("Unsubscribe failed")
         }
         let client = try await connect(server, mode: .handshake)
@@ -913,7 +913,7 @@ struct SubscriptionTests {
         let server = Server(
             name: "listen", version: "1.0",
             capabilities: .init(resources: .init(subscribe: true), tools: .init(listChanged: true)),
-            configuration: .init(maxSubscriptionStreams: 1, maxResourceSubscriptions: 2))
+            configuration: .init(maximumSubscriptionStreams: 1, maximumResourceSubscriptions: 2))
         let client = try await connect(server)
         defer { Task { await client.disconnect(); await server.stop() } }
 
@@ -959,7 +959,7 @@ struct SubscriptionTests {
         await subscription.cancel()
     }
 
-    @Test("notify(_:to:) reaches only the streams of matching callers")
+    @Test("notify(_:where:) reaches only the streams of matching callers")
     func testTargetedNotify() async throws {
         let server = makeListenServer()
         let first = try await connect(server)
@@ -970,8 +970,8 @@ struct SubscriptionTests {
             await inbox.add(message.params.uri, message.meta?.subscriptionID)
         }
         let subscription = try await first.listen(for: .init(resourceSubscriptions: ["test://a"]))
-        try await server.notify(ResourceUpdatedNotification.message(.init(uri: "test://a")), to: { _ in false })
-        try await server.notify(ResourceUpdatedNotification.message(.init(uri: "test://a")), to: { $0.clientInfo?.name == "probe" })
+        try await server.notify(ResourceUpdatedNotification.message(.init(uri: "test://a")), where: { _ in false })
+        try await server.notify(ResourceUpdatedNotification.message(.init(uri: "test://a")), where: { $0.clientInfo?.name == "probe" })
         #expect(await eventually { await inbox.received.count == 1 })
         try await Task.sleep(for: .milliseconds(30))
         #expect(await inbox.received.count == 1)

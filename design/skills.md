@@ -96,7 +96,7 @@ and links that resolve outside the directory are skipped; a file that is also th
 another (`a` and `a/b`) is refused. `InMemorySkillCatalog` (an actor) serves packages, pages
 listings and directories, and derives directory resources from the file paths: each skill's
 root and subdirectories, and the prefixes (`skill://acme`). Of packages with the same skill URI
-the last is kept, by `init` and `setSkills(_:)` alike, so the entry, the bytes and the
+the last is kept, by `init` and `replaceSkills(with:)` alike, so the entry, the bytes and the
 directories come from one package. Its cursors are offsets; one past the end is -32602. Text that is
 UTF-8 with a textual MIME type is sent as `text`, anything else as `blob`; the digest covers the
 bytes either way. MIME types come from an extension table (no UTType on Linux).
@@ -178,5 +178,5 @@ plain `resources/read` of a `SKILL.md` as a load.
   digest. A protocol for it can come later without changing the loader's API.
 - The SEP leaves cache hints on `skills/get` open; the SDK sends them, as the harness requires.
 - `SkillPackage` reads a directory once; serving a changed directory means building new packages,
-  `setSkills(_:)` and a `ResourceListChangedNotification`.
+  `replaceSkills(with:)` and a `ResourceListChangedNotification`.
 - No interop: no other SDK implements the extension.

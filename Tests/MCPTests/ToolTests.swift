@@ -585,6 +585,25 @@ struct ToolTests {
         }
     }
 
+    @Test("CallTool.Result(structuredContent:) disambiguates Value? and Encodable overloads")
+    func testCallToolResultStructuredContentOverloads() throws {
+        // Value literal and nil pick the non-throwing Value? overload (no `try` required).
+        let literal = CallTool.Result(structuredContent: ["a": 1])
+        #expect(literal.structuredContent == .object(["a": .int(1)]))
+
+        let empty = CallTool.Result(structuredContent: nil)
+        #expect(empty.structuredContent == nil)
+
+        // An Encodable-only struct picks the throwing `some Encodable` overload.
+        struct EncodableOnly: Encodable {
+            let answer: Int
+            let label: String
+        }
+        let encoded = try CallTool.Result(structuredContent: EncodableOnly(answer: 42, label: "ok"))
+        #expect(encoded.structuredContent == .object(["answer": .int(42), "label": .string("ok")]))
+        #expect(try wireString(encoded) == #"{"content":[],"structuredContent":{"answer":42,"label":"ok"}}"#)
+    }
+
     @Test("ToolListChanged notification name validation")
     func testToolListChangedNotification() throws {
         #expect(ToolListChangedNotification.name == "notifications/tools/list_changed")

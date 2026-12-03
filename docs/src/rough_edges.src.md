@@ -14,7 +14,7 @@ will change in a later major version.
   **Workaround**: route `initialize` clients to a
   `StatefulHTTPServerTransport`, with one `Server` per session.
 
-- `Configuration.strict` defaults to `false`: in the handshake era a server
+- `Configuration.isStrict` defaults to `false`: in the handshake era a server
   serves requests sent before `initialize`.
 
 - In the handshake era, `requestSampling` and `requestElicitation` send the

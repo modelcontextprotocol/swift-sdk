@@ -444,7 +444,7 @@ import MCP
             #if os(macOS)
                 let server = try await toolset.makeMCPServer()
                 try await server.start(transport: StdioTransport())
-                try await server.waitUntilCompleted()
+                try await server.waitUntilFinished()
             #else
                 FileHandle.standardError.write(
                     Data("Stdio MCP server mode requires macOS.\n".utf8))

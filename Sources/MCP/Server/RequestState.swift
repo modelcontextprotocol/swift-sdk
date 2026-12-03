@@ -7,7 +7,7 @@ import class Foundation.JSONDecoder
 import class Foundation.JSONEncoder
 
 /// Thrown by a ``RequestStateCodec`` for a token it did not mint unchanged.
-public struct InvalidRequestState: Error, Hashable, Sendable {
+public struct InvalidRequestStateError: Error, Hashable, Sendable {
     /// A reason for the server log. It is never sent to the client.
     public let reason: String
 
@@ -22,7 +22,7 @@ public struct InvalidRequestState: Error, Hashable, Sendable {
 /// The server stamps and checks the claims (expiry, request binding,
 /// audience, principal) itself. A codec provides integrity and, ideally,
 /// confidentiality: `unseal(seal(payload))` returns `payload`, and `unseal`
-/// throws ``InvalidRequestState`` for any token the codec did not mint
+/// throws ``InvalidRequestStateError`` for any token the codec did not mint
 /// unchanged. Both methods are synchronous, so cache key material instead of
 /// calling a key service for each token.
 public protocol RequestStateCodec: Sendable {
@@ -95,7 +95,7 @@ public struct AESGCMRequestStateCodec: RequestStateCodec {
 
     /// Encrypts `payload` under the first key and returns a `v1.` token.
     public func seal(_ payload: Data) throws -> String {
-        guard let key = ring[sealingKeyID] else { throw InvalidRequestState("no sealing key") }
+        guard let key = ring[sealingKeyID] else { throw InvalidRequestStateError("no sealing key") }
         let box = try AES.GCM.seal(
             payload, using: key, authenticating: Data(Self.prefix.utf8) + sealingKeyID)
         return Self.prefix + (sealingKeyID + box.nonce + box.ciphertext + box.tag).base64URLEncodedString()
@@ -103,15 +103,15 @@ public struct AESGCMRequestStateCodec: RequestStateCodec {
 
     /// Decrypts a token sealed under any key of the codec.
     ///
-    /// - Throws: ``InvalidRequestState`` for a malformed token, an unknown key or
+    /// - Throws: ``InvalidRequestStateError`` for a malformed token, an unknown key or
     ///   a failed authentication.
     public func unseal(_ token: String) throws -> Data {
         guard token.hasPrefix(Self.prefix),
             let raw = Data(base64URLEncoded: String(token.dropFirst(Self.prefix.count))),
             raw.count >= Self.keyIDLength + Self.nonceLength + Self.tagLength
-        else { throw InvalidRequestState("malformed") }
+        else { throw InvalidRequestStateError("malformed") }
         let keyID = raw.prefix(Self.keyIDLength)
-        guard let key = ring[Data(keyID)] else { throw InvalidRequestState("unknown key") }
+        guard let key = ring[Data(keyID)] else { throw InvalidRequestStateError("unknown key") }
         let body = raw.dropFirst(Self.keyIDLength)
         do {
             let box = try AES.GCM.SealedBox(
@@ -120,7 +120,7 @@ public struct AESGCMRequestStateCodec: RequestStateCodec {
                 tag: body.suffix(Self.tagLength))
             return try AES.GCM.open(box, using: key, authenticating: Data(Self.prefix.utf8) + keyID)
         } catch {
-            throw InvalidRequestState("seal")
+            throw InvalidRequestStateError("seal")
         }
     }
 }
@@ -262,7 +262,7 @@ struct RequestStateBoundary: Sendable {
     /// Verifies a token for a round of `method`, returning the plaintext.
     /// `binding` is computed only once the token is authenticated.
     ///
-    /// - Throws: ``InvalidRequestState`` with the reason.
+    /// - Throws: ``InvalidRequestStateError`` with the reason.
     func unseal(
         _ token: String, method: String, binding: () -> Binding, context: Server.HandlerContext?,
         now: Date = Date()
@@ -270,31 +270,31 @@ struct RequestStateBoundary: Sendable {
         let payload: Data
         do {
             payload = try protection.codec.unseal(token)
-        } catch let error as InvalidRequestState {
+        } catch let error as InvalidRequestStateError {
             throw error
         } catch {
-            throw InvalidRequestState("codec error: \(error)")
+            throw InvalidRequestStateError("codec error: \(error)")
         }
         guard let claims = try? JSONDecoder().decode(Claims.self, from: payload),
             claims.v == Self.envelopeVersion
-        else { throw InvalidRequestState("malformed") }
+        else { throw InvalidRequestStateError("malformed") }
         let time = now.timeIntervalSince1970
-        guard claims.iat <= time + Self.futureSkew else { throw InvalidRequestState("issued in the future") }
-        guard time < claims.exp else { throw InvalidRequestState("expired") }
+        guard claims.iat <= time + Self.futureSkew else { throw InvalidRequestStateError("issued in the future") }
+        guard time < claims.exp else { throw InvalidRequestStateError("expired") }
         let expected = binding()
         // By code points: a canonically equivalent method or target is
         // another request on the wire.
         guard claims.m.isExactly(method), claims.t.isExactly(expected.target), claims.a == expected.digest else {
-            throw InvalidRequestState("request binding")
+            throw InvalidRequestStateError("request binding")
         }
-        guard claims.aud.isExactly(audience) else { throw InvalidRequestState("audience") }
+        guard claims.aud.isExactly(audience) else { throw InvalidRequestStateError("audience") }
         switch (claims.p, principal(context)) {
         case (nil, nil):
             break
         case (let claim?, let principal?):
-            guard Self.principalMatches(claim, principal) else { throw InvalidRequestState("principal") }
+            guard Self.principalMatches(claim, principal) else { throw InvalidRequestStateError("principal") }
         default:
-            throw InvalidRequestState("principal")
+            throw InvalidRequestStateError("principal")
         }
         return Verified(state: claims.s, tokenID: claims.jti, expiry: Date(timeIntervalSince1970: claims.exp))
     }

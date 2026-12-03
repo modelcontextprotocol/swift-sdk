@@ -15,7 +15,7 @@ import MCP
         // snippet: transport-stdio-server
         let server = Server(name: "example", version: "1.0.0", capabilities: .init(tools: .init()))
         try await server.start(transport: StdioTransport())
-        try await server.waitUntilCompleted()
+        try await server.waitUntilFinished()
         // endsnippet
     }
 #endif

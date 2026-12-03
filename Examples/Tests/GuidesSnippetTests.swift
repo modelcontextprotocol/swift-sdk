@@ -250,7 +250,7 @@ struct GuidesSnippetTests {
         #expect(responseBody(.error(statusCode: 404, .methodNotFound(nil))) == Data("404 -32601".utf8))
 
         let saved = try JSONDecoder().decode(Server.Configuration.self, from: Data(#"{"strict":true}"#.utf8))
-        #expect(saved.strict)
+        #expect(saved.isStrict)
         #expect(saved.protocolVersions == Version.stateless + Version.handshake)
         let client = try JSONDecoder().decode(Client.Configuration.self, from: Data(#"{"strict":true}"#.utf8))
         #expect(client.isStrict)

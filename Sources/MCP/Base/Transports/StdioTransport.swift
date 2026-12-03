@@ -50,7 +50,7 @@ import Synchronization
     /// The end of the input finishes the receive stream normally. A read that fails, for
     /// example with `EIO`, finishes it by throwing ``MCPError/transportError(_:)`` with the
     /// error, so a ``Client`` fails its pending requests with that error instead of
-    /// ``MCPError/connectionClosed``, and ``Server/waitUntilCompleted()`` throws it.
+    /// ``MCPError/connectionClosed``, and ``Server/waitUntilFinished()`` throws it.
     ///
     /// - Important: This transport is available on Apple platforms, Linux distributions with
     ///   glibc (Ubuntu, Debian, Fedora, CentOS, RHEL), and the static Linux SDK (musl).

@@ -63,8 +63,8 @@ func watchNotes(_ client: Client) async throws -> Set<String> {
 }
 
 /// Builds the subscription requests by hand, as a proxy that forwards them does.
-func subscriptionRequests(uri: String) -> (Request<ResourceSubscribe>, Request<ResourceUnsubscribe>) {
-    (ResourceSubscribe.request(.init(uri: uri)), ResourceUnsubscribe.request(.init(uri: uri)))
+func subscriptionRequests(uri: String) -> (Request<SubscribeToResource>, Request<UnsubscribeFromResource>) {
+    (SubscribeToResource.request(.init(uri: uri)), UnsubscribeFromResource.request(.init(uri: uri)))
 }
 
 // MARK: - Logging

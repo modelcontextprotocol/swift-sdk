@@ -762,12 +762,12 @@ struct ClientTests {
             await transport.queue(data: try JSONEncoder().encode(reply))
         }
 
-        let subscribed = Task { try await answer(ResourceSubscribe.name, at: 3) }
+        let subscribed = Task { try await answer(SubscribeToResource.name, at: 3) }
         try await client.subscribeToResource(uri: "test://a")
         try await subscribed.value
         #expect(await client.subscribedResourceURIs == ["test://a"])
 
-        let unsubscribed = Task { try await answer(ResourceUnsubscribe.name, at: 4) }
+        let unsubscribed = Task { try await answer(UnsubscribeFromResource.name, at: 4) }
         try await client.unsubscribeFromResource(uri: "test://a")
         try await unsubscribed.value
         #expect(await client.subscribedResourceURIs.isEmpty)

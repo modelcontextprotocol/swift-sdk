@@ -167,8 +167,8 @@ private func makeDemoServer(
     }
     // Methods that exist only before 2026-07-28.
     await server.withMethodHandler(SetLoggingLevel.self) { _ in Empty() }
-    await server.withMethodHandler(ResourceSubscribe.self) { _ in Empty() }
-    await server.withMethodHandler(ResourceUnsubscribe.self) { _ in Empty() }
+    await server.withMethodHandler(SubscribeToResource.self) { _ in Empty() }
+    await server.withMethodHandler(UnsubscribeFromResource.self) { _ in Empty() }
     return server
 }
 

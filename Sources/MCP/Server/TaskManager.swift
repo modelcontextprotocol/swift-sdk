@@ -302,10 +302,10 @@ public actor TaskManager {
         /// Finished tasks do not count: they stay in the store, with their
         /// results, until their lifetime ends, so ``maximumTimeToLive`` bounds how
         /// long ``InMemoryTaskStore`` keeps them.
-        public var maxActiveTasks: Int
+        public var maximumActiveTasks: Int
         /// The most tasks one principal may run at once; applies only when
         /// tasks are bound to principals.
-        public var maxActiveTasksPerPrincipal: Int
+        public var maximumActiveTasksPerPrincipal: Int
         /// Whether the server that created a 2025-11-25 task sends
         /// `notifications/tasks/status` when its status changes.
         public var sendsStatusNotifications: Bool
@@ -315,15 +315,15 @@ public actor TaskManager {
             defaultTimeToLive: Duration? = .seconds(3600),
             maximumTimeToLive: Duration? = .seconds(86_400),
             pollInterval: Duration = .seconds(1),
-            maxActiveTasks: Int = 1000,
-            maxActiveTasksPerPrincipal: Int = 100,
+            maximumActiveTasks: Int = 1000,
+            maximumActiveTasksPerPrincipal: Int = 100,
             sendsStatusNotifications: Bool = true
         ) {
             self.defaultTimeToLive = defaultTimeToLive
             self.maximumTimeToLive = maximumTimeToLive
             self.pollInterval = pollInterval
-            self.maxActiveTasks = maxActiveTasks
-            self.maxActiveTasksPerPrincipal = maxActiveTasksPerPrincipal
+            self.maximumActiveTasks = maximumActiveTasks
+            self.maximumActiveTasksPerPrincipal = maximumActiveTasksPerPrincipal
             self.sendsStatusNotifications = sendsStatusNotifications
         }
     }
@@ -407,7 +407,7 @@ public actor TaskManager {
     /// Completes a task with the result of its request, for work the
     /// application runs outside the task, and cancels the task's work. A
     /// task that already finished is unchanged.
-    public func complete(_ id: String, with result: CallTool.Result) async throws {
+    public func complete(id: String, with result: CallTool.Result) async throws {
         let value = try Value(result)
         work.removeValue(forKey: ExactString(id))?.cancel()
         await finish(id, .result(value))
@@ -415,7 +415,7 @@ public actor TaskManager {
 
     /// Fails a task with a protocol error and cancels its work. A task that
     /// already finished is unchanged.
-    public func fail(_ id: String, with error: MCPError) async throws {
+    public func fail(id: String, with error: MCPError) async {
         work.removeValue(forKey: ExactString(id))?.cancel()
         await finish(id, .error(error))
     }
@@ -423,7 +423,7 @@ public actor TaskManager {
     /// Cancels a task and its work. Returns the task, or `nil` when it does
     /// not exist; a task that already finished is returned unchanged.
     @discardableResult
-    public func cancel(_ id: String) async throws -> TaskRecord? {
+    public func cancel(id: String) async throws -> TaskRecord? {
         guard var record = try await current(id) else { return nil }
         guard !record.status.isTerminal else { return record }
         let key = ExactString(record.id)
@@ -499,12 +499,12 @@ public actor TaskManager {
     }
 
     private func hasCapacity(for owner: String?) -> Bool {
-        guard active.count < configuration.maxActiveTasks else { return false }
+        guard active.count < configuration.maximumActiveTasks else { return false }
         // Without a principal hook every task has the same owner: only the overall limit applies.
         let exactOwner = owner.map(ExactString.init)
         return !bindsPrincipals
             || active.values.filter({ $0.owner.map(ExactString.init) == exactOwner }).count
-                < configuration.maxActiveTasksPerPrincipal
+                < configuration.maximumActiveTasksPerPrincipal
     }
 
     /// Runs the work of a created task.
@@ -946,7 +946,7 @@ public struct TaskContext: Sendable {
     /// The task's identifier; `nil` when the work runs inline.
     public let taskID: String?
     /// The context of the request that started the work.
-    public let request: Server.HandlerContext
+    public let handlerContext: Server.HandlerContext
 
     let manager: TaskManager?
     /// Sends input requests to the client directly (handshake connections).
@@ -955,11 +955,11 @@ public struct TaskContext: Sendable {
     var progress: ProgressReporter?
 
     init(
-        taskID: String?, request: Server.HandlerContext, manager: TaskManager?, bridge: InputBridge?,
+        taskID: String?, handlerContext: Server.HandlerContext, manager: TaskManager?, bridge: InputBridge?,
         progress: ProgressReporter? = nil
     ) {
         self.taskID = taskID
-        self.request = request
+        self.handlerContext = handlerContext
         self.manager = manager
         self.bridge = bridge
         self.progress = progress
@@ -988,7 +988,8 @@ public struct TaskContext: Sendable {
     ///   requests need; -32603 when a sampling request breaks the message
     ///   rules for tools; `CancellationError` when the task is cancelled.
     public func requestInput(_ requests: [String: InputRequest]) async throws -> [String: InputResponse] {
-        try Server.checkInputRequests(requests, method: request.method ?? CallTool.name, declared: request.clientCapabilities)
+        try Server.checkInputRequests(
+            requests, method: handlerContext.method ?? CallTool.name, declared: handlerContext.clientCapabilities)
         if let taskID, let manager {
             return try await manager.requestInput(taskID, requests)
         }
@@ -1013,12 +1014,12 @@ public struct TaskContext: Sendable {
     }
 
     /// Suspends until the task finishes, for work that hands the task to
-    /// another system, which finishes it with ``TaskManager/complete(_:with:)``
-    /// or ``TaskManager/fail(_:with:)``. Then throws `CancellationError`; the
+    /// another system, which finishes it with ``TaskManager/complete(id:with:)``
+    /// or ``TaskManager/fail(id:with:)``. Then throws `CancellationError`; the
     /// task keeps the outcome it was given.
     ///
     /// - Throws: -32603 when the work runs inline, where nothing can finish it.
-    public func untilFinished() async throws -> CallTool.Result {
+    public func waitUntilFinished() async throws -> Never {
         guard isTask else { throw MCPError.internalError("The work does not run as a task") }
         while true { try await Task.sleep(for: .seconds(3600)) }
     }
@@ -1083,7 +1084,8 @@ extension Server.HandlerContext {
         plain.progressReporter = nil
         guard let runtime = taskRuntime, runtime.accepted, let protocolVersion else {
             return try await body(
-                TaskContext(taskID: nil, request: plain, manager: nil, bridge: inputBridge, progress: progressReporter))
+                TaskContext(
+                    taskID: nil, handlerContext: plain, manager: nil, bridge: inputBridge, progress: progressReporter))
         }
         guard
             let record = try await runtime.manager.create(
@@ -1094,11 +1096,12 @@ extension Server.HandlerContext {
                 throw MCPError.internalError("Too many tasks are running; try again later")
             }
             return try await body(
-                TaskContext(taskID: nil, request: plain, manager: nil, bridge: inputBridge, progress: progressReporter))
+                TaskContext(
+                    taskID: nil, handlerContext: plain, manager: nil, bridge: inputBridge, progress: progressReporter))
         }
         await runtime.created?(record)
         let context = TaskContext(
-            taskID: record.id, request: plain, manager: runtime.manager, bridge: nil,
+            taskID: record.id, handlerContext: plain, manager: runtime.manager, bridge: nil,
             progress: runtime.generation == .v1 ? progressReporter : nil)
         await runtime.manager.start(record.id, body, context: context)
         return CallTool.Result.creating(record.snapshot(detailed: false))
@@ -1116,7 +1119,8 @@ extension Server {
     ) async throws -> CallTool.Result {
         guard let context = currentHandlerContext else {
             return try await body(
-                TaskContext(taskID: nil, request: .init(id: .string(""), httpContext: nil), manager: nil, bridge: nil))
+                TaskContext(
+                    taskID: nil, handlerContext: .init(id: .string(""), httpContext: nil), manager: nil, bridge: nil))
         }
         return try await context.runAsTask(timeToLive: timeToLive, pollInterval: pollInterval, body)
     }
