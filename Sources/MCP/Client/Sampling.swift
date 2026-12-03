@@ -94,20 +94,16 @@ public enum Sampling {
                 /// and number formatting may change.
                 case unknown(type: String, Value)
 
-                /// Creates image content from a base64-encoded string.
-                ///
-                /// If `data` is not valid base64, this shim stores empty `Data()`.
-                @available(*, deprecated, message: "Pass Data directly with .image(_:mimeType:) instead")
+                /// Replaced by ``image(_:mimeType:)``.
+                @available(*, unavailable, message: "Pass Data directly with .image(_:mimeType:) instead")
                 public static func image(data: String, mimeType: String) -> Self {
-                    .image(Data(lenientBase64Encoded: data) ?? Data(), mimeType: mimeType)
+                    fatalError()
                 }
 
-                /// Creates audio content from a base64-encoded string.
-                ///
-                /// If `data` is not valid base64, this shim stores empty `Data()`.
-                @available(*, deprecated, message: "Pass Data directly with .audio(_:mimeType:) instead")
+                /// Replaced by ``audio(_:mimeType:)``.
+                @available(*, unavailable, message: "Pass Data directly with .audio(_:mimeType:) instead")
                 public static func audio(data: String, mimeType: String) -> Self {
-                    .audio(Data(lenientBase64Encoded: data) ?? Data(), mimeType: mimeType)
+                    fatalError()
                 }
             }
 
@@ -137,12 +133,10 @@ public enum Sampling {
                 .single(.image(data, mimeType: mimeType))
             }
 
-            /// Creates content from a base64-encoded image string.
-            ///
-            /// If `data` is not valid base64, this shim stores empty `Data()`.
-            @available(*, deprecated, message: "Pass Data directly with .image(_:mimeType:) instead")
+            /// Replaced by ``image(_:mimeType:)``.
+            @available(*, unavailable, message: "Pass Data directly with .image(_:mimeType:) instead")
             public static func image(data: String, mimeType: String) -> Content {
-                .single(.image(Data(lenientBase64Encoded: data) ?? Data(), mimeType: mimeType))
+                fatalError()
             }
 
             /// Creates content from audio bytes, sent base64-encoded.
@@ -150,12 +144,10 @@ public enum Sampling {
                 .single(.audio(data, mimeType: mimeType))
             }
 
-            /// Creates content from a base64-encoded audio string.
-            ///
-            /// If `data` is not valid base64, this shim stores empty `Data()`.
-            @available(*, deprecated, message: "Pass Data directly with .audio(_:mimeType:) instead")
+            /// Replaced by ``audio(_:mimeType:)``.
+            @available(*, unavailable, message: "Pass Data directly with .audio(_:mimeType:) instead")
             public static func audio(data: String, mimeType: String) -> Content {
-                .single(.audio(Data(lenientBase64Encoded: data) ?? Data(), mimeType: mimeType))
+                fatalError()
             }
         }
     }
@@ -313,20 +305,16 @@ public enum Sampling {
             /// and number formatting may change.
             case unknown(type: String, Value)
 
-            /// Creates image content from a base64-encoded string.
-            ///
-            /// If `data` is not valid base64, this shim stores empty `Data()`.
-            @available(*, deprecated, message: "Pass Data directly with .image(_:mimeType:) instead")
+            /// Replaced by ``image(_:mimeType:)``.
+            @available(*, unavailable, message: "Pass Data directly with .image(_:mimeType:) instead")
             public static func image(data: String, mimeType: String) -> Self {
-                .image(Data(lenientBase64Encoded: data) ?? Data(), mimeType: mimeType)
+                fatalError()
             }
 
-            /// Creates audio content from a base64-encoded string.
-            ///
-            /// If `data` is not valid base64, this shim stores empty `Data()`.
-            @available(*, deprecated, message: "Pass Data directly with .audio(_:mimeType:) instead")
+            /// Replaced by ``audio(_:mimeType:)``.
+            @available(*, unavailable, message: "Pass Data directly with .audio(_:mimeType:) instead")
             public static func audio(data: String, mimeType: String) -> Self {
-                .audio(Data(lenientBase64Encoded: data) ?? Data(), mimeType: mimeType)
+                fatalError()
             }
         }
 

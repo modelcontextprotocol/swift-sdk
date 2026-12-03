@@ -28,15 +28,17 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
 - Binary `image` and `audio` cases on `Tool.Content`, `Prompt.Message.Content`,
   `Sampling.Message.Content.ContentBlock` and `Sampling.ToolResultContent.ContentBlock`, along
   with `Sampling.Message.Content.image(_:mimeType:)` and `.audio(_:mimeType:)`, now take
-  unlabeled `Data` instead of a base64 `String` (`data:`). Deprecated `data: String` forwarding
-  factories remain for 0.12.1 construction call sites; pattern matches bind `Data`.
+  unlabeled `Data` instead of a base64 `String` (`data:`). The old `data: String` factories are
+  unavailable with compiler diagnostics; pattern matches bind `Data`.
 - `Resource.Content` replaces its stored `text: String?` and `blob: String?` properties with
-  `body: Resource.Content.Body` (`.text(String)` or `.blob(Data)`). Deprecated `text` and `blob`
-  computed properties remain as forwarding shims.
+  `body: Resource.Content.Body` (`.text(String)` or `.blob(Data)`). `text` and `blob` are
+  unavailable with compiler diagnostics pointing to `body`.
 - `Value.data(mimeType:_:)` is removed: every JSON string, including `data:` URLs, decodes as
-  `Value.string`. Parse and format `data:` URLs explicitly with `DataURL`; deprecated
-  `Value.dataValue`, `Data.isDataURL(string:)`, `Data.parseDataURL(_:)` and
-  `Data.dataURLEncoded(mimeType:)` shims forward to `DataURL`.
+  `Value.string`. Parse and format `data:` URLs explicitly with `DataURL`; `Value.dataValue`,
+  `Data.isDataURL(string:)`, `Data.parseDataURL(_:)` and `Data.dataURLEncoded(mimeType:)` are
+  unavailable with compiler diagnostics pointing to `DataURL`.
+- `Server.cancelRequest(_:reason:)` is removed (unavailable with a compiler diagnostic); cancel the
+  task awaiting `requestSampling`, `requestElicitation`, or `listRoots` instead.
 - `HTTPClientTransport` throws `transportError(HTTPStatusError)` and
   `transportError(OAuthAuthorizationError)` instead of `internalError` with a message.
 - `HTTPClientAuthorizer` is no longer class-bound (`Sendable`, not `AnyObject`):
@@ -332,9 +334,8 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 - A response the client cannot decode (an error `code` that is a string, no `jsonrpc`) fails the
   request it names with `internalError("The server sent an invalid response")` instead of leaving
   it to wait for its timeout, and the warning logs a sanitized prefix, not the whole message.
-- `DataURL` (and the deprecated `Data.isDataURL(string:)` and `Data.parseDataURL(_:)` shims)
-  accepts only an empty or `type/subtype` media type made of RFC 2045 tokens (RFC 2397 §3), so
-  prose such as `data: 3 rows, 2 columns` is rejected.
+- `DataURL` accepts only an empty or `type/subtype` media type made of RFC 2045 tokens
+  (RFC 2397 §3), so prose such as `data: 3 rows, 2 columns` is rejected.
 - Outbound millisecond duration conversions (`ttl`, `ttlMs`, `pollInterval`, `pollIntervalMs`) clamp
   negative durations to `0` and saturate at `Int.max` instead of trapping on overflow, while lenient
   decoding returns `nil` for negative or out-of-range values and clamps values above `Int.max` on
@@ -399,8 +400,8 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   cache, nor do the sessions the OAuth requests run in. `ServerCard.fetch(from:session:)` on
   Linux therefore no longer answers from the session's cache; `fetch(from:ifNoneMatch:session:)`
   revalidates a card the caller kept.
-- From `main` after 0.12.1: `DataURL` (and the deprecated `Data.parseDataURL(_:)` shim) reads
-  `;base64` from the header only and decodes any percent-escaped byte (#309, #310); `client_secret_basic` percent-encodes the client
+- From `main` after 0.12.1: `DataURL` reads `;base64` from the header only and decodes any
+  percent-escaped byte (#309, #310); `client_secret_basic` percent-encodes the client
   credentials (RFC 6749 §2.3.1, #300); PKCE verifier characters are uniformly distributed (#303);
   `WWW-Authenticate` parameter values unescape every quoted pair, not only `\"` (#305);
   `NetworkTransport` without reconnection cancels its connection when the receive loop gives up,
@@ -434,13 +435,3 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   [docs/rough_edges.md](docs/rough_edges.md#deprecated-by-the-specification).
 - `CreateSamplingMessage.ToolChoice.init(mode:)` with an optional mode: pass a `Mode`. With an
   optional parameter, `.none` is `nil`, which is `auto`.
-- `Server.cancelRequest(_:reason:)`: cancel the task awaiting `requestSampling`,
-  `requestElicitation`, or `listRoots` instead.
-- `Resource.Content.text` and `Resource.Content.blob`: switch on `body` (`.text(String)` or
-  `.blob(Data)`).
-- `Value.dataValue`, `Data.isDataURL(string:)`, `Data.parseDataURL(_:)` and
-  `Data.dataURLEncoded(mimeType:)`: use `DataURL`.
-- String-based `.image(data:mimeType:...)` and `.audio(data:mimeType:...)` factories on
-  `Tool.Content`, `Prompt.Message.Content`, `Sampling.Message.Content`,
-  `Sampling.Message.Content.ContentBlock` and `Sampling.ToolResultContent.ContentBlock`: pass
-  `Data` directly with `.image(_:mimeType:...)` or `.audio(_:mimeType:...)`.

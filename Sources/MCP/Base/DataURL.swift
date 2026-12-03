@@ -257,38 +257,24 @@ extension DataURL: Codable {
     }
 }
 
-// MARK: - Deprecated Data helpers
+// MARK: - Unavailable 0.12.1 Data helpers
 
 extension Data {
-    /// Returns whether `string` is a valid `data:` URL (RFC 2397).
-    ///
-    /// - Parameter string: The string to check.
-    /// - Returns: `true` if `string` parses as a ``DataURL``, otherwise `false`.
-    /// - SeeAlso: ``DataURL``
-    @available(*, deprecated, message: "Use DataURL(_:) != nil instead")
+    /// Replaced by ``DataURL/init(_:)``.
+    @available(*, unavailable, message: "Use DataURL(_:) != nil instead")
     public static func isDataURL(string: String) -> Bool {
-        DataURL(string) != nil
+        fatalError()
     }
 
-    /// Parses a `data:` URL string into its normalized MIME type and decoded bytes.
-    ///
-    /// - Parameter string: The `data:` URL string to parse.
-    /// - Returns: A tuple of the normalized MIME type and decoded bytes, or `nil` if `string`
-    ///   is not a valid `data:` URL.
-    /// - SeeAlso: ``DataURL``
-    @available(*, deprecated, message: "Use DataURL(_:) instead")
+    /// Replaced by ``DataURL/init(_:)``.
+    @available(*, unavailable, message: "Use DataURL(_:) instead")
     public static func parseDataURL(_ string: String) -> (mimeType: String, data: Data)? {
-        guard let url = DataURL(string) else { return nil }
-        return (mimeType: url.mimeType, data: url.data)
+        fatalError()
     }
 
-    /// Encodes the bytes as a base64 `data:` URL string with an optional MIME type.
-    ///
-    /// - Parameter mimeType: The MIME type of the bytes; defaults to `text/plain` when `nil`.
-    /// - Returns: A `data:` URL string representation of the bytes.
-    /// - SeeAlso: ``DataURL``
-    @available(*, deprecated, message: "Use DataURL(data:mimeType:).description instead")
+    /// Replaced by ``DataURL/init(data:mimeType:)``.
+    @available(*, unavailable, message: "Use DataURL(data:mimeType:).description instead")
     public func dataURLEncoded(mimeType: String? = nil) -> String {
-        DataURL(data: self, mimeType: mimeType ?? "text/plain").description
+        fatalError()
     }
 }

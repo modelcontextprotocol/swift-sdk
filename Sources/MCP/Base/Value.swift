@@ -94,13 +94,9 @@ public enum Value: Hashable, Sendable {
         return value
     }
 
-    /// Parses the value as a `data:` URL when it is a ``string(_:)``, returning its MIME type
-    /// and decoded bytes, or `nil` otherwise.
-    @available(*, deprecated, message: "Parse with DataURL(_:) instead")
-    public var dataValue: (mimeType: String?, Data)? {
-        guard case .string(let string) = self, let url = DataURL(string) else { return nil }
-        return (mimeType: url.mimeType, url.data)
-    }
+    /// Removed in 1.0: parse string values explicitly with ``DataURL/init(_:)``.
+    @available(*, unavailable, message: "Parse with DataURL(_:) instead")
+    public var dataValue: (mimeType: String?, Data)? { fatalError() }
 
     /// Returns the `[Value]` value if the value is an `array`,
     /// otherwise returns `nil`.

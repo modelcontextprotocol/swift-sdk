@@ -920,3 +920,7 @@ extension ServerCardValidator: SynchronousRequestValidator {
         response(to: request)
     }
 }
+
+/// Removed in 1.0: pass `[any HTTPRequestValidator]` directly to `validators:` instead.
+@available(*, unavailable, message: "Pass [any HTTPRequestValidator] directly to validators: instead")
+public protocol HTTPRequestValidationPipeline: Sendable {}

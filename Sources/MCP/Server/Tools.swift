@@ -160,38 +160,26 @@ public struct Tool: Hashable, Codable, Sendable {
         /// and number formatting may change.
         case unknown(type: String, Value)
 
-        /// Creates image content from a base64-encoded string.
-        ///
-        /// If `data` is not valid base64, this shim stores empty `Data()`.
-        @available(*, deprecated, message: "Pass Data directly with .image(_:mimeType:annotations:_meta:) instead")
+        /// Replaced by ``image(_:mimeType:annotations:_meta:)``.
+        @available(*, unavailable, message: "Pass Data directly with .image(_:mimeType:annotations:_meta:) instead")
         public static func image(
             data: String,
             mimeType: String,
             annotations: Resource.Annotations? = nil,
             _meta: Metadata? = nil
         ) -> Self {
-            .image(
-                Data(lenientBase64Encoded: data) ?? Data(),
-                mimeType: mimeType,
-                annotations: annotations,
-                _meta: _meta)
+            fatalError()
         }
 
-        /// Creates audio content from a base64-encoded string.
-        ///
-        /// If `data` is not valid base64, this shim stores empty `Data()`.
-        @available(*, deprecated, message: "Pass Data directly with .audio(_:mimeType:annotations:_meta:) instead")
+        /// Replaced by ``audio(_:mimeType:annotations:_meta:)``.
+        @available(*, unavailable, message: "Pass Data directly with .audio(_:mimeType:annotations:_meta:) instead")
         public static func audio(
             data: String,
             mimeType: String,
             annotations: Resource.Annotations? = nil,
             _meta: Metadata? = nil
         ) -> Self {
-            .audio(
-                Data(lenientBase64Encoded: data) ?? Data(),
-                mimeType: mimeType,
-                annotations: annotations,
-                _meta: _meta)
+            fatalError()
         }
 
         private enum CodingKeys: String, CodingKey {

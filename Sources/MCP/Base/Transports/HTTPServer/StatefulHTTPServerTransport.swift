@@ -253,6 +253,20 @@ public actor StatefulHTTPServerTransport: Transport {
         self.incomingContinuation = continuation
     }
 
+    /// Replaced by ``init(sessionIDGenerator:validators:retryInterval:eventStoreCapacity:eventStoreByteCapacity:logger:)``.
+    @available(
+        *, unavailable,
+        message: "Use init(sessionIDGenerator:validators:retryInterval:logger:); pass validators directly or omit validators: for defaults"
+    )
+    public init(
+        sessionIDGenerator: any SessionIDGenerator = UUIDSessionIDGenerator(),
+        validationPipeline: (any HTTPRequestValidationPipeline)?,
+        retryInterval: Int? = nil,
+        logger: Logger? = nil
+    ) {
+        fatalError()
+    }
+
     // MARK: - Transport Conformance
 
     /// Marks the transport started; it opens no socket, since the framework
@@ -1009,6 +1023,12 @@ public actor StatefulHTTPServerTransport: Transport {
     /// - Returns: The HTTP request, or `nil` when the request is no longer in flight.
     public func httpRequest(for id: ID) async -> HTTPRequest? {
         httpRequestContexts[id]
+    }
+
+    /// Renamed to ``httpRequest(for:)``.
+    @available(*, unavailable, renamed: "httpRequest(for:)")
+    public func httpRequestContext(for id: ID) -> HTTPRequest? {
+        fatalError()
     }
 
     // MARK: - Termination

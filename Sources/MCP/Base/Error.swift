@@ -284,6 +284,12 @@ extension MCPError {
 
     /// The error's ``code`` as a ``Code``.
     public var errorCode: Code { Code(rawValue: code) }
+
+    /// Removed in 1.0: transports handle `EAGAIN` internally.
+    @available(*, unavailable, message: "Transports handle EAGAIN internally; Client and Server no longer retry receive() after it")
+    public static func isResourceTemporarilyUnavailable(_ error: Swift.Error) -> Bool {
+        fatalError()
+    }
 }
 
 extension MCPError.Code {

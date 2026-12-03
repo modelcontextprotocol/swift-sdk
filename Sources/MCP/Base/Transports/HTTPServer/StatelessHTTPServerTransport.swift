@@ -187,6 +187,18 @@ public actor StatelessHTTPServerTransport: Transport {
         self.incomingContinuation = continuation
     }
 
+    /// Replaced by ``init(validators:keepAliveInterval:logger:)``.
+    @available(
+        *, unavailable,
+        message: "Use init(validators:keepAliveInterval:logger:); pass validators directly or omit validators: for defaults"
+    )
+    public init(
+        validationPipeline: (any HTTPRequestValidationPipeline)?,
+        logger: Logger? = nil
+    ) {
+        fatalError()
+    }
+
     // MARK: - Transport Conformance
 
     /// Marks the transport started; it opens no socket, since the framework
@@ -670,6 +682,12 @@ public actor StatelessHTTPServerTransport: Transport {
     /// - Returns: The HTTP request, or `nil` once the response is sent.
     public func httpRequest(for id: ID) async -> HTTPRequest? {
         exchanges[id]?.request
+    }
+
+    /// Renamed to ``httpRequest(for:)``.
+    @available(*, unavailable, renamed: "httpRequest(for:)")
+    public func httpRequestContext(for id: ID) -> HTTPRequest? {
+        fatalError()
     }
 
     // MARK: - Termination

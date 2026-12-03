@@ -109,20 +109,13 @@ public struct Resource: Hashable, Codable, Sendable {
         /// Metadata (`_meta`).
         public var _meta: Metadata?
 
-        /// The text contents of the resource, or `nil` when ``body`` is ``Body/blob(_:)``.
-        @available(*, deprecated, message: "Switch on body (.text(String) or .blob(Data)) instead")
-        public var text: String? {
-            if case .text(let content) = body { return content }
-            return nil
-        }
+        /// Replaced by ``body`` (``Body/text(_:)``).
+        @available(*, unavailable, message: "Switch on body (.text(String) or .blob(Data)) instead")
+        public var text: String? { fatalError() }
 
-        /// The binary contents of the resource encoded as standard base64, or `nil` when
-        /// ``body`` is ``Body/text(_:)``.
-        @available(*, deprecated, message: "Switch on body (.text(String) or .blob(Data)) instead")
-        public var blob: String? {
-            if case .blob(let data) = body { return data.base64EncodedString() }
-            return nil
-        }
+        /// Replaced by ``body`` (``Body/blob(_:)``).
+        @available(*, unavailable, message: "Switch on body (.text(String) or .blob(Data)) instead")
+        public var blob: String? { fatalError() }
 
         /// The text or the bytes of a resource contents item.
         ///

@@ -121,3 +121,14 @@ public final class InMemoryOAuthTokenStorage: OAuthTokenStorage {
         tokens.withLock { _ = $0.removeValue(forKey: resource) }
     }
 }
+
+/// Replaced by ``OAuthTokenStorage``.
+@available(
+    *, unavailable, renamed: "OAuthTokenStorage",
+    message: "OAuthTokenStorage is not class-bound and keys tokens by canonical resource URL with async throws load(for:), save(_:for:), and clear(for:)"
+)
+public protocol TokenStorage: AnyObject, Sendable {}
+
+/// Replaced by ``InMemoryOAuthTokenStorage``.
+@available(*, unavailable, renamed: "InMemoryOAuthTokenStorage")
+public typealias InMemoryTokenStorage = InMemoryOAuthTokenStorage

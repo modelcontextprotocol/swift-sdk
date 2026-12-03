@@ -3457,53 +3457,12 @@ public actor Server {
         }
     }
 
-    /// Cancels an in-progress request to the client by sending `notifications/cancelled`.
-    ///
-    /// If `requestID` matches a pending server-to-client request, that request is
-    /// withdrawn so its awaiting caller throws `CancellationError`: a request not
-    /// yet sent is dropped without sending `notifications/cancelled`, one whose
-    /// initial send is in flight defers the notification until that send finishes
-    /// (logging any deferred send error at debug level rather than throwing it
-    /// here), and calls for a request already deferred or already answered while
-    /// its initial send is still unwinding are no-ops. Tracked withdrawals take
-    /// the originating request's route. For any other ID, `notifications/cancelled`
-    /// is sent as a notification on the connection.
-    ///
-    /// - Parameters:
-    ///   - requestID: The ID of the request to cancel.
-    ///   - reason: An optional human-readable reason for the cancellation.
-    /// - Throws: ``MCPError/internalError(_:)`` if the server is not connected,
-    ///   or the transport error if an immediate notification send fails.
-    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation
-    @available(*, deprecated, message: "Cancel the task awaiting requestSampling, requestElicitation, or listRoots instead")
+    /// Removed in 1.0: cancel the task awaiting `requestSampling`, `requestElicitation`,
+    /// or `listRoots` instead so the server withdraws the request and sends
+    /// `notifications/cancelled`.
+    @available(*, unavailable, message: "Cancel the task awaiting requestSampling, requestElicitation, or listRoots instead")
     public func cancelRequest(_ requestID: ID, reason: String? = nil) async throws {
-        guard let connection else {
-            throw MCPError.internalError("Server connection not initialized")
-        }
-        if let (pending, relatedRequestID) = removePendingResponse(id: requestID) {
-            if case .sending = outgoingRequestPhases[requestID] {
-                outgoingRequestPhases[requestID] = .withdrawnWhileSending(
-                    pending: pending, relatedRequestID: relatedRequestID, reason: reason)
-                return
-            }
-            defer { pending.resume(throwing: CancellationError()) }
-            let cancelled = CancelledNotification.message(.init(requestId: requestID, reason: reason))
-            try await connection.send(
-                encoder.encode(cancelled),
-                options: TransportSendOptions(relatedRequestID: relatedRequestID))
-            return
-        }
-        switch outgoingRequestPhases[requestID] {
-        case .unsent:
-            outgoingRequestPhases.removeValue(forKey: requestID)
-            return
-        case .sending, .withdrawnWhileSending:
-            return
-        case nil:
-            break
-        }
-        let notification = CancelledNotification.message(.init(requestId: requestID, reason: reason))
-        try await notify(notification)
+        fatalError()
     }
 }
 

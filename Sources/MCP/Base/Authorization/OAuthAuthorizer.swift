@@ -132,6 +132,39 @@ extension HTTPClientAuthorizer {
     ///   - headers: The response headers.
     ///   - url: The URL that answered, after any redirects.
     public func didReceiveResponse(headers: [String: String], for url: URL) async {}
+
+    /// Removed in 1.0: ``HTTPClientTransport`` validates endpoint security automatically.
+    @available(*, unavailable, message: "HTTPClientTransport validates endpoint security automatically before calling the authorizer")
+    public func validateEndpointSecurity(for endpoint: URL) throws {
+        fatalError()
+    }
+
+    /// Renamed to ``prepare(for:session:)``.
+    @available(*, unavailable, renamed: "prepare(for:session:)")
+    public func prepareAuthorization(for endpoint: URL, session: URLSession) async throws {
+        fatalError()
+    }
+
+    /// Replaced by ``authorizationHeaders(for:method:)``.
+    @available(*, unavailable, message: "Use authorizationHeaders(for:method:) instead")
+    public func authorizationHeader(for endpoint: URL) -> String? {
+        fatalError()
+    }
+
+    /// Replaced by ``handleChallenge(_:session:)``.
+    @available(
+        *, unavailable,
+        message: "Use handleChallenge(_:session:) with HTTPAuthorizationChallenge and HTTPChallengeResult instead"
+    )
+    public func handleChallenge(
+        statusCode: Int,
+        headers: [String: String],
+        endpoint: URL,
+        operationKey: String?,
+        session: URLSession
+    ) async throws -> Bool {
+        fatalError()
+    }
 }
 
 // MARK: - OAuthAuthorizer

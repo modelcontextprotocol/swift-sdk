@@ -490,6 +490,12 @@ public actor HTTPClientTransport: Transport {
         }
     }
 
+    /// Renamed to ``didNegotiate(protocolVersion:)``.
+    @available(*, unavailable, renamed: "didNegotiate(protocolVersion:)")
+    public func updateNegotiatedProtocolVersion(_ version: String) {
+        fatalError()
+    }
+
     /// Switches the transport to a stateless revision (2026-07-28 and later):
     /// no session ID and no standalone GET stream.
     func useStatelessProtocol(_ version: String) {

@@ -282,27 +282,4 @@ struct DataURLTests {
             return
         }
     }
-
-    @Test("Deprecated Data and Value.dataValue shims forward to DataURL")
-    @available(*, deprecated, message: "Tests the deprecated 0.12.1 DataURL shims")
-    func deprecatedDataURLShims() throws {
-        #expect(Data.isDataURL(string: "data:image/png;base64,iVBORw=="))
-        #expect(!Data.isDataURL(string: "data: 3 rows, 2 columns"))
-        #expect(!Data.isDataURL(string: "https://example.com"))
-
-        let parsed = try #require(Data.parseDataURL("data:TEXT/Plain;charset=utf-8,hi"))
-        #expect(parsed.mimeType == "text/plain;charset=utf-8")
-        #expect(parsed.data == Data("hi".utf8))
-        #expect(Data.parseDataURL("not-a-data-url") == nil)
-
-        #expect(Data("hi".utf8).dataURLEncoded() == "data:text/plain;base64,aGk=")
-        #expect(Data("hi".utf8).dataURLEncoded(mimeType: "image/png") == "data:image/png;base64,aGk=")
-
-        let value: Value = .string("data:image/png;base64,aGk=")
-        let tuple = try #require(value.dataValue)
-        #expect(tuple.mimeType == "image/png")
-        #expect(tuple.1 == Data("hi".utf8))
-        #expect(Value.string("hello").dataValue == nil)
-        #expect(Value.int(42).dataValue == nil)
-    }
 }

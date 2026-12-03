@@ -345,6 +345,47 @@ import Logging
             )
         }
 
+        /// Removed in 1.0: ``NetworkTransport`` no longer sends heartbeats.
+        @available(*, unavailable, message: "NetworkTransport no longer sends heartbeats")
+        public struct HeartbeatConfiguration: Hashable, Sendable {
+            /// Removed in 1.0.
+            public static var `default`: Self { fatalError() }
+            /// Removed in 1.0.
+            public static var disabled: Self { fatalError() }
+            /// Removed in 1.0.
+            public init(enabled: Bool = true, interval: TimeInterval = 15.0) { fatalError() }
+        }
+
+        /// Replaced by the `maximumMessageLength` parameter of
+        /// ``init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:)``.
+        @available(
+            *, unavailable,
+            message: "Pass maximumMessageLength to NetworkTransport.init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:) instead"
+        )
+        public struct BufferConfiguration: Hashable, Sendable {
+            /// Replaced by the default `maximumMessageLength` (16 MiB).
+            public static var `default`: Self { fatalError() }
+            /// Replaced by `maximumMessageLength: .max`.
+            public static var unlimited: Self { fatalError() }
+            /// Replaced by the `maximumMessageLength` parameter.
+            public init(maxReceiveBufferSize: Int? = 10 * 1024 * 1024) { fatalError() }
+        }
+
+        /// Replaced by ``init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:)``.
+        @available(
+            *, unavailable,
+            message: "Use init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:) instead"
+        )
+        public init(
+            connection: NWConnection,
+            logger: Logger? = nil,
+            heartbeatConfig: HeartbeatConfiguration = .default,
+            reconnectionConfig: ReconnectionConfiguration = .default,
+            bufferConfig: BufferConfiguration = .default
+        ) {
+            fatalError()
+        }
+
         /// Creates a transport whose every attempt uses `connection`.
         init(
             _ connection: any NetworkConnectionProtocol,

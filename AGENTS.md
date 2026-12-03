@@ -161,13 +161,25 @@ defines it: from 1.0.0, a breaking change to the public API needs a major releas
   `conformance/`, `interop/`, `docs/src/`, and `README.src.md`.
 - Prefer additive changes. Give new initializer parameters and new properties defaults, so existing
   call sites still compile.
-- To replace an API, keep the old one as a deprecated shim that forwards to the new one:
+- **Post-1.0 minor releases**: to replace a public API, keep the old one working as a deprecated
+  shim (`@available(*, deprecated, renamed:/message:)`) that forwards to the new one until the next
+  major release:
 
 ```swift
 /// The newest handshake revision.
 @available(*, deprecated, renamed: "latestHandshake", message: "The newest revision is Version.stateless[0]")
 public static var latest: String { latestHandshake }
 ```
+
+- **Pre-1.0 and major breaking changes**: remove flawed or superseded APIs cleanly rather than
+  carrying callable 0.x compatibility shims through the whole next major version. For symbols that
+  shipped in the previous release (such as `0.12.1` moving to `1.0.0`), add an
+  `@available(*, unavailable, renamed:/message:)` tombstone so call sites fail with a targeted
+  compiler diagnostic or fix-it — omit the tombstone when it would collide with an internal name,
+  create overload ambiguity, or when the symbol only existed in prereleases/alphas (cover those in
+  [docs/migration.md](docs/migration.md)). Protocol features deprecated by the MCP specification
+  (such as SEP-2577 / SEP-2596) remain `@available(*, deprecated)` so they keep working on
+  revisions that include them.
 
 - Every public enum is frozen, extensible, or an open type, as
   [VERSIONING.md](VERSIONING.md#enums-and-open-types) decides. Follow that rule for new enums.

@@ -542,3 +542,7 @@ enum InvalidRequestReason {
     private static let outOfRange = "id is out of range"
     private static let type = "id must be a string or an integer"
 }
+
+/// Removed in 1.0: implement ``Transport/httpRequest(for:)`` instead.
+@available(*, unavailable, message: "Implement Transport.httpRequest(for:) instead")
+public protocol HTTPContextProviding: Sendable {}
