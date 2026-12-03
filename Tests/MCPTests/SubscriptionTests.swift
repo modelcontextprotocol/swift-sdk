@@ -112,13 +112,13 @@ struct SubscriptionTests {
         defer { Task { await client.disconnect(); await server.stop() } }
 
         let inbox = Inbox()
-        await client.onNotification(ToolListChangedNotification.self) { message in
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { message in
             await inbox.add(ToolListChangedNotification.name, message.meta?.subscriptionID)
         }
-        await client.onNotification(PromptListChangedNotification.self) { message in
+        await client.addNotificationHandler(for: PromptListChangedNotification.self) { message in
             await inbox.add(PromptListChangedNotification.name, message.meta?.subscriptionID)
         }
-        await client.onNotification(ResourceUpdatedNotification.self) { message in
+        await client.addNotificationHandler(for: ResourceUpdatedNotification.self) { message in
             await inbox.add(message.params.uri, message.meta?.subscriptionID)
         }
 
@@ -299,7 +299,7 @@ struct SubscriptionTests {
             let server = makeListenServer()
             let client = try await connect(server, mode: mode)
             let inbox = Inbox()
-            await client.onNotification(ToolListChangedNotification.self) { message in
+            await client.addNotificationHandler(for: ToolListChangedNotification.self) { message in
                 await inbox.add(ToolListChangedNotification.name, message.meta?.subscriptionID)
             }
             try await server.notify(ToolListChangedNotification.message())
@@ -419,7 +419,7 @@ struct SubscriptionTests {
         defer { Task { await client.disconnect(); await server.stop() } }
 
         let inbox = Inbox()
-        await client.onNotification(ResourceUpdatedNotification.self) { message in
+        await client.addNotificationHandler(for: ResourceUpdatedNotification.self) { message in
             await inbox.add(message.params.uri, message.meta?.subscriptionID)
         }
         try await client.connect(transport: clientTransport)
@@ -451,7 +451,7 @@ struct SubscriptionTests {
         defer { Task { await client.disconnect(); await server.stop() } }
 
         let inbox = Inbox()
-        await client.onNotification(ResourceUpdatedNotification.self) { message in
+        await client.addNotificationHandler(for: ResourceUpdatedNotification.self) { message in
             await inbox.add(message.params.uri, message.meta?.subscriptionID)
         }
         try await client.connect(transport: clientTransport)
@@ -513,7 +513,7 @@ struct SubscriptionTests {
         defer { Task { await client.disconnect(); await server.stop() } }
 
         let inbox = Inbox()
-        await client.onNotification(ToolListChangedNotification.self) { message in
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { message in
             await inbox.add(ToolListChangedNotification.name, message.meta?.subscriptionID)
         }
         try await client.connect(transport: clientTransport)
@@ -523,7 +523,7 @@ struct SubscriptionTests {
         #expect(await inbox.received.first?.subscriptionID != nil)
 
         // A new handler widens the stream; the old one is closed.
-        await client.onNotification(PromptListChangedNotification.self) { message in
+        await client.addNotificationHandler(for: PromptListChangedNotification.self) { message in
             await inbox.add(PromptListChangedNotification.name, message.meta?.subscriptionID)
         }
         #expect(
@@ -542,7 +542,7 @@ struct SubscriptionTests {
         let server = makeListenServer(capabilities: .init(tools: .init()))
         let client = try await connect(server)
         defer { Task { await client.disconnect(); await server.stop() } }
-        await client.onNotification(ToolListChangedNotification.self) { _ in }
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in }
         try await client.ping()
         try await Task.sleep(for: .milliseconds(50))
         #expect(await server.openSubscriptionCount == 0)
@@ -555,7 +555,7 @@ struct SubscriptionTests {
         defer { Task { await client.disconnect(); await server.stop() } }
 
         let inbox = Inbox()
-        await client.onNotification(ResourceUpdatedNotification.self) { message in
+        await client.addNotificationHandler(for: ResourceUpdatedNotification.self) { message in
             await inbox.add(message.params.uri, message.meta?.subscriptionID)
         }
         try await client.subscribeToResource(uri: "test://a")
@@ -679,11 +679,11 @@ struct SubscriptionTests {
         defer { Task { await client.disconnect(); await server.stop() } }
 
         let inbox = Inbox()
-        await client.onNotification(ToolListChangedNotification.self) { message in
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { message in
             await inbox.add(message.method, message.meta?.subscriptionID)
         }
         #expect(await eventually { await server.openSubscriptionCount == 1 })
-        await client.onNotification(PromptListChangedNotification.self) { _ in }
+        await client.addNotificationHandler(for: PromptListChangedNotification.self) { _ in }
         try await Task.sleep(for: .milliseconds(100))
         #expect(await server.openSubscriptionCount == 1)
 
@@ -712,7 +712,7 @@ struct SubscriptionTests {
         _ = try await connecting.value
         defer { Task { await client.disconnect() } }
 
-        await client.onNotification(ToolListChangedNotification.self) { _ in }
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in }
         let listen = try await transport.message(2)
         #expect(listen["method"] == "subscriptions/listen")
         try await transport.acknowledge(listen)
@@ -729,7 +729,7 @@ struct SubscriptionTests {
         let client = try await connect(transport, capabilities: #"{"tools":{"listChanged":true}}"#)
         defer { Task { await client.disconnect() } }
 
-        await client.onNotification(ToolListChangedNotification.self) { _ in }
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in }
         let listen = try await transport.message(2)
         #expect(listen["method"] == "subscriptions/listen")
         try await transport.acknowledge(listen)
@@ -838,7 +838,7 @@ struct SubscriptionTests {
             transport, capabilities: #"{"tools":{"listChanged":true},"resources":{"subscribe":true}}"#)
         defer { Task { await client.disconnect() } }
 
-        await client.onNotification(ToolListChangedNotification.self) { _ in }
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in }
         let first = try await transport.message(2)
         try await transport.acknowledge(first)
         #expect(await eventually { await client.notificationStream != nil })
@@ -852,7 +852,7 @@ struct SubscriptionTests {
         try await within { try await subscribing.value }
 
         // The replacement serves what is wanted: the same filter opens nothing.
-        await client.onNotification(ToolListChangedNotification.self) { _ in }
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in }
         try await client.unsubscribeFromResource(uri: "test://a")
         let third = try await transport.message(4)
         #expect(third["method"] == "subscriptions/listen")
@@ -865,7 +865,7 @@ struct SubscriptionTests {
         let client = try await connect(transport, capabilities: #"{"tools":{"listChanged":true}}"#)
         defer { Task { await client.disconnect() } }
 
-        await client.onNotification(ToolListChangedNotification.self) { _ in }
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in }
         for (count, failures) in [(2, 1), (3, 2), (4, 3)] {
             let listen = try await transport.message(count)
             #expect(listen["method"] == "subscriptions/listen")
@@ -907,7 +907,7 @@ struct SubscriptionTests {
         defer { Task { await transport.releaseCancellations(); await client.disconnect() } }
 
         let inbox = Inbox()
-        await client.onNotification(ResourceUpdatedNotification.self) { message in
+        await client.addNotificationHandler(for: ResourceUpdatedNotification.self) { message in
             await inbox.add(message.params.uri, message.meta?.subscriptionID)
         }
         let subscribingA = Task { try await client.subscribeToResource(uri: "test://a") }
@@ -1016,7 +1016,7 @@ struct SubscriptionTests {
         defer { Task { await first.disconnect(); await server.stop() } }
 
         let inbox = Inbox()
-        await first.onNotification(ResourceUpdatedNotification.self) { message in
+        await first.addNotificationHandler(for: ResourceUpdatedNotification.self) { message in
             await inbox.add(message.params.uri, message.meta?.subscriptionID)
         }
         let subscription = try await first.listen(for: .init(resourceSubscriptions: ["test://a"]))

@@ -20,7 +20,7 @@ actor ToolCache {
 /// Refetches the tool list when the server says it changed.
 func watchToolList(_ client: Client, cache: ToolCache) async {
     // snippet: list-changed
-    await client.onNotification(ToolListChangedNotification.self) { _ in
+    await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in
         // The notification carries no list: fetch it again.
         do { try await cache.refresh(from: client) } catch { print("refresh failed: \(error)") }
     }
@@ -30,7 +30,7 @@ func watchToolList(_ client: Client, cache: ToolCache) async {
 /// Opens a `subscriptions/listen` stream by hand (2026-07-28).
 func listenForChanges(_ client: Client) async throws -> SubscriptionFilter {
     // snippet: listen
-    await client.onNotification(ResourceUpdatedNotification.self) { message in
+    await client.addNotificationHandler(for: ResourceUpdatedNotification.self) { message in
         print("changed: \(message.params.uri)")
     }
     let subscription = try await client.listen(
@@ -49,7 +49,7 @@ func listenForChanges(_ client: Client) async throws -> SubscriptionFilter {
 /// Subscribes to one resource at either protocol era.
 func watchNotes(_ client: Client) async throws -> Set<String> {
     // snippet: subscribe-resource
-    await client.onNotification(ResourceUpdatedNotification.self) { message in
+    await client.addNotificationHandler(for: ResourceUpdatedNotification.self) { message in
         guard let contents = try? await client.readResource(uri: message.params.uri).contents else { return }
         print("\(message.params.uri) now has \(contents.count) parts")
     }
@@ -73,7 +73,7 @@ func subscriptionRequests(uri: String) -> (Request<SubscribeToResource>, Request
 @available(*, deprecated, message: "Uses the deprecated logging API (SEP-2577)")
 func receiveLogs(_ client: Client, into log: LogInbox) async throws {
     // snippet: logging
-    await client.onNotification(LogMessageNotification.self) { message in
+    await client.addNotificationHandler(for: LogMessageNotification.self) { message in
         let params = message.params
         await log.add("[\(params.level.rawValue)] \(params.logger ?? "-"): \(params.data)")
     }
@@ -118,7 +118,7 @@ func cancelLongCall(_ client: Client, timeout: Duration = .seconds(5)) async thr
 func callWithProgress(_ client: Client, into updates: ProgressInbox) async throws -> [Tool.Content] {
     // snippet: progress
     let token = ProgressToken.random
-    await client.onNotification(ProgressNotification.self) { message in
+    await client.addNotificationHandler(for: ProgressNotification.self) { message in
         let params = message.params
         guard params.progressToken == token else { return }
         await updates.add(params.progress, of: params.total)

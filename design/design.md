@@ -513,9 +513,12 @@ let registration = await server.addNotificationHandler(for: RootsListChangedNoti
   no application handler is registered for that method; a later `setHandler(for:_:)` replaces them.
 - For `tools/call`, `prompts/get` and `resources/read`, `setHandler(for:_:)` wraps the handler in
   the MRTR boundary ([mrtr.md](mrtr.md)), passing the request's `HandlerContext` on each round.
-- The client registers handlers for server-to-client requests with `withMethodHandler` (reshaped to
-  `setHandler(for:_:)` next); `withSamplingHandler`, `withElicitationHandler`, and
-  `withRootsHandler` are shorthands. The MRTR client loop uses the same handlers.
+- The client registers handlers for server-to-client requests with `setHandler(for:_:)` (passing
+  `(M.Parameters, Client.HandlerContext)`) and `setElicitationHandler(_:)`, plus the spec-deprecated
+  `withSamplingHandler` and `withRootsHandler` shorthands, and notification handlers with
+  `addNotificationHandler(for:_:)` (returning a `NotificationHandlerRegistration`). The MRTR client
+  loop and task input loop use the same request handlers, passing `Client.HandlerContext.origin`
+  (`.request`, `.inputRequest`, or `.taskInput`).
 - A client's list-changed notification registration can open a listen stream at 2026-07-28
   ([subscriptions.md](subscriptions.md)).
 

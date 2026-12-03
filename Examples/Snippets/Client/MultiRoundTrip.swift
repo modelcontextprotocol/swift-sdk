@@ -15,7 +15,7 @@ func deployWithConfirmation(transport: any Transport, mode: Client.ProtocolMode)
 
     // This handler answers elicitation/create sent by a 2025-11-25 server and
     // the elicitation input requests of a 2026-07-28 input-required result.
-    await client.withElicitationHandler { _ in
+    await client.setElicitationHandler { _, _ in
         .init(action: .accept, content: ["confirm": true])
     }
     try await client.connect(transport: transport)

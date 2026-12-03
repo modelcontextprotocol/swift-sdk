@@ -1267,7 +1267,7 @@ private func connectTaskClient(
         capabilities: .init(elicitation: elicit == nil ? nil : .init()),
         configuration: .init(protocolMode: .stateless(version: Version.v2026_07_28), tasks: tasks))
     if let elicit {
-        await client.withElicitationHandler { params in
+        await client.setElicitationHandler { params, _ in
             guard case .form(let form) = params else { return .init(action: .decline) }
             return try await elicit(form.message)
         }
@@ -1877,7 +1877,7 @@ private func connectHandshakeClient(
         capabilities: .init(elicitation: elicit == nil ? nil : .init()),
         configuration: .init(protocolMode: .handshake, tasks: tasks))
     if let elicit {
-        await client.withElicitationHandler { params in
+        await client.setElicitationHandler { params, _ in
             guard case .form(let form) = params else { return .init(action: .decline) }
             return try await elicit(form.message)
         }

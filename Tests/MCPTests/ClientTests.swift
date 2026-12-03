@@ -1084,7 +1084,7 @@ struct ClientHandlerNameTests {
     func methodHandlersMatchExactly() async throws {
         let transport = MockTransport()
         let client = Client(name: "c", version: "1", configuration: .handshake)
-        await client.withMethodHandler(KelvinRun.self) { _ in Empty() }
+        await client.setHandler(for: KelvinRun.self) { _, _ in Empty() }
         try await connect(client, transport)
         let before = await transport.sentMessages.count
 
@@ -1105,7 +1105,7 @@ struct ClientHandlerNameTests {
         let transport = MockTransport()
         let client = Client(name: "c", version: "1", configuration: .handshake)
         let notes = AsyncStream<String>.makeStream()
-        await client.onNotification(KelvinNote.self) { message in notes.continuation.yield(message.params.tag) }
+        await client.addNotificationHandler(for: KelvinNote.self) { message in notes.continuation.yield(message.params.tag) }
         try await connect(client, transport)
 
         // Notifications are handled in order, so the first one the handler
@@ -1117,5 +1117,191 @@ struct ClientHandlerNameTests {
         var iterator = notes.stream.makeAsyncIterator()
         #expect(await iterator.next() == "exact")
         await client.disconnect()
+    }
+
+    @Test("Client.HandlerContext.origin distinguishes .request, .inputRequest, and .taskInput")
+    func clientHandlerContextOrigins() async throws {
+        actor SeenContexts {
+            var contexts: [Client.HandlerContext] = []
+            func append(_ context: Client.HandlerContext) { contexts.append(context) }
+        }
+
+        // 1. Handshake server-to-client request -> .request(id)
+        do {
+            let seen = SeenContexts()
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+            let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+            await server.setHandler(for: CallTool.self) { _, context in
+                let result = try await context.requestElicitation(
+                    message: "Name?",
+                    meta: Metadata(fields: ["trace": .string("handshake-elicit")])
+                )
+                return .init(content: [.text(text: result.action.rawValue)])
+            }
+            try await server.start(transport: serverTransport)
+            defer { Task { await server.stop() } }
+
+            let client = Client(
+                name: "c", version: "1",
+                capabilities: .init(elicitation: .init(form: .init())),
+                configuration: .handshake
+            )
+            await client.setElicitationHandler { _, context in
+                await seen.append(context)
+                return .init(action: .accept, content: ["name": .string("Alice")])
+            }
+            _ = try await client.connect(transport: clientTransport)
+            defer { Task { await client.disconnect() } }
+
+            _ = try await client.callTool(name: "ask")
+            let captured = await seen.contexts
+            #expect(captured.count == 1)
+            let ctx = try #require(captured.first)
+            if case .request(let id) = ctx.origin {
+                #expect(ctx.requestID == id)
+            } else {
+                Issue.record("Expected .request origin, got \(ctx.origin)")
+            }
+            #expect(ctx.protocolVersion == Version.v2025_11_25)
+            #expect(ctx.meta?["trace"] == .string("handshake-elicit"))
+        }
+
+        // 2. 2026-07-28 input-required result -> .inputRequest(key:requestID:)
+        do {
+            let seen = SeenContexts()
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+            let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+            await server.setHandler(for: CallTool.self) { params, _ in
+                if params.inputResponses?["confirm"] != nil {
+                    return .init(content: [.text(text: "done")])
+                }
+                return .inputRequired([
+                    "confirm": .elicitation(message: "Confirm?")
+                ])
+            }
+            try await server.start(transport: serverTransport)
+            defer { Task { await server.stop() } }
+
+            let client = Client(
+                name: "c", version: "1",
+                capabilities: .init(elicitation: .init(form: .init()))
+            )
+            await client.setElicitationHandler { _, context in
+                await seen.append(context)
+                return .init(action: .accept, content: ["ok": .bool(true)])
+            }
+            _ = try await client.connect(transport: clientTransport)
+            defer { Task { await client.disconnect() } }
+
+            let handle = try await client.startToolCall(name: "mrtr")
+            _ = try await handle.value
+            let captured = await seen.contexts
+            #expect(captured.count == 1)
+            let ctx = try #require(captured.first)
+            #expect(ctx.origin == .inputRequest(key: "confirm", requestID: handle.id))
+            #expect(ctx.requestID == nil)
+            #expect(ctx.protocolVersion == Version.v2026_07_28)
+        }
+
+        // 3. 2026-07-28 task input -> .taskInput(key:taskID:)
+        do {
+            let seen = SeenContexts()
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+            let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+            await server.serveTasks()
+            await server.setHandler(for: ListTools.self) { _, _ in
+                .init(tools: [
+                    Tool(
+                        name: "job",
+                        description: "Task job",
+                        inputSchema: ["type": "object"],
+                        execution: .init(taskSupport: .required)
+                    )
+                ])
+            }
+            await server.setHandler(for: CallTool.self) { _, context in
+                try await context.runAsTask { task in
+                    let responses = try await task.requestInput([
+                        "approval": .elicitation(message: "Approve task?")
+                    ])
+                    let action = responses["approval"]?.elicitation?.action.rawValue ?? "none"
+                    return .init(content: [.text(text: action)])
+                }
+            }
+            try await server.start(transport: serverTransport)
+            defer { Task { await server.stop() } }
+
+            let client = Client(
+                name: "c", version: "1",
+                capabilities: .init(elicitation: .init(form: .init())),
+                configuration: .init(tasks: .init())
+            )
+            await client.setElicitationHandler { _, context in
+                await seen.append(context)
+                return .init(action: .accept, content: ["ok": .bool(true)])
+            }
+            _ = try await client.connect(transport: clientTransport)
+            defer { Task { await client.disconnect() } }
+
+            let result = try await client.callTool(name: "job")
+            #expect(result.content == [.text(text: "accept")])
+            let captured = await seen.contexts
+            #expect(captured.count == 1)
+            let ctx = try #require(captured.first)
+            if case .taskInput(let key, let taskID) = ctx.origin {
+                #expect(key == "approval")
+                #expect(!taskID.isEmpty)
+            } else {
+                Issue.record("Expected .taskInput origin, got \(ctx.origin)")
+            }
+            #expect(ctx.requestID == nil)
+            #expect(ctx.protocolVersion == Version.v2026_07_28)
+        }
+    }
+
+    @Test("Client.addNotificationHandler runs handlers in order, remove() is idempotent, and removing the last list-changed handler closes the 2026-07-28 listen stream")
+    func clientNotificationHandlerOrderRemovalAndListenStream() async throws {
+        actor OrderLog {
+            var entries: [String] = []
+            func append(_ entry: String) { entries.append(entry) }
+        }
+
+        let log = OrderLog()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let server = Server(
+            name: "s", version: "1",
+            capabilities: .init(tools: .init(listChanged: true))
+        )
+        try await server.start(transport: serverTransport)
+        defer { Task { await server.stop() } }
+
+        let client = Client(name: "c", version: "1")
+        _ = try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect() } }
+
+        let first = await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in
+            await log.append("first")
+        }
+        let second = await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in
+            await log.append("second")
+        }
+
+        // Wait for the background subscriptions/listen stream to open.
+        #expect(await eventually { await server.openSubscriptionCount == 1 })
+
+        try await server.notify(ToolListChangedNotification.message())
+        #expect(await eventually { await log.entries == ["first", "second"] })
+
+        // Removing first keeps the listen stream open; calling remove() twice is a no-op.
+        await first.remove()
+        await first.remove()
+        #expect(await server.openSubscriptionCount == 1)
+
+        try await server.notify(ToolListChangedNotification.message())
+        #expect(await eventually { await log.entries == ["first", "second", "second"] })
+
+        // Removing the last list-changed handler closes the background listen stream.
+        await second.remove()
+        #expect(await eventually { await server.openSubscriptionCount == 0 })
     }
 }

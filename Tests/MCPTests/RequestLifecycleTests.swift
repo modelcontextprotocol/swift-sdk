@@ -111,7 +111,7 @@ struct RequestLifecycleTests {
         try await server.start(transport: serverEnd)
         let client = Client(name: "c", version: "1", configuration: .handshake)
         let listed = Flag()
-        await client.onNotification(LogMessageNotification.self) { _ in
+        await client.addNotificationHandler(for: LogMessageNotification.self) { _ in
             _ = try await client.listTools()
             await listed.set()
         }
@@ -196,7 +196,7 @@ struct RequestLifecycleTests {
         try await server.start(transport: serverEnd)
         let client = Client(name: "c", version: "1", configuration: .handshake)
         let handled = Flag()
-        await client.onNotification(ProgressNotification.self) { _ in
+        await client.addNotificationHandler(for: ProgressNotification.self) { _ in
             try await Task.sleep(for: .milliseconds(50))
             await handled.set()
         }
@@ -221,7 +221,7 @@ struct RequestLifecycleTests {
         let client = Client(name: "c", version: "1", configuration: .handshake)
         let entered = Flag()
         let gate = AsyncStream<Void>.makeStream()
-        await client.onNotification(ProgressNotification.self) { _ in
+        await client.addNotificationHandler(for: ProgressNotification.self) { _ in
             await entered.set()
             for await _ in gate.stream { break }
         }
@@ -256,7 +256,7 @@ struct RequestLifecycleTests {
         let client = Client(name: "c", version: "1", configuration: .handshake)
         let finished = Flag()
         let gate = AsyncStream<RequestHandle<CallTool.Result>>.makeStream()
-        await client.onNotification(LogMessageNotification.self) { _ in
+        await client.addNotificationHandler(for: LogMessageNotification.self) { _ in
             for await call in gate.stream {
                 _ = try await call.value
                 break
@@ -281,7 +281,7 @@ struct RequestLifecycleTests {
         try await server.start(transport: serverEnd)
         let client = Client(name: "c", version: "1", configuration: .handshake)
         let answered = Flag()
-        await client.onNotification(CancelledNotification.self) { _ in
+        await client.addNotificationHandler(for: CancelledNotification.self) { _ in
             _ = try await client.callTool(name: "era")
             await answered.set()
         }
@@ -344,7 +344,7 @@ struct RequestLifecycleTests {
         try await server.start(transport: serverEnd)
         let recorder = RecordingTransport(clientEnd)
         let client = Client(name: "c", version: "1", capabilities: .init(elicitation: .init()))
-        await client.withElicitationHandler { _ in .init(action: .accept, content: [:]) }
+        await client.setElicitationHandler { _, _ in .init(action: .accept, content: [:]) }
         try await client.connect(transport: recorder)
         #expect(await client.isStateless)
 
@@ -751,7 +751,7 @@ struct ServerToClientLimitTests {
 
         // Flood 1000 pings while the peer stops reading.
         let drained = Flag()
-        await client.onNotification(LogMessageNotification.self) { _ in await drained.set() }
+        await client.addNotificationHandler(for: LogMessageNotification.self) { _ in await drained.set() }
         await stalling.stall()
         for index in 0..<1000 {
             try await serverEnd.send(Data(#"{"jsonrpc":"2.0","id":"p-\#(index)","method":"ping"}"#.utf8))
@@ -784,7 +784,7 @@ struct ServerToClientLimitTests {
         configuration.maximumConcurrentServerRequests = 1
         let (client, stalling, serverEnd, _) = try await connectedStalling(configuration: configuration)
         let drained = Flag()
-        await client.onNotification(LogMessageNotification.self) { _ in await drained.set() }
+        await client.addNotificationHandler(for: LogMessageNotification.self) { _ in await drained.set() }
 
         await stalling.stall()
         for index in 0..<1000 {
@@ -809,7 +809,7 @@ struct ServerToClientLimitTests {
         let (client, stalling, serverEnd) = try await connectedStatelessStalling()
         #expect(await client.isStateless)
         let drained = Flag()
-        await client.onNotification(LogMessageNotification.self) { _ in await drained.set() }
+        await client.addNotificationHandler(for: LogMessageNotification.self) { _ in await drained.set() }
 
         await stalling.stall()
         for index in 0..<1000 {
@@ -842,7 +842,7 @@ struct ServerToClientLimitTests {
         #expect(await eventually { await running.isSet })
 
         let drained = Flag()
-        await client.onNotification(LogMessageNotification.self) { _ in await drained.set() }
+        await client.addNotificationHandler(for: LogMessageNotification.self) { _ in await drained.set() }
         await stalling.stall()
         for _ in 0..<1000 {
             try await serverEnd.send(Data(#"{"jsonrpc":"2.0","id":"dup","method":"roots/list"}"#.utf8))
@@ -880,7 +880,7 @@ struct ServerToClientLimitTests {
             (try? JSONDecoder().decode(Value.self, from: data))?.objectValue?["error"] != nil
         }
         let drained = Flag()
-        await client.onNotification(LogMessageNotification.self) { _ in await drained.set() }
+        await client.addNotificationHandler(for: LogMessageNotification.self) { _ in await drained.set() }
         for _ in 0..<(Client.incomingRefusalLimit + 20) {
             try await serverEnd.send(Data(#"{"jsonrpc":"2.0","id":"dup","method":"roots/list"}"#.utf8))
         }
@@ -924,7 +924,7 @@ struct ServerToClientLimitTests {
         let (client, serverEnd, _) = try await connected()
         let started = Counter()
         let (release, open) = AsyncStream<Void>.makeStream()
-        await client.withMethodHandler(Ping.self) { _ in
+        await client.setHandler(for: Ping.self) { _, _ in
             await started.increment()
             // Ignore cancellation until released so tasks remain draining after reconnect.
             await Task { for await _ in release { break } }.value
@@ -940,7 +940,7 @@ struct ServerToClientLimitTests {
         let (secondServer, secondIncoming) = try await connect(client)
         var secondReplies = secondIncoming
         let drained = Flag()
-        await client.onNotification(LogMessageNotification.self) { _ in await drained.set() }
+        await client.addNotificationHandler(for: LogMessageNotification.self) { _ in await drained.set() }
         try await secondServer.send(Data(#"{"jsonrpc":"2.0","id":"dropped","method":"ping"}"#.utf8))
         try await secondServer.send(
             Data(#"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"check"}}"#.utf8))
@@ -983,7 +983,7 @@ struct ServerToClientLimitTests {
 
         let wasCancelledAfterReconnect = Flag()
         let handlerCompleted = Flag()
-        await client.withMethodHandler(Ping.self) { _ in
+        await client.setHandler(for: Ping.self) { _, _ in
             try await client.connect(transport: secondClientEnd)
             if Task.isCancelled { await wasCancelledAfterReconnect.set() }
             await handlerCompleted.set()
@@ -997,7 +997,7 @@ struct ServerToClientLimitTests {
         #expect(await eventually { await client.inFlightPingResponseCount == 0 })
 
         // Verify the new connection is active and answers pings normally.
-        await client.withMethodHandler(Ping.self) { _ in Empty() }
+        await client.setHandler(for: Ping.self) { _, _ in Empty() }
         try await secondServer.send(Data(#"{"jsonrpc":"2.0","id":"on-second","method":"ping"}"#.utf8))
         let secondReply = try await responder.value
         #expect(secondReply.objectValue?["id"] == "on-second")
@@ -1017,7 +1017,7 @@ struct ServerToClientLimitTests {
         let slowStarted = Flag()
         let holdNextPing = Flag()
         await holdNextPing.set()
-        await client.withMethodHandler(Ping.self) { _ in
+        await client.setHandler(for: Ping.self) { _, _ in
             if await holdNextPing.isSet {
                 await slowStarted.set()
                 for await _ in releaseSlow { break }
@@ -1027,12 +1027,12 @@ struct ServerToClientLimitTests {
         try await serverEnd.send(Data(#"{"jsonrpc":"2.0","id":"slow","method":"ping"}"#.utf8))
         #expect(await eventually { await slowStarted.isSet })
         // Reset handler to default fast ping for subsequent bursts while "slow" stays active.
-        await client.withMethodHandler(Ping.self) { _ in Empty() }
+        await client.setHandler(for: Ping.self) { _, _ in Empty() }
 
         let burst1Drained = Flag()
         let burst2Drained = Flag()
         let burstCount = Counter()
-        await client.onNotification(LogMessageNotification.self) { _ in
+        await client.addNotificationHandler(for: LogMessageNotification.self) { _ in
             await burstCount.increment()
             if await burstCount.value == 1 {
                 await burst1Drained.set()
@@ -1096,7 +1096,7 @@ struct BatchTests {
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = Client(name: "c", version: "1", capabilities: .init(elicitation: .init()))
-        await client.withElicitationHandler { _ in .init(action: .accept, content: [:]) }
+        await client.setElicitationHandler { _, _ in .init(action: .accept, content: [:]) }
         try await client.connect(transport: clientEnd)
         #expect(await client.isStateless)
 

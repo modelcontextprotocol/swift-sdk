@@ -84,7 +84,7 @@ func connectWithElicitation(transport: any Transport) async throws -> Client {
     let client = Client(
         name: "my-client", version: "1.0.0",
         capabilities: .init(elicitation: .init(form: .init(), url: .init())))
-    await client.withElicitationHandler { params in
+    await client.setElicitationHandler { params, _ in
         switch params {
         case .form(let form):
             // `requestedSchema.properties` holds one flat JSON Schema per field.
@@ -113,7 +113,7 @@ func connectWithElicitation(transport: any Transport) async throws -> Client {
 func callAfterURLElicitation(_ client: Client) async throws -> [URLElicitationInfo] {
     // snippet: url-elicitation-required
     var pending: [URLElicitationInfo] = []
-    await client.onNotification(ElicitationCompleteNotification.self) { message in
+    await client.addNotificationHandler(for: ElicitationCompleteNotification.self) { message in
         // The server finished the out-of-band flow; retry the request now.
         print("completed: \(message.params.elicitationID)")
     }

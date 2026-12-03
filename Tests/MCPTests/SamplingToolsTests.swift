@@ -717,7 +717,11 @@ struct SamplingToolClientTests {
             return modelAnswer(params)
         }
         let request = InputRequest.sampling(.init(messages: [.user("Hi")], maxTokens: 10, tools: [weatherTool]))
-        await #expect(throws: MCPError.self) { _ = try await client.fulfillInputRequests(["model": request]) }
+        await #expect(throws: MCPError.self) {
+            _ = try await client.fulfillInputRequests(["model": request]) { key in
+                .inputRequest(key: key, requestID: 1)
+            }
+        }
         #expect(await samplings.value == 0)
     }
 }

@@ -664,10 +664,10 @@ public actor Client {
 
     /// A dictionary of type-erased notification handlers, keyed by method
     /// name; a message selects them only by the same code points.
-    private var notificationHandlers: [ExactString: [NotificationHandlerBox]] = [:]
+    private var notificationHandlers: [ExactString: [(id: UUID, box: NotificationHandlerBox)]] = [:]
     /// Method handlers for server-to-client requests, by method name
     /// (`ExactString`, as above).
-    private var methodHandlers: [ExactString: RequestHandlerBox<Void>] = [:]
+    private var methodHandlers: [ExactString: RequestHandlerBox<HandlerContext>] = [:]
     /// The task for the message handling loop
     private var task: Task<Void, Never>?
     /// Changes on every connect, disconnect and close of the connection. A
@@ -1202,9 +1202,50 @@ public actor Client {
             ])
     }
 
+    // MARK: - Handler Context
+
+    /// The server-to-client request a handler serves.
+    public struct HandlerContext: Sendable {
+        /// Where a request a client handler serves came from.
+        ///
+        /// Frozen: no case is added in 1.x (a request, an input request of a result, or an
+        /// input request of a task).
+        public enum Origin: Hashable, Sendable {
+            /// A request the server sent (handshake revisions).
+            case request(ID)
+            /// An input request of an input-required result (SEP-2322): its key and the ID of
+            /// the client's request that returned it.
+            case inputRequest(key: String, requestID: ID)
+            /// An input request of a task (SEP-2663): its key and the task's ID.
+            case taskInput(key: String, taskID: String)
+        }
+
+        /// Where the request came from.
+        public let origin: Origin
+
+        /// The server's request ID for ``Origin/request(_:)``; `nil` otherwise.
+        public var requestID: ID? {
+            if case .request(let id) = origin { return id }
+            return nil
+        }
+
+        /// The protocol version of the connection.
+        public let protocolVersion: String?
+
+        /// The request's `_meta`.
+        public let meta: Metadata?
+
+        /// Creates a handler context, for testing a client handler without a connection.
+        public init(origin: Origin, protocolVersion: String? = nil, meta: Metadata? = nil) {
+            self.origin = origin
+            self.protocolVersion = protocolVersion
+            self.meta = meta
+        }
+    }
+
     // MARK: - Registration
 
-    /// Register a handler for a notification
+    /// Adds a handler for `notification`; handlers of one notification run in the order added.
     ///
     /// Notification handlers run one at a time, in arrival order. A request
     /// with a progress token is answered only after its progress
@@ -1213,19 +1254,52 @@ public actor Client {
     /// handler: when its progress is queued behind the handler, its response
     /// waits for it and the handler waits forever. Start a `Task` for that
     /// wait instead.
+    ///
+    /// At 2026-07-28, adding or removing a list-changed handler updates the
+    /// background `subscriptions/listen` stream.
+    @discardableResult
+    public func addNotificationHandler<N: Notification>(
+        for notification: N.Type,
+        _ handler: @escaping @Sendable (Message<N>) async throws -> Void
+    ) -> NotificationHandlerRegistration {
+        let key = ExactString(N.name)
+        let id = UUID()
+        let affectsStream = Self.listChangeMethods.contains(N.name)
+        notificationHandlers[key, default: []].append((id: id, box: NotificationHandlerBox(handler)))
+        if affectsStream {
+            refreshNotificationStream()
+        }
+        return NotificationHandlerRegistration { [weak self] in
+            await self?.removeNotificationHandler(for: key, id: id, refreshesStream: affectsStream)
+        }
+    }
+
+    private func removeNotificationHandler(for key: ExactString, id: UUID, refreshesStream: Bool) {
+        guard var entries = notificationHandlers[key] else { return }
+        let before = entries.count
+        entries.removeAll { $0.id == id }
+        guard entries.count != before else { return }
+        if entries.isEmpty {
+            notificationHandlers.removeValue(forKey: key)
+        } else {
+            notificationHandlers[key] = entries
+        }
+        if refreshesStream {
+            refreshNotificationStream()
+        }
+    }
+
+    /// Replaced by ``addNotificationHandler(for:_:)``.
+    @available(*, unavailable, message: "Use addNotificationHandler(for:_:), which returns a registration")
     @discardableResult
     public func onNotification<N: Notification>(
         _ type: N.Type,
         handler: @escaping @Sendable (Message<N>) async throws -> Void
     ) async -> Self {
-        notificationHandlers[ExactString(N.name), default: []].append(NotificationHandlerBox(handler))
-        if Self.listChangeMethods.contains(N.name) {
-            refreshNotificationStream()
-        }
-        return self
+        fatalError()
     }
 
-    /// Register a handler for server-to-client requests
+    /// Sets the handler for server-to-client requests of `method`, replacing any existing handler.
     ///
     /// The handler also fulfills input requests of the same method at
     /// 2026-07-28. Before a `sampling/createMessage` handler runs, the client
@@ -1233,12 +1307,12 @@ public actor Client {
     /// ``capabilities`` has no `sampling.tools`, or when its messages break the
     /// rules for tool uses and tool results. It lowers an `includeContext`
     /// above ``Configuration/maximumContextInclusion`` to that level.
-    @discardableResult
-    public func withMethodHandler<M: Method>(
-        _ type: M.Type,
-        handler: @escaping @Sendable (M.Parameters) async throws -> M.Result
-    ) -> Self {
-        methodHandlers[ExactString(M.name)] = RequestHandlerBox { [weak self] (request: Request<M>, _: Void) -> Response<M> in
+    public func setHandler<M: Method>(
+        for method: M.Type,
+        _ handler: @escaping @Sendable (M.Parameters, HandlerContext) async throws -> M.Result
+    ) {
+        methodHandlers[ExactString(M.name)] = RequestHandlerBox {
+            [weak self] (request: Request<M>, context: HandlerContext) -> Response<M> in
             var params = request.params
             if let sampling = params as? CreateSamplingMessage.Parameters {
                 try await self?.checkSamplingRequest(sampling)
@@ -1246,10 +1320,19 @@ public actor Client {
                     params = capped
                 }
             }
-            let result = try await handler(params)
+            let result = try await handler(params, context)
             return Response(id: request.id, result: result)
         }
-        return self
+    }
+
+    /// Replaced by ``setHandler(for:_:)``.
+    @available(*, unavailable, message: "Use setHandler(for:_:); the handler takes (parameters, context)")
+    @discardableResult
+    public func withMethodHandler<M: Method>(
+        _ type: M.Type,
+        handler: @escaping @Sendable (M.Parameters) async throws -> M.Result
+    ) -> Self {
+        fatalError()
     }
 
     /// Refuses a sampling request the client must not receive (SEP-1577).
@@ -1360,7 +1443,10 @@ public actor Client {
             }
             if let requests = asking.inputRequests, !requests.isEmpty {
                 stateOnlyDelay = MRTR.stateOnlyInitialDelay
-                responses = try await fulfillInputRequests(requests)
+                let requestID = request.id
+                responses = try await fulfillInputRequests(requests) { key in
+                    .inputRequest(key: key, requestID: requestID)
+                }
             } else {
                 // Only state, or neither: the server is not done yet.
                 try await Task.sleep(for: stateOnlyDelay)
@@ -1392,20 +1478,27 @@ public actor Client {
     }
 
     /// Runs the registered handlers for input requests, concurrently.
-    func fulfillInputRequests(_ requests: [String: InputRequest]) async throws
-        -> [String: InputResponse]
-    {
-        var calls: [(String, InputRequest, RequestHandlerBox<Void>, AnyRequest)] = []
+    func fulfillInputRequests(
+        _ requests: [String: InputRequest],
+        origin: (String) -> HandlerContext.Origin
+    ) async throws -> [String: InputResponse] {
+        let protocolVersion = negotiatedProtocolVersion
+        var calls: [(String, InputRequest, RequestHandlerBox<HandlerContext>, AnyRequest, HandlerContext)] = []
         for (key, request) in requests {
             guard let handler = methodHandlers[ExactString(request.method)] else {
                 throw MCPError.methodNotFound("No handler registered for \(request.method)")
             }
-            calls.append((key, request, handler, Request(method: request.method, params: try request.params())))
+            let paramsValue = try request.params()
+            let meta: Metadata? = paramsValue.objectValue?["_meta"].flatMap { value in
+                try? decoder.decode(Metadata.self, from: encoder.encode(value))
+            }
+            let context = HandlerContext(origin: origin(key), protocolVersion: protocolVersion, meta: meta)
+            calls.append((key, request, handler, Request(method: request.method, params: paramsValue, meta: meta), context))
         }
         return try await withThrowingTaskGroup(of: (String, InputResponse).self) { group in
-            for (key, request, handler, anyRequest) in calls {
+            for (key, request, handler, anyRequest, context) in calls {
                 group.addTask {
-                    let response = try await handler(anyRequest, context: ())
+                    let response = try await handler(anyRequest, context: context)
                     switch response.result {
                     case .success(let value):
                         return (key, try InputResponse(method: request.method, result: value))
@@ -1528,7 +1621,7 @@ public actor Client {
     /// An open `subscriptions/listen` stream.
     ///
     /// Notifications on the stream are delivered to the handlers registered
-    /// with ``Client/onNotification(_:handler:)``.
+    /// with ``Client/addNotificationHandler(for:_:)``.
     public struct Subscription: Sendable {
         /// The JSON-RPC id of the listen request; notifications on the
         /// stream carry it in `_meta["io.modelcontextprotocol/subscriptionId"]`.
@@ -1768,7 +1861,7 @@ public actor Client {
     ///
     /// At protocol 2026-07-28, list-changed and resource-updated notifications
     /// are sent only on these streams. Register handlers with
-    /// ``onNotification(_:handler:)`` before listening.
+    /// ``addNotificationHandler(for:_:)`` before listening.
     ///
     /// - Throws: ``MCPError/invalidRequest(_:)`` on handshake connections,
     ///   or the server's error.
@@ -2720,7 +2813,7 @@ public actor Client {
     ///   - arguments: Arguments to use for the tool call.
     ///   - meta: Optional request metadata including progress token. If `progressToken` is specified,
     ///           the caller is requesting out-of-band progress notifications for this request.
-    ///           Use `onNotification(ProgressNotification.self)` to receive progress updates.
+    ///           Use `addNotificationHandler(for: ProgressNotification.self)` to receive progress updates.
     /// - Returns: The result: `content`, `structuredContent`, `isError` and `meta`. `isError`
     ///   means the tool ran and failed; a protocol failure is thrown.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools/#calling-tools
@@ -2804,27 +2897,39 @@ public actor Client {
             @escaping @Sendable (CreateSamplingMessage.Parameters) async throws ->
             CreateSamplingMessage.Result
     ) -> Self {
-        return withMethodHandler(CreateSamplingMessage.self, handler: handler)
+        setHandler(for: CreateSamplingMessage.self) { params, _ in
+            try await handler(params)
+        }
+        return self
     }
 
     // MARK: - Elicitation
 
-    /// Register a handler for elicitation requests from servers
+    /// Sets the handler of `elicitation/create` requests, replacing any existing handler.
     ///
     /// The elicitation flow lets servers collect structured input from users during
     /// ongoing interactions. Clients remain in control by mediating the prompt,
     /// collecting the response, and returning the chosen action to the server.
     ///
-    /// - Parameter handler: A closure that processes elicitation requests and returns user actions
-    /// - Returns: Self for method chaining
-    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-06-18/client/elicitation
+    /// - Parameter handler: A closure that processes elicitation requests and returns user actions.
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation
+    public func setElicitationHandler(
+        _ handler:
+            @escaping @Sendable (CreateElicitation.Parameters, HandlerContext) async throws ->
+            CreateElicitation.Result
+    ) {
+        setHandler(for: CreateElicitation.self, handler)
+    }
+
+    /// Replaced by ``setElicitationHandler(_:)``.
+    @available(*, unavailable, message: "Use setElicitationHandler(_:); the handler takes (parameters, context)")
     @discardableResult
     public func withElicitationHandler(
         _ handler:
             @escaping @Sendable (CreateElicitation.Parameters) async throws ->
             CreateElicitation.Result
     ) -> Self {
-        return withMethodHandler(CreateElicitation.self, handler: handler)
+        fatalError()
     }
 
     // MARK: - Roots
@@ -2843,10 +2948,11 @@ public actor Client {
     public func withRootsHandler(
         _ handler: @escaping @Sendable () async throws -> [Root]
     ) -> Self {
-        return withMethodHandler(ListRoots.self) { _ in
+        setHandler(for: ListRoots.self) { _, _ in
             let roots = try await handler()
             return ListRoots.Result(roots: roots)
         }
+        return self
     }
 
     /// Notifies the server that the client's roots changed.
@@ -3039,9 +3145,9 @@ public actor Client {
         guard let handlers = notificationHandlers[ExactString(message.method)] else { return }
 
         // Convert notification parameters to concrete type and call handlers
-        for handler in handlers {
+        for entry in handlers {
             do {
-                try await handler(message)
+                try await entry.box(message)
             } catch {
                 logger?.error(
                     "Error handling notification",
@@ -3245,7 +3351,12 @@ public actor Client {
         }
 
         do {
-            let response = try await handler(request, context: ())
+            let context = HandlerContext(
+                origin: .request(request.id),
+                protocolVersion: negotiatedProtocolVersion,
+                meta: request.meta
+            )
+            let response = try await handler(request, context: context)
             // A cancelled request is not answered.
             guard !Task.isCancelled else { return }
             try await send(response, on: transport)

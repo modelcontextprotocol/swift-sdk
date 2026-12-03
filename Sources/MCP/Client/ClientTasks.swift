@@ -216,7 +216,10 @@ extension Client {
                         throw MCPError.internalError(
                             "Task \(handle.id) asked for \(pending.count) inputs at once, more than \(maxInputRequests)")
                     }
-                    let responses = try await fulfillInputRequests(pending)
+                    let taskID = handle.id
+                    let responses = try await fulfillInputRequests(pending) { key in
+                        .taskInput(key: key, taskID: taskID)
+                    }
                     try await updateTask(id: handle.id, inputResponses: responses)
                     answered.formUnion(responses.keys)
                 } else {

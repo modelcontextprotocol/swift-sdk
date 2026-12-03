@@ -471,7 +471,7 @@ struct ServerDefaultHandlerTests {
         try await server.start(transport: serverTransport)
         let client = Client(name: "c", version: "1", configuration: .handshake)
         let received = AsyncStream<String>.makeStream()
-        await client.onNotification(LogMessageNotification.self) { message in
+        await client.addNotificationHandler(for: LogMessageNotification.self) { message in
             received.continuation.yield(message.params.data.stringValue ?? "")
         }
         try await client.connect(transport: clientTransport)
@@ -989,7 +989,7 @@ struct ServerCompletionTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(name: "c", version: "1", configuration: .init(protocolMode: .automatic))
-        await client.onNotification(ToolListChangedNotification.self) { _ in }
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in }
         try await client.connect(transport: clientTransport)
         #expect(await eventually { await server.openSubscriptionCount == 1 })
 

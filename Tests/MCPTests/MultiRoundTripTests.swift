@@ -98,7 +98,7 @@ private func connect(
 /// Registers handlers that answer every input request.
 @available(*, deprecated, message: "Uses the deprecated roots and sampling APIs (SEP-2577)")
 private func answerEverything(_ client: Client, elicitations: Counter = Counter()) async {
-    await client.withElicitationHandler { _ in
+    await client.setElicitationHandler { _, _ in
         await elicitations.increment()
         return .init(action: .accept, content: ["topic": "swift"])
     }
@@ -488,7 +488,7 @@ struct MultiRoundTripTests {
         let client = try await connect(
             server, mode: mode, capabilities: .init(elicitation: .init(form: nil, url: .init()))
         ) {
-            await $0.withElicitationHandler { _ in .init(action: .decline) }
+            await $0.setElicitationHandler { _, _ in .init(action: .decline) }
         }
         let content = try await client.callTool(name: "speak").content
         #expect(content == [.text(text: "answered", annotations: nil, meta: nil)])
@@ -512,7 +512,7 @@ struct MultiRoundTripTests {
         }
         let received = Recorder<Approve.Parameters>()
         let client = try await connect(server, mode: mode, capabilities: .init()) { client in
-            await client.withMethodHandler(Approve.self) { params in
+            await client.setHandler(for: Approve.self) { params, _ in
                 await received.record(params)
                 return response
             }
@@ -718,7 +718,7 @@ struct MultiRoundTripTests {
         let started = Counter()
         let cancelled = Counter()
         let client = try await connect(server) { client in
-            await client.withElicitationHandler { _ in
+            await client.setElicitationHandler { _, _ in
                 await started.increment()
                 do {
                     try await Task.sleep(for: .seconds(30))
@@ -759,7 +759,7 @@ struct MultiRoundTripTests {
         let started = Counter()
         let cancelled = Counter()
         let client = try await connect(server) { client in
-            await client.withElicitationHandler { _ in
+            await client.setElicitationHandler { _, _ in
                 await started.increment()
                 do {
                     try await Task.sleep(for: .seconds(30))
@@ -822,7 +822,7 @@ struct MultiRoundTripTests {
     func testBridgeClientError() async throws {
         let server = await makeRoundTripServer()
         let client = try await connect(server, mode: .handshake) { client in
-            await client.withElicitationHandler { _ in throw MCPError.invalidParams("no UI") }
+            await client.setElicitationHandler { _, _ in throw MCPError.invalidParams("no UI") }
         }
         defer { Task { await client.disconnect(); await server.stop() } }
 
@@ -844,12 +844,12 @@ struct MultiRoundTripTests {
         // released once the call is cancelled.
         let (gate, open) = AsyncStream<Void>.makeStream()
         let client = try await connect(server, mode: .handshake) { client in
-            await client.withElicitationHandler { _ in
+            await client.setElicitationHandler { _, _ in
                 await started.increment()
                 for await _ in gate { break }
                 return .init(action: .accept)
             }
-            await client.onNotification(CancelledNotification.self) { message in
+            await client.addNotificationHandler(for: CancelledNotification.self) { message in
                 await cancellations.add(message.params.requestID)
             }
         }

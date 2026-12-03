@@ -490,7 +490,7 @@ Declare the modes in `Client.Capabilities.Elicitation`. `Elicitation()` declares
 let client = Client(
     name: "my-client", version: "1.0.0",
     capabilities: .init(elicitation: .init(form: .init(), url: .init())))
-await client.withElicitationHandler { params in
+await client.setElicitationHandler { params, _ in
     switch params {
     case .form(let form):
         // `requestedSchema.properties` holds one flat JSON Schema per field.
@@ -513,7 +513,7 @@ await client.withElicitationHandler { params in
 try await client.connect(transport: transport)
 ```
 
-The result's `action` is `.accept`, `.decline` or `.cancel`. Only a form `.accept` carries `content`. The two eras differ as for [Roots](#roots).
+The result's `action` is `.accept`, `.decline` or `.cancel`. Only a form `.accept` carries `content`. The handler registered with `setElicitationHandler(_:)` (or `setHandler(for:_:)`) receives a `Client.HandlerContext` as its second parameter, with the request's `origin` (`.request`, `.inputRequest` or `.taskInput`), `requestID`, `protocolVersion` and `meta`. The two eras differ as for [Roots](#roots).
 
 ### URL elicitation required
 
@@ -521,7 +521,7 @@ On 2025-11-25 connections, a server can refuse a request until the user complete
 
 ```swift
 var pending: [URLElicitationInfo] = []
-await client.onNotification(ElicitationCompleteNotification.self) { message in
+await client.addNotificationHandler(for: ElicitationCompleteNotification.self) { message in
     // The server finished the out-of-band flow; retry the request now.
     print("completed: \(message.params.elicitationID)")
 }
@@ -560,7 +560,7 @@ At 2026-07-28 a server cannot send requests (SEP-2322). When `tools/call`, `prom
 
 By default `send(_:)`, and so `callTool`, `getPrompt` and `readResource`, run this loop:
 
-- Input requests in one result run concurrently through the handlers registered with `withElicitationHandler`, `withSamplingHandler` and `withRootsHandler`.
+- Input requests in one result run concurrently through the handlers registered with `setElicitationHandler(_:)`, `withSamplingHandler` and `withRootsHandler` (or `setHandler(for:_:)`).
 - A result with `requestState` and no input requests means the server is not done. The client waits 50 ms before retrying, doubling up to 250 ms, and resets the delay after a round with input requests.
 - The loop stops with an error after `maximumRounds` retries, and before any handler runs when a result carries more than `maximumInputRequests` input requests.
 
@@ -574,7 +574,7 @@ let client = Client(
 
 // This handler answers elicitation/create sent by a 2025-11-25 server and
 // the elicitation input requests of a 2026-07-28 input-required result.
-await client.withElicitationHandler { _ in
+await client.setElicitationHandler { _, _ in
     .init(action: .accept, content: ["confirm": true])
 }
 try await client.connect(transport: transport)
@@ -659,7 +659,7 @@ let client = Client(
         tasks: .init(augmentation: .whenSupported, requestedTimeToLive: .seconds(600))))
 
 // Answers the task's questions at both revisions.
-await client.withElicitationHandler { _ in
+await client.setElicitationHandler { _, _ in
     .init(action: .accept, content: ["drafts": true])
 }
 try await client.connect(transport: transport)
@@ -673,7 +673,7 @@ let content = try await client.callTool(name: "report").content
 - At 2026-07-28 the client declares the `io.modelcontextprotocol/tasks` extension in each request, and the server decides which calls become tasks. Without `tasks`, a server runs the work inline or refuses a tool that requires tasks with -32021.
 - At 2025-11-25 the client asks for a task with `task` on `tools/call`, as `augmentation` says: `.whenRequired` (the default) for tools listed with `execution.taskSupport: "required"`, `.whenSupported` also for `"optional"`, `.never` for none. An unknown `taskSupport` counts as `"forbidden"`. It asks only when the server declares `tasks.requests.tools.call` and the client has listed the tool on this connection. `requestedTimeToLive` sets `task.ttl`.
 
-`callTool` returns a task's result as it returns any other: it polls `tasks/get` at the interval the server suggests, kept between `minimumPollInterval` (100 ms) and `maximumPollInterval` (30 s), `defaultPollInterval` (1 s) when the server suggests none. A task notification from the server ends a wait early, and a closed connection ends it with the connection's error. The task's input requests go to the handlers registered with `withElicitationHandler`, `withSamplingHandler` and `withRootsHandler`, at both revisions: at 2026-07-28 the client answers `inputRequests` with `tasks/update`, any it has not answered yet; at 2025-11-25 it calls `tasks/result` once the task waits for input or finished, and the server sends its requests on that stream.
+`callTool` returns a task's result as it returns any other: it polls `tasks/get` at the interval the server suggests, kept between `minimumPollInterval` (100 ms) and `maximumPollInterval` (30 s), `defaultPollInterval` (1 s) when the server suggests none. A task notification from the server ends a wait early, and a closed connection ends it with the connection's error. The task's input requests go to the handlers registered with `setElicitationHandler(_:)`, `withSamplingHandler` and `withRootsHandler` (or `setHandler(for:_:)`), at both revisions: at 2026-07-28 the client answers `inputRequests` with `tasks/update`, any it has not answered yet; at 2025-11-25 it calls `tasks/result` once the task waits for input or finished, and the server sends its requests on that stream.
 
 | Outcome | `callTool` |
 |---|---|
@@ -713,7 +713,7 @@ do {
 | `listTasks(cursor:)` | `tasks/list` | 2025-11-25, when the server declares `tasks.list` |
 | `TaskHandle.result()` | the loop `callTool` runs | both |
 
-To receive `notifications/tasks` at 2026-07-28, name the tasks in `SubscriptionFilter.taskIDs` when you [listen](#listening-by-hand); at 2025-11-25 the server sends `notifications/tasks/status` on its own. Register `onNotification(TaskUpdatedNotification.self)` or `onNotification(TaskStatusNotification.self)` to see them.
+To receive `notifications/tasks` at 2026-07-28, name the tasks in `SubscriptionFilter.taskIDs` when you [listen](#listening-by-hand); at 2025-11-25 the server sends `notifications/tasks/status` on its own. Register `addNotificationHandler(for: TaskUpdatedNotification.self)` or `addNotificationHandler(for: TaskStatusNotification.self)` to see them.
 
 ## Skills
 
@@ -827,7 +827,7 @@ The SDK does not render views and does not implement the View-Host bridge (`ui/*
 
 ## Notifications and subscriptions
 
-`onNotification(_:handler:)` registers a handler for one notification type. Several handlers per type are allowed; they run in registration order, and an error thrown by one is logged.
+`addNotificationHandler(for:_:)` registers a handler for one notification type and returns a `NotificationHandlerRegistration` whose `remove()` unregisters it. Several handlers per type are allowed; they run in registration order, and an error thrown by one is logged.
 
 Handlers do not run on the client's receive loop, so they may await requests on the same client. Notification handlers run one at a time, in arrival order; a slow one delays later notifications, so start a `Task` for long work. Notifications wait for their handler in a queue without a size limit, so a handler that does not return keeps every later notification, and the responses that wait for their progress, in memory. Responses do not wait for them, with one exception: a request with a progress token is answered after the progress notifications for that token that arrived before its response were handled. For a request sent from a notification handler the result comes first, and its progress after the handler returns. So a notification handler must not await a request with a progress token that was sent outside a notification handler: when its progress notifications are queued behind the handler, its response waits for them and the handler waits forever. Start a `Task` for that wait instead. Log notifications are not ordered with results.
 
@@ -840,7 +840,7 @@ Cancelling the task that awaits `RequestHandle.value`, or a convenience method s
 The server sends `notifications/tools/list_changed`, `prompts/list_changed` or `resources/list_changed` when a list changes. The notification carries no list: fetch it again.
 
 ```swift
-await client.onNotification(ToolListChangedNotification.self) { _ in
+await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in
     // The notification carries no list: fetch it again.
     do { try await cache.refresh(from: client) } catch { print("refresh failed: \(error)") }
 }
@@ -851,14 +851,14 @@ await client.onNotification(ToolListChangedNotification.self) { _ in
 | Delivery | On the connection | Only on `subscriptions/listen` streams |
 | Client action | None | Opens a background stream automatically |
 
-At 2026-07-28 the client keeps one background listen stream for the list kinds that have a handler and that the server declares with `listChanged`, and for the URIs passed to `subscribeToResource(uri:)`. It opens or replaces the stream after `connect`, when a list-changed handler is registered, and on subscribe and unsubscribe. A replacement is opened first and the old stream closes once the new one is acknowledged. Until it ends, notifications on the old stream are still delivered when the client wants them (a list kind with a handler, a subscribed URI), so a notification sent during the replacement may arrive twice; both kinds only signal that something should be fetched again. When the replacement cannot be opened, the old stream stays open and the client retries. A stream that ends, for example on a network error or when the server ends it with its result as it does on `stop()`, is reopened after 1 second, then after delays that double up to 60 seconds. The delay is reset only when a stream ends after staying open for at least 60 seconds, so a server that acknowledges each stream and drops or closes it at once is not asked again every second. A failed reopen keeps the subscribed resources, and the client keeps retrying. Listen POSTs have an idle timeout of one hour.
+At 2026-07-28 the client keeps one background listen stream for the list kinds that have a handler and that the server declares with `listChanged`, and for the URIs passed to `subscribeToResource(uri:)`. It opens or replaces the stream after `connect`, when a list-changed handler is registered or removed, and on subscribe and unsubscribe. A replacement is opened first and the old stream closes once the new one is acknowledged. Until it ends, notifications on the old stream are still delivered when the client wants them (a list kind with a handler, a subscribed URI), so a notification sent during the replacement may arrive twice; both kinds only signal that something should be fetched again. When the replacement cannot be opened, the old stream stays open and the client retries. A stream that ends, for example on a network error or when the server ends it with its result as it does on `stop()`, is reopened after 1 second, then after delays that double up to 60 seconds. The delay is reset only when a stream ends after staying open for at least 60 seconds, so a server that acknowledges each stream and drops or closes it at once is not asked again every second. A failed reopen keeps the subscribed resources, and the client keeps retrying. Listen POSTs have an idle timeout of one hour.
 
 ### Listening by hand
 
 `listen(for:)` opens a `subscriptions/listen` stream (SEP-2575) and returns once the server acknowledges it with `notifications/subscriptions/acknowledged`:
 
 ```swift
-await client.onNotification(ResourceUpdatedNotification.self) { message in
+await client.addNotificationHandler(for: ResourceUpdatedNotification.self) { message in
     print("changed: \(message.params.uri)")
 }
 let subscription = try await client.listen(
@@ -873,7 +873,7 @@ await subscription.cancel()
 ```
 
 - `Subscription.notifications` is the filter the server honored. An SDK server honors list kinds whose `listChanged` it declared, and resource URIs when it declared `resources.subscribe`.
-- Notifications on the stream go to the `onNotification` handlers. Each carries the stream's id in `_meta["io.modelcontextprotocol/subscriptionId"]` (`message.meta?.subscriptionID`), which equals `Subscription.id`.
+- Notifications on the stream go to the `addNotificationHandler(for:_:)` handlers. Each carries the stream's id in `_meta["io.modelcontextprotocol/subscriptionId"]` (`message.meta?.subscriptionID`), which equals `Subscription.id`.
 - `cancel()` closes the stream: over `HTTPClientTransport` it closes the HTTP response stream; on other transports it sends `notifications/cancelled`.
 - `waitUntilFinished()` returns when the server ends the stream and throws when it fails or is cancelled.
 - At 2025-11-25 `listen` throws `invalidRequest` (-32600).
@@ -883,7 +883,7 @@ await subscription.cancel()
 `subscribeToResource(uri:)` asks for `notifications/resources/updated` when a resource changes:
 
 ```swift
-await client.onNotification(ResourceUpdatedNotification.self) { message in
+await client.addNotificationHandler(for: ResourceUpdatedNotification.self) { message in
     guard let contents = try? await client.readResource(uri: message.params.uri).contents else { return }
     print("\(message.params.uri) now has \(contents.count) parts")
 }
@@ -907,7 +907,7 @@ At 2026-07-28, `subscribeToResource` throws `invalidRequest("The server does not
 Servers with the `logging` capability send `notifications/message`. Register a handler for `LogMessageNotification` and choose the lowest level with `setLoggingLevel(_:)`:
 
 ```swift
-await client.onNotification(LogMessageNotification.self) { message in
+await client.addNotificationHandler(for: LogMessageNotification.self) { message in
     let params = message.params
     await log.add("[\(params.level.rawValue)] \(params.logger ?? "-"): \(params.data)")
 }
@@ -962,7 +962,7 @@ To receive progress for a request, put a progress token in its `_meta` and handl
 
 ```swift
 let token = ProgressToken.random
-await client.onNotification(ProgressNotification.self) { message in
+await client.addNotificationHandler(for: ProgressNotification.self) { message in
     let params = message.params
     guard params.progressToken == token else { return }
     await updates.add(params.progress, of: params.total)

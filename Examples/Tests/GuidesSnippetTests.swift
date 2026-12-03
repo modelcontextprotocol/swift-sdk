@@ -478,7 +478,7 @@ struct GuidesSnippetTests {
         let client = Client(
             name: "c", version: "1", capabilities: .init(elicitation: .init()),
             configuration: .init(protocolMode: mode))
-        await client.withElicitationHandler { _ in .init(action: .accept) }
+        await client.setElicitationHandler { _, _ in .init(action: .accept) }
         try await client.connect(transport: clientEnd)
         #expect(firstText(try await client.callTool(name: "delete").content) == "Deleted")
         await client.disconnect()

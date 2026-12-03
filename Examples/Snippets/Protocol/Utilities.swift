@@ -73,7 +73,7 @@ func reportProgress() async throws -> [String] {
 
     let (reports, report) = AsyncStream<String>.makeStream()
     // snippet: progress-client
-    await client.onNotification(ProgressNotification.self) { message in
+    await client.addNotificationHandler(for: ProgressNotification.self) { message in
         let params = message.params
         report.yield("\(params.message ?? "") \(Int(params.progress))/\(Int(params.total ?? 0))")
     }

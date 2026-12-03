@@ -388,7 +388,7 @@ struct ProgressTests {
         let token = ProgressToken.random
 
         var progresses: [Double] = []
-        await client.onNotification(ProgressNotification.self) { message in
+        await client.addNotificationHandler(for: ProgressNotification.self) { message in
             let receivedToken = message.params.progressToken
             #expect(receivedToken == token)
             await MainActor.run {

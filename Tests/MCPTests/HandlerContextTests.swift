@@ -294,16 +294,16 @@ struct HandlerContextTests {
             ),
             configuration: .handshake
         )
-        await client.onNotification(ResourceListChangedNotification.self) { _ in
+        await client.addNotificationHandler(for: ResourceListChangedNotification.self) { _ in
             await receivedNotifications.increment()
         }
-        await client.onNotification(ProgressNotification.self) { message in
+        await client.addNotificationHandler(for: ProgressNotification.self) { message in
             await receivedProgress.set(message.params)
         }
-        await client.onNotification(LogMessageNotification.self) { message in
+        await client.addNotificationHandler(for: LogMessageNotification.self) { message in
             await receivedLogs.set(message.params)
         }
-        await client.withElicitationHandler { params in
+        await client.setElicitationHandler { params, _ in
             if case .url(let urlParams) = params {
                 await receivedURL.set(urlParams.url)
             }
@@ -423,7 +423,7 @@ struct HandlerContextTests {
             version: "1.0",
             configuration: .init(logLevel: .warning)
         )
-        await client.onNotification(LogMessageNotification.self) { message in
+        await client.addNotificationHandler(for: LogMessageNotification.self) { message in
             logLevels.withLock { $0.append(message.params.level) }
         }
         _ = try await client.connect(transport: clientTransport)
@@ -1055,7 +1055,7 @@ struct HandlerContextTests {
             capabilities: .init(elicitation: .init(form: .init(), url: .init())),
             configuration: .handshake
         )
-        await client.withElicitationHandler { params in
+        await client.setElicitationHandler { params, _ in
             if case .url(let urlParams) = params {
                 await receivedURL.set(urlParams.url)
             }

@@ -150,14 +150,12 @@ struct ElicitationTests {
     func testClientElicitationHandlerRegistration() async throws {
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
 
-        let handlerClient = await client.withElicitationHandler { parameters in
+        await client.setElicitationHandler { parameters, _ in
             if case .form(let formParams) = parameters {
                 #expect(formParams.message == "Collect input")
             }
             return CreateElicitation.Result(action: .decline)
         }
-
-        #expect(handlerClient === client)
     }
 }
 
@@ -272,7 +270,7 @@ struct ElicitationIntegrationTests {
         )
 
         // Register handler on client that validates parameters
-        await client.withElicitationHandler { parameters in
+        await client.setElicitationHandler { parameters, _ in
             if case .form(let formParams) = parameters {
                 #expect(formParams.message == "Please enter your details")
                 #expect(formParams.requestedSchema.properties["email"] != nil)
@@ -337,7 +335,7 @@ struct ElicitationIntegrationTests {
         )
 
         // Register handler on client that validates URL parameters
-        await client.withElicitationHandler { parameters in
+        await client.setElicitationHandler { parameters, _ in
             if case .url(let urlParams) = parameters {
                 #expect(urlParams.message == "Please authenticate")
                 #expect(urlParams.url == "https://example.com/auth")
@@ -391,7 +389,7 @@ struct ElicitationIntegrationTests {
         )
 
         // Register handler that declines
-        await client.withElicitationHandler { _ in
+        await client.setElicitationHandler { _, _ in
             CreateElicitation.Result(action: .decline)
         }
 
@@ -458,7 +456,7 @@ struct ElicitationIntegrationTests {
         )
 
         // Register elicitation handler
-        await client.withElicitationHandler { _ in
+        await client.setElicitationHandler { _, _ in
             CreateElicitation.Result(
                 action: .accept,
                 content: ["response": "strict mode success"]
@@ -533,7 +531,7 @@ struct ElicitationIntegrationTests {
         )
 
         // Register elicitation handler anyway
-        await client.withElicitationHandler { _ in
+        await client.setElicitationHandler { _, _ in
             CreateElicitation.Result(
                 action: .accept,
                 content: ["response": "non-strict mode success"]
@@ -615,7 +613,7 @@ struct ElicitationIntegrationTests {
         )
 
         // Register handler that echoes the message
-        await client.withElicitationHandler { parameters in
+        await client.setElicitationHandler { parameters, _ in
             if case .form(let formParams) = parameters {
                 return CreateElicitation.Result(
                     action: .accept,
@@ -657,7 +655,7 @@ struct ElicitationIntegrationTests {
             capabilities: .init(elicitation: .init(form: .init(), url: .init())), configuration: .handshake)
         let started = Flag()
         let handlerCancelled = Flag()
-        await client.withElicitationHandler { _ in
+        await client.setElicitationHandler { _, _ in
             await started.set()
             do {
                 try await Task.sleep(for: .seconds(60))
@@ -713,7 +711,7 @@ struct ElicitationIntegrationTests {
             capabilities: .init(elicitation: .init()), configuration: .handshake)
         let started = Flag()
         let handlerCancelled = Flag()
-        await client.withElicitationHandler { _ in
+        await client.setElicitationHandler { _, _ in
             await started.set()
             do {
                 try await Task.sleep(for: .seconds(60))

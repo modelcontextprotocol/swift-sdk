@@ -806,24 +806,24 @@ func makeClient(_ options: Options, _ counters: Counters, tasks: Bool = false, a
         configuration: .init(
             protocolMode: mode, logLevel: .debug,
             tasks: tasks ? .init(minimumPollInterval: .milliseconds(50), augmentation: .whenSupported) : nil))
-    await client.onNotification(LogMessageNotification.self) { _ in await counters.add("logs") }
-    await client.onNotification(ProgressNotification.self) { message in
+    await client.addNotificationHandler(for: LogMessageNotification.self) { _ in await counters.add("logs") }
+    await client.addNotificationHandler(for: ProgressNotification.self) { message in
         await counters.add("progress")
         switch message.params.progressToken {
         case .string(let token): await counters.addToken(token)
         case .number(let token): await counters.addToken("\(token)")
         }
     }
-    await client.onNotification(ToolListChangedNotification.self) { _ in await counters.add("toolsChanged") }
-    await client.onNotification(PromptListChangedNotification.self) { _ in await counters.add("promptsChanged") }
-    await client.onNotification(ResourceUpdatedNotification.self) { _ in await counters.add("resourceUpdated") }
+    await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in await counters.add("toolsChanged") }
+    await client.addNotificationHandler(for: PromptListChangedNotification.self) { _ in await counters.add("promptsChanged") }
+    await client.addNotificationHandler(for: ResourceUpdatedNotification.self) { _ in await counters.add("resourceUpdated") }
     await client.withSamplingHandler { _ in
         await counters.add("sampling")
         return CreateSamplingMessage.Result(
             model: "interop-model", stopReason: .endTurn, role: .assistant,
             content: .text("interop sampling reply"))
     }
-    await client.withElicitationHandler { parameters in
+    await client.setElicitationHandler { parameters, _ in
         await counters.add("elicitation")
         guard case .form(let form) = parameters else { return .init(action: .decline) }
         return .init(action: .accept, content: answer(form.requestedSchema))

@@ -644,7 +644,7 @@ struct CancellationTests {
         let client = Client(
             name: "c", version: "1",
             capabilities: .init(elicitation: .init()), configuration: .handshake)
-        await client.withElicitationHandler { _ in
+        await client.setElicitationHandler { _, _ in
             await elicitationStarted.set()
             try await Task.sleep(for: .seconds(60))
             return CreateElicitation.Result(action: .decline)
@@ -693,7 +693,7 @@ struct CancellationTests {
         let client = Client(
             name: "c", version: "1",
             capabilities: .init(elicitation: .init()), configuration: .handshake)
-        await client.withElicitationHandler { _ in
+        await client.setElicitationHandler { _, _ in
             try await Task.sleep(for: .seconds(60))
             return CreateElicitation.Result(action: .decline)
         }
@@ -854,7 +854,7 @@ struct CancellationTests {
             name: "c", version: "1",
             capabilities: .init(elicitation: .init()), configuration: .handshake)
         let expected = CreateElicitation.Result(action: .accept, content: ["ok": .bool(true)])
-        await client.withElicitationHandler { _ in expected }
+        await client.setElicitationHandler { _, _ in expected }
 
         try await server.start(transport: recorder)
         try await client.connect(transport: clientTransport)
@@ -960,7 +960,7 @@ struct CancellationTests {
         let answerGate = AsyncGate()
         defer { Task { await answerGate.release() } }
         let expected = CreateElicitation.Result(action: .accept, content: ["run": .int(2)])
-        await client2.withElicitationHandler { _ in
+        await client2.setElicitationHandler { _, _ in
             await run2Started.set()
             await answerGate.wait()
             return expected

@@ -406,7 +406,7 @@ By default any caller may listen to any list change and resource URI. To restric
 
 ### Listening from the client
 
-`Client.listen(for:)` sends the request, waits for the acknowledgement and returns a `Subscription`. Notifications on the stream go to the handlers registered with `onNotification`; register them first.
+`Client.listen(for:)` sends the request, waits for the acknowledgement and returns a `Subscription`. Notifications on the stream go to the handlers registered with `addNotificationHandler(for:_:)`; register them first.
 
 %include Examples/Snippets/Protocol/Streams.swift listen-client
 

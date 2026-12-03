@@ -165,7 +165,7 @@ struct ServerSnippetTests {
         let stateless = makeServer()
         let inbox = Inbox<String>()
         let client = try await connect(stateless, mode: .automatic) { client in
-            await client.onNotification(ResourceUpdatedNotification.self) { await inbox.add($0.params.uri) }
+            await client.addNotificationHandler(for: ResourceUpdatedNotification.self) { await inbox.add($0.params.uri) }
         }
         defer { Task { await client.disconnect(); await stateless.stop() } }
         #expect(await client.isStateless)
@@ -181,7 +181,7 @@ struct ServerSnippetTests {
             let (server, catalog) = await makeDynamicServer()
             let inbox = Inbox<String>()
             let client = try await connect(server, mode: mode)
-            await client.onNotification(ToolListChangedNotification.self) { _ in await inbox.add("tools") }
+            await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in await inbox.add("tools") }
             if await client.isStateless {
                 let subscription = try await client.listen(for: .init(toolsListChanged: true))
                 #expect(subscription.notifications.toolsListChanged)
@@ -199,7 +199,7 @@ struct ServerSnippetTests {
         let server = Server(name: "deployer", version: "1.0", capabilities: .init(tools: .init()))
         await registerDeployTool(on: server)
         let client = try await connect(server, mode: mode, capabilities: .init(elicitation: .init())) { client in
-            await client.withElicitationHandler { _ in .init(action: .accept, content: ["confirm": true]) }
+            await client.setElicitationHandler { _, _ in .init(action: .accept, content: ["confirm": true]) }
         }
         defer { Task { await client.disconnect(); await server.stop() } }
 
@@ -310,7 +310,7 @@ struct ServerSnippetTests {
         let server = Server(name: "cleaner", version: "1.0", capabilities: .init(tools: .init()))
         await registerCleanTool(on: server)
         let client = try await connect(server, mode: mode, capabilities: .init(elicitation: .init())) { client in
-            await client.withElicitationHandler { _ in .init(action: .accept, content: ["confirm": true]) }
+            await client.setElicitationHandler { _, _ in .init(action: .accept, content: ["confirm": true]) }
         }
         defer { Task { await client.disconnect(); await server.stop() } }
         if await client.isStateless {
@@ -416,7 +416,7 @@ struct ServerSnippetTests {
         let server = await makeLoggingServer()
         let inbox = Inbox<LogLevel>()
         let client = try await connect(server, mode: mode) { client in
-            await client.onNotification(LogMessageNotification.self) { await inbox.add($0.params.level) }
+            await client.addNotificationHandler(for: LogMessageNotification.self) { await inbox.add($0.params.level) }
         }
         defer { Task { await client.disconnect(); await server.stop() } }
         try await client.setLoggingLevel(.warning)
@@ -507,7 +507,7 @@ struct ServerSnippetTests {
                 server, mode: mode, capabilities: .init(elicitation: .init()),
                 configuration: .init(tasks: configured ? .init(minimumPollInterval: .milliseconds(5), augmentation: .whenSupported) : nil)
             ) { client in
-                await client.withElicitationHandler { _ in .init(action: .accept, content: ["drafts": true]) }
+                await client.setElicitationHandler { _, _ in .init(action: .accept, content: ["drafts": true]) }
             }
             _ = try await client.listTools()
             if !configured, mode != .handshake {

@@ -14,7 +14,7 @@ func buildReport(transport: any Transport, mode: Client.ProtocolMode) async thro
             tasks: .init(augmentation: .whenSupported, requestedTimeToLive: .seconds(600))))
 
     // Answers the task's questions at both revisions.
-    await client.withElicitationHandler { _ in
+    await client.setElicitationHandler { _, _ in
         .init(action: .accept, content: ["drafts": true])
     }
     try await client.connect(transport: transport)

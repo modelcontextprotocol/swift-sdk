@@ -18,7 +18,7 @@ func listenForToolChanges() async throws -> SubscriptionFilter {
 
     let (changes, change) = AsyncStream<Void>.makeStream()
     // snippet: listen-client
-    await client.onNotification(ToolListChangedNotification.self) { _ in
+    await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in
         change.yield()  // refetch with listTools()
     }
     let subscription = try await client.listen(

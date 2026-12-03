@@ -159,7 +159,7 @@ struct ClientReceiveLoopTerminationTests {
         let (reconnected, reconnectedContinuation) = AsyncStream<Void>.makeStream()
         // Not a ping: a ping runs outside the handler slots, while the
         // reconnect must spare the handler in its slot that called it.
-        _ = await client.withMethodHandler(ListRoots.self) { _ in
+        await client.setHandler(for: ListRoots.self) { _, _ in
             try await client.connect(transport: second)
             reconnectedContinuation.yield()
             return .init(roots: [])
@@ -268,7 +268,7 @@ struct ClientReceiveLoopTerminationTests {
         let transport = EndableTransport(mode: .freshPerReceive, servesStateless: true)
         let client = Client(name: "TestClient", version: "1.0")
         // Opens the background listen stream.
-        await client.onNotification(ToolListChangedNotification.self) { _ in }
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in }
         try await client.connect(transport: transport)
         #expect(await client.isStateless)
         let opened = await outcome(within: Self.completionLimit) {

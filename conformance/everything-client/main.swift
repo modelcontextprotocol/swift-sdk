@@ -430,7 +430,7 @@ func runRequestMetadataScenario(_ args: [String]) async throws {
     await client.withSamplingHandler { _ in
         CreateSamplingMessage.Result(model: "stub", stopReason: .endTurn, role: .assistant, content: .text("stub"))
     }
-    await client.withElicitationHandler { _ in CreateElicitation.Result(action: .decline) }
+    await client.setElicitationHandler { _, _ in CreateElicitation.Result(action: .decline) }
     await client.withRootsHandler { [] }
 
     try await client.connect(transport: HTTPClientTransport(endpoint: serverURL))
@@ -536,7 +536,7 @@ func runMultiRoundTripClientScenario(_ args: [String]) async throws {
     }
     let client = makeConformanceClient(capabilities: .init(elicitation: .init()))
     let calledUnrelated = Flag()
-    await client.withElicitationHandler { _ in
+    await client.setElicitationHandler { _, _ in
         if await calledUnrelated.set() {
             _ = try await client.callTool(name: "test_mrtr_unrelated")
         }
@@ -648,7 +648,7 @@ func runElicitationSEP1034ClientDefaults(_ args: [String]) async throws {
     )
 
     // Set up elicitation handler that accepts defaults BEFORE connecting
-    await client.withElicitationHandler { [logger] params in
+    await client.setElicitationHandler { [logger] params, _ in
         let message: String
         switch params {
         case .form(let formParams):

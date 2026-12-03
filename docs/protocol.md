@@ -670,10 +670,10 @@ await server.setSubscriptionAuthorizer { filter, context in
 
 ### Listening from the client
 
-`Client.listen(for:)` sends the request, waits for the acknowledgement and returns a `Subscription`. Notifications on the stream go to the handlers registered with `onNotification`; register them first.
+`Client.listen(for:)` sends the request, waits for the acknowledgement and returns a `Subscription`. Notifications on the stream go to the handlers registered with `addNotificationHandler(for:_:)`; register them first.
 
 ```swift
-await client.onNotification(ToolListChangedNotification.self) { _ in
+await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in
     change.yield()  // refetch with listTools()
 }
 let subscription = try await client.listen(
@@ -1129,7 +1129,7 @@ await server.setHandler(for: CallTool.self) { _, context in
 The client registers a handler for `ProgressNotification` and sets the token with `Metadata(progressToken:)`. `ProgressToken.random` makes a UUID token.
 
 ```swift
-await client.onNotification(ProgressNotification.self) { message in
+await client.addNotificationHandler(for: ProgressNotification.self) { message in
     let params = message.params
     report.yield("\(params.message ?? "") \(Int(params.progress))/\(Int(params.total ?? 0))")
 }

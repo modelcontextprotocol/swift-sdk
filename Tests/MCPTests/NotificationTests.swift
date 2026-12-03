@@ -200,10 +200,10 @@ struct NotificationTests {
         let recorder = Recorder()
 
         let client = Client(name: "test-client", version: "1.0", configuration: .handshake)
-        await client.onNotification(EnumNote.self) { message in
+        await client.addNotificationHandler(for: EnumNote.self) { message in
             await recorder.record(message.method)
         }
-        await client.onNotification(StructNote.self) { message in
+        await client.addNotificationHandler(for: StructNote.self) { message in
             await recorder.record(message.method)
         }
         _ = try await client.connect(transport: clientTransport)

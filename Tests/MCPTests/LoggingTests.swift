@@ -298,7 +298,7 @@ struct LoggingTests {
         let state = TestState()
 
         // Register handler for log notifications on client
-        await client.onNotification(LogMessageNotification.self) { message in
+        await client.addNotificationHandler(for: LogMessageNotification.self) { message in
             await state.addLog(
                 level: message.params.level,
                 logger: message.params.logger,
@@ -360,7 +360,7 @@ struct LoggingTests {
         let state = TestState()
 
         // Register handler for log notifications on client
-        await client.onNotification(LogMessageNotification.self) { message in
+        await client.addNotificationHandler(for: LogMessageNotification.self) { message in
             await state.addLog(
                 level: message.params.level,
                 logger: message.params.logger,
@@ -425,7 +425,7 @@ struct LoggingTests {
         let state = TestState()
 
         // Register handler for log notifications on client
-        await client.onNotification(LogMessageNotification.self) { message in
+        await client.addNotificationHandler(for: LogMessageNotification.self) { message in
             await state.addLog(
                 level: message.params.level,
                 logger: message.params.logger,
@@ -476,7 +476,7 @@ struct LoggingTests {
         let state = TestState()
 
         // Register handler for log notifications on client
-        await client.onNotification(LogMessageNotification.self) { message in
+        await client.addNotificationHandler(for: LogMessageNotification.self) { message in
             await state.addLog(
                 level: message.params.level,
                 logger: message.params.logger,
