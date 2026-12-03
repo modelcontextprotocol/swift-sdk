@@ -14,12 +14,12 @@ func registerDeployTool(on server: Server) async {
         // Round 2: the client sent the answer under the key of the request.
         if let answer = params.inputResponses?["confirm"]?.elicitation {
             guard answer.action == .accept, answer.content?["confirm"]?.boolValue == true else {
-                return CallTool.Result(content: [.text(text: "Cancelled")])
+                return CallTool.Result(content: [.text("Cancelled")])
             }
             // requestState is the plaintext this handler returned in round 1.
             let build = params.requestState ?? "unknown"
             return CallTool.Result(content: [
-                .text(text: "Deployed \(build) to \(environment)")
+                .text("Deployed \(build) to \(environment)")
             ])
         }
 
@@ -47,7 +47,7 @@ func summarizeWorkspace(_ params: CallTool.Parameters) -> CallTool.Result {
         ])
     }
     let text = "\(roots.count) roots. Model: \(summary.model)"
-    return CallTool.Result(content: [.text(text: text)])
+    return CallTool.Result(content: [.text(text)])
 }
 // endsnippet
 
@@ -57,7 +57,7 @@ func confirmation(_ message: String, context: Server.HandlerContext) -> CallTool
     guard context.clientCapabilities?.elicitation != nil else {
         // Returning the input request anyway fails with -32021 at 2026-07-28.
         return CallTool.Result(
-            content: [.text(text: "This tool needs a client with elicitation")],
+            content: [.text("This tool needs a client with elicitation")],
             isError: true)
     }
     return .inputRequired(["confirm": .elicitation(message: message)])
@@ -75,8 +75,8 @@ func adviseTravel(_ params: CallTool.Parameters, maxRounds: Int = 4) throws -> C
     }
     if let reply = params.inputResponses?["model"]?.sampling {
         guard reply.stopReason == .toolUse else {
-            let answer = reply.content.blocks.compactMap { block -> Tool.Content? in
-                if case .text(let text) = block { return .text(text: text) }
+            let answer = reply.content.blocks.compactMap { block -> ContentBlock? in
+                if case .text(let text) = block { return .text(text) }
                 return nil
             }
             return CallTool.Result(content: answer)
@@ -113,7 +113,7 @@ func registerCleanTool(on server: Server) async {
             message: "Clean the workspace?",
             requestedSchema: .init(properties: ["confirm": ["type": "boolean"]], requiredProperties: ["confirm"]))
         let confirmed = answer.action == .accept && answer.content?["confirm"]?.boolValue == true
-        return CallTool.Result(content: [.text(text: "\(confirmed)")])
+        return CallTool.Result(content: [.text("\(confirmed)")])
     }
 }
 // endsnippet
@@ -125,7 +125,7 @@ func registerRootsTool(on server: Server, roots: RootsCache) async {
     await server.setHandler(for: CallTool.self) { [weak server] _, _ in
         guard let server else { throw MCPError.internalError("Server is gone") }
         let current = try await roots.roots(of: server)
-        return CallTool.Result(content: [.text(text: "\(current.count) roots")])
+        return CallTool.Result(content: [.text("\(current.count) roots")])
     }
 }
 

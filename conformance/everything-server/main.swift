@@ -138,44 +138,44 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
         if let result = callAppTool(params, context: context) { return result }
         switch params.name {
         case "test_simple_text":
-            return .init(content: [.text(text: "This is a simple text response for testing.")], isError: false)
+            return .init(content: [.text("This is a simple text response for testing.")], isError: false)
         case "test_trigger_tool_change":
             await state.listDynamicTool()
             try await context.notify(ToolListChangedNotification.message())
-            return .init(content: [.text(text: "Tool list changed")], isError: false)
+            return .init(content: [.text("Tool list changed")], isError: false)
         case "test_trigger_prompt_change":
             await state.listDynamicPrompt()
             try await context.notify(PromptListChangedNotification.message())
-            return .init(content: [.text(text: "Prompt list changed")], isError: false)
+            return .init(content: [.text("Prompt list changed")], isError: false)
         case "test_dynamic_tool":
-            return .init(content: [.text(text: "Dynamic tool")], isError: false)
+            return .init(content: [.text("Dynamic tool")], isError: false)
         case "test_x_mcp_header":
             let region = params.arguments?["region"]?.stringValue ?? ""
-            return .init(content: [.text(text: "Region: \(region)")], isError: false)
+            return .init(content: [.text("Region: \(region)")], isError: false)
         case "test_image_content":
             return .init(content: [.image(testImageData, mimeType: "image/png")], isError: false)
         case "test_audio_content":
             return .init(content: [.audio(testAudioData, mimeType: "audio/wav")], isError: false)
         case "test_embedded_resource":
-            return .init(content: [.resource(resource: .text("This is an embedded resource content.", uri: "test://embedded-resource", mimeType: "text/plain"))], isError: false)
+            return .init(content: [.resource(.text("This is an embedded resource content.", uri: "test://embedded-resource", mimeType: "text/plain"))], isError: false)
         case "test_multiple_content_types":
             return .init(content: [
-                .text(text: "Multiple content types test:"),
+                .text("Multiple content types test:"),
                 .image(testImageData, mimeType: "image/png"),
-                .resource(resource: .text("{\"test\":\"data\",\"value\":123}", uri: "test://mixed-content-resource", mimeType: "application/json"))], isError: false)
+                .resource(.text("{\"test\":\"data\",\"value\":123}", uri: "test://mixed-content-resource", mimeType: "application/json"))], isError: false)
         case "test_error_handling":
-            return .init(content: [.text(text: "An error occurred during tool execution")], isError: true)
+            return .init(content: [.text("An error occurred during tool execution")], isError: true)
         case "test_logging":
-            return .init(content: [.text(text: "Logging test completed")], isError: false)
+            return .init(content: [.text("Logging test completed")], isError: false)
         case "test_progress":
             let duration = params.arguments?["duration_ms"]?.intValue ?? 1000
             try? await Task.sleep(for: .milliseconds(duration))
-            return .init(content: [.text(text: "Progress test completed")], isError: false)
+            return .init(content: [.text("Progress test completed")], isError: false)
         case "add_numbers":
             guard let a = params.arguments?["a"]?.intValue, let b = params.arguments?["b"]?.intValue else {
-                return .init(content: [.text(text: "Invalid arguments: expected numbers a and b")], isError: true)
+                return .init(content: [.text("Invalid arguments: expected numbers a and b")], isError: true)
             }
-            return .init(content: [.text(text: "\(a + b)")], isError: false)
+            return .init(content: [.text("\(a + b)")], isError: false)
         case "test_tool_with_progress":
             if params.meta?.progressToken != nil {
                 try await context.reportProgress(0, total: 100)
@@ -187,16 +187,16 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
                 try await context.reportProgress(100, total: 100)
             }
 
-            return .init(content: [.text(text: "This is a simple text response for testing.")], isError: false)
+            return .init(content: [.text("This is a simple text response for testing.")], isError: false)
         case "json_schema_2020_12_tool":
-            return .init(content: [.text(text: "This is a simple text response for testing.")], isError: false)
+            return .init(content: [.text("This is a simple text response for testing.")], isError: false)
         case "test_tool_with_logging":
             try await context.log(level: .info, data: "Tool execution started")
             try await Task.sleep(for: .milliseconds(50))
             try await context.log(level: .info, data: "Tool processing data")
             try await Task.sleep(for: .milliseconds(50))
             try await context.log(level: .info, data: "Tool execution completed")
-            return .init(content: [.text(text: "Logging test completed")], isError: false)
+            return .init(content: [.text("Logging test completed")], isError: false)
         case "test_missing_capability":
             // SEP-2575: a request must not rely on undeclared client capabilities.
             guard context.clientCapabilities?.sampling != nil else {
@@ -204,14 +204,14 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
                     Client.Capabilities(sampling: .init()),
                     message: "sampling capability required but not declared by client")
             }
-            return .init(content: [.text(text: "Client declared the sampling capability; tool executed.")], isError: false)
+            return .init(content: [.text("Client declared the sampling capability; tool executed.")], isError: false)
         case "test_logging_tool":
             // Logged only when the request set _meta io.modelcontextprotocol/logLevel.
             try await context.log(level: .info, data: "test_logging_tool executed")
-            return .init(content: [.text(text: "Log attempted; the server gates on the request log level.")], isError: false)
+            return .init(content: [.text("Log attempted; the server gates on the request log level.")], isError: false)
         case "test_streaming_elicitation":
             // The response stream carries no independent requests at 2026-07-28.
-            return .init(content: [.text(text: "stream observed: result frames only, no top-level requests")], isError: false)
+            return .init(content: [.text("stream observed: result frames only, no top-level requests")], isError: false)
         case "test_reconnection":
             // SEP-1699: Close the SSE stream mid-call to trigger client reconnection.
             // The client should reconnect via GET with Last-Event-ID and receive the
@@ -221,11 +221,11 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             }
             // Wait briefly for the client to reconnect before sending the response.
             try await Task.sleep(for: .milliseconds(100))
-            return .init(content: [.text(text: "Reconnection test completed successfully. If you received this, the client properly reconnected after stream closure.")], isError: false)
+            return .init(content: [.text("Reconnection test completed successfully. If you received this, the client properly reconnected after stream closure.")], isError: false)
         case "test_sampling":
             // Test LLM sampling - request sampling/createMessage from client
             guard let prompt = params.arguments?["prompt"]?.stringValue else {
-                return .init(content: [.text(text: "Missing required argument: prompt")], isError: true)
+                return .init(content: [.text("Missing required argument: prompt")], isError: true)
             }
 
             let samplingResult = try await context.requestSampling(
@@ -242,11 +242,11 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
                 }
                 .joined(separator: "\n")
 
-            return .init(content: [.text(text: responseText)], isError: false)
+            return .init(content: [.text(responseText)], isError: false)
         case "test_elicitation":
             // Test elicitation - request user input for username and email
             guard let message = params.arguments?["message"]?.stringValue else {
-                return .init(content: [.text(text: "Missing required argument: message")], isError: true)
+                return .init(content: [.text("Missing required argument: message")], isError: true)
             }
 
             let elicitationResult = try await context.requestElicitation(
@@ -261,7 +261,7 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             )
 
             return .init(
-                content: [.text(text: "Elicitation completed: action=\(elicitationResult.action.rawValue), content=\(elicitationResult.content ?? [:])")],
+                content: [.text("Elicitation completed: action=\(elicitationResult.action.rawValue), content=\(elicitationResult.content ?? [:])")],
                 isError: false
             )
         case "test_elicitation_sep1034_defaults":
@@ -296,7 +296,7 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             )
 
             return .init(
-                content: [.text(text: "Elicitation completed: action=\(elicitationResult.action.rawValue), content=\(elicitationResult.content ?? [:])")],
+                content: [.text("Elicitation completed: action=\(elicitationResult.action.rawValue), content=\(elicitationResult.content ?? [:])")],
                 isError: false
             )
         case "test_elicitation_sep1330_enums":
@@ -349,7 +349,7 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             )
 
             return .init(
-                content: [.text(text: "Elicitation completed: action=\(elicitationResult.action.rawValue), content=\(elicitationResult.content ?? [:])")],
+                content: [.text("Elicitation completed: action=\(elicitationResult.action.rawValue), content=\(elicitationResult.content ?? [:])")],
                 isError: false
             )
         case "test_client_elicitation_defaults":
@@ -390,19 +390,19 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
                   let score = content["score"]?.doubleValue,
                   let status = content["status"]?.stringValue,
                   let verified = content["verified"]?.boolValue else {
-                return .init(content: [.text(text: "Client did not provide all required fields with defaults")], isError: true)
+                return .init(content: [.text("Client did not provide all required fields with defaults")], isError: true)
             }
 
             guard name == "John Doe", age == 30, score == 95.5, status == "active", verified == true else {
-                return .init(content: [.text(text: "Client defaults do not match expected values")], isError: true)
+                return .init(content: [.text("Client defaults do not match expected values")], isError: true)
             }
 
             return .init(
-                content: [.text(text: "Client correctly applied all default values")],
+                content: [.text("Client correctly applied all default values")],
                 isError: false
             )
         default:
-            return .init(content: [.text(text: "Unknown tool: \(params.name)")], isError: true)
+            return .init(content: [.text("Unknown tool: \(params.name)")], isError: true)
         }
     }
 
@@ -467,21 +467,21 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
         case inputRequiredPrompt.name:
             return getInputRequiredPrompt(params)
         case "test_simple_prompt":
-            return .init(description: "Simple prompt response", messages: [.user(.text(text: "This is a simple prompt for testing."))])
+            return .init(description: "Simple prompt response", messages: [.user(.text("This is a simple prompt for testing."))])
         case "test_prompt_with_arguments":
             let arg1 = params.arguments?["arg1"] ?? "default1"
             let arg2 = params.arguments?["arg2"] ?? "default2"
-            return .init(description: "Prompt with arguments", messages: [.user(.text(text: "Prompt with arguments: arg1='\(arg1)', arg2='\(arg2)'"))])
+            return .init(description: "Prompt with arguments", messages: [.user(.text("Prompt with arguments: arg1='\(arg1)', arg2='\(arg2)'"))])
         case "test_prompt_with_embedded_resource":
             let resourceUri = params.arguments?["resourceUri"] ?? "test://default"
             return .init(description: "Prompt with embedded resource", messages: [
-                .user(.resource(resource: .text("Embedded resource content for testing.", uri: resourceUri, mimeType: "text/plain"))),
-                .user(.text(text: "Please process the embedded resource above."))
+                .user(.resource(.text("Embedded resource content for testing.", uri: resourceUri, mimeType: "text/plain"))),
+                .user(.text("Please process the embedded resource above."))
             ])
         case "test_prompt_with_image":
             return .init(description: "Prompt with image", messages: [
                 .user(.image(testImageData, mimeType: "image/png")),
-                .user(.text(text: "Please analyze the image above."))
+                .user(.text("Please analyze the image above."))
             ])
         default:
             throw MCPError.invalidParams("Unknown prompt: \(params.name)")

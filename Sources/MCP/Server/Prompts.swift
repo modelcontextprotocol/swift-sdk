@@ -134,15 +134,8 @@ public struct Prompt: Hashable, Codable, Sendable {
 
     /// A message in a prompt
     public struct Message: Hashable, Codable, Sendable {
-        /// The message role
-        ///
-        /// Frozen: no case is added in 1.x (every revision has `user` and `assistant` only).
-        public enum Role: String, Hashable, Codable, Sendable {
-            /// A user message
-            case user
-            /// An assistant message
-            case assistant
-        }
+        /// The message role.
+        public typealias Role = MCP.Role
 
         /// The message role
         public let role: Role
@@ -175,45 +168,7 @@ public struct Prompt: Hashable, Codable, Sendable {
         }
 
         /// Content types for messages.
-        ///
-        /// No other case is added in 1.x: a kind from a later revision is ``unknown(type:_:)``.
-        ///
-        /// Binary `image` and `audio` blocks decode `data` as standard RFC 4648 §4 base64
-        /// (accepting ASCII whitespace and omitted trailing `=` padding). Per the MCP
-        /// specification, non-standard URL-safe base64 (`-`, `_`), invalid base64, or an embedded
-        /// ``Resource/Content`` with both or neither of `text` and `blob` throws
-        /// `DecodingError.dataCorrupted` and fails decoding of the containing result.
-        public enum Content: Hashable, Sendable {
-            /// Text content
-            case text(text: String)
-            /// Image content: the image's bytes, sent base64-encoded in `data`, and its MIME type.
-            case image(_ data: Data, mimeType: String)
-            /// Audio content: the audio's bytes, sent base64-encoded in `data`, and its MIME type.
-            case audio(_ data: Data, mimeType: String)
-            /// Embedded resource content (EmbeddedResource from spec)
-            case resource(resource: Resource.Content, annotations: Resource.Annotations? = nil, meta: Metadata? = nil)
-            /// Resource link
-            case resourceLink(uri: String, name: String, title: String? = nil, description: String? = nil, mimeType: String? = nil, annotations: Resource.Annotations? = nil)
-            /// A block of a type the SDK does not know, from a later revision: its
-            /// `type` and the whole block as received.
-            /// It encodes back to the same JSON value, except that a number is read
-            /// as an `Int` or a `Double`, so one outside their range or precision is
-            /// rounded. The bytes can differ: key order, whitespace, string escapes
-            /// and number formatting may change.
-            case unknown(type: String, Value)
-
-            /// Replaced by ``image(_:mimeType:)``.
-            @available(*, unavailable, message: "Pass Data directly with .image(_:mimeType:) instead")
-            public static func image(data: String, mimeType: String) -> Self {
-                fatalError()
-            }
-
-            /// Replaced by ``audio(_:mimeType:)``.
-            @available(*, unavailable, message: "Pass Data directly with .audio(_:mimeType:) instead")
-            public static func audio(data: String, mimeType: String) -> Self {
-                fatalError()
-            }
-        }
+        public typealias Content = ContentBlock
     }
 
     /// Reference type for prompts
@@ -246,103 +201,6 @@ public struct Prompt: Hashable, Codable, Sendable {
             name = try container.decode(String.self, forKey: .name)
             title = try container.decodeIfPresent(String.self, forKey: .title)
         }
-    }
-}
-
-// MARK: - Codable
-
-extension Prompt.Message.Content: Codable {
-    private enum CodingKeys: String, CodingKey {
-        case type, text, data, mimeType, resource, annotations
-        case meta = "_meta"
-        case uri, name, title, description
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        if case .unknown(let type, let block) = self {
-            try UnknownBlock.encode(block, kind: type, to: encoder)
-            return
-        }
-        var container = encoder.container(keyedBy: CodingKeys.self)
-
-        switch self {
-        case .text(let text):
-            try container.encode("text", forKey: .type)
-            try container.encode(text, forKey: .text)
-        case .image(let data, let mimeType):
-            try container.encode("image", forKey: .type)
-            try container.encodeBase64(data, forKey: .data)
-            try container.encode(mimeType, forKey: .mimeType)
-        case .audio(let data, let mimeType):
-            try container.encode("audio", forKey: .type)
-            try container.encodeBase64(data, forKey: .data)
-            try container.encode(mimeType, forKey: .mimeType)
-        case .resource(let resourceContent, let annotations, let meta):
-            try container.encode("resource", forKey: .type)
-            try container.encode(resourceContent, forKey: .resource)
-            try container.encodeIfPresent(annotations, forKey: .annotations)
-            try container.encodeIfPresent(meta, forKey: .meta)
-        case .resourceLink(let uri, let name, let title, let description, let mimeType, let annotations):
-            try container.encode("resource_link", forKey: .type)
-            try container.encode(uri, forKey: .uri)
-            try container.encode(name, forKey: .name)
-            try container.encodeIfPresent(title, forKey: .title)
-            try container.encodeIfPresent(description, forKey: .description)
-            try container.encodeIfPresent(mimeType, forKey: .mimeType)
-            try container.encodeIfPresent(annotations, forKey: .annotations)
-        case .unknown:
-            return
-        }
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        let type = try container.decode(String.self, forKey: .type)
-
-        switch type {
-        case "text":
-            let text = try container.decode(String.self, forKey: .text)
-            self = .text(text: text)
-        case "image":
-            let data = try container.decodeBase64(forKey: .data)
-            let mimeType = try container.decode(String.self, forKey: .mimeType)
-            self = .image(data, mimeType: mimeType)
-        case "audio":
-            let data = try container.decodeBase64(forKey: .data)
-            let mimeType = try container.decode(String.self, forKey: .mimeType)
-            self = .audio(data, mimeType: mimeType)
-        case "resource":
-            let resourceContent = try container.decode(Resource.Content.self, forKey: .resource)
-            let annotations = try container.decodeIfPresent(Resource.Annotations.self, forKey: .annotations)
-            let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
-            self = .resource(resource: resourceContent, annotations: annotations, meta: meta)
-        case "resource_link":
-            let uri = try container.decode(String.self, forKey: .uri)
-            let name = try container.decode(String.self, forKey: .name)
-            let title = try container.decodeIfPresent(String.self, forKey: .title)
-            let description = try container.decodeIfPresent(String.self, forKey: .description)
-            let mimeType = try container.decodeIfPresent(String.self, forKey: .mimeType)
-            let annotations = try container.decodeIfPresent(Resource.Annotations.self, forKey: .annotations)
-            self = .resourceLink(uri: uri, name: name, title: title, description: description, mimeType: mimeType, annotations: annotations)
-        default:
-            self = .unknown(type: type, try UnknownBlock.decode(from: decoder))
-        }
-    }
-}
-
-// MARK: - ExpressibleByStringLiteral
-
-extension Prompt.Message.Content: ExpressibleByStringLiteral {
-    public init(stringLiteral value: String) {
-        self = .text(text: value)
-    }
-}
-
-// MARK: - ExpressibleByStringInterpolation
-
-extension Prompt.Message.Content: ExpressibleByStringInterpolation {
-    public init(stringInterpolation: DefaultStringInterpolation) {
-        self = .text(text: String(stringInterpolation: stringInterpolation))
     }
 }
 

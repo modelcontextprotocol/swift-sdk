@@ -203,7 +203,7 @@ func registerUserAwareTool(on server: Server) async {
             throw MCPError.invalidRequest("Unauthenticated")
         }
         // Use claims.subject to scope data access. Never forward the token itself.
-        return .init(content: [.text(text: "Hello, \(claims.subject)")])
+        return .init(content: [.text("Hello, \(claims.subject)")])
     }
     // endsnippet
 }

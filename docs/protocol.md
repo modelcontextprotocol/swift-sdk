@@ -161,7 +161,7 @@ await server.setHandler(for: CallTool.self) { _, context in
     let version = context.protocolVersion ?? "unknown"
     let caller = context.clientInfo?.name ?? "anonymous"
     let stateless = context.isStateless
-    return .init(content: [.text(text: "\(caller) at \(version), stateless: \(stateless)")])
+    return .init(content: [.text("\(caller) at \(version), stateless: \(stateless)")])
 }
 ```
 
@@ -610,7 +610,7 @@ await server.setHandler(for: CallTool.self) { _, context in
     let userAgent = await Task.detached {
         context.httpRequest?.value(forHeader: "User-Agent") ?? "unknown"
     }.value
-    return .init(content: [.text(text: userAgent)])
+    return .init(content: [.text(userAgent)])
 }
 ```
 
@@ -996,7 +996,7 @@ await server.setHandler(for: CallTool.self) { _, context in
         throw MCPError.invalidRequest("Unauthenticated")
     }
     // Use claims.subject to scope data access. Never forward the token itself.
-    return .init(content: [.text(text: "Hello, \(claims.subject)")])
+    return .init(content: [.text("Hello, \(claims.subject)")])
 }
 ```
 

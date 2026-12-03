@@ -24,7 +24,7 @@ func makeReportServer(tasks: TaskManager = TaskManager()) async -> Server {
                 requestedSchema: .init(properties: ["drafts": ["type": "boolean"]], requiredProperties: ["drafts"]))
             try await task.reportProgress(1, total: 1)
             let drafts = answer.action == .accept && answer.content?["drafts"]?.boolValue == true
-            return CallTool.Result(content: [.text(text: drafts ? "Report with drafts" : "Report")])
+            return CallTool.Result(content: [.text(drafts ? "Report with drafts" : "Report")])
         }
     }
     return server
@@ -62,7 +62,7 @@ func startExternalJob(
             throw MCPError.invalidRequest("\(name) runs only as a task")
         }
         submit(name) { output in
-            try? await manager.complete(id: id, with: CallTool.Result(content: [.text(text: output)]))
+            try? await manager.complete(id: id, with: CallTool.Result(content: [.text(output)]))
         }
         try await task.waitUntilFinished()
     }

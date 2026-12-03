@@ -57,17 +57,17 @@ struct RoundtripTests {
         }
         await server.setHandler(for: CallTool.self) { request, _ in
             guard request.name == "add" else {
-                return CallTool.Result(content: [.text(text: "Invalid tool name")], isError: true)
+                return CallTool.Result(content: [.text("Invalid tool name")], isError: true)
             }
 
             guard let a = request.arguments?["a"]?.intValue,
                 let b = request.arguments?["b"]?.intValue
             else {
                 return CallTool.Result(
-                    content: [.text(text: "Did not receive valid arguments")], isError: true)
+                    content: [.text("Did not receive valid arguments")], isError: true)
             }
 
-            return CallTool.Result(content: [.text(text: "\(a + b)")])
+            return CallTool.Result(content: [.text("\(a + b)")])
         }
 
         // Add resource handlers to server
@@ -119,7 +119,7 @@ struct RoundtripTests {
         #expect(tools.first?.name == "add")
         let call = try await calledTool
         #expect(call.isError == false)
-        #expect(call.content == [.text(text: "3")])
+        #expect(call.content == [.text("3")])
 
         async let listedResources = client.listResources()
         async let readResource = client.readResource(uri: "test://example.txt")

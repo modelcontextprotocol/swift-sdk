@@ -15,7 +15,7 @@ func makeGreetServer() async -> Server {
     }
     await server.setHandler(for: CallTool.self) { params, _ in
         let name = params.arguments?["name"]?.stringValue ?? "world"
-        return CallTool.Result(content: [.text(text: "Hello, \(name)!")])
+        return CallTool.Result(content: [.text("Hello, \(name)!")])
     }
     return server
 }

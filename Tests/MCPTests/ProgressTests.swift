@@ -397,13 +397,13 @@ struct ProgressTests {
         }
 
         let server = Server(name: "testServer", version: "1")
-        let expectedToolCallResult = CallTool.Result(content: [.text(text: "success")])
+        let expectedToolCallResult = CallTool.Result(content: [.text("success")])
         await server.setHandler(for: CallTool.self) { _, context in
             for i in 1...5 {
                 try await context.reportProgress(Double(i * 20))
             }
 
-            return .init(content: [.text(text: "success")])
+            return .init(content: [.text("success")])
         }
 
         try await server.start(transport: pair.server)
@@ -447,7 +447,7 @@ struct ProgressTests {
             try await context.reportProgress(1, total: 3, message: "one")
             try await context.reportProgress(2, total: 3, message: "two")
             try await context.reportProgress(3, total: 3, message: "three")
-            return .init(content: [.text(text: "done")])
+            return .init(content: [.text("done")])
         }
         try await server.start(transport: serverTransport)
         defer { Task { await server.stop() } }
@@ -473,7 +473,7 @@ struct ProgressTests {
             streamed.append(update)
         }
         let result = try await handle.value
-        #expect(result.content == [.text(text: "done")])
+        #expect(result.content == [.text("done")])
         #expect(streamed.map(\.progress) == [1, 2, 3])
         #expect(streamed.map(\.message) == ["one", "two", "three"])
         #expect(streamed.allSatisfy { $0.progressToken == token && $0.total == 3 })
@@ -485,7 +485,7 @@ struct ProgressTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { _, _ in
-            .init(content: [.text(text: "ok")])
+            .init(content: [.text("ok")])
         }
         try await server.start(transport: serverTransport)
         defer { Task { await server.stop() } }
@@ -501,7 +501,7 @@ struct ProgressTests {
         }
         #expect(count == 0)
         let result = try await handle.value
-        #expect(result.content == [.text(text: "ok")])
+        #expect(result.content == [.text("ok")])
     }
 
     @Test("RequestHandle.progress finishes on failure, cancel, and disconnect")
@@ -599,7 +599,7 @@ struct ProgressTests {
                 return .inputRequired(["confirm": .elicitation(message: "Proceed?")])
             }
             try await context.reportProgress(2, total: 2, message: "round-2")
-            return .init(content: [.text(text: "complete")])
+            return .init(content: [.text("complete")])
         }
         try await server.start(transport: serverTransport)
         defer { Task { await server.stop() } }
@@ -623,7 +623,7 @@ struct ProgressTests {
             updates.append(update)
         }
         let result = try await handle.value
-        #expect(result.content == [.text(text: "complete")])
+        #expect(result.content == [.text("complete")])
         #expect(updates.map(\.progress) == [1, 2])
         #expect(updates.map(\.message) == ["round-1", "round-2"])
     }

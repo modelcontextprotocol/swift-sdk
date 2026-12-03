@@ -24,10 +24,10 @@ private func makeRoundTripServer(
                 return .inputRequired(
                     ["confirm": .elicitation(message: "Proceed?")], requestState: "pending:\(params.name)")
             }
-            return .init(content: [.text(text: "\(answer.action.rawValue) \(params.requestState ?? "-")")])
+            return .init(content: [.text("\(answer.action.rawValue) \(params.requestState ?? "-")")])
         case "rounds":
             if params.requestState == "two", let root = responses["roots"]?.roots?.first {
-                return .init(content: [.text(text: "root \(root.uri)")])
+                return .init(content: [.text("root \(root.uri)")])
             }
             if params.requestState == "one", responses["model"]?.sampling != nil {
                 return .inputRequired(["roots": .listRoots], requestState: "two")
@@ -35,7 +35,7 @@ private func makeRoundTripServer(
             return .inputRequired(
                 ["model": .sampling(.init(messages: [.user(.text("Hi"))], maxTokens: 10))], requestState: "one")
         case "both":
-            var result = CallTool.Result(content: [.text(text: "done")])
+            var result = CallTool.Result(content: [.text("done")])
             result.inputRequests = ["confirm": .elicitation(message: "Proceed?")]
             return result
         case "forever":
@@ -50,7 +50,7 @@ private func makeRoundTripServer(
         guard let topic = params.inputResponses?["topic"]?.elicitation?.content?["topic"]?.stringValue else {
             return .inputRequired(["topic": .elicitation(message: "Topic?")])
         }
-        return .init(messages: [.user(.text(text: "About \(topic)"))])
+        return .init(messages: [.user(.text("About \(topic)"))])
     }
     await server.setHandler(for: ReadResource.self) { params, _ in
         guard params.inputResponses?["ok"]?.elicitation?.action == .accept else {
@@ -340,7 +340,7 @@ struct MultiRoundTripTests {
 
         let content = try await client.callTool(name: "confirm").content
         // The handler sees the plaintext state it wrote.
-        #expect(content == [.text(text: "accept pending:confirm")])
+        #expect(content == [.text("accept pending:confirm")])
         #expect(await calls.value == 2)
         #expect(await elicitations.value == 1)
 
@@ -349,7 +349,7 @@ struct MultiRoundTripTests {
         #expect(await calls.value == 5)
 
         let prompt = try await client.getPrompt(name: "p")
-        #expect(prompt.messages == [.user(.text(text: "About swift"))])
+        #expect(prompt.messages == [.user(.text("About swift"))])
         let contents = try await client.readResource(uri: "test://doc").contents
         #expect(contents == [.text("secret", uri: "test://doc")])
     }
@@ -437,7 +437,7 @@ struct MultiRoundTripTests {
                 await answerEverything($0)
             }
             let content = try await client.callTool(name: "confirm").content
-            #expect(content == [.text(text: "accept pending:confirm", annotations: nil, meta: nil)], "\(elicitation)")
+            #expect(content == [.text("accept pending:confirm", annotations: nil, meta: nil)], "\(elicitation)")
             await client.disconnect()
             await server.stop()
         }
@@ -448,7 +448,7 @@ struct MultiRoundTripTests {
         let server = Server(name: "mrtr", version: "1.0", capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { params, _ in
             if params.inputResponses?["voice"] != nil {
-                return .init(content: [.text(text: "answered", annotations: nil, meta: nil)])
+                return .init(content: [.text("answered", annotations: nil, meta: nil)])
             }
             return .inputRequired(
                 ["voice": .elicitation(.unknown(mode: .init(rawValue: "voice"), ["message": "Say it"]))],
@@ -491,7 +491,7 @@ struct MultiRoundTripTests {
             await $0.setElicitationHandler { _, _ in .init(action: .decline) }
         }
         let content = try await client.callTool(name: "speak").content
-        #expect(content == [.text(text: "answered", annotations: nil, meta: nil)])
+        #expect(content == [.text("answered", annotations: nil, meta: nil)])
         await client.disconnect()
         await server.stop()
     }
@@ -508,7 +508,7 @@ struct MultiRoundTripTests {
                 return .inputRequired(["approve": .unknown(method: Approve.name, params: request)])
             }
             // The result reaches the tool as the client's handler returned it.
-            return .init(content: [.text(text: answer == .unknown(response) ? "kept" : "\(answer)", annotations: nil, meta: nil)])
+            return .init(content: [.text(answer == .unknown(response) ? "kept" : "\(answer)", annotations: nil, meta: nil)])
         }
         let received = Recorder<Approve.Parameters>()
         let client = try await connect(server, mode: mode, capabilities: .init()) { client in
@@ -518,7 +518,7 @@ struct MultiRoundTripTests {
             }
         }
         let content = try await client.callTool(name: "approve").content
-        #expect(content == [.text(text: "kept", annotations: nil, meta: nil)])
+        #expect(content == [.text("kept", annotations: nil, meta: nil)])
         #expect(await received.values == [.init(taskId: "t1", src: "data:,hi")])
         await client.disconnect()
         await server.stop()
@@ -535,7 +535,7 @@ struct MultiRoundTripTests {
                 return .inputRequired(["model": .sampling(.init(messages: [.user(.text("data:,hello"))], maxTokens: 10))])
             }
             guard case .single(.text(let text)) = sampled.content else { throw MCPError.internalError("Not text") }
-            return .init(content: [.text(text: text, annotations: nil, meta: nil)])
+            return .init(content: [.text(text, annotations: nil, meta: nil)])
         }
         let prompts = Recorder<Sampling.Message.Content>()
         let client = try await connect(server, mode: mode) { client in
@@ -545,7 +545,7 @@ struct MultiRoundTripTests {
             }
         }
         let content = try await client.callTool(name: "sample").content
-        #expect(content == [.text(text: "data:,hi", annotations: nil, meta: nil)])
+        #expect(content == [.text("data:,hi", annotations: nil, meta: nil)])
         #expect(await prompts.values == [.text("data:,hello")])
         await client.disconnect()
         await server.stop()
@@ -616,14 +616,14 @@ struct MultiRoundTripTests {
         #expect(await !client.isStateless)
 
         let content = try await client.callTool(name: "confirm").content
-        #expect(content == [.text(text: "accept pending:confirm")])
+        #expect(content == [.text("accept pending:confirm")])
         #expect(await calls.value == 2)
         #expect(await elicitations.value == 1)
 
         let rounds = try await client.send(CallTool.request(.init(name: "rounds"))).value
         #expect(text(rounds) == "root file:///work")
         let prompt = try await client.getPrompt(name: "p")
-        #expect(prompt.messages == [.user(.text(text: "About swift"))])
+        #expect(prompt.messages == [.user(.text("About swift"))])
 
         // State sent by a handshake client is not part of its protocol and is dropped.
         let forged = try await client.send(
@@ -785,14 +785,14 @@ struct MultiRoundTripTests {
         await server.setHandler(for: CallTool.self) { _, _ in
             await calls.increment()
             if await calls.value < 3 { return .inputRequired(requestState: "working") }
-            return .init(content: [.text(text: "done")])
+            return .init(content: [.text("done")])
         }
         let client = try await connect(server, mode: .handshake)
         defer { Task { await client.disconnect(); await server.stop() } }
 
         let start = ContinuousClock.now
         let content = try await client.callTool(name: "job").content
-        #expect(content == [.text(text: "done")])
+        #expect(content == [.text("done")])
         #expect(ContinuousClock.now - start >= .milliseconds(150))
         #expect(await calls.value == 3)
     }
@@ -997,7 +997,7 @@ private func makeLateAskingServer() async -> (Server, AskProgress) {
     let server = Server(name: "late", version: "1.0", capabilities: .init(tools: .init()))
     await server.setHandler(for: CallTool.self) { params, _ in
         if params.inputResponses != nil {
-            return .init(content: [.text(text: "answered", annotations: nil, meta: nil)])
+            return .init(content: [.text("answered", annotations: nil, meta: nil)])
         }
         await progress.start()
         let round = await progress.started

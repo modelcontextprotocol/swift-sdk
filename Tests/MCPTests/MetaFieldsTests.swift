@@ -145,7 +145,7 @@ struct MetaFieldsTests {
         let meta = Metadata(fields: ["vendor.example/executionTime": .int(150)])
 
         let result = CallTool.Result(
-            content: [.text(text: "Result data")],
+            content: [.text("Result data")],
             isError: false,
             meta: meta
         )
@@ -463,7 +463,7 @@ struct MetaFieldsTests {
             CallTool.Parameters(name: "t", meta: $0)
         },
         MetaWireCase("CallTool.Result") {
-            CallTool.Result(content: [.text(text: "ok")], meta: $0)
+            CallTool.Result(content: [.text("ok")], meta: $0)
         },
     ]
 

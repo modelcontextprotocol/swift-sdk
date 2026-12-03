@@ -211,8 +211,8 @@ for item in result.content {
         print("binary content: \(mimeType)")
     case .resource(let resource, _, _):
         print("embedded resource: \(resource.uri)")
-    case .resourceLink(let uri, let name, _, _, _, _):
-        print("link to \(name): \(uri)")
+    case .resourceLink(let resource):
+        print("link to \(resource.name): \(resource.uri)")
     case .unknown(let type, _):
         // A block from a later revision of the protocol.
         print("unknown content: \(type)")
@@ -358,7 +358,7 @@ let prompt = try await client.getPrompt(
 print(prompt.description ?? "")
 var lines: [String] = []
 for message in prompt.messages {
-    if case .text(let text) = message.content {
+    if case .text(let text, _, _) = message.content {
         lines.append("\(message.role.rawValue): \(text)")
     }
 }
@@ -700,7 +700,7 @@ print("Task \(task.id) is \(status)")
 do {
     return (task.id, try await task.result())
 } catch is TaskCancelledError {
-    return (task.id, CallTool.Result(content: [.text(text: "Cancelled")], isError: true))
+    return (task.id, CallTool.Result(content: [.text("Cancelled")], isError: true))
 }
 ```
 

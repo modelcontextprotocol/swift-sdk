@@ -67,7 +67,7 @@ await server.setHandler(for: CallTool.self) { params, _ in
         throw MCPError.invalidParams("Unknown tool: \(params.name)")
     }
     let name = params.arguments?["name"]?.stringValue ?? "world"
-    return CallTool.Result(content: [.text(text: "Hello, \(name)!")])
+    return CallTool.Result(content: [.text("Hello, \(name)!")])
 }
 
 try await server.start(transport: StdioTransport())

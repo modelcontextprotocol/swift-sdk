@@ -733,7 +733,7 @@ struct AppClientTests {
                 }
                 return .init(tools: [tool])
             }
-            await server.setHandler(for: CallTool.self) { _, _ in .init(content: [.text(text: "sunny")]) }
+            await server.setHandler(for: CallTool.self) { _, _ in .init(content: [.text("sunny")]) }
         }
         defer { Task { await client.disconnect(); await server.stop() } }
         #expect(try await client.listTools().tools.first?.ui?.resourceURI == dashboardURI)

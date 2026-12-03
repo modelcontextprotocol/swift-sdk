@@ -23,7 +23,7 @@ struct ProtocolSnippetTests {
         try await server.start(transport: serverTransport)
         try await client.connect(transport: clientTransport)
         let content = try await client.callTool(name: "whoami").content
-        #expect(content == [.text(text: "example-client at 2026-07-28, stateless: true")])
+        #expect(content == [.text("example-client at 2026-07-28, stateless: true")])
         await client.disconnect()
         await server.stop()
     }

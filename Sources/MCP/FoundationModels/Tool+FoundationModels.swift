@@ -227,15 +227,15 @@ import Foundation
                 let structured = Self.droppingNullProperties(Value(content))
                 let text = try Self.encodeJSONText(structured)
                 self.init(
-                    content: [.text(text: text)],
+                    content: [.text(text)],
                     structuredContent: Optional.some(structured),
                     isError: isError,
                     meta: meta)
             case .string(let text):
-                self.init(content: [.text(text: text)], isError: isError, meta: meta)
+                self.init(content: [.text(text)], isError: isError, meta: meta)
             default:
                 let encoded = try Self.encodeJSONText(Self.droppingNullProperties(Value(content)))
-                self.init(content: [.text(text: encoded)], isError: isError, meta: meta)
+                self.init(content: [.text(encoded)], isError: isError, meta: meta)
             }
         }
 
@@ -294,7 +294,7 @@ import Foundation
                 throw CancellationError()
             } catch {
                 let message = (error as? LocalizedError)?.errorDescription ?? "The tool failed."
-                return CallTool.Result(content: [.text(text: message)], isError: true)
+                return CallTool.Result(content: [.text(message)], isError: true)
             }
         }
     }

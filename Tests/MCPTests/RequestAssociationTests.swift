@@ -88,7 +88,7 @@ private struct Connection {
             default:
                 break
             }
-            return .init(content: [.text(text: "done")])
+            return .init(content: [.text("done")])
         }
         await client.withSamplingHandler { _ in .init(model: "m", role: .assistant, content: .text("ok")) }
         await client.setElicitationHandler { _, _ in .init(action: .decline) }

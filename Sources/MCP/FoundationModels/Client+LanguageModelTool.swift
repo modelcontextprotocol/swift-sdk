@@ -128,8 +128,8 @@ import Foundation
                         } else {
                             others.append("[resource: \(resource.uri)]")
                         }
-                    case .resourceLink(let uri, _, _, _, _, _):
-                        others.append("[resource: \(uri)]")
+                    case .resourceLink(let resource):
+                        others.append("[resource: \(resource.uri)]")
                     case .unknown(let type, _):
                         others.append("[\(type)]")
                     }

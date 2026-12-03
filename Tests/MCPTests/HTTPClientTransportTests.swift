@@ -1317,7 +1317,7 @@ import Testing
                     #expect(toolName == "calculator")
 
                     let requestID = json["id"] as! String
-                    let result = CallTool.Result(content: [.text(text: "42")])
+                    let result = CallTool.Result(content: [.text("42")])
                     let response = CallTool.response(id: .string(requestID), result: result)
                     let responseData = try JSONEncoder().encode(response)
 

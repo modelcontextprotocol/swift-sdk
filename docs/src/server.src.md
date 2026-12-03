@@ -92,19 +92,17 @@ The MIME type is `text/plain` for an empty media type, and keeps `;charset=` onl
 
 ### Tool result content
 
-`CallTool.Result.content` is a list of `Tool.Content` blocks:
+`CallTool.Result.content` is a list of `ContentBlock` values (`Tool.Content` is a typealias):
 
 | Case | Wire `type` | Use |
 | --- | --- | --- |
-| `.text(text:annotations:meta:)` | `text` | Text for the model |
+| `.text(_:annotations:meta:)` | `text` | Text for the model |
 | `.image(_:mimeType:annotations:meta:)` | `image` | Image bytes, sent base64 |
 | `.audio(_:mimeType:annotations:meta:)` | `audio` | Audio bytes, sent base64 |
-| `.resource(resource:annotations:meta:)` | `resource` | An embedded resource, with its text or bytes |
-| `.resourceLink(uri:name:title:description:mimeType:annotations:)` | `resource_link` | A link the client may read with `resources/read` |
+| `.resource(_:annotations:meta:)` | `resource` | An embedded resource, with its text or bytes |
+| `.resourceLink(_:)` | `resource_link` | A `Resource` link the client may read with `resources/read` |
 
 %include Examples/Snippets/Server/Tools.swift tools-content
-
-The factories with a `metadata:` label, such as `.text(_:metadata:)`, are deprecated. Use the cases above.
 
 ### Structured content
 
@@ -182,15 +180,15 @@ A prompt is a message template the user selects in the client. Every prompt has 
 
 ### Prompt message content
 
-A message is `.user(_:)` or `.assistant(_:)` with one `Prompt.Message.Content`. A string literal is text content.
+A message is `.user(_:)` or `.assistant(_:)` with one `ContentBlock` (`Prompt.Message.Content` is a typealias). A string literal is text content.
 
 | Case | Wire `type` |
 | --- | --- |
-| `.text(text:)` | `text` |
-| `.image(_:mimeType:)` | `image` (bytes, sent base64) |
-| `.audio(_:mimeType:)` | `audio` (bytes, sent base64) |
-| `.resource(resource:annotations:meta:)` | `resource` |
-| `.resourceLink(uri:name:title:description:mimeType:annotations:)` | `resource_link` |
+| `.text(_:annotations:meta:)` | `text` |
+| `.image(_:mimeType:annotations:meta:)` | `image` (bytes, sent base64) |
+| `.audio(_:mimeType:annotations:meta:)` | `audio` (bytes, sent base64) |
+| `.resource(_:annotations:meta:)` | `resource` |
+| `.resourceLink(_:)` | `resource_link` |
 
 %include Examples/Snippets/Server/Prompts.swift prompts-content
 

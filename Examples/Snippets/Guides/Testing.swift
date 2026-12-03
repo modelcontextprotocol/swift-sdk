@@ -12,11 +12,11 @@ import MCP
     }
     guard let a = params.arguments?["a"]?.intValue, let b = params.arguments?["b"]?.intValue else {
         return CallTool.Result(
-            content: [.text(text: "a and b must be integers")],
+            content: [.text("a and b must be integers")],
             isError: true)
     }
     return CallTool.Result(
-        content: [.text(text: "\(a + b)")],
+        content: [.text("\(a + b)")],
         structuredContent: ["sum": .int(a + b)])
 }
 
@@ -31,7 +31,7 @@ func makeCalculatorServer() async -> Server {
 /// A handler that reads the request's context.
 @Sendable func whoAmI(_ params: CallTool.Parameters, context: Server.HandlerContext) async throws -> CallTool.Result {
     let client = context.clientInfo?.name ?? "unknown"
-    return CallTool.Result(content: [.text(text: client)])
+    return CallTool.Result(content: [.text(client)])
 }
 // endsnippet
 

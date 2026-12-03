@@ -368,7 +368,7 @@ struct HeaderFieldLineTests {
             name: "route", description: nil,
             inputSchema: ["type": "object", "properties": ["region": ["type": "string", "x-mcp-header": "Region"]]])
         await server.setHandler(for: ListTools.self) { _, _ in .init(tools: [route]) }
-        await server.setHandler(for: CallTool.self) { params, _ in .init(content: [.text(text: params.name)]) }
+        await server.setHandler(for: CallTool.self) { params, _ in .init(content: [.text(params.name)]) }
         let transport = StatelessHTTPServerTransport()
         try await server.start(transport: transport)
         let response = await transport.handleRequest(

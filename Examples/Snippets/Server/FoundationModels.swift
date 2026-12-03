@@ -43,7 +43,7 @@ import MCP
                 let query = try params.arguments(as: ForecastQuery.self)
                 guard (1...7).contains(query.days) else {
                     return CallTool.Result(
-                        content: [.text(text: "days must be between 1 and 7")],
+                        content: [.text("days must be between 1 and 7")],
                         isError: true)
                 }
                 let highs = (1...query.days).map { 18 + Double($0) }

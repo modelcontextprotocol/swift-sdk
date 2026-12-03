@@ -5,7 +5,7 @@ import MCP
 
 /// Calls a tool whose server asks for a confirmation first.
 func deployWithConfirmation(transport: any Transport, mode: Client.ProtocolMode) async throws
-    -> (Client, [Tool.Content])
+    -> (Client, [ContentBlock])
 {
     // snippet: mrtr-auto
     let client = Client(

@@ -28,7 +28,7 @@ func makeWeatherAppServer() async throws -> Server {
         let city = params.arguments?["city"]?.stringValue ?? "Cupertino"
         // The text is for hosts without views; the view reads the structure.
         return .init(
-            content: [.text(text: "\(city): sunny, 21 °C")],
+            content: [.text("\(city): sunny, 21 °C")],
             structuredContent: ["city": .string(city), "condition": "sunny", "celsius": 21])
     }
     return server

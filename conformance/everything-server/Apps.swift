@@ -33,9 +33,9 @@ func callAppTool(_ params: CallTool.Parameters, context: Server.HandlerContext) 
     case "show_weather":
         let city = params.arguments?["city"]?.stringValue ?? "Paris"
         let declared = context.clientUISettings?.supports() == true
-        return .init(content: [.text(text: "Weather in \(city): sunny (view \(declared ? "declared" : "not declared"))")])
+        return .init(content: [.text("Weather in \(city): sunny (view \(declared ? "declared" : "not declared"))")])
     case "refresh_weather":
-        return .init(content: [.text(text: "Refreshed")])
+        return .init(content: [.text("Refreshed")])
     default:
         return nil
     }

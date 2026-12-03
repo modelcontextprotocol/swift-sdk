@@ -21,7 +21,7 @@ public struct Resource: Hashable, Codable, Sendable {
     /// Raw content size in bytes
     public var size: Int?
     /// Annotations for this resource
-    public var annotations: Resource.Annotations?
+    public var annotations: MCP.Annotations?
     /// Optional set of sized icons that the client can display in a user interface
     public var icons: [Icon]?
     /// Metadata fields for the resource (see spec for _meta usage)
@@ -42,7 +42,7 @@ public struct Resource: Hashable, Codable, Sendable {
         description: String? = nil,
         mimeType: String? = nil,
         size: Int? = nil,
-        annotations: Resource.Annotations? = nil,
+        annotations: MCP.Annotations? = nil,
         icons: [Icon]? = nil,
         meta: Metadata? = nil
     ) {
@@ -77,7 +77,7 @@ public struct Resource: Hashable, Codable, Sendable {
         description = try container.decodeIfPresent(String.self, forKey: .description)
         mimeType = try container.decodeIfPresent(String.self, forKey: .mimeType)
         size = try container.decodeIfPresent(Int.self, forKey: .size)
-        annotations = try container.decodeIfPresent(Resource.Annotations.self, forKey: .annotations)
+        annotations = try container.decodeIfPresent(MCP.Annotations.self, forKey: .annotations)
         icons = try container.decodeIfPresent([Icon].self, forKey: .icons)
         meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
     }
@@ -228,7 +228,7 @@ public struct Resource: Hashable, Codable, Sendable {
         /// The resource MIME type
         public var mimeType: String?
         /// Annotations for this template
-        public var annotations: Resource.Annotations?
+        public var annotations: MCP.Annotations?
         /// Optional set of sized icons that the client can display in a user interface
         public var icons: [Icon]?
         /// Metadata fields for the template (see spec for _meta usage)
@@ -248,7 +248,7 @@ public struct Resource: Hashable, Codable, Sendable {
             title: String? = nil,
             description: String? = nil,
             mimeType: String? = nil,
-            annotations: Resource.Annotations? = nil,
+            annotations: MCP.Annotations? = nil,
             icons: [Icon]? = nil,
             meta: Metadata? = nil
         ) {
@@ -274,37 +274,9 @@ public struct Resource: Hashable, Codable, Sendable {
         }
     }
 
-    // A resource annotation.
-    /// Hints about the audience, importance and age of a resource.
-    public struct Annotations: Hashable, Codable, Sendable {
-        /// The intended audience for this resource.
-        ///
-        /// Frozen: no case is added in 1.x (every revision has `user` and `assistant` only).
-        public enum Audience: String, Hashable, Codable, Sendable {
-            /// Content intended for end users.
-            case user = "user"
-            /// Content intended for AI assistants.
-            case assistant = "assistant"
-        }
-
-        /// An array indicating the intended audience(s) for this resource. For example, `[.user, .assistant]` indicates content useful for both.
-        public let audience: [Audience]?
-        /// A number from 0.0 to 1.0 indicating the importance of this resource. A value of 1 means "most important" (effectively required), while 0 means "least important".
-        public let priority: Double?
-        /// An ISO 8601 formatted timestamp indicating when the resource was last modified (e.g., "2025-01-12T15:00:58Z").
-        public let lastModified: String?
-
-        /// Creates resource annotations.
-        public init(
-            audience: [Audience]? = nil,
-            priority: Double? = nil,
-            lastModified: String? = nil
-        ) {
-            self.audience = audience
-            self.priority = priority
-            self.lastModified = lastModified
-        }
-    }
+    /// Renamed to ``MCP/Annotations``.
+    @available(*, unavailable, renamed: "MCP.Annotations")
+    public typealias Annotations = MCP.Annotations
 }
 
 // MARK: -

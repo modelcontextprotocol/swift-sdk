@@ -4,7 +4,7 @@ import MCP
 // Snippets for docs/client.md: tasks (SEP-1686 at 2025-11-25, SEP-2663 at 2026-07-28).
 
 /// Calls a tool the server may run as a task.
-func buildReport(transport: any Transport, mode: Client.ProtocolMode) async throws -> (Client, [Tool.Content]) {
+func buildReport(transport: any Transport, mode: Client.ProtocolMode) async throws -> (Client, [ContentBlock]) {
     // snippet: client-tasks
     let client = Client(
         name: "my-client", version: "1.0.0",
@@ -41,7 +41,7 @@ func followReport(client: Client) async throws -> (String?, CallTool.Result) {
     do {
         return (task.id, try await task.result())
     } catch is TaskCancelledError {
-        return (task.id, CallTool.Result(content: [.text(text: "Cancelled")], isError: true))
+        return (task.id, CallTool.Result(content: [.text("Cancelled")], isError: true))
     }
     // endsnippet
 }

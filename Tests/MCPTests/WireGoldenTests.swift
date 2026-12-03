@@ -140,6 +140,87 @@ struct WireGoldenTests {
         let raw = String(decoding: try #require(await wire.transport.sentData.last), as: UTF8.self)
         #expect(raw.contains(#""content":[{"data":"iVBORw==","mimeType":"image/png","type":"image"}]"#), "\(raw)")
     }
+
+    @Test("ContentBlock wire goldens: text, prompt annotations/_meta, resource_link full Resource, sampling tool_result, unknown, and audience")
+    func testContentBlockWireGoldens() throws {
+        // 1. Plain text block wire format unchanged.
+        let plain = ContentBlock.text("x")
+        expectWire(try Value(encoding: plain), matches: try wireJSON(#"{"type":"text","text":"x"}"#))
+        #expect(try JSONDecoder().decode(ContentBlock.self, from: Data(#"{"type":"text","text":"x"}"#.utf8)) == plain)
+
+        // 2. Prompt message text block preserves annotations (audience as ["user"]) and _meta.
+        let promptMsg = Prompt.Message.user(
+            .text(
+                "hi",
+                annotations: Annotations(audience: [.user], priority: 0.5, lastModified: "2026-01-01T00:00:00Z"),
+                meta: Metadata(fields: ["k": .string("v")])
+            )
+        )
+        let promptJSON = try Value(encoding: promptMsg)
+        expectWire(
+            promptJSON,
+            matches: try wireJSON(
+                #"{"role":"user","content":{"type":"text","text":"hi","annotations":{"audience":["user"],"priority":0.5,"lastModified":"2026-01-01T00:00:00Z"},"_meta":{"k":"v"}}}"#
+            )
+        )
+        let decodedPrompt = try JSONDecoder().decode(Prompt.Message.self, from: JSONEncoder().encode(promptMsg))
+        #expect(decodedPrompt == promptMsg)
+
+        // 3. Tool result resource_link round-trips full Resource fields (size, icons, _meta, annotations, etc.).
+        let linkResource = Resource(
+            name: "spec",
+            uri: "https://example.com/spec.md",
+            title: "Spec",
+            description: "The spec",
+            mimeType: "text/markdown",
+            size: 1024,
+            annotations: Annotations(audience: [.user, .assistant], priority: 0.9),
+            icons: [Icon(src: "https://example.com/icon.png", mimeType: "image/png", sizes: ["32x32"])],
+            meta: Metadata(fields: ["vendor.example/tag": .string("v1")])
+        )
+        let toolResult = CallTool.Result(content: [.resourceLink(linkResource)])
+        let toolJSON = try Value(encoding: toolResult)
+        expectWire(
+            toolJSON,
+            matches: try wireJSON(
+                #"{"content":[{"type":"resource_link","name":"spec","uri":"https://example.com/spec.md","title":"Spec","description":"The spec","mimeType":"text/markdown","size":1024,"annotations":{"audience":["user","assistant"],"priority":0.9},"icons":[{"src":"https://example.com/icon.png","mimeType":"image/png","sizes":["32x32"]}],"_meta":{"vendor.example/tag":"v1"}}]}"#
+            )
+        )
+        let decodedTool = try JSONDecoder().decode(CallTool.Result.self, from: JSONEncoder().encode(toolResult))
+        #expect(decodedTool == toolResult)
+
+        // 4. Sampling tool_result with an embedded resource block.
+        let samplingResult = Sampling.ToolResultContent(
+            toolUseID: "call-1",
+            content: [
+                .resource(
+                    .text("body", uri: "file:///doc.txt", mimeType: "text/plain"),
+                    annotations: Annotations(audience: [.assistant]),
+                    meta: Metadata(fields: ["src": .string("tool")])
+                )
+            ]
+        )
+        let samplingJSON = try Value(encoding: samplingResult)
+        expectWire(
+            samplingJSON,
+            matches: try wireJSON(
+                #"{"toolUseId":"call-1","content":[{"type":"resource","resource":{"uri":"file:///doc.txt","mimeType":"text/plain","text":"body"},"annotations":{"audience":["assistant"]},"_meta":{"src":"tool"}}]}"#
+            )
+        )
+        let decodedSampling = try JSONDecoder().decode(
+            Sampling.ToolResultContent.self, from: JSONEncoder().encode(samplingResult))
+        #expect(decodedSampling == samplingResult)
+
+        // 5. Unknown block round-trip.
+        let unknownWire = #"{"type":"future_widget","payload":{"a":1}}"#
+        let unknown = try JSONDecoder().decode(ContentBlock.self, from: Data(unknownWire.utf8))
+        guard case .unknown(let kind, _) = unknown else {
+            Issue.record("Expected .unknown, got \(unknown)")
+            return
+        }
+        #expect(kind == "future_widget")
+        expectWire(try Value(encoding: unknown), matches: try wireJSON(unknownWire))
+    }
 }
 
 @Suite("Data URL String Tests")
@@ -160,7 +241,7 @@ struct DataURLStringTests {
             return .init(contents: [.text("x", uri: params.uri)])
         }
         await server.setHandler(for: CallTool.self) { _, _ in
-            .init(content: [.text(text: "data:,hello")])
+            .init(content: [.text("data:,hello")])
         }
         let wire = WireExchange(server: server)
         try await wire.start()
@@ -189,7 +270,7 @@ struct DataURLStringTests {
         await server.setHandler(for: CallTool.self) { params, _ in
             await seen.record(params.arguments?["blob"])
             let text = params.arguments?["blob"]?.stringValue ?? ""
-            return .init(content: [.text(text: text)], structuredContent: ["blob": .string(text)])
+            return .init(content: [.text(text)], structuredContent: ["blob": .string(text)])
         }
         let wire = WireExchange(server: server)
         try await wire.start()
@@ -225,7 +306,7 @@ struct DataURLStringTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { _, _ in
-            .init(content: [.text(text: "data:,hello")], structuredContent: .string("data:,hi"))
+            .init(content: [.text("data:,hello")], structuredContent: .string("data:,hi"))
         }
         try await server.start(transport: serverTransport)
         let client = Client(name: "c", version: "1")

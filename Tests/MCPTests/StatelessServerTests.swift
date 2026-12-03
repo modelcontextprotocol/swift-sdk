@@ -503,7 +503,7 @@ struct StatelessHTTPTests {
         let server = await makeServer()
         await server.setHandler(for: CallTool.self) { _, context in
             try await context.reportProgress(1, total: 2)
-            return .init(content: [.text(text: "done")])
+            return .init(content: [.text("done")])
         }
         let transport = try await start(server)
         defer { Task { await server.stop() } }
@@ -532,7 +532,7 @@ struct StatelessHTTPTests {
         let server = await makeServer()
         await server.setHandler(for: CallTool.self) { _, context in
             try await context.notify(ToolListChangedNotification.message())
-            return .init(content: [.text(text: "done", annotations: nil, meta: nil)])
+            return .init(content: [.text("done", annotations: nil, meta: nil)])
         }
         let transport = try await start(server)
         defer { Task { await server.stop() } }
@@ -566,7 +566,7 @@ struct StatelessHTTPTests {
             try await server?.notify(ToolListChangedNotification.message()) {
                 $0.httpRequest?.value(forHeader: "X-Tenant") == "a"
             }
-            return .init(content: [.text(text: "done", annotations: nil, meta: nil)])
+            return .init(content: [.text("done", annotations: nil, meta: nil)])
         }
         let transport = try await start(server)
         defer { Task { await server.stop() } }
@@ -596,7 +596,7 @@ struct StatelessHTTPTests {
         let server = await makeServer()
         await server.setHandler(for: CallTool.self) { params, _ in
             if params.arguments?["slow"] == true { try await Task.sleep(for: .milliseconds(100)) }
-            return .init(content: [.text(text: params.arguments?["tag"]?.stringValue ?? "")])
+            return .init(content: [.text(params.arguments?["tag"]?.stringValue ?? "")])
         }
         let transport = try await start(server)
         defer { Task { await server.stop() } }
@@ -667,7 +667,7 @@ struct StatelessHTTPTests {
             ])
         }
         await server.setHandler(for: CallTool.self) { params, _ in
-            .init(content: [.text(text: params.name)])
+            .init(content: [.text(params.name)])
         }
         return server
     }
@@ -764,7 +764,7 @@ struct StatelessHTTPTests {
     func testParameterHeadersWithoutToolList() async throws {
         let server = Server(name: "stateless", version: "2.0.0", capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { params, _ in
-            .init(content: [.text(text: params.name, annotations: nil, meta: nil)])
+            .init(content: [.text(params.name, annotations: nil, meta: nil)])
         }
         let transport = try await start(server)
         defer { Task { await server.stop() } }
@@ -874,7 +874,7 @@ struct StatelessHTTPTests {
             ])
         }
         await keyServer.setHandler(for: CallTool.self) { params, _ in
-            .init(content: [.text(text: params.arguments?["Key"]?.stringValue ?? "")])
+            .init(content: [.text(params.arguments?["Key"]?.stringValue ?? "")])
         }
         let keyTransport = try await start(keyServer)
         defer { Task { await keyServer.stop() } }
@@ -1047,7 +1047,7 @@ struct ParameterHeaderLookupTests {
             return .init(tools: page == 0 ? [route, broken] : [], nextCursor: next)
         }
         await server.setHandler(for: CallTool.self) { params, _ in
-            .init(content: [.text(text: params.name)])
+            .init(content: [.text(params.name)])
         }
         return server
     }
@@ -1121,7 +1121,7 @@ struct ParameterHeaderLookupTests {
             .init(tools: context.httpRequest?.value(forHeader: "X-User") == "b" ? [route] : [])
         }
         await server.setHandler(for: CallTool.self) { params, _ in
-            .init(content: [.text(text: params.name)])
+            .init(content: [.text(params.name)])
         }
         let transport = try await start(server)
         defer { Task { await server.stop() } }

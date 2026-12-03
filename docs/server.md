@@ -143,12 +143,12 @@ func registerToolCall(on server: Server) async {
             guard let city = params.arguments?["city"]?.stringValue else {
                 // A tool failure: the model sees it and can retry.
                 return CallTool.Result(
-                    content: [.text(text: "Missing argument: city")],
+                    content: [.text("Missing argument: city")],
                     isError: true)
             }
             let units = params.arguments?["units"]?.stringValue ?? "metric"
             return CallTool.Result(content: [
-                .text(text: "18 degrees (\(units)), clear, in \(city)")
+                .text("18 degrees (\(units)), clear, in \(city)")
             ])
         case "get_forecast":
             return try forecastResult(for: params.arguments?["city"]?.stringValue ?? "Paris")
@@ -162,31 +162,30 @@ func registerToolCall(on server: Server) async {
 
 ### Tool result content
 
-`CallTool.Result.content` is a list of `Tool.Content` blocks:
+`CallTool.Result.content` is a list of `ContentBlock` values (`Tool.Content` is a typealias):
 
 | Case | Wire `type` | Use |
 | --- | --- | --- |
-| `.text(text:annotations:meta:)` | `text` | Text for the model |
+| `.text(_:annotations:meta:)` | `text` | Text for the model |
 | `.image(_:mimeType:annotations:meta:)` | `image` | Image bytes, sent base64 |
 | `.audio(_:mimeType:annotations:meta:)` | `audio` | Audio bytes, sent base64 |
-| `.resource(resource:annotations:meta:)` | `resource` | An embedded resource, with its text or bytes |
-| `.resourceLink(uri:name:title:description:mimeType:annotations:)` | `resource_link` | A link the client may read with `resources/read` |
+| `.resource(_:annotations:meta:)` | `resource` | An embedded resource, with its text or bytes |
+| `.resourceLink(_:)` | `resource_link` | A `Resource` link the client may read with `resources/read` |
 
 ```swift
 func chartResult(png: Data) -> CallTool.Result {
     CallTool.Result(content: [
-        .text(text: "Temperature over 24 hours"),
+        .text("Temperature over 24 hours"),
         .image(png, mimeType: "image/png"),
         .resource(
-            resource: .text("time,celsius\n00:00,12\n", uri: "weather://paris/today.csv", mimeType: "text/csv")),
+            .text("time,celsius\n00:00,12\n", uri: "weather://paris/today.csv", mimeType: "text/csv")),
         .resourceLink(
-            uri: "weather://paris/week", name: "week", title: "Weekly forecast",
-            mimeType: "application/json"),
+            Resource(
+                name: "week", uri: "weather://paris/week", title: "Weekly forecast",
+                mimeType: "application/json")),
     ])
 }
 ```
-
-The factories with a `metadata:` label, such as `.text(_:metadata:)`, are deprecated. Use the cases above.
 
 ### Structured content
 
@@ -222,7 +221,7 @@ func forecastResult(for city: String) throws -> CallTool.Result {
     // Also send the JSON as text, for clients that ignore structuredContent.
     let json = String(decoding: try JSONEncoder().encode(forecast), as: UTF8.self)
     return try CallTool.Result(
-        content: [.text(text: json)],
+        content: [.text(json)],
         structuredContent: forecast)
 }
 ```
@@ -327,7 +326,7 @@ func registerGenerableTool(on server: Server) async throws {
             let query = try params.arguments(as: ForecastQuery.self)
             guard (1...7).contains(query.days) else {
                 return CallTool.Result(
-                    content: [.text(text: "days must be between 1 and 7")],
+                    content: [.text("days must be between 1 and 7")],
                     isError: true)
             }
             let highs = (1...query.days).map { 18 + Double($0) }
@@ -432,23 +431,23 @@ func registerPrompts(on server: Server) async {
 
 ### Prompt message content
 
-A message is `.user(_:)` or `.assistant(_:)` with one `Prompt.Message.Content`. A string literal is text content.
+A message is `.user(_:)` or `.assistant(_:)` with one `ContentBlock` (`Prompt.Message.Content` is a typealias). A string literal is text content.
 
 | Case | Wire `type` |
 | --- | --- |
-| `.text(text:)` | `text` |
-| `.image(_:mimeType:)` | `image` (bytes, sent base64) |
-| `.audio(_:mimeType:)` | `audio` (bytes, sent base64) |
-| `.resource(resource:annotations:meta:)` | `resource` |
-| `.resourceLink(uri:name:title:description:mimeType:annotations:)` | `resource_link` |
+| `.text(_:annotations:meta:)` | `text` |
+| `.image(_:mimeType:annotations:meta:)` | `image` (bytes, sent base64) |
+| `.audio(_:mimeType:annotations:meta:)` | `audio` (bytes, sent base64) |
+| `.resource(_:annotations:meta:)` | `resource` |
+| `.resourceLink(_:)` | `resource_link` |
 
 ```swift
 func reviewMessages(diff: String, screenshot: Data) -> [Prompt.Message] {
     [
-        .user(.text(text: "Review the change below.")),
-        .user(.resource(resource: .text(diff, uri: "repo://changes/42.diff", mimeType: "text/x-diff"))),
+        .user(.text("Review the change below.")),
+        .user(.resource(.text(diff, uri: "repo://changes/42.diff", mimeType: "text/x-diff"))),
         .user(.image(screenshot, mimeType: "image/png")),
-        .user(.resourceLink(uri: "repo://files/README.md", name: "README.md", mimeType: "text/markdown")),
+        .user(.resourceLink(Resource(name: "README.md", uri: "repo://files/README.md", mimeType: "text/markdown"))),
     ]
 }
 ```
@@ -630,12 +629,12 @@ func registerDeployTool(on server: Server) async {
         // Round 2: the client sent the answer under the key of the request.
         if let answer = params.inputResponses?["confirm"]?.elicitation {
             guard answer.action == .accept, answer.content?["confirm"]?.boolValue == true else {
-                return CallTool.Result(content: [.text(text: "Cancelled")])
+                return CallTool.Result(content: [.text("Cancelled")])
             }
             // requestState is the plaintext this handler returned in round 1.
             let build = params.requestState ?? "unknown"
             return CallTool.Result(content: [
-                .text(text: "Deployed \(build) to \(environment)")
+                .text("Deployed \(build) to \(environment)")
             ])
         }
 
@@ -680,7 +679,7 @@ func summarizeWorkspace(_ params: CallTool.Parameters) -> CallTool.Result {
         ])
     }
     let text = "\(roots.count) roots. Model: \(summary.model)"
-    return CallTool.Result(content: [.text(text: text)])
+    return CallTool.Result(content: [.text(text)])
 }
 ```
 
@@ -708,7 +707,7 @@ func confirmation(_ message: String, context: Server.HandlerContext) -> CallTool
     guard context.clientCapabilities?.elicitation != nil else {
         // Returning the input request anyway fails with -32021 at 2026-07-28.
         return CallTool.Result(
-            content: [.text(text: "This tool needs a client with elicitation")],
+            content: [.text("This tool needs a client with elicitation")],
             isError: true)
     }
     return .inputRequired(["confirm": .elicitation(message: message)])
@@ -730,8 +729,8 @@ func adviseTravel(_ params: CallTool.Parameters, maxRounds: Int = 4) throws -> C
     }
     if let reply = params.inputResponses?["model"]?.sampling {
         guard reply.stopReason == .toolUse else {
-            let answer = reply.content.blocks.compactMap { block -> Tool.Content? in
-                if case .text(let text) = block { return .text(text: text) }
+            let answer = reply.content.blocks.compactMap { block -> ContentBlock? in
+                if case .text(let text) = block { return .text(text) }
                 return nil
             }
             return CallTool.Result(content: answer)
@@ -896,7 +895,7 @@ func makeReportServer(tasks: TaskManager = TaskManager()) async -> Server {
                 requestedSchema: .init(properties: ["drafts": ["type": "boolean"]], requiredProperties: ["drafts"]))
             try await task.reportProgress(1, total: 1)
             let drafts = answer.action == .accept && answer.content?["drafts"]?.boolValue == true
-            return CallTool.Result(content: [.text(text: drafts ? "Report with drafts" : "Report")])
+            return CallTool.Result(content: [.text(drafts ? "Report with drafts" : "Report")])
         }
     }
     return server
@@ -974,7 +973,7 @@ func startExternalJob(
             throw MCPError.invalidRequest("\(name) runs only as a task")
         }
         submit(name) { output in
-            try? await manager.complete(id: id, with: CallTool.Result(content: [.text(text: output)]))
+            try? await manager.complete(id: id, with: CallTool.Result(content: [.text(output)]))
         }
         try await task.waitUntilFinished()
     }
@@ -1154,7 +1153,7 @@ func makeWeatherAppServer() async throws -> Server {
         let city = params.arguments?["city"]?.stringValue ?? "Cupertino"
         // The text is for hosts without views; the view reads the structure.
         return .init(
-            content: [.text(text: "\(city): sunny, 21 °C")],
+            content: [.text("\(city): sunny, 21 °C")],
             structuredContent: ["city": .string(city), "condition": "sunny", "celsius": 21])
     }
     return server
@@ -1208,7 +1207,7 @@ func registerCleanTool(on server: Server) async {
             message: "Clean the workspace?",
             requestedSchema: .init(properties: ["confirm": ["type": "boolean"]], requiredProperties: ["confirm"]))
         let confirmed = answer.action == .accept && answer.content?["confirm"]?.boolValue == true
-        return CallTool.Result(content: [.text(text: "\(confirmed)")])
+        return CallTool.Result(content: [.text("\(confirmed)")])
     }
 }
 ```
@@ -1230,7 +1229,7 @@ func registerRootsTool(on server: Server, roots: RootsCache) async {
     await server.setHandler(for: CallTool.self) { [weak server] _, _ in
         guard let server else { throw MCPError.internalError("Server is gone") }
         let current = try await roots.roots(of: server)
-        return CallTool.Result(content: [.text(text: "\(current.count) roots")])
+        return CallTool.Result(content: [.text("\(current.count) roots")])
     }
 }
 

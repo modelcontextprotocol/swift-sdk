@@ -447,7 +447,7 @@ import Testing
             #expect(macroNil.structuredContent == ["city": "Zürich"])
 
             let nestedNil = try CallTool.Result([FMManualForecast(city: "Bern", advisory: nil)])
-            #expect(nestedNil.content == [.text(text: #"[{"city":"Bern"}]"#)])
+            #expect(nestedNil.content == [.text(#"[{"city":"Bern"}]"#)])
         }
 
         @Test("A string result is text, another value its JSON")
@@ -455,19 +455,19 @@ import Testing
         func resultFromScalars() throws {
             let meta = Metadata(fields: ["k": "v"])
             let text = try CallTool.Result("Sunny", isError: true, meta: meta)
-            #expect(text.content == [.text(text: "Sunny")])
+            #expect(text.content == [.text("Sunny")])
             #expect(text.structuredContent == nil)
             #expect(text.isError == true)
             #expect(text.meta == meta)
 
             let number = try CallTool.Result(42, isError: false, meta: meta)
-            #expect(number.content == [.text(text: "42")])
+            #expect(number.content == [.text("42")])
             #expect(number.structuredContent == nil)
             #expect(number.isError == false)
             #expect(number.meta == meta)
 
             let list = try CallTool.Result(["a", "b"])
-            #expect(list.content == [.text(text: #"["a","b"]"#)])
+            #expect(list.content == [.text(#"["a","b"]"#)])
         }
 
         @Test("A FoundationModels tool serves tools/call")
@@ -491,14 +491,14 @@ import Testing
 
             let failed = try await call("Nowhere")
             #expect(failed.isError == true)
-            #expect(failed.content == [.text(text: "No such city")])
+            #expect(failed.content == [.text("No such city")])
             #expect(failed.structuredContent == nil)
 
             // A non-LocalizedError sends neither its stored properties nor the module and type
             // names that the bridged `localizedDescription` contains.
             let internalErr = try await call("SecretDB")
             #expect(internalErr.isError == true)
-            #expect(internalErr.content == [.text(text: "The tool failed.")])
+            #expect(internalErr.content == [.text("The tool failed.")])
 
             // Non-finite output becomes an isError result rather than crashing the server.
             let nanResult = try await call("NaNCity")
@@ -1396,11 +1396,11 @@ import Testing
         @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
         func resultTextAndDescriptions() throws {
             let result = CallTool.Result(content: [
-                .text(text: "First"),
+                .text("First"),
                 .image(Data("hi".utf8), mimeType: "image/png"),
-                .resource(resource: .text("Second", uri: "file:///a.txt")),
-                .resource(resource: .binary(Data("hi".utf8), uri: "file:///b.bin")),
-                .resourceLink(uri: "file:///c.txt", name: "c"),
+                .resource(.text("Second", uri: "file:///a.txt")),
+                .resource(.binary(Data("hi".utf8), uri: "file:///b.bin")),
+                .resourceLink(Resource(name: "c", uri: "file:///c.txt")),
                 .audio(Data("hi".utf8), mimeType: "audio/wav"),
                 .unknown(type: "custom", .object([:])),
             ])
@@ -1414,12 +1414,12 @@ import Testing
 
             // When text is present, structuredContent is not duplicated.
             let both = CallTool.Result(
-                content: [.text(text: "Human text")],
+                content: [.text("Human text")],
                 structuredContent: Value?.some(["city": "Zürich"]))
             #expect(Client.LanguageModelTool.text(of: both) == "Human text")
 
             // Error results are prefixed with "Error: ", with a non-empty fallback when empty.
-            let errWithText = CallTool.Result(content: [.text(text: "Bad city")], isError: true)
+            let errWithText = CallTool.Result(content: [.text("Bad city")], isError: true)
             #expect(Client.LanguageModelTool.text(of: errWithText) == "Error: Bad city")
             let emptyErr = CallTool.Result(content: [], isError: true)
             #expect(Client.LanguageModelTool.text(of: emptyErr) == "Error: Tool call failed.")
@@ -1489,7 +1489,7 @@ import Testing
                     return try await weather.call(params)
                 case "search":
                     await recorder.record(params.arguments ?? [:])
-                    return CallTool.Result(content: [.text(text: "ok")])
+                    return CallTool.Result(content: [.text("ok")])
                 default:
                     throw MCPError.invalidParams("Unknown tool")
                 }

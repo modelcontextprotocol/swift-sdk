@@ -103,7 +103,7 @@ struct TaskWireTests {
     @Test("A 2025-11-25 task uses ttl and pollInterval and carries no outcome")
     func v1Snapshot() throws {
         var completed = record(Version.v2025_11_25, status: .completed, timeToLive: nil)
-        completed.result = try encoded(CallTool.Result(content: [.text(text: "ok")]))
+        completed.result = try encoded(CallTool.Result(content: [.text("ok")]))
         let value = try encoded(completed.snapshot(detailed: true))
         #expect(
             value
@@ -117,7 +117,7 @@ struct TaskWireTests {
     func toolErrorStatus() throws {
         for (version, status) in [(Version.v2026_07_28, TaskStatus.completed), (Version.v2025_11_25, .failed)] {
             var errored = record(version, status: .completed)
-            errored.result = try encoded(CallTool.Result(content: [.text(text: "no")], isError: true))
+            errored.result = try encoded(CallTool.Result(content: [.text("no")], isError: true))
             #expect(errored.snapshot(detailed: true).status == status)
         }
     }
@@ -125,7 +125,7 @@ struct TaskWireTests {
     @Test("tasks/get inlines the outcome at 2026-07-28, with resultType")
     func detailedOutcome() throws {
         var completed = record(status: .completed)
-        completed.result = try encoded(CallTool.Result(content: [.text(text: "ok")]))
+        completed.result = try encoded(CallTool.Result(content: [.text("ok")]))
         let result = try encoded(completed.snapshot(detailed: true)).objectValue?["result"]
         #expect(result == ["content": [["type": "text", "text": "ok"]], "resultType": "complete"])
         #expect(completed.snapshot(detailed: false).result == nil)
@@ -428,26 +428,26 @@ private func makeTaskServer(
         let seconds = params.arguments?["seconds"]?.intValue ?? 0
         switch params.name {
         case "sync":
-            return .init(content: [.text(text: "sync")])
+            return .init(content: [.text("sync")])
         case "ask":
             return try await context.runAsTask { task in
                 let answer = try await task.requestElicitation(message: "Name?")
-                return .init(content: [.text(text: answer.content?["name"]?.stringValue ?? "?")])
+                return .init(content: [.text(answer.content?["name"]?.stringValue ?? "?")])
             }
         case "askTwice":
             return try await context.runAsTask { task in
                 let first = try await task.requestInput(["q": .elicitation(message: "One?")])
                 let second = try await task.requestInput(["q": .elicitation(message: "Two?")])
                 let names = [first["q"], second["q"]].map { $0?.elicitation?.content?["name"]?.stringValue ?? "?" }
-                return .init(content: [.text(text: names.joined(separator: ","))])
+                return .init(content: [.text(names.joined(separator: ","))])
             }
         case "askKelvin":
             return try await context.runAsTask { task in
                 let answer = try await task.requestInput(["K": .elicitation(message: "Name?")])
-                return .init(content: [.text(text: answer["K"]?.elicitation?.content?["name"]?.stringValue ?? "?")])
+                return .init(content: [.text(answer["K"]?.elicitation?.content?["name"]?.stringValue ?? "?")])
             }
         case "toolError":
-            return try await context.runAsTask { _ in .init(content: [.text(text: "bad")], isError: true) }
+            return try await context.runAsTask { _ in .init(content: [.text("bad")], isError: true) }
         case "dataText":
             return try await context.runAsTask { _ in TaskServer.dataResult }
         case "lateAnswer":
@@ -459,7 +459,7 @@ private func makeTaskServer(
                     await cancelled.set()
                     throw error
                 }
-                return .init(content: [.text(text: "late")])
+                return .init(content: [.text("late")])
             }
             // Still answering when the client gives up: the handler returns
             // only once its call is cancelled.
@@ -472,13 +472,13 @@ private func makeTaskServer(
                 ask.cancel()
                 _ = await ask.result
                 try await Task.sleep(for: .milliseconds(150))
-                return .init(content: [.text(text: "gave up")])
+                return .init(content: [.text("gave up")])
             }
         case "progress":
             return try await context.runAsTask { task in
                 try await Task.sleep(for: .milliseconds(20))
                 try await task.reportProgress(1, total: 2, message: "half")
-                return .init(content: [.text(text: "done")])
+                return .init(content: [.text("done")])
             }
         case "protocolError":
             return try await context.runAsTask { _ in throw MCPError.invalidParams("nope") }
@@ -495,7 +495,7 @@ private func makeTaskServer(
                     await cancelled.set()
                     throw error
                 }
-                return .init(content: [.text(text: task.isTask ? "task" : "inline")])
+                return .init(content: [.text(task.isTask ? "task" : "inline")])
             }
         }
     }
@@ -529,7 +529,7 @@ private struct TaskServer {
 
     /// A result whose strings are `data:` URLs, which must reach the client as written.
     static let dataResult = CallTool.Result(
-        content: [.text(text: "data:,hello")], structuredContent: ["s": "data:,hello"] as Value?)
+        content: [.text("data:,hello")], structuredContent: ["s": "data:,hello"] as Value?)
 
     init(manager: TaskManager = TaskManager()) async throws {
         let server = await makeTaskServer(manager: manager, cancelled: cancelled, ran: ran)
@@ -814,7 +814,7 @@ struct StatelessTaskServerTests {
             TaskRecord(
                 id: "task-K", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
                 status: .completed, createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10),
-                result: try Value(encoding: CallTool.Result(content: [.text(text: "stored")]))))
+                result: try Value(encoding: CallTool.Result(content: [.text("stored")]))))
         let server = try await TaskServer(manager: manager)
         defer { Task { await server.stop() } }
 
@@ -1032,7 +1032,7 @@ struct StatelessTaskServerTests {
         let created = try await wire.send(
             message(id: 1, method: CallTool.name, params: ["name": "job"], capabilities: tasksCapabilities))
         let id = try #require(created.first?.objectValue?["result"]?.objectValue?["taskId"]?.stringValue)
-        try await manager.complete(id: id, with: .init(content: [.text(text: "from the job")]))
+        try await manager.complete(id: id, with: .init(content: [.text("from the job")]))
         let got = try await wire.send(
             message(id: 2, method: GetTask.name, params: ["taskId": .string(id)], capabilities: tasksCapabilities))
         let task = try #require(got.first?.objectValue?["result"]?.objectValue)
@@ -1187,7 +1187,7 @@ struct StatelessTaskServerTests {
             guard let name = params.inputResponses?["n"]?.elicitation?.content?["name"]?.stringValue else {
                 return .inputRequired(["n": .elicitation(message: "Name?")])
             }
-            return try await context.runAsTask { _ in .init(content: [.text(text: "Hello, \(name)")]) }
+            return try await context.runAsTask { _ in .init(content: [.text("Hello, \(name)")]) }
         }
         let wire = WireExchange(server: server)
         try await wire.start()
@@ -2026,7 +2026,7 @@ struct HandshakeClientTaskTests {
             .init(tools: [Tool(name: "slow", description: nil, inputSchema: [:])])
         }
         await next.setHandler(for: CallTool.self) { _, context in
-            try await context.runAsTask { task in .init(content: [.text(text: task.isTask ? "task" : "inline")]) }
+            try await context.runAsTask { task in .init(content: [.text(task.isTask ? "task" : "inline")]) }
         }
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await next.start(transport: serverTransport)
@@ -2516,7 +2516,7 @@ struct TaskLifecycleEdgeTests {
             ])
         }
         await server.setHandler(for: CallTool.self) { _, context in
-            try await context.runAsTask { task in .init(content: [.text(text: task.isTask ? "task" : "inline")]) }
+            try await context.runAsTask { task in .init(content: [.text(task.isTask ? "task" : "inline")]) }
         }
         let wire = WireExchange(server: server)
         try await wire.start()
@@ -2904,7 +2904,7 @@ struct ClientTaskEdgeTests {
                 taskID: params.taskID, status: params.taskID == "done" ? .completed : .failed, createdAt: stamp,
                 lastUpdatedAt: stamp)
             if params.taskID == "done" {
-                task.result = try Value(encoding: CallTool.Result(content: [.text(text: "stored")]))
+                task.result = try Value(encoding: CallTool.Result(content: [.text("stored")]))
             } else {
                 task.error = .invalidParams("bad input")
             }

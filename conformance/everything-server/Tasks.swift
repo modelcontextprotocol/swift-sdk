@@ -36,7 +36,7 @@ let taskTools: [Tool] = [
 ]
 
 private func text(_ value: String, isError: Bool = false) -> CallTool.Result {
-    .init(content: [.text(text: value)], isError: isError)
+    .init(content: [.text(value)], isError: isError)
 }
 
 private let confirmSchema = Elicitation.RequestedSchema(

@@ -48,11 +48,11 @@ private let demoTools: [Tool] = [
     Tool(name: "index", description: "Reports progress", inputSchema: ["type": "object"]),
 ]
 
-private func text(_ string: String) -> Tool.Content {
-    .text(text: string)
+private func text(_ string: String) -> ContentBlock {
+    .text(string)
 }
 
-private func texts(_ content: [Tool.Content]) -> [String] {
+private func texts(_ content: [ContentBlock]) -> [String] {
     content.compactMap {
         if case .text(let text, _, _) = $0 { return text }
         return nil
@@ -146,7 +146,7 @@ private func makeDemoServer(
     await server.setHandler(for: GetPrompt.self) { params, _ in
         .init(
             description: "A greeting",
-            messages: [.user(.text(text: "Hello, \(params.arguments?["name"] ?? "you")"))])
+            messages: [.user(.text("Hello, \(params.arguments?["name"] ?? "you")"))])
     }
     await server.setHandler(for: ListResources.self) { _, _ in
         .init(resources: [Resource(name: "notes", uri: "file:///notes.txt", mimeType: "text/plain")])

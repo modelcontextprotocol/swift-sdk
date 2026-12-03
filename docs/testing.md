@@ -43,7 +43,7 @@ func calculatorAdds() async throws {
 
     let result = try await client.callTool(name: "add", arguments: ["a": 2, "b": 3])
     #expect(!result.isError)
-    #expect(result.content == [.text(text: "5")])
+    #expect(result.content == [.text("5")])
 
     await client.disconnect()
     await server.stop()
@@ -73,11 +73,11 @@ Written as a function, it can be registered and also called directly:
     }
     guard let a = params.arguments?["a"]?.intValue, let b = params.arguments?["b"]?.intValue else {
         return CallTool.Result(
-            content: [.text(text: "a and b must be integers")],
+            content: [.text("a and b must be integers")],
             isError: true)
     }
     return CallTool.Result(
-        content: [.text(text: "\(a + b)")],
+        content: [.text("\(a + b)")],
         structuredContent: ["sum": .int(a + b)])
 }
 
@@ -110,7 +110,7 @@ A handler that reads its context takes a `Server.HandlerContext` built with
 /// A handler that reads the request's context.
 @Sendable func whoAmI(_ params: CallTool.Parameters, context: Server.HandlerContext) async throws -> CallTool.Result {
     let client = context.clientInfo?.name ?? "unknown"
-    return CallTool.Result(content: [.text(text: client)])
+    return CallTool.Result(content: [.text(client)])
 }
 ```
 
@@ -121,7 +121,7 @@ func contextHandler() async throws {
         requestID: 1, method: CallTool.name, protocolVersion: Version.v2026_07_28,
         clientInfo: .init(name: "tester", version: "1"), isStateless: true)
     let result = try await whoAmI(.init(name: "whoami"), context: context)
-    #expect(result.content == [.text(text: "tester")])
+    #expect(result.content == [.text("tester")])
 }
 ```
 
@@ -144,7 +144,7 @@ func calculatorEras(mode: Client.ProtocolMode) async throws {
     #expect(await client.isStateless == (mode == .automatic))
 
     let content = try await client.callTool(name: "add", arguments: ["a": 1, "b": 1]).content
-    #expect(content == [.text(text: "2")])
+    #expect(content == [.text("2")])
 
     await client.disconnect()
     await server.stop()

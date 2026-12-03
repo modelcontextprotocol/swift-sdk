@@ -629,7 +629,7 @@ struct ServerLifecycleTests {
     func staleRequestNotAnsweredAfterRestart() async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { params, _ in
-            .init(content: [.text(text: params.name)])
+            .init(content: [.text(params.name)])
         }
         let first = ContextGatedTransport()
         try await server.start(transport: first)

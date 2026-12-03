@@ -279,7 +279,7 @@ struct HandlerContextTests {
                 maxTokens: 32
             )
             #expect(sample.model == "test-model")
-            return .init(content: [.text(text: params.name)])
+            return .init(content: [.text(params.name)])
         }
 
         try await server.start(transport: serverTransport)
@@ -327,7 +327,7 @@ struct HandlerContextTests {
             )
         )
         let result = try await handle.value
-        #expect(result.content == [.text(text: "run")])
+        #expect(result.content == [.text("run")])
 
         #expect(await eventually { await receivedNotifications.value == 1 })
         let progress = await receivedProgress.get()
@@ -412,7 +412,7 @@ struct HandlerContextTests {
                 #expect(detail?.contains("return an input-required result") == true)
             }
 
-            return .init(content: [.text(text: "ok")])
+            return .init(content: [.text("ok")])
         }
 
         try await server.start(transport: serverTransport)
@@ -446,7 +446,7 @@ struct HandlerContextTests {
         )
         await server.setHandler(for: CallTool.self) { _, context in
             await captured.set(context)
-            return .init(content: [.text(text: "done")])
+            return .init(content: [.text("done")])
         }
 
         try await server.start(transport: serverTransport)
@@ -507,7 +507,7 @@ struct HandlerContextTests {
             )
             await server.setHandler(for: CallTool.self) { _, context in
                 await captured.set(context)
-                return .init(content: [.text(text: "stdio-done")])
+                return .init(content: [.text("stdio-done")])
             }
 
             try await server.start(transport: serverTransport)
@@ -548,7 +548,7 @@ struct HandlerContextTests {
         )
         await server.setHandler(for: CallTool.self) { _, context in
             await captured.set(context)
-            return .init(content: [.text(text: "http-done")])
+            return .init(content: [.text("http-done")])
         }
 
         try await server.start(transport: transport)
@@ -636,7 +636,7 @@ struct HandlerContextTests {
         )
         await server.setHandler(for: CallTool.self) { _, context in
             await captured.set(context)
-            return .init(content: [.text(text: "stateless-done")])
+            return .init(content: [.text("stateless-done")])
         }
 
         try await server.start(transport: transport)
@@ -700,7 +700,7 @@ struct HandlerContextTests {
                 await expectAllOperationsThrow(.requestFinished, on: context)
                 await detachedOutcome.set(dataOK)
             }
-            return .init(content: [.text(text: "returned")])
+            return .init(content: [.text("returned")])
         }
 
         try await server.start(transport: serverTransport)
@@ -718,7 +718,7 @@ struct HandlerContextTests {
         let result = try await client.send(
             CallTool.request(.init(name: "spawn"), meta: Metadata(progressToken: .string("det-tok")))
         ).value
-        #expect(result.content == [.text(text: "returned")])
+        #expect(result.content == [.text("returned")])
 
         await releaseDetached.open()
         #expect(await detachedOutcome.get() == true)
@@ -755,7 +755,7 @@ struct HandlerContextTests {
                 await cancelledGate.open()
                 throw CancellationError()
             }
-            return .init(content: [.text(text: "unreachable")])
+            return .init(content: [.text("unreachable")])
         }
 
         try await server.start(transport: serverTransport)
@@ -811,7 +811,7 @@ struct HandlerContextTests {
             await started.wait()
             // Return immediately while the detached task is actively sending progress notifications.
             _ = spammer
-            return .init(content: [.text(text: "done")])
+            return .init(content: [.text("done")])
         }
 
         try await server.start(transport: serverTransport)
@@ -899,7 +899,7 @@ struct HandlerContextTests {
                     await handlerContextFinishedInTask.set(handlerStopped)
                     // Task's own progress still works while the task is running.
                     try await task.reportProgress(1, total: 2, message: "running")
-                    return .init(content: [.text(text: "completed")])
+                    return .init(content: [.text("completed")])
                 }
             case "cancelable":
                 return try await context.runAsTask { task in
@@ -1041,7 +1041,7 @@ struct HandlerContextTests {
                     url: URL(string: "https://example.com/oauth")!,
                     elicitationID: "elicit-task-url"
                 )
-                return .init(content: [.text(text: result.action.rawValue)])
+                return .init(content: [.text(result.action.rawValue)])
             }
         }
 
@@ -1065,7 +1065,7 @@ struct HandlerContextTests {
         defer { Task { await client.disconnect() } }
 
         let result = try await client.callTool(name: "auth")
-        #expect(result.content == [.text(text: "accept")])
+        #expect(result.content == [.text("accept")])
         #expect(await receivedURL.get() == "https://example.com/oauth")
     }
 
@@ -1182,7 +1182,7 @@ struct HandlerContextTests {
         await server.setHandler(for: CallTool.self) { _, context in
             try await server.notify(ResourceListChangedNotification.message())
             try await context.notify(ResourceListChangedNotification.message())
-            return .init(content: [.text(text: "ok")])
+            return .init(content: [.text("ok")])
         }
         try await server.start(transport: mock)
         defer { Task { await server.stop() } }
@@ -1209,7 +1209,7 @@ struct HandlerContextTests {
         await httpServer.setHandler(for: CallTool.self) { _, context in
             try await httpServer.notify(ProgressNotification.message(.init(progressToken: .string("server-tok"), progress: 1)))
             try await context.notify(ProgressNotification.message(.init(progressToken: .string("context-tok"), progress: 2)))
-            return .init(content: [.text(text: "routed")])
+            return .init(content: [.text("routed")])
         }
         try await httpServer.start(transport: transport)
         defer { Task { await httpServer.stop() } }

@@ -127,7 +127,7 @@ struct CancellationTests {
         }
 
         await server.setHandler(for: CallTool.self) { params, _ in
-            return .init(content: [.text(text: "Result for \(params.name)")], isError: false)
+            return .init(content: [.text("Result for \(params.name)")], isError: false)
         }
 
         // Start server and connect client
@@ -142,7 +142,7 @@ struct CancellationTests {
 
         // Get the result
         let result = try await context.value
-        #expect(result.content == [.text(text: "Result for testTool")])
+        #expect(result.content == [.text("Result for testTool")])
         #expect(result.isError == false)
 
         await client.disconnect()
@@ -169,7 +169,7 @@ struct CancellationTests {
         await server.setHandler(for: CallTool.self) { params, _ in
             await started.set()
             try await Task.sleep(for: .seconds(5))
-            return .init(content: [.text(text: "Should not reach here")], isError: false)
+            return .init(content: [.text("Should not reach here")], isError: false)
         }
 
         // Start server and connect client
@@ -249,7 +249,7 @@ struct CancellationTests {
         let transport = GatedContextTransport(gating: .string("call-1"))
         let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { _, _ in
-            CallTool.Result(content: [.text(text: "ran", annotations: nil, meta: nil)])
+            CallTool.Result(content: [.text("ran", annotations: nil, meta: nil)])
         }
         try await server.start(transport: transport)
         // Registered after the server's own handler, so it runs after it.
@@ -292,7 +292,7 @@ struct CancellationTests {
                 // The batch runs its items one after another: "second" waits for this.
                 _ = await eventually { await gate.isOpen }
             }
-            return CallTool.Result(content: [.text(text: params.name, annotations: nil, meta: nil)])
+            return CallTool.Result(content: [.text(params.name, annotations: nil, meta: nil)])
         }
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
@@ -346,7 +346,7 @@ struct CancellationTests {
         await server.setHandler(for: CallTool.self) { params, _ in
             await gate.ran(params.name)
             _ = await eventually { await gate.isOpen }
-            return CallTool.Result(content: [.text(text: params.name, annotations: nil, meta: nil)])
+            return CallTool.Result(content: [.text(params.name, annotations: nil, meta: nil)])
         }
         let peer = try await connect(server)
 
@@ -381,7 +381,7 @@ struct CancellationTests {
         await server.setHandler(for: CallTool.self) { params, _ in
             await gate.ran(params.name)
             _ = await eventually { await gate.isOpen }
-            return CallTool.Result(content: [.text(text: params.name, annotations: nil, meta: nil)])
+            return CallTool.Result(content: [.text(params.name, annotations: nil, meta: nil)])
         }
         let transport = ControlledSendTransport(failing: { $0.contains("already in progress") })
         try await server.start(transport: transport)
@@ -455,7 +455,7 @@ struct CancellationTests {
                 await cancelled.ran(params.name)
                 throw error
             }
-            return CallTool.Result(content: [.text(text: params.name, annotations: nil, meta: nil)])
+            return CallTool.Result(content: [.text(params.name, annotations: nil, meta: nil)])
         }
         let peer = try await connect(server)
 
@@ -487,7 +487,7 @@ struct CancellationTests {
             if params.name == "first" {
                 _ = await eventually { await gate.isOpen }
             }
-            return CallTool.Result(content: [.text(text: params.name, annotations: nil, meta: nil)])
+            return CallTool.Result(content: [.text(params.name, annotations: nil, meta: nil)])
         }
         let peer = try await connect(server)
 
@@ -524,7 +524,7 @@ struct CancellationTests {
                 // Returns a result although it was cancelled.
                 await swallowed.set()
             }
-            return CallTool.Result(content: [.text(text: params.name, annotations: nil, meta: nil)])
+            return CallTool.Result(content: [.text(params.name, annotations: nil, meta: nil)])
         }
         let peer = try await connect(server)
 
@@ -555,7 +555,7 @@ struct CancellationTests {
                     // Returns a result although it was cancelled.
                 }
             }
-            return CallTool.Result(content: [.text(text: params.name, annotations: nil, meta: nil)])
+            return CallTool.Result(content: [.text(params.name, annotations: nil, meta: nil)])
         }
         let peer = try await connect(server)
 

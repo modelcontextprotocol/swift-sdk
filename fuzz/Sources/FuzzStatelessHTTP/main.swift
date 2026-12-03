@@ -19,7 +19,7 @@ private func makeServer() async -> Server {
         ])
     }
     await server.setHandler(for: CallTool.self) { params, _ in
-        .init(content: [.text(text: "\(params.arguments ?? [:])")])
+        .init(content: [.text("\(params.arguments ?? [:])")])
     }
     return server
 }

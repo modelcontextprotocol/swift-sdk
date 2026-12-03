@@ -21,7 +21,7 @@ let inputRequiredPrompt = Prompt(
     name: "test_input_required_result_prompt", description: "Asks for context before it is returned (SEP-2322)")
 
 private func text(_ value: String) -> CallTool.Result {
-    .init(content: [.text(text: value)], isError: false)
+    .init(content: [.text(value)], isError: false)
 }
 
 private func ask(_ message: String, field: String, type: String = "string") -> InputRequest {
@@ -125,5 +125,5 @@ func getInputRequiredPrompt(_ params: GetPrompt.Parameters) -> GetPrompt.Result 
     }
     return .init(
         description: "Prompt built from elicited context",
-        messages: [.user(.text(text: "Use this context: \(context)"))])
+        messages: [.user(.text("Use this context: \(context)"))])
 }

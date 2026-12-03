@@ -34,8 +34,8 @@ func callEchoTool(_ client: Client) async throws -> String {
             print("binary content: \(mimeType)")
         case .resource(let resource, _, _):
             print("embedded resource: \(resource.uri)")
-        case .resourceLink(let uri, let name, _, _, _, _):
-            print("link to \(name): \(uri)")
+        case .resourceLink(let resource):
+            print("link to \(resource.name): \(resource.uri)")
         case .unknown(let type, _):
             // A block from a later revision of the protocol.
             print("unknown content: \(type)")
@@ -101,7 +101,7 @@ func renderGreeting(_ client: Client) async throws -> [String] {
     print(prompt.description ?? "")
     var lines: [String] = []
     for message in prompt.messages {
-        if case .text(let text) = message.content {
+        if case .text(let text, _, _) = message.content {
             lines.append("\(message.role.rawValue): \(text)")
         }
     }

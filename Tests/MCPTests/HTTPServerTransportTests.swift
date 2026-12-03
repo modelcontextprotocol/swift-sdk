@@ -2888,7 +2888,7 @@ struct ServerHandlerContextTests {
                 path: context.httpRequest?.path,
                 id: context.requestID
             )
-            return CallTool.Result(content: [.text(text: "ok")])
+            return CallTool.Result(content: [.text("ok")])
         }
 
         try await server.start(transport: transport)
@@ -2933,7 +2933,7 @@ struct ServerHandlerContextTests {
         )
         await server.setHandler(for: CallTool.self) { _, context in
             try await context.log(level: .info, data: "from-handler")
-            return CallTool.Result(content: [.text(text: "ok")])
+            return CallTool.Result(content: [.text("ok")])
         }
         try await server.start(transport: transport)
 
@@ -2954,7 +2954,7 @@ struct ServerHandlerContextTests {
         let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { _, context in
             _ = try await context.requestElicitation(message: "Confirm?")
-            return CallTool.Result(content: [.text(text: "ok", annotations: nil, meta: nil)])
+            return CallTool.Result(content: [.text("ok", annotations: nil, meta: nil)])
         }
         try await server.start(transport: transport)
 

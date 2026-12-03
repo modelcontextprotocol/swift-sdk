@@ -1136,7 +1136,7 @@ struct ClientHandlerNameTests {
                     message: "Name?",
                     meta: Metadata(fields: ["trace": .string("handshake-elicit")])
                 )
-                return .init(content: [.text(text: result.action.rawValue)])
+                return .init(content: [.text(result.action.rawValue)])
             }
             try await server.start(transport: serverTransport)
             defer { Task { await server.stop() } }
@@ -1173,7 +1173,7 @@ struct ClientHandlerNameTests {
             let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
             await server.setHandler(for: CallTool.self) { params, _ in
                 if params.inputResponses?["confirm"] != nil {
-                    return .init(content: [.text(text: "done")])
+                    return .init(content: [.text("done")])
                 }
                 return .inputRequired([
                     "confirm": .elicitation(message: "Confirm?")
@@ -1225,7 +1225,7 @@ struct ClientHandlerNameTests {
                         "approval": .elicitation(message: "Approve task?")
                     ])
                     let action = responses["approval"]?.elicitation?.action.rawValue ?? "none"
-                    return .init(content: [.text(text: action)])
+                    return .init(content: [.text(action)])
                 }
             }
             try await server.start(transport: serverTransport)
@@ -1244,7 +1244,7 @@ struct ClientHandlerNameTests {
             defer { Task { await client.disconnect() } }
 
             let result = try await client.callTool(name: "job")
-            #expect(result.content == [.text(text: "accept")])
+            #expect(result.content == [.text("accept")])
             let captured = await seen.contexts
             #expect(captured.count == 1)
             let ctx = try #require(captured.first)

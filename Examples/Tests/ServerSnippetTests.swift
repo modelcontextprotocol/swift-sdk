@@ -27,7 +27,7 @@ private func connect(
     return client
 }
 
-private func text(_ content: [Tool.Content]) -> String? {
+private func text(_ content: [ContentBlock]) -> String? {
     if case .text(let text, _, _)? = content.first { return text }
     return nil
 }
@@ -118,7 +118,7 @@ struct ServerSnippetTests {
         #expect(try await client.listPrompts().prompts == [reviewPrompt])
         let prompt = try await client.getPrompt(name: "code_review", arguments: ["language": "Swift"])
         #expect(prompt.description == "Review of a Swift change")
-        #expect(prompt.messages.first == .user(.text(text: "Review this Swift change. Focus on correctness.")))
+        #expect(prompt.messages.first == .user(.text("Review this Swift change. Focus on correctness.")))
         #expect(await code { _ = try await client.getPrompt(name: "code_review") } == -32602)
         #expect(reviewMessages(diff: "-a\n+b", screenshot: Data([1])).count == 4)
     }
@@ -236,7 +236,7 @@ struct ServerSnippetTests {
                     await choices.add(params.toolChoice?.mode?.rawValue ?? "-")
                     // Call the tool first; answer once the result is there.
                     if case .toolResult(let result)? = params.messages.last?.content.blocks.first,
-                        case .text(let weather)? = result.content.first
+                        case .text(let weather, _, _)? = result.content.first
                     {
                         return .init(model: "m", stopReason: .endTurn, role: .assistant, content: .text("Go to \(weather)"))
                     }
@@ -428,7 +428,7 @@ struct ServerSnippetTests {
     func handlerContext(mode: Client.ProtocolMode) async throws {
         let server = makeServer()
         await server.setHandler(for: CallTool.self) { _, context in
-            .init(content: [.text(text: describeCaller(context))])
+            .init(content: [.text(describeCaller(context))])
         }
         let client = try await connect(server, mode: mode)
         defer { Task { await client.disconnect(); await server.stop() } }

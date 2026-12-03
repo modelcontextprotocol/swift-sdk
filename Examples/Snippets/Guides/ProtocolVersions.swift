@@ -41,7 +41,7 @@ func registerEraTool(on server: Server) async {
     await server.setHandler(for: CallTool.self) { _, context in
         let era = context.isStateless ? "stateless" : "handshake"
         let text = "\(context.protocolVersion ?? "unknown") (\(era))"
-        return CallTool.Result(content: [.text(text: text)])
+        return CallTool.Result(content: [.text(text)])
     }
 }
 // endsnippet

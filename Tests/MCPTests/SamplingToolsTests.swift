@@ -75,7 +75,7 @@ private func makeServer(configuration: Server.Configuration = .default) async ->
             history.append(.assistant(first.content))
             history.append(toolResults(for: first.content))
             let second = try await context.requestSampling(messages: history, maxTokens: 1000, tools: [weatherTool])
-            return .init(content: [.text(text: second.content.blocks.first.flatMap(textOf) ?? "")])
+            return .init(content: [.text(second.content.blocks.first.flatMap(textOf) ?? "")])
         case "agent":
             var history: [Sampling.Message] = [.user(.text(question))]
             if let state = params.requestState {
@@ -83,7 +83,7 @@ private func makeServer(configuration: Server.Configuration = .default) async ->
             }
             if let reply = params.inputResponses?["model"]?.sampling {
                 guard reply.stopReason == .toolUse else {
-                    return .init(content: [.text(text: reply.content.blocks.first.flatMap(textOf) ?? "")])
+                    return .init(content: [.text(reply.content.blocks.first.flatMap(textOf) ?? "")])
                 }
                 history.append(.assistant(reply.content))
                 history.append(toolResults(for: reply.content))
@@ -103,7 +103,7 @@ private func makeServer(configuration: Server.Configuration = .default) async ->
             _ = try await context.requestSampling(
                 messages: sampling.messages, includeContext: sampling.includeContext,
                 maxTokens: sampling.maxTokens, tools: sampling.tools, toolChoice: sampling.toolChoice)
-            return .init(content: [.text(text: "sent")])
+            return .init(content: [.text("sent")])
         case "ask":
             let raw = params.arguments?["params"] ?? [:]
             return .inputRequired(["model": .sampling(try CreateSamplingMessage.Parameters(decoding: raw))])
@@ -469,6 +469,40 @@ struct SamplingToolWireTests {
                 try decoder.decode(Sampling.Message.Content.ContentBlock.self, from: Data(bad.utf8))
             }
         }
+    }
+
+    @Test("Sampling.ToolResultContent round-trips unified ContentBlock annotations, meta, and resourceLink fields")
+    func toolResultContentBlockRoundTrip() throws {
+        let annotations = Annotations(
+            audience: [.assistant],
+            priority: 0.6,
+            lastModified: "2026-01-06T08:00:00Z"
+        )
+        let meta = Metadata(fields: ["vendor.example/step": .int(2)])
+        let resource = Resource(
+            name: "artifact",
+            uri: "file:///artifact.json",
+            title: "Build Artifact",
+            description: "Serialized output",
+            mimeType: "application/json",
+            size: 2048,
+            annotations: annotations,
+            icons: [Icon(src: "https://example.com/artifact.svg", mimeType: "image/svg+xml")],
+            meta: meta
+        )
+        let toolResult = Sampling.ToolResultContent(
+            toolUseID: "call_1",
+            content: [
+                .text("result text", annotations: annotations, meta: meta),
+                .image(Data([0x89, 0x50, 0x4E, 0x47]), mimeType: "image/png", annotations: annotations, meta: meta),
+                .audio(Data("RIFF".utf8), mimeType: "audio/wav", annotations: annotations, meta: meta),
+                .resourceLink(resource),
+            ]
+        )
+
+        let wire = try wireString(toolResult)
+        let decoded = try JSONDecoder().decode(Sampling.ToolResultContent.self, from: Data(wire.utf8))
+        #expect(decoded == toolResult)
     }
 }
 

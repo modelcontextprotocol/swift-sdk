@@ -42,7 +42,7 @@ struct PromptTests {
         let decoded = try decoder.decode(Prompt.Message.self, from: data)
 
         #expect(decoded.role == .user)
-        if case .text(let text) = decoded.content {
+        if case .text(let text, _, _) = decoded.content {
             #expect(text == "Hello, world!")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -55,10 +55,10 @@ struct PromptTests {
         let decoder = JSONDecoder()
 
         // Test text content
-        let textContent = Prompt.Message.Content.text(text: "Test text")
+        let textContent = Prompt.Message.Content.text("Test text")
         let textData = try encoder.encode(textContent)
         let decodedText = try decoder.decode(Prompt.Message.Content.self, from: textData)
-        if case .text(let text) = decodedText {
+        if case .text(let text, _, _) = decodedText {
             #expect(text == "Test text")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -69,7 +69,7 @@ struct PromptTests {
             Data("audio bytes".utf8), mimeType: "audio/wav")
         let audioData = try encoder.encode(audioContent)
         let decodedAudio = try decoder.decode(Prompt.Message.Content.self, from: audioData)
-        if case .audio(let data, let mimeType) = decodedAudio {
+        if case .audio(let data, let mimeType, _, _) = decodedAudio {
             #expect(data == Data("audio bytes".utf8))
             #expect(mimeType == "audio/wav")
         } else {
@@ -80,7 +80,7 @@ struct PromptTests {
         let imageContent = Prompt.Message.Content.image(Data("image bytes".utf8), mimeType: "image/png")
         let imageData = try encoder.encode(imageContent)
         let decodedImage = try decoder.decode(Prompt.Message.Content.self, from: imageData)
-        if case .image(let data, let mimeType) = decodedImage {
+        if case .image(let data, let mimeType, _, _) = decodedImage {
             #expect(data == Data("image bytes".utf8))
             #expect(mimeType == "image/png")
         } else {
@@ -93,7 +93,7 @@ struct PromptTests {
             uri: "file://test.txt",
             mimeType: "text/plain"
         )
-        let resourceContent = Prompt.Message.Content.resource(resource: textResourceContent, annotations: nil, meta: nil)
+        let resourceContent = Prompt.Message.Content.resource(textResourceContent, annotations: nil, meta: nil)
         let resourceData = try encoder.encode(resourceContent)
         let decodedResource = try decoder.decode(Prompt.Message.Content.self, from: resourceData)
         if case .resource(let resourceData, let annotations, let meta) = decodedResource {
@@ -104,6 +104,45 @@ struct PromptTests {
             #expect(meta == nil)
         } else {
             #expect(Bool(false), "Expected resource content")
+        }
+    }
+
+    @Test("Prompt content blocks round-trip annotations and meta on text, image, audio, and resourceLink")
+    func testPromptContentAnnotationsAndMetaRoundTrip() throws {
+        let annotations = Annotations(
+            audience: [.user, .assistant],
+            priority: 0.75,
+            lastModified: "2026-01-05T10:00:00Z"
+        )
+        let meta = Metadata(fields: ["vendor.example/source": .string("prompt")])
+
+        let blocks: [Prompt.Message.Content] = [
+            .text("Annotated prompt text", annotations: annotations, meta: meta),
+            .image(Data([0x89, 0x50, 0x4E, 0x47]), mimeType: "image/png", annotations: annotations, meta: meta),
+            .audio(Data("RIFF".utf8), mimeType: "audio/wav", annotations: annotations, meta: meta),
+            .resourceLink(
+                Resource(
+                    name: "guide",
+                    uri: "file:///guide.md",
+                    title: "Guide",
+                    description: "Usage guide",
+                    mimeType: "text/markdown",
+                    size: 128,
+                    annotations: annotations,
+                    icons: [Icon(src: "https://example.com/guide.png", mimeType: "image/png")],
+                    meta: meta
+                )
+            ),
+        ]
+
+        for block in blocks {
+            let wire = try wireString(block)
+            let wireObject = try JSONDecoder().decode(Value.self, from: Data(wire.utf8)).objectValue
+            #expect(wireObject?["annotations"] != nil)
+            #expect(wireObject?["_meta"] == ["vendor.example/source": "prompt"])
+
+            let decoded = try JSONDecoder().decode(Prompt.Message.Content.self, from: Data(wire.utf8))
+            #expect(decoded == block)
         }
     }
 
@@ -229,7 +268,7 @@ struct PromptTests {
         // Test user message factory method
         let userMessage: Prompt.Message = .user("Hello, world!")
         #expect(userMessage.role == .user)
-        if case .text(let text) = userMessage.content {
+        if case .text(let text, _, _) = userMessage.content {
             #expect(text == "Hello, world!")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -238,7 +277,7 @@ struct PromptTests {
         // Test assistant message factory method
         let assistantMessage: Prompt.Message = .assistant("Hi there!")
         #expect(assistantMessage.role == .assistant)
-        if case .text(let text) = assistantMessage.content {
+        if case .text(let text, _, _) = assistantMessage.content {
             #expect(text == "Hi there!")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -247,7 +286,7 @@ struct PromptTests {
         // Test with image content
         let imageMessage: Prompt.Message = .user(.image(Data("image bytes".utf8), mimeType: "image/png"))
         #expect(imageMessage.role == .user)
-        if case .image(let data, let mimeType) = imageMessage.content {
+        if case .image(let data, let mimeType, _, _) = imageMessage.content {
             #expect(data == Data("image bytes".utf8))
             #expect(mimeType == "image/png")
         } else {
@@ -258,7 +297,7 @@ struct PromptTests {
         let audioMessage: Prompt.Message = .assistant(
             .audio(Data("audio bytes".utf8), mimeType: "audio/wav"))
         #expect(audioMessage.role == .assistant)
-        if case .audio(let data, let mimeType) = audioMessage.content {
+        if case .audio(let data, let mimeType, _, _) = audioMessage.content {
             #expect(data == Data("audio bytes".utf8))
             #expect(mimeType == "audio/wav")
         } else {
@@ -271,7 +310,7 @@ struct PromptTests {
             uri: "file://test.txt",
             mimeType: "text/plain"
         )
-        let resourceMessage: Prompt.Message = .user(.resource(resource: resourceContent, annotations: nil, meta: nil))
+        let resourceMessage: Prompt.Message = .user(.resource(resourceContent, annotations: nil, meta: nil))
         #expect(resourceMessage.role == .user)
         if case .resource(let resource, let annotations, let meta) = resourceMessage.content {
             #expect(resource.uri == "file://test.txt")
@@ -289,7 +328,7 @@ struct PromptTests {
         // Test string literal assignment
         let content: Prompt.Message.Content = "Hello from string literal"
 
-        if case .text(let text) = content {
+        if case .text(let text, _, _) = content {
             #expect(text == "Hello from string literal")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -297,7 +336,7 @@ struct PromptTests {
 
         // Test in message creation
         let message: Prompt.Message = .user("Direct string literal")
-        if case .text(let text) = message.content {
+        if case .text(let text, _, _) = message.content {
             #expect(text == "Direct string literal")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -326,7 +365,7 @@ struct PromptTests {
         let content: Prompt.Message.Content =
             "Hello \(userName), welcome to your \(position) interview at \(company)"
 
-        if case .text(let text) = content {
+        if case .text(let text, _, _) = content {
             #expect(text == "Hello Alice, welcome to your Software Engineer interview at TechCorp")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -335,7 +374,7 @@ struct PromptTests {
         // Test in message creation with interpolation
         let message: Prompt.Message = .user(
             "Hi \(userName), I'm excited about the \(position) role at \(company)")
-        if case .text(let text) = message.content {
+        if case .text(let text, _, _) = message.content {
             #expect(text == "Hi Alice, I'm excited about the Software Engineer role at TechCorp")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -348,7 +387,7 @@ struct PromptTests {
             "I see you have \(experience) years of experience with \(skills.joined(separator: ", ")). That's impressive!"
         )
 
-        if case .text(let text) = interviewMessage.content {
+        if case .text(let text, _, _) = interviewMessage.content {
             #expect(
                 text
                     == "I see you have 5 years of experience with Swift, Python, JavaScript. That's impressive!"
@@ -369,7 +408,7 @@ struct PromptTests {
         let userMessage: Prompt.Message = .user(
             "Hello, I'm \(candidateName) and I'm interviewing for the \(position) position")
         #expect(userMessage.role == .user)
-        if case .text(let text) = userMessage.content {
+        if case .text(let text, _, _) = userMessage.content {
             #expect(text == "Hello, I'm Bob and I'm interviewing for the Data Scientist position")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -380,7 +419,7 @@ struct PromptTests {
             "Welcome \(candidateName)! Tell me about your \(experience) years of experience in data science"
         )
         #expect(assistantMessage.role == .assistant)
-        if case .text(let text) = assistantMessage.content {
+        if case .text(let text, _, _) = assistantMessage.content {
             #expect(text == "Welcome Bob! Tell me about your 3 years of experience in data science")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -399,7 +438,7 @@ struct PromptTests {
         #expect(conversation.count == 4)
 
         // Verify interpolated content
-        if case .text(let text) = conversation[2].content {
+        if case .text(let text, _, _) = conversation[2].content {
             #expect(text == "I have 3 years of experience in the field")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -736,7 +775,7 @@ struct PromptIntegrationTests {
 
         let expectedMessages: [Prompt.Message] = [
             .user("Review this code:"),
-            .user(.resource(resource: resourceContent, annotations: nil, meta: nil)),
+            .user(.resource(resourceContent, annotations: nil, meta: nil)),
             .assistant("I'll review the code for you."),
         ]
 

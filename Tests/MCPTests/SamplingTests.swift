@@ -1116,7 +1116,7 @@ struct SamplingContextInclusionCapTests {
                 return .inputRequired(
                     ["model": .sampling(.init(messages: [.user("hi")], includeContext: requested, maxTokens: 10))])
             }
-            return .init(content: [.text(text: "done")])
+            return .init(content: [.text("done")])
         }
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)

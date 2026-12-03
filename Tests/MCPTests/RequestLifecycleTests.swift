@@ -40,24 +40,24 @@ private func makeServer(
         switch params.name {
         case "log":
             try await context.log(level: .info, data: "hello")
-            return .init(content: [.text(text: "logged")])
+            return .init(content: [.text("logged")])
         case "progress":
             try await context.reportProgress(1)
-            return .init(content: [.text(text: "done")])
+            return .init(content: [.text("done")])
         case "sample":
             let result = try await context.requestSampling(
                 messages: [.user(.text("Hi"))], maxTokens: 10)
             if case .text(let text)? = result.content.blocks.first {
-                return .init(content: [.text(text: text)])
+                return .init(content: [.text(text)])
             }
             return .init(content: [])
         case "confirm":
             guard params.inputResponses?["ok"]?.elicitation?.action == .accept else {
                 return .inputRequired(["ok": .elicitation(message: "Proceed?")])
             }
-            return .init(content: [.text(text: "confirmed")])
+            return .init(content: [.text("confirmed")])
         default:
-            return .init(content: [.text(text: context.isStateless ? "stateless" : "handshake")])
+            return .init(content: [.text(context.isStateless ? "stateless" : "handshake")])
         }
     }
     return server
@@ -117,7 +117,7 @@ struct RequestLifecycleTests {
         }
         try await client.connect(transport: clientEnd)
         let content = try await client.callTool(name: "log").content
-        #expect(content == [.text(text: "logged")])
+        #expect(content == [.text("logged")])
         #expect(await eventually { await listed.isSet })
         await client.disconnect()
         await server.stop()
@@ -137,7 +137,7 @@ struct RequestLifecycleTests {
         }
         try await client.connect(transport: clientEnd)
         let content = try await client.callTool(name: "sample").content
-        #expect(content == [.text(text: "1 tools")])
+        #expect(content == [.text("1 tools")])
         await client.disconnect()
         await server.stop()
     }
@@ -214,7 +214,7 @@ struct RequestLifecycleTests {
             if params.name == "b" {
                 try await context.reportProgress(1)
             }
-            return .init(content: [.text(text: params.name)])
+            return .init(content: [.text(params.name)])
         }
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
@@ -239,10 +239,10 @@ struct RequestLifecycleTests {
             await server.stop()
             return
         }
-        #expect(result.content == [.text(text: "a")])
+        #expect(result.content == [.text("a")])
 
         gate.continuation.finish()
-        #expect(try await b.value.content == [.text(text: "b")])
+        #expect(try await b.value.content == [.text("b")])
         await client.disconnect()
         await server.stop()
     }
@@ -1207,7 +1207,7 @@ struct BatchTests {
         let server = Server(name: "s", version: "1", capabilities: .init(prompts: .init(), tools: .init()))
         await server.setHandler(for: CallTool.self) { params, _ in
             let n = params.arguments?["n"]?.intValue ?? 0
-            return .init(content: [.text(text: "\(n * n)")])
+            return .init(content: [.text("\(n * n)")])
         }
         await server.setHandler(for: GetPrompt.self) { _, _ in
             .init(description: "A greeting", messages: [.user("Hello")])

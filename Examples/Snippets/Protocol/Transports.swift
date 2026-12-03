@@ -250,7 +250,7 @@ func registerDetachedWork(on server: Server) async {
         let userAgent = await Task.detached {
             context.httpRequest?.value(forHeader: "User-Agent") ?? "unknown"
         }.value
-        return .init(content: [.text(text: userAgent)])
+        return .init(content: [.text(userAgent)])
     }
     // endsnippet
 }

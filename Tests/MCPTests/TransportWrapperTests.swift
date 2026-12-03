@@ -448,7 +448,7 @@ struct TransportWrapperForwardingTests {
             let captured = CapturedAuthorization()
             await server.setHandler(for: CallTool.self) { _, context in
                 await captured.set(context.httpRequest?.value(forHeader: "Authorization"))
-                return CallTool.Result(content: [.text(text: "ok")])
+                return CallTool.Result(content: [.text("ok")])
             }
             try await server.start(transport: PassThrough(transport))
             defer { Task { await server.stop() } }

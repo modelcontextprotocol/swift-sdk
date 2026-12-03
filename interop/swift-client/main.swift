@@ -165,12 +165,12 @@ struct Battery: Sendable {
         try await client.callTool(name: name, arguments: arguments, meta: meta)
     }
 
-    func text(_ content: [Tool.Content]) -> String {
+    func text(_ content: [ContentBlock]) -> String {
         content.compactMap { if case .text(let text, _, _) = $0 { return text } else { return nil } }
             .joined(separator: " ")
     }
 
-    func kinds(_ content: [Tool.Content]) -> [String] {
+    func kinds(_ content: [ContentBlock]) -> [String] {
         content.map {
             switch $0 {
             case .text: "text"
@@ -348,7 +348,7 @@ struct Battery: Sendable {
             let messages = try await client.getPrompt(
                 name: "test_prompt_with_arguments", arguments: ["arg1": "alpha", "arg2": "beta"]
             ).messages
-            let texts = messages.compactMap { if case .text(let text) = $0.content { text } else { nil } }
+            let texts = messages.compactMap { if case .text(let text, _, _) = $0.content { text } else { nil } }
                 .joined(separator: " ")
             try require(texts.contains("alpha") && texts.contains("beta"), texts)
             return texts

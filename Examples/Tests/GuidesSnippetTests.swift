@@ -19,7 +19,7 @@ private func eraServer(_ configuration: Server.Configuration = .init()) async ->
     return server
 }
 
-private func firstText(_ content: [Tool.Content]) -> String? {
+private func firstText(_ content: [ContentBlock]) -> String? {
     guard case .text(let text, _, _)? = content.first else { return nil }
     return text
 }
@@ -99,7 +99,7 @@ struct GuidesSnippetTests {
     func serverRequestsAllowed(mode: Client.ProtocolMode, expected: String) async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         await server.setHandler(for: CallTool.self) { _, context in
-            .init(content: [.text(text: "\(canSendServerRequests(context))")])
+            .init(content: [.text("\(canSendServerRequests(context))")])
         }
         let client = try await connectInMemory(to: server, mode: mode)
         #expect(firstText(try await client.callTool(name: "x").content) == expected)
@@ -305,7 +305,7 @@ struct GuidesSnippetTests {
 
         let result = try await client.callTool(name: "add", arguments: ["a": 2, "b": 3])
         #expect(!result.isError)
-        #expect(result.content == [.text(text: "5")])
+        #expect(result.content == [.text("5")])
 
         await client.disconnect()
         await server.stop()
@@ -319,7 +319,7 @@ struct GuidesSnippetTests {
             requestID: 1, method: CallTool.name, protocolVersion: Version.v2026_07_28,
             clientInfo: .init(name: "tester", version: "1"), isStateless: true)
         let result = try await whoAmI(.init(name: "whoami"), context: context)
-        #expect(result.content == [.text(text: "tester")])
+        #expect(result.content == [.text("tester")])
     }
     // endsnippet
 
@@ -348,7 +348,7 @@ struct GuidesSnippetTests {
         #expect(await client.isStateless == (mode == .automatic))
 
         let content = try await client.callTool(name: "add", arguments: ["a": 1, "b": 1]).content
-        #expect(content == [.text(text: "2")])
+        #expect(content == [.text("2")])
 
         await client.disconnect()
         await server.stop()
