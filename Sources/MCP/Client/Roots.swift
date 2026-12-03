@@ -109,7 +109,7 @@ public enum ListRoots: Method {
 /// > Important: Roots is deprecated by the specification (SEP-2577) and can be removed in the first
 ///   revision released on or after 2027-07-28. It works on every revision that has it. To migrate,
 ///   pass directories or files in tool arguments, resource URIs or server configuration.
-public struct RootsListChangedNotification: Notification {
+public enum RootsListChangedNotification: Notification {
     public static let name: String = "notifications/roots/list_changed"
 
     public typealias Parameters = Empty

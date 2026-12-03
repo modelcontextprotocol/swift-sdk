@@ -113,7 +113,7 @@ How a type is classified:
 4. An extensible type that users pattern-match with associated values (errors, content): an
    enum with an `unknown` case, which keeps those patterns working.
 
-Enums without cases (`Version`, `MetaKey`, `HTTPHeaderName`, the `Method` types) are
+Enums without cases (`Version`, `MetaKey`, `HTTPHeaderName`, the `Method` and `Notification` types) are
 namespaces; new members are additions. A type added in 1.x for a growing set starts as an open
 type.
 

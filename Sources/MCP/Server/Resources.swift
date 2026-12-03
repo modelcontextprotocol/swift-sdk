@@ -588,7 +588,7 @@ public enum ListResourceTemplates: Method {
 
 /// When the list of available resources changes, servers that declared the listChanged capability SHOULD send a notification.
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#list-changed-notification
-public struct ResourceListChangedNotification: Notification {
+public enum ResourceListChangedNotification: Notification {
     public static let name: String = "notifications/resources/list_changed"
 
     public typealias Parameters = Empty
@@ -634,7 +634,7 @@ public enum ResourceUnsubscribe: Method {
 
 /// When a resource changes, servers that declared the updated capability SHOULD send a notification to subscribed clients.
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#subscriptions
-public struct ResourceUpdatedNotification: Notification {
+public enum ResourceUpdatedNotification: Notification {
     public static let name: String = "notifications/resources/updated"
 
     /// The parameters of `notifications/resources/updated`.

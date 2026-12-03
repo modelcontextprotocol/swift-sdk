@@ -775,6 +775,6 @@ extension CallTool.Result: InputRequiringResult {
 
 /// When the list of available tools changes, servers that declared the listChanged capability SHOULD send a notification:
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools#list-changed-notification
-public struct ToolListChangedNotification: Notification {
+public enum ToolListChangedNotification: Notification {
     public static let name: String = "notifications/tools/list_changed"
 }

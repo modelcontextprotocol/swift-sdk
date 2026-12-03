@@ -11,7 +11,7 @@ import Foundation
 ///
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/progress
-public struct ProgressNotification: Notification {
+public enum ProgressNotification: Notification {
     public static let name: String = "notifications/progress"
 
     /// The parameters of `notifications/progress`.

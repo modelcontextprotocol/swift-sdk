@@ -492,7 +492,7 @@ public enum ListTasks: Method {
 
 /// Sent by the server when a task changes: `notifications/tasks/status`
 /// (2025-11-25). The client may use it instead of polling.
-public struct TaskStatusNotification: Notification {
+public enum TaskStatusNotification: Notification {
     public static let name = "notifications/tasks/status"
     public typealias Parameters = TaskSnapshot
 }
@@ -500,7 +500,7 @@ public struct TaskStatusNotification: Notification {
 /// Sent on a `subscriptions/listen` stream that names the task when it
 /// changes: `notifications/tasks` (2026-07-28). Carries the task as
 /// `tasks/get` returns it.
-public struct TaskUpdatedNotification: Notification {
+public enum TaskUpdatedNotification: Notification {
     public static let name = "notifications/tasks"
     public typealias Parameters = TaskSnapshot
 }

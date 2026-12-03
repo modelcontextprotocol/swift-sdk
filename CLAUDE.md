@@ -40,7 +40,7 @@ scripts/ci-linux.sh fuzz
 
 **`Sources/MCP/Base/`** — protocol-level building blocks, transport-agnostic:
 - `Messages.swift` defines the generic JSON-RPC envelope (`Request<M>`, `Response<M>`,
-  `Notification<M>`) keyed by a `Method` protocol with associated `Parameters`/`Result` types.
+  `Message<N>`) keyed by a `Method` protocol with associated `Parameters`/`Result` types.
   New MCP methods are added by defining a type conforming to `Method`, not by extending the
   envelope types.
 - `Value.swift` is the dynamic JSON value type used wherever the spec allows arbitrary JSON

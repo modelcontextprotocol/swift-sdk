@@ -688,3 +688,42 @@ struct IconTests {
         expectWireLacks(try Value(Icon(src: "https://example.com/i.png")), "theme", "mimeType", "sizes")
     }
 }
+
+private enum QualifiedPing: MCP.Method {
+    static let name = "test/qualifiedPing"
+}
+
+private enum QualifiedNote: MCP.Notification {
+    static let name = "notifications/test/qualified"
+}
+
+@Suite("Qualified Protocol Names")
+struct QualifiedProtocolNamesTests {
+    @Test("Qualified MCP names compile next to Foundation")
+    func qualifiedNamesCompileNextToFoundation() throws {
+        let request = QualifiedPing.request(id: .string("1"))
+        let requestWire = try wireString(request)
+        #expect(requestWire == #"{"id":"1","jsonrpc":"2.0","method":"test/qualifiedPing","params":{}}"#)
+        let decodedRequest = try JSONDecoder().decode(Request<QualifiedPing>.self, from: Data(requestWire.utf8))
+        #expect(decodedRequest == request)
+
+        let message = QualifiedNote.message()
+        let messageWire = try wireString(message)
+        #expect(messageWire == #"{"jsonrpc":"2.0","method":"notifications/test/qualified"}"#)
+        let decodedMessage = try JSONDecoder().decode(Message<QualifiedNote>.self, from: Data(messageWire.utf8))
+        #expect(decodedMessage == message)
+
+        #expect(Foundation.Notification(name: .init("x")).name.rawValue == "x")
+    }
+
+    @Test("ServerDiscover request encodes empty params and decodes without params")
+    func serverDiscoverEmptyParams() throws {
+        let request = ServerDiscover.request(id: .string("1"), .init())
+        let wire = try wireString(request)
+        #expect(wire == #"{"id":"1","jsonrpc":"2.0","method":"server/discover","params":{}}"#)
+
+        let withoutParams = Data(#"{"jsonrpc":"2.0","id":"1","method":"server/discover"}"#.utf8)
+        let decoded = try JSONDecoder().decode(Request<ServerDiscover>.self, from: withoutParams)
+        #expect(decoded == request)
+    }
+}

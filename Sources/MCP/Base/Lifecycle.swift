@@ -117,6 +117,6 @@ public enum Initialize: Method {
 ///
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#initialization
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/changelog
-public struct InitializedNotification: Notification {
+public enum InitializedNotification: Notification {
     public static let name: String = "notifications/initialized"
 }

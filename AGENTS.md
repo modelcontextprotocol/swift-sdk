@@ -230,7 +230,7 @@ public struct ListWidgetsRequest: Codable {
 
 ```swift
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/...
-public enum ListWidgets: Method {
+public enum ListWidgets: MCP.Method {
     public static let name = "widgets/list"
 
     public struct Parameters: NotRequired, Hashable, Codable, Sendable {
@@ -249,10 +249,14 @@ public enum ListWidgets: Method {
     }
 }
 
-public struct WidgetListChangedNotification: Notification {
+public enum WidgetListChangedNotification: MCP.Notification {
     public static let name: String = "notifications/widgets/list_changed"
 }
 ```
+
+Outside `Sources/MCP`, in files that import Foundation, qualify `MCP.Method` and
+`MCP.Notification` (Foundation declares `Notification`, and Apple platforms bring in
+`ObjectiveC.Method`).
 
 - Use `Empty` (the default) or `public typealias Parameters = Empty` for methods without
   parameters. Conform `Parameters` to `NotRequired` when clients may omit `params` entirely.

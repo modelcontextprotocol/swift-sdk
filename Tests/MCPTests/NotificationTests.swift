@@ -38,7 +38,7 @@ struct NotificationTests {
 
     @Test("Empty parameters notification")
     func testEmptyParametersNotification() throws {
-        struct EmptyNotification: Notification {
+        enum EmptyNotification: Notification {
             static let name = "empty.notification"
         }
 
@@ -168,5 +168,56 @@ struct NotificationTests {
 
         #expect(decoded.method == ResourceUpdatedNotification.name)
         #expect(decoded.params.objectValue?["uri"]?.stringValue == "test://resource")
+    }
+
+    @Test("Caseless-enum and struct notifications round-trip and reach client handlers")
+    func testEnumAndStructNotifications() async throws {
+        enum EnumNote: Notification {
+            static let name = "notifications/test/enum"
+        }
+        struct StructNote: Notification {
+            static let name = "notifications/test/struct"
+        }
+
+        let enumWire = try wireString(EnumNote.message())
+        #expect(enumWire == #"{"jsonrpc":"2.0","method":"notifications/test/enum"}"#)
+        let decodedEnum = try JSONDecoder().decode(Message<EnumNote>.self, from: enumWire.data(using: .utf8)!)
+        #expect(decodedEnum == EnumNote.message())
+
+        let structWire = try wireString(StructNote.message())
+        #expect(structWire == #"{"jsonrpc":"2.0","method":"notifications/test/struct"}"#)
+        let decodedStruct = try JSONDecoder().decode(Message<StructNote>.self, from: structWire.data(using: .utf8)!)
+        #expect(decodedStruct == StructNote.message())
+
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let server = Server(name: "test-server", version: "1.0")
+        try await server.start(transport: serverTransport)
+
+        actor Recorder {
+            var methods: [String] = []
+            func record(_ method: String) { methods.append(method) }
+        }
+        let recorder = Recorder()
+
+        let client = Client(name: "test-client", version: "1.0", configuration: .handshake)
+        await client.onNotification(EnumNote.self) { message in
+            await recorder.record(message.method)
+        }
+        await client.onNotification(StructNote.self) { message in
+            await recorder.record(message.method)
+        }
+        _ = try await client.connect(transport: clientTransport)
+
+        try await server.notify(EnumNote.message())
+        try await server.notify(StructNote.message())
+
+        let deadline = ContinuousClock.now + .seconds(3)
+        while await recorder.methods.count < 2 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await recorder.methods == [EnumNote.name, StructNote.name])
+
+        await client.disconnect()
+        await server.stop()
     }
 }

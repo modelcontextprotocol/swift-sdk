@@ -11,6 +11,9 @@ public protocol NotRequired {
 }
 
 /// Parameters or a result with no members.
+///
+/// Outside this module, in a file that imports Combine, write `MCP.Empty`:
+/// Combine declares an `Empty` publisher too.
 public struct Empty: NotRequired, Hashable, Codable, Sendable {
     /// Creates an empty value.
     public init() {}
@@ -30,6 +33,10 @@ extension Value: NotRequired {
 /// `Parameters` must encode as a JSON object. When the request carries
 /// `_meta`, the parameters are re-encoded through ``Value`` to merge it, so
 /// their numbers must fit `Int` or `Double`.
+///
+/// Outside this module on Apple platforms, in a file that imports Foundation
+/// or SwiftUI, write `MCP.Method`: the Objective-C runtime declares a `Method`
+/// typealias too.
 public protocol Method: Sendable {
     /// The parameters of the method.
     associatedtype Parameters: Codable, Hashable, Sendable = Empty
@@ -395,28 +402,23 @@ extension AnyResponse {
 
 // MARK: -
 
-/// A notification message.
-public protocol Notification: Hashable, Codable, Sendable {
+/// A notification method: its name and the type of its parameters.
+///
+/// Conform a caseless `enum` to define a notification; ``Message`` carries
+/// an instance on the wire. Outside this module, in a file that imports
+/// Foundation, write `MCP.Notification`: Foundation declares a
+/// `Notification` type too.
+public protocol Notification: Sendable {
     /// The parameters of the notification.
     associatedtype Parameters: Hashable, Codable, Sendable = Empty
-    /// The name of the notification.
+    /// The name of the notification, for example `notifications/tools/list_changed`.
     static var name: String { get }
 }
 
 /// A type-erased notification for message handling
-struct AnyNotification: Notification, Sendable {
+enum AnyNotification: Notification, Sendable {
     static var name: String { "" }
     typealias Parameters = Value
-}
-
-extension AnyNotification {
-    init(_ notification: some Notification) throws {
-        let encoder = JSONEncoder()
-        let decoder = JSONDecoder()
-
-        let data = try encoder.encode(notification)
-        self = try decoder.decode(AnyNotification.self, from: data)
-    }
 }
 
 /// A message that can be used to send notifications.

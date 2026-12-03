@@ -261,7 +261,7 @@ extension CreateElicitation.Parameters: Codable {
 }
 
 /// Notification sent when a URL-based elicitation is complete
-public struct ElicitationCompleteNotification: Notification {
+public enum ElicitationCompleteNotification: Notification {
     public static let name = "notifications/elicitation/complete"
 
     /// The parameters of `notifications/elicitation/complete`.

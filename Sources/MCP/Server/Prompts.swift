@@ -541,6 +541,6 @@ extension GetPrompt.Result: InputRequiringResult {
 
 /// When the list of available prompts changes, servers that declared the listChanged capability SHOULD send a notification.
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/prompts/#list-changed-notification
-public struct PromptListChangedNotification: Notification {
+public enum PromptListChangedNotification: Notification {
     public static let name: String = "notifications/prompts/list_changed"
 }

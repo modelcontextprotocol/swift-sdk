@@ -14,7 +14,7 @@ import Foundation
 ///
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/cancellation
-public struct CancelledNotification: Notification {
+public enum CancelledNotification: Notification {
     public static let name: String = "notifications/cancelled"
 
     /// The parameters of `notifications/cancelled`.

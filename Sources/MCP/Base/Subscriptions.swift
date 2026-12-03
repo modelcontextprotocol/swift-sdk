@@ -78,7 +78,7 @@ public enum SubscriptionsListen: Method {
 
 /// The first message on a `subscriptions/listen` stream: the notification
 /// types the server will send. Types the server does not support are omitted.
-public struct SubscriptionsAcknowledgedNotification: Notification {
+public enum SubscriptionsAcknowledgedNotification: Notification {
     public static let name = "notifications/subscriptions/acknowledged"
 
     /// The parameters of `notifications/subscriptions/acknowledged`.

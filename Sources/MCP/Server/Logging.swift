@@ -64,7 +64,7 @@ public enum SetLoggingLevel: Method {
 /// > Important: Logging is deprecated by the specification (SEP-2577) and can be removed in the
 ///   first revision released on or after 2027-07-28. It works on every revision that has it. To
 ///   migrate, log to stderr (stdio) or use OpenTelemetry.
-public struct LogMessageNotification: Notification {
+public enum LogMessageNotification: Notification {
     public static let name = "notifications/message"
 
     /// The parameters of `notifications/message`.
