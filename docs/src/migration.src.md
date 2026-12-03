@@ -1387,7 +1387,7 @@ CODEOWNERS changed (#155, #294, #306, #308, #318, #320, #331, #333).
 | Per-request transport streams | `TransportSendOptions.relatedRequestID`, `Transport.send(_:options:)` | [protocol.md](protocol.md#custom-transports) |
 | Wrapping transports | `TransportWrapper` | [custom transports](protocol.md#custom-transports) |
 | Async HTTP validators | `StatefulHTTPServerTransport(validators:)`, `StatelessHTTPServerTransport(validators:)`, `defaultValidators` | [protocol.md](protocol.md#transports) |
-| Gate requests without `initialize` | `statelessRequestHook` of `Server.start(transport:initializeHook:statelessRequestHook:)`, `Server.StatelessRequestHook` | [server.md](server.md#the-initialize-hook) |
+| Gate requests without `initialize` | `statelessRequestHook` of `Server.start(transport:initializeHook:statelessRequestHook:)`, `Server.StatelessRequestHook` | [server.md](server.md#the-admission-check) |
 | Capability extensions | `extensions` on both capability structs | [server.md](server.md#capabilities-and-extensions) |
 | Log level order | `LogLevel: Comparable` | [server.md](server.md#logging) |
 | OAuth | `OAuthConfiguration.ApplicationType`, `OAuthAuthorizationCodeFlow.ExpectedIssuer` | [protocol.md](protocol.md#authorization) |

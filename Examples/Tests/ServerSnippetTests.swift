@@ -459,9 +459,9 @@ struct ServerSnippetTests {
         #expect(await code { _ = try await client.listTools(cursor: "bogus") } == -32602)
     }
 
-    @Test("Lifecycle: initialize hook, cancelled serve, strict handshake-only server")
+    @Test("Lifecycle: admission check, cancelled serve, strict handshake-only server")
     func lifecycle() async throws {
-        let blockedServer = makeServer()
+        let blockedServer = makeAdmittedServer()
         let (blockedClientTransport, blockedServerTransport) = InMemoryTransport.makePair()
         let running = Task { try await serve(blockedServer, on: blockedServerTransport) }
         #expect(await eventually { await blockedServer.completionWaiterCount == 1 })
@@ -472,9 +472,8 @@ struct ServerSnippetTests {
         _ = await running.result
 
         // Cancelling serve returns once the server is stopped: its transport is disconnected,
-        // so the client's sends fail. (With an initialize hook and no stateless hook the
-        // server serves handshake clients only.)
-        let server = makeServer()
+        // so the client's sends fail.
+        let server = makeAdmittedServer()
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let serving = Task { try await serve(server, on: serverTransport) }
         #expect(await eventually { await server.completionWaiterCount == 1 })

@@ -118,7 +118,7 @@ public actor StatelessHTTPServerTransport: Transport {
     /// Sets the protocol versions the server on this transport serves, which
     /// validators check `MCP-Protocol-Version` against and -32022 lists.
     ///
-    /// ``Server/start(transport:initializeHook:statelessRequestHook:)`` calls
+    /// ``Server/start(transport:)`` calls
     /// it with `Server.Configuration.protocolVersions` before ``connect()``.
     ///
     /// - Parameter versions: The versions, newest first.

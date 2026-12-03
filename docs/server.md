@@ -281,7 +281,7 @@ func headerFields(of tools: [Tool]) throws -> [String: [String]] {
 What the SDK does at 2026-07-28:
 
 - On `tools/list`, it drops tools whose annotations are invalid and logs a warning. Handshake clients receive them unchanged. `Tool.headerParameters()` throws `MCPRequestHeaders.InvalidAnnotation` for the same tools, so check your tools at startup.
-- On `tools/call` over an HTTP transport, it compares each `Mcp-Param-*` header with the argument and answers -32020 (HTTP 400) on a mismatch: a missing header, a header for an absent argument, invalid Base64, or a different value. To find the schemas, each call that needs them runs your `tools/list` handler through all its pages, up to 100, after the `statelessRequestHook`, with the call's `Server.currentHandlerContext`: a list that differs per caller is read as that caller sees it. Nothing is kept between calls, so keep the handler cheap. A call without arguments and without `Mcp-Param-*` headers skips the lookup.
+- On `tools/call` over an HTTP transport, it compares each `Mcp-Param-*` header with the argument and answers -32020 (HTTP 400) on a mismatch: a missing header, a header for an absent argument, invalid Base64, or a different value. To find the schemas, each call that needs them runs your `tools/list` handler through all its pages, up to 100, after any `admissionCheck`, with the call's `HandlerContext`: a list that differs per caller is read as that caller sees it. Nothing is kept between calls, so keep the handler cheap. A call without arguments and without `Mcp-Param-*` headers skips the lookup.
 - The check fails closed: a call with `Mcp-Param-*` headers gets -32020 when the tool is not in the listing or the listing cannot be read (the handler throws, or there are more than 100 pages), and a call with arguments or `Mcp-Param-*` headers to a tool dropped for an invalid annotation gets -32020. A call with neither has nothing to check and runs.
 - `StatelessHTTPServerTransport` checks `Mcp-Method` and `Mcp-Name` against the body and also answers -32020.
 
@@ -1022,7 +1022,7 @@ The server then:
 
 - declares `extensions["io.modelcontextprotocol/skills"]`, with `directoryRead` when the catalog reads directories, and the `resources` capability;
 - answers `skills/list`, `skills/get` (-32602 for a URI that is not a skill) and `resources/directory/read` (-32602 for a URI that is not a directory);
-- answers `resources/read` of a skill file from the catalog, before your `resources/read` handler, which serves your other resources and never sees a skill file: an access check in your handler does not cover skills. Check access in the catalog, whose methods run with `Server.currentHandlerContext` set, or refuse the client in the hooks of `start(transport:initializeHook:statelessRequestHook:)`;
+- answers `resources/read` of a skill file from the catalog, before your `resources/read` handler, which serves your other resources and never sees a skill file: an access check in your handler does not cover skills. Check access in the catalog, or refuse the client in the `admissionCheck` passed to `Server.init`;
 - adds the skills' `SKILL.md` to `resources/list`, with the name and description of their frontmatter: the first page is your handler's first page and the catalog's first page, so a client that reads one page sees both; later pages continue your listing, then the catalog's. The cursors are the server's; your handler sees its own. Pass `listsInResources: false` to leave `resources/list` to your handler.
 
 At 2026-07-28 `skills/list` and `skills/get` carry [cache hints](#cacheable-results), and a client that calls them on a server that does not declare the extension gets -32601. At handshake revisions the same methods are served when the extension is declared.
@@ -1492,18 +1492,13 @@ func registerPagedTools(on server: Server, tools: [Tool], pageSize: Int = 50) as
 
 ## Lifecycle
 
-`start(transport:initializeHook:statelessRequestHook:)` registers the built-in handlers, connects the transport and starts the receive loop. It returns once the loop is running. `waitUntilFinished()` returns when the loop ends normally: when the transport finishes its receive stream, for example when stdin closes, when the stream throws `MCPError.connectionClosed` because the peer closed the connection, and after `stop()`. It throws any other error the stream throws, for example `MCPError.transportError` when a read from stdin fails, so a stdio server can exit with a failure status. Every caller gets the same outcome, and a call after the end gets it at once. Each `start` begins a new run, after any `stop()` in progress has disconnected its transport: from then on a call waits for that run, and a call before then gets the stopped run's outcome. When `start` throws after beginning a run, for example because the transport fails to connect, the wait throws the same error until the next `start`; a `start` while a run is already active throws `MCPError.alreadyConnected` without affecting it. A `stop()` while `start` is still connecting ends the run normally instead, and `start` throws `MCPError.connectionClosed`. Cancelling the caller doesn't end the wait: to stop the server on cancellation, call `stop()` from a cancellation handler, as below, and the wait returns once `stop()` has disconnected the transport. `stop()` ends the listen streams, cancels the loop, fails pending server-to-client requests with `MCPError.connectionClosed` and disconnects the transport. A `stop()` or `start` called while a `stop()` is in progress waits until that one has disconnected the transport.
+`start(transport:)` registers the built-in handlers, connects the transport and starts the receive loop. It returns once the loop is running. `waitUntilFinished()` returns when the loop ends normally: when the transport finishes its receive stream, for example when stdin closes, when the stream throws `MCPError.connectionClosed` because the peer closed the connection, and after `stop()`. It throws any other error the stream throws, for example `MCPError.transportError` when a read from stdin fails, so a stdio server can exit with a failure status. Every caller gets the same outcome, and a call after the end gets it at once. Each `start` begins a new run, after any `stop()` in progress has disconnected its transport: from then on a call waits for that run, and a call before then gets the stopped run's outcome. When `start` throws after beginning a run, for example because the transport fails to connect, the wait throws the same error until the next `start`; a `start` while a run is already active throws `MCPError.alreadyConnected` without affecting it. A `stop()` while `start` is still connecting ends the run normally instead, and `start` throws `MCPError.connectionClosed`. Cancelling the caller doesn't end the wait: to stop the server on cancellation, call `stop()` from a cancellation handler, as below, and the wait returns once `stop()` has disconnected the transport. `stop()` ends the listen streams, cancels the loop, fails pending server-to-client requests with `MCPError.connectionClosed` and disconnects the transport. A `stop()` or `start` called while a `stop()` is in progress waits until that one has disconnected the transport.
 
 ```swift
 /// Serves until the transport closes or, when the calling task is cancelled, until the
 /// server is stopped. Throws the transport's error when its receive stream fails.
 func serve(_ server: Server, on transport: any Transport) async throws {
-    try await server.start(transport: transport) { clientInfo, capabilities in
-        // Runs for `initialize` only. 2026-07-28 clients never send it.
-        guard clientInfo.name != "blocked-client" else {
-            throw MCPError.invalidRequest("This client is not allowed")
-        }
-    }
+    try await server.start(transport: transport)
     try await withTaskCancellationHandler {
         try await server.waitUntilFinished()
     } onCancel: {
@@ -1512,19 +1507,41 @@ func serve(_ server: Server, on transport: any Transport) async throws {
 }
 ```
 
-### The initialize hook
+### The admission check
 
-The hook runs when a handshake client sends `initialize`, with its `Client.Info` and `Client.Capabilities`, before the server answers. Throw from it to refuse the client: the error goes back as the `initialize` error. Stateless clients never send `initialize`, so the hook never runs for them; check stateless clients with the `statelessRequestHook` of `start(transport:initializeHook:statelessRequestHook:)`, in the handlers, from the handler context, or in the HTTP layer. Without a stateless hook, a server with an initialize hook refuses stateless requests with -32022, and behind a `StatelessHTTPServerTransport`, where no session ties a request to its `initialize`, handshake requests other than `initialize` with -32600.
+Pass an `admissionCheck` (`Server.AdmissionCheck`) to `Server.init` to gate requests not covered by an initialized session:
 
-The `statelessRequestHook` of `start` runs before each stateless request, with `Server.currentHandlerContext` set, so it can read the HTTP request, and gets `nil` client info when the request carries none. Throw from it to refuse the request: an `MCPError` goes back as is, any other error as -32600.
+```swift
+/// Creates a server with an admission check that runs for `initialize` and stateless requests.
+func makeAdmittedServer() -> Server {
+    Server(
+        name: "example",
+        version: "1.0.0",
+        capabilities: .init(tools: .init()),
+        admissionCheck: { context in
+            guard context.clientInfo?.name != "blocked-client" else {
+                throw MCPError.invalidRequest("This client is not allowed")
+            }
+        }
+    )
+}
+```
+
+The check runs in the dispatcher before the handler (including when you replace the built-in `initialize` handler), with the request's `HandlerContext`:
+
+- for `initialize` at the handshake revisions, with `clientInfo` and `clientCapabilities` read from its parameters;
+- for every 2026-07-28 request, with the values from its `_meta`;
+- behind `StatelessHTTPServerTransport`, for every handshake request other than `initialize`, with `nil` client info and capabilities (the request has no session).
+
+It does not run for later requests of an initialized handshake session. Throw from it to refuse the request: an `MCPError` goes back as is, any other error as -32600.
 
 `initialize` errors:
 
 | Code | Cause |
 | --- | --- |
-| -32600 | "Server is already initialized": a second `initialize` on the same connection or session. Behind a `StatelessHTTPServerTransport` every `initialize` is answered. |
+| -32600 | "Server is already initialized": a second `initialize` on the same connection or session. Behind a `StatelessHTTPServerTransport` every `initialize` is answered. Also a non-`MCPError` thrown from `admissionCheck`. |
 | -32022 | `Configuration.protocolVersions` lists no handshake revision |
-| any | The error the hook threw |
+| any | An `MCPError` thrown from `admissionCheck` |
 
 The server answers with the requested version if it is a handshake revision in `Configuration.protocolVersions`, otherwise with the first handshake revision in that list.
 

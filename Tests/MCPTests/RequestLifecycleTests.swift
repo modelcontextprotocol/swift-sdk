@@ -25,10 +25,14 @@ actor RecordingTransport: TransportWrapper {
 }
 
 @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
-private func makeServer(configuration: Server.Configuration = .default) async -> Server {
+private func makeServer(
+    configuration: Server.Configuration = .default,
+    admissionCheck: Server.AdmissionCheck? = nil
+) async -> Server {
     let server = Server(
         name: "fixes", version: "1.0",
-        capabilities: .init(logging: .init(), tools: .init()), configuration: configuration)
+        capabilities: .init(logging: .init(), tools: .init()), configuration: configuration,
+        admissionCheck: admissionCheck)
     await server.setHandler(for: ListTools.self) { _, _ in
         .init(tools: [Tool(name: "era", description: nil, inputSchema: ["type": "object"])])
     }
@@ -1774,9 +1778,9 @@ struct ServerReplyTests {
         #expect(content?.first?.objectValue?["text"] == "confirmed")
     }
 
-    @Test("Behind the stateless HTTP transport the hooks gate handshake requests")
+    @Test("Behind the stateless HTTP transport the admission check gates handshake requests")
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
-    func sessionlessHooks() async throws {
+    func sessionlessAdmissionCheck() async throws {
         let call = #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"era"}}"#
         let initialize =
             #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
@@ -1785,25 +1789,21 @@ struct ServerReplyTests {
             return body.objectValue?["error"]?.objectValue?["code"]?.intValue
         }
 
-        // An initialize hook alone cannot gate requests without a session.
-        let gated = await makeServer()
-        let gatedTransport = StatelessHTTPServerTransport()
-        try await gated.start(transport: gatedTransport, initializeHook: { _, _ in })
-        #expect(try error(await sessionlessPost(gatedTransport, initialize, version: nil)) == nil)
-        #expect(try error(await sessionlessPost(gatedTransport, call)) == -32600)
-        await gated.stop()
-
-        // The stateless hook runs before each of them, with the HTTP request.
-        let hooked = await makeServer()
+        // The admission check runs for `initialize` (with clientInfo from its params)
+        // and for every other handshake request (with nil clientInfo/capabilities) with the HTTP request.
+        let hooked = await makeServer { context in
+            if context.method == Initialize.name {
+                #expect(context.clientInfo?.name == "c")
+                return
+            }
+            #expect(context.clientInfo == nil)
+            #expect(context.clientCapabilities == nil)
+            guard context.httpRequest?.value(forHeader: "Authorization") == "Bearer ok" else {
+                throw MCPError.invalidRequest("Not authorized")
+            }
+        }
         let hookedTransport = StatelessHTTPServerTransport()
-        try await hooked.start(
-            transport: hookedTransport, initializeHook: { _, _ in },
-            statelessRequestHook: { clientInfo, _ in
-                #expect(clientInfo == nil)
-                guard Server.currentHandlerContext?.httpContext?.value(forHeader: "Authorization") == "Bearer ok" else {
-                    throw MCPError.invalidRequest("Not authorized")
-                }
-            })
+        try await hooked.start(transport: hookedTransport)
         #expect(try error(await sessionlessPost(hookedTransport, initialize, version: nil)) == nil)
         #expect(try error(await sessionlessPost(hookedTransport, call)) == -32600)
         #expect(

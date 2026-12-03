@@ -40,15 +40,20 @@ func connectWithHandshake(server: Server) async throws -> String {
     return result.protocolVersion
 }
 
-/// Starts a server that refuses one client name during `initialize`.
-func startWithInitializeHook(_ server: Server, transport: any Transport) async throws {
+/// Creates a server that refuses one client name in its admission check.
+func makeAdmittingServer() -> Server {
     // snippet: lifecycle-initialize-hook
-    try await server.start(transport: transport) { clientInfo, capabilities in
-        guard clientInfo.name != "blocked" else {
-            throw MCPError.invalidRequest("Client not allowed")
+    let server = Server(
+        name: "example",
+        version: "1.0.0",
+        admissionCheck: { context in
+            guard context.clientInfo?.name != "blocked" else {
+                throw MCPError.invalidRequest("Client not allowed")
+            }
         }
-    }
+    )
     // endsnippet
+    return server
 }
 
 /// Connects with `server/discover`. Returns the negotiated version.

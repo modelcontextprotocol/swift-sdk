@@ -460,8 +460,8 @@ extension Server {
     /// of a skill file is answered from the catalog, before the application's
     /// handler, which never sees it: an access check in that handler does not
     /// cover skill files. Check access in the catalog, whose methods run with
-    /// ``Server/currentHandlerContext`` set, or refuse the client with the
-    /// hooks of ``Server/start(transport:initializeHook:statelessRequestHook:)``.
+    /// ``Server/currentHandlerContext`` set, or refuse the client in the
+    /// ``Server/AdmissionCheck`` passed to `Server.init`.
     /// With `listsInResources`, `resources/list` includes the skills'
     /// `SKILL.md` resources: the first page is the application handler's
     /// first page and the skills' first page, so a client that reads one

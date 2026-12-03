@@ -12,11 +12,12 @@ private func statelessParams(_ extra: String = "") -> String {
 
 private func makeServer(
     capabilities: Server.Capabilities = .init(logging: .init(), resources: .init(), tools: .init()),
-    configuration: Server.Configuration = .default
+    configuration: Server.Configuration = .default,
+    admissionCheck: Server.AdmissionCheck? = nil
 ) async -> Server {
     let server = Server(
         name: "stateless", version: "2.0.0", instructions: "Use the tools.",
-        capabilities: capabilities, configuration: configuration)
+        capabilities: capabilities, configuration: configuration, admissionCheck: admissionCheck)
     await server.setHandler(for: ListTools.self) { _, _ in
         .init(tools: [Tool(name: "echo", description: nil, inputSchema: ["type": "object"])])
     }
@@ -1032,9 +1033,10 @@ struct ParameterHeaderLookupTests {
     /// A server whose `tools/list` handler is counted and lists `route` and
     /// the invalid `broken`, over `pages` pages.
     private func server(
-        counter: CallCounter, pages: Int = 1, failing: Bool = false
+        counter: CallCounter, pages: Int = 1, failing: Bool = false,
+        admissionCheck: Server.AdmissionCheck? = nil
     ) async -> Server {
-        let server = await makeServer()
+        let server = await makeServer(admissionCheck: admissionCheck)
         let route = Tool(name: "route", description: nil, inputSchema: routeSchema)
         let broken = Tool(
             name: "broken", description: nil,
@@ -1181,14 +1183,14 @@ struct ParameterHeaderLookupTests {
     @Test("A refused stateless client does not reach tools/list")
     func runsAfterTheHook() async throws {
         let counter = CallCounter()
-        let server = await server(counter: counter)
+        let server = await server(counter: counter) { _ in
+            throw MCPError.invalidRequest("not allowed")
+        }
         let transport = StatelessHTTPServerTransport(
             validators: [
                 AcceptHeaderValidator(mode: .requiresJSON), ContentTypeValidator(), ProtocolVersionValidator(),
             ])
-        try await server.start(
-            transport: transport, initializeHook: { _, _ in },
-            statelessRequestHook: { _, _ in throw MCPError.invalidRequest("not allowed") })
+        try await server.start(transport: transport)
         defer { Task { await server.stop() } }
 
         let response = await call(transport, tool: "route")

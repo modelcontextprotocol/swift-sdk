@@ -24,8 +24,7 @@ public actor Server {
         ///
         /// Stateless requests (2026-07-28 and later) carry their client's
         /// capabilities and are never initialized; strict mode does not gate
-        /// them. To gate clients, pass an `initializeHook` and a
-        /// `statelessRequestHook` to ``Server/start(transport:initializeHook:statelessRequestHook:)``.
+        /// them. To gate clients, pass an `admissionCheck` to ``Server/init(name:version:title:description:websiteUrl:icons:instructions:capabilities:configuration:requestStateProtection:admissionCheck:)``.
         ///
         /// While the MCP specification requires clients to initialize the connection
         /// before sending other requests, some implementations may not follow this.
@@ -510,7 +509,7 @@ public actor Server {
     /// The task for the message handling loop
     private var task: Task<Void, Never>?
     /// How the last run ended, for ``waitUntilFinished()``: `nil` from the moment
-    /// ``start(transport:initializeHook:statelessRequestHook:)`` begins a run until its
+    /// ``start(transport:)`` begins a run until its
     /// loop ends, `stop()` ends it, or `start` fails. Before the first start it is a normal
     /// end, so a wait returns at once.
     private var loopOutcome: Result<Void, any Swift.Error>? = .success(())
@@ -518,23 +517,23 @@ public actor Server {
     private var loopRun = 0
     /// The callers of ``waitUntilFinished()`` waiting for the current run to end.
     private var loopWaiters: [CheckedContinuation<Void, any Swift.Error>] = []
-    /// Whether ``start(transport:initializeHook:statelessRequestHook:)`` got an initialize hook.
-    private var hasInitializeHook = false
-    /// Runs before each stateless request; see ``start(transport:initializeHook:statelessRequestHook:)``.
-    private var statelessRequestHook: StatelessRequestHook?
+    /// Runs before requests not covered by an initialized session; set at `Server.init`.
+    private let admissionCheck: AdmissionCheck?
 
-    /// A hook that runs before a stateless request (2026-07-28 and later) is
-    /// handled, with the client info and capabilities from its `_meta`.
-    /// ``Server/currentHandlerContext`` is set, so the hook can read the
-    /// originating HTTP request. Throwing refuses the request: an
-    /// ``MCPError`` is sent as is, any other error as -32600.
+    /// A check that runs before requests not covered by an initialized session, with the
+    /// request's context. Throwing refuses the request: an ``MCPError`` is sent as is, any other
+    /// error as -32600.
     ///
-    /// Behind ``StatelessHTTPServerTransport`` it also runs before every
-    /// handshake request other than `initialize`, with `nil` client info and
-    /// empty capabilities: such a request has no session, so the
-    /// `initialize` that passed the initialize hook does not cover it.
-    public typealias StatelessRequestHook =
-        @Sendable (_ clientInfo: Client.Info?, _ capabilities: Client.Capabilities) async throws -> Void
+    /// The check runs in the dispatcher before the handler (including when the application
+    /// replaces the built-in `initialize` handler):
+    /// - for `initialize` at the handshake revisions, with `clientInfo` and `clientCapabilities`
+    ///   read from its parameters;
+    /// - for every 2026-07-28 request, with the values from its `_meta`;
+    /// - behind ``StatelessHTTPServerTransport``, for every handshake request other than
+    ///   `initialize`, with `nil` client info and capabilities (the request has no session).
+    ///
+    /// It does not run for later requests of an initialized handshake session.
+    public typealias AdmissionCheck = @Sendable (HandlerContext) async throws -> Void
 
     /// Seals and verifies `requestState` at 2026-07-28; `nil` when disabled.
     private nonisolated let requestStateBoundary: RequestStateBoundary?
@@ -557,6 +556,8 @@ public actor Server {
     ///     shared keys. `nil` sends the state as the handler wrote it and
     ///     trusts what clients echo: use it only when the state cannot affect
     ///     authorization, resource access or business logic.
+    ///   - admissionCheck: An optional check that runs before requests not
+    ///     covered by an initialized session. See ``AdmissionCheck``.
     public init(
         name: String,
         version: String,
@@ -567,7 +568,8 @@ public actor Server {
         instructions: String? = nil,
         capabilities: Server.Capabilities = .init(),
         configuration: Configuration = .default,
-        requestStateProtection: RequestStateProtection? = .ephemeral()
+        requestStateProtection: RequestStateProtection? = .ephemeral(),
+        admissionCheck: AdmissionCheck? = nil
     ) {
         self.serverInfo = Server.Info(
             name: name,
@@ -580,6 +582,7 @@ public actor Server {
         self.capabilities = capabilities
         self.configuration = configuration
         self.instructions = instructions
+        self.admissionCheck = admissionCheck
         self.requestStateBoundary = requestStateProtection.map {
             RequestStateBoundary(protection: $0, audience: $0.audience ?? name)
         }
@@ -592,11 +595,12 @@ public actor Server {
     /// `subscriptions/listen` and `server/discover`, except where a handler
     /// registered with ``setHandler(for:_:)`` exists: that one is
     /// kept. An application `Initialize` handler therefore replaces the SDK's
-    /// handshake: `initializeHook` and version negotiation do not run, and the
-    /// server neither records the client's info and capabilities nor counts
-    /// as initialized: list-changed and resource-updated notifications are
-    /// not sent on the connection, and with
-    /// ``Configuration/isStrict`` later requests are refused.
+    /// handshake: version negotiation does not run, and the server neither
+    /// records the client's info and capabilities nor counts as initialized:
+    /// list-changed and resource-updated notifications are not sent on the
+    /// connection, and with ``Configuration/isStrict`` later requests are
+    /// refused. Any ``AdmissionCheck`` passed to `Server.init` still runs
+    /// before the handler.
     ///
     /// A call while ``stop()`` is in progress waits until that `stop()` has
     /// disconnected its transport, and then begins a new run.
@@ -604,17 +608,6 @@ public actor Server {
     /// - Parameters:
     ///   - transport: The transport to use for the server. `start` calls its
     ///     ``Transport/connect()``, so pass one that is not connected yet.
-    ///   - initializeHook: An optional hook that runs when the client sends an
-    ///     initialize request, in the SDK's `Initialize` handler
-    ///   - statelessRequestHook: An optional hook that runs before every
-    ///     stateless request (2026-07-28 and later), which never sends
-    ///     `initialize`, and behind ``StatelessHTTPServerTransport`` before
-    ///     every handshake request other than `initialize`, which has no
-    ///     session. When `initializeHook` is set and this hook is not,
-    ///     stateless requests are refused with -32022, so a gate in
-    ///     `initializeHook` cannot be bypassed; clients then fall back to
-    ///     `initialize`. Behind ``StatelessHTTPServerTransport`` handshake
-    ///     requests other than `initialize` are then refused with -32600.
     /// - Throws: The error ``Transport/connect()`` throws;
     ///   ``MCPError/alreadyConnected`` when the server is already starting or running;
     ///   or ``MCPError/connectionClosed`` when ``stop()`` is called while `start` is
@@ -623,9 +616,7 @@ public actor Server {
     ///   throws it until the next `start`. A ``stop()`` meanwhile ends the run normally
     ///   instead.
     public func start(
-        transport: any Transport,
-        initializeHook: (@Sendable (Client.Info, Client.Capabilities) async throws -> Void)? = nil,
-        statelessRequestHook: StatelessRequestHook? = nil
+        transport: any Transport
     ) async throws {
         // A stop() in progress releases the waiters of its run once it has disconnected:
         // the next run begins after that, in FIFO order across queued start/stop calls.
@@ -666,9 +657,7 @@ public actor Server {
         let generation = connectionGeneration
         func stopped() -> Bool { isStopping || connectionGeneration != generation || run != loopRun }
         self.connection = transport
-        self.hasInitializeHook = initializeHook != nil
-        self.statelessRequestHook = statelessRequestHook
-        registerDefaultHandlers(initializeHook: initializeHook)
+        registerDefaultHandlers()
         if !registeredCancellationHandler {
             registeredCancellationHandler = true
             registerCancellationHandler()
@@ -833,6 +822,18 @@ public actor Server {
         }
     }
 
+    /// Replaced by the `admissionCheck` parameter of `Server.init`.
+    @available(
+        *, unavailable,
+        message: "Pass the check to Server.init(...admissionCheck:); it runs for initialize and for every stateless request"
+    )
+    public func start(
+        transport: any Transport,
+        initializeHook: @escaping @Sendable (Client.Info, Client.Capabilities) async throws -> Void
+    ) async throws {
+        fatalError()
+    }
+
     /// Settles ``waitUntilFinished()`` for run `run`: every waiter returns, or throws
     /// `error`. Does nothing when a later start replaced the run, or the loop, ``stop()``
     /// or a failed start already settled it.
@@ -869,7 +870,7 @@ public actor Server {
     /// authorized is refused.
     ///
     /// The server can be started again with
-    /// ``start(transport:initializeHook:statelessRequestHook:)``; the next
+    /// ``start(transport:)``; the next
     /// connection starts from a fresh handshake, with no client info,
     /// capabilities or negotiated protocol version from the previous one.
     ///
@@ -908,7 +909,7 @@ public actor Server {
 
     /// Tears down the current connection's subscriptions, task observer, in-flight requests,
     /// handshake state, and transport. Called under `isStopping = true` from ``stop()`` and
-    /// from ``start(transport:initializeHook:statelessRequestHook:)`` when restarting after a
+    /// from ``start(transport:)`` when restarting after a
     /// run whose receive stream ended without ``stop()``.
     private func tearDownConnection() async {
         closeSubscriptions()
@@ -999,7 +1000,7 @@ public actor Server {
     /// }
     /// ```
     ///
-    /// Each ``start(transport:initializeHook:statelessRequestHook:)`` begins a run, and a
+    /// Each ``start(transport:)`` begins a run, and a
     /// call waits for the current one: once `start` has begun its run, the outcome of the
     /// run before no longer answers. `start` begins it at once, or, when a ``stop()`` is in
     /// progress, once that `stop()` has disconnected its transport: a call in between gets
@@ -1015,7 +1016,7 @@ public actor Server {
     ///
     /// - Throws: The error the transport's receive stream threw, other than
     ///   ``MCPError/connectionClosed``, or the error
-    ///   ``start(transport:initializeHook:statelessRequestHook:)`` threw for this run.
+    ///   ``start(transport:)`` threw for this run.
     public func waitUntilFinished() async throws {
         if let loopOutcome { return try loopOutcome.get() }
         try await withCheckedThrowingContinuation {
@@ -1068,8 +1069,8 @@ public actor Server {
     /// A handler for a method the SDK answers itself (`initialize`, `ping`,
     /// `logging/setLevel`, `subscriptions/listen`, `server/discover`)
     /// replaces the SDK's, whether registered before or after
-    /// ``start(transport:initializeHook:statelessRequestHook:)``. For
-    /// `Initialize`, the `initializeHook` passed to `start` then does not run.
+    /// ``start(transport:)``. Any ``AdmissionCheck`` passed to `Server.init`
+    /// still runs before an application `Initialize` handler.
     public func setHandler<M: Method>(
         for method: M.Type,
         _ handler: @escaping @Sendable (M.Parameters, HandlerContext) async throws -> M.Result
@@ -3033,23 +3034,7 @@ public actor Server {
             {
                 return try await reject(.invalidRequest("Server is not initialized"))
             }
-            // Without a session, a request is not tied to the `initialize`
-            // that passed the initialize hook: the stateless hook gates it,
-            // and without one it is refused.
-            if isSessionless, request.method != Initialize.name, hasInitializeHook,
-                statelessRequestHook == nil
-            {
-                return try await reject(
-                    .invalidRequest(
-                        "Request refused: without a session the initialize hook cannot gate \(request.method)"))
-            }
         case .stateless(let info):
-            // An initialize hook gates handshake clients; without a stateless
-            // hook, stateless requests would bypass it.
-            if hasInitializeHook, statelessRequestHook == nil {
-                return try await reject(
-                    .unsupportedProtocolVersion(supported: handshakeVersions, requested: info.protocolVersion))
-            }
             if StatelessRequests.removedMethods.contains(request.method) {
                 return try await reject(
                     .methodNotFound(
@@ -3085,6 +3070,12 @@ public actor Server {
             return nil
         }
         let lifetime = RequestLifetime()
+        let initializeParams: Initialize.Parameters? =
+            if case .handshake = era, request.method == Initialize.name {
+                try? decoder.decode(Initialize.Parameters.self, from: encoder.encode(request.params))
+            } else {
+                nil
+            }
         var dispatchContext: HandlerContext
         switch era {
         case .handshake where isSessionless:
@@ -3099,8 +3090,8 @@ public actor Server {
                 meta: request.meta,
                 httpRequest: httpContext,
                 protocolVersion: header.flatMap { Version.handshake.contains($0) ? $0 : nil },
-                clientCapabilities: nil,
-                clientInfo: nil,
+                clientCapabilities: initializeParams?.capabilities,
+                clientInfo: initializeParams?.clientInfo,
                 logLevel: nil,
                 isStateless: false)
         case .handshake:
@@ -3112,8 +3103,8 @@ public actor Server {
                 meta: request.meta,
                 httpRequest: httpContext,
                 protocolVersion: protocolVersion,
-                clientCapabilities: clientCapabilities,
-                clientInfo: clientInfo,
+                clientCapabilities: initializeParams?.capabilities ?? clientCapabilities,
+                clientInfo: initializeParams?.clientInfo ?? clientInfo,
                 logLevel: nil,
                 isStateless: false)
         case .stateless(let info):
@@ -3163,11 +3154,11 @@ public actor Server {
                     value, method: request.method, serverInfo: serverInfo, cacheHint: cacheHint))
         }
 
-        // Sessionless handshake requests, other than `initialize`, pass the
-        // same hook with no client info or capabilities.
+        // The admission check runs for `initialize`, for every 2026-07-28 request,
+        // and behind a sessionless transport for every handshake request.
         let gatesRequest =
-            handlerContext.isStateless || (isSessionless && request.method != Initialize.name)
-        let statelessHook = gatesRequest ? statelessRequestHook : nil
+            handlerContext.isStateless || request.method == Initialize.name || isSessionless
+        let check = gatesRequest ? admissionCheck : nil
 
         // Create a task to handle the request with cancellation support.
         // Set currentHandlerContext as a task local so handlers see it.
@@ -3178,9 +3169,9 @@ public actor Server {
                     // Check if task was cancelled before starting
                     try Task.checkCancellation()
 
-                    if let hook = statelessHook {
+                    if let check {
                         do {
-                            try await hook(handlerContext.clientInfo, handlerContext.clientCapabilities ?? .init())
+                            try await check(handlerContext)
                         } catch let error as MCPError {
                             return AnyMethod.response(id: request.id, error: error)
                         } catch is CancellationError {
@@ -3608,9 +3599,7 @@ public actor Server {
         }
     }
 
-    private func registerDefaultHandlers(
-        initializeHook: (@Sendable (Client.Info, Client.Capabilities) async throws -> Void)?
-    ) {
+    private func registerDefaultHandlers() {
         // The handlers are stored on the server: capturing it strongly would
         // keep every started server alive.
 
@@ -3633,10 +3622,6 @@ public actor Server {
                     requested: params.protocolVersion)
             }
 
-            // Call initialization hook if registered
-            if let hook = initializeHook {
-                try await hook(params.clientInfo, params.capabilities)
-            }
             // The request context has no client capabilities yet; behind a
             // sessionless transport it never has them (SEP-2577).
             DeprecationNotices.current.log(forClient: params.capabilities, to: await self.logger)

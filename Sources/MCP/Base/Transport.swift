@@ -115,7 +115,7 @@ public protocol Transport: Actor {
 
     /// Tells the transport which protocol versions its server serves, newest first.
     ///
-    /// ``Server`` calls it in ``Server/start(transport:initializeHook:statelessRequestHook:)``,
+    /// ``Server`` calls it in ``Server/start(transport:)``,
     /// before ``connect()``. The default implementation does nothing.
     ///
     /// - Parameter versions: The server's `Server.Configuration.protocolVersions`.

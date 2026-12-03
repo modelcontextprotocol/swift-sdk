@@ -123,14 +123,17 @@ struct ServerTests {
         }
 
         let state = TestState()
-        let server = Server(name: "TestServer", version: "1.0")
+        let server = Server(
+            name: "TestServer",
+            version: "1.0",
+            admissionCheck: { context in
+                #expect(context.clientInfo?.name == "TestClient")
+                #expect(context.clientInfo?.version == "1.0")
+                await state.setHookCalled()
+            }
+        )
 
-        // Start with the hook directly
-        try await server.start(transport: transport) { clientInfo, capabilities in
-            #expect(clientInfo.name == "TestClient")
-            #expect(clientInfo.version == "1.0")
-            await state.setHookCalled()
-        }
+        try await server.start(transport: transport)
 
         // Queue an initialize request
         try await transport.queue(
@@ -161,13 +164,17 @@ struct ServerTests {
     func testInitializeHookRejection() async throws {
         let transport = MockTransport()
 
-        let server = Server(name: "TestServer", version: "1.0")
-
-        try await server.start(transport: transport) { clientInfo, _ in
-            if clientInfo.name == "BlockedClient" {
-                throw MCPError.invalidRequest("Client not allowed")
+        let server = Server(
+            name: "TestServer",
+            version: "1.0",
+            admissionCheck: { context in
+                if context.clientInfo?.name == "BlockedClient" {
+                    throw MCPError.invalidRequest("Client not allowed")
+                }
             }
-        }
+        )
+
+        try await server.start(transport: transport)
 
         // Queue an initialize request from blocked client
         try await transport.queue(
@@ -209,24 +216,27 @@ struct ServerTests {
         let seen = Seen()
         let servers = ServerList()
         func connect(_ name: String) async throws -> Client {
-            let server = Server(name: "TestServer", version: "1.0")
+            let server = Server(
+                name: "TestServer",
+                version: "1.0",
+                admissionCheck: { context in
+                    await seen.add(context.clientInfo?.name ?? "")
+                    if context.clientInfo?.name == "BlockedClient" {
+                        throw MCPError.invalidRequest("Client not allowed")
+                    }
+                }
+            )
             await servers.add(server)
             let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-            try await server.start(transport: serverTransport) { clientInfo, _ in
-                await seen.add(clientInfo.name)
-                if clientInfo.name == "BlockedClient" {
-                    throw MCPError.invalidRequest("Client not allowed")
-                }
-            }
+            try await server.start(transport: serverTransport)
             let client = Client(name: name, version: "1.0", configuration: .init(protocolMode: mode))
             try await client.connect(transport: clientTransport)
             return client
         }
 
-        // Without a stateless request hook, an `.automatic` client cannot
-        // bypass the initialize hook: it falls back to `initialize`.
         let allowed = try await connect("AllowedClient")
-        #expect(await allowed.negotiatedProtocolVersion == Version.v2025_11_25)
+        let expectedVersion = mode == .handshake ? Version.v2025_11_25 : Version.v2026_07_28
+        #expect(await allowed.negotiatedProtocolVersion == expectedVersion)
         await allowed.disconnect()
 
         do {
@@ -236,7 +246,11 @@ struct ServerTests {
             #expect(error.code == -32600)
             #expect(error.localizedDescription.contains("Client not allowed"))
         }
-        #expect(await seen.names == ["AllowedClient", "BlockedClient"])
+        let expectedSeen =
+            mode == .handshake
+            ? ["AllowedClient", "BlockedClient"]
+            : ["AllowedClient", "BlockedClient", "BlockedClient"]
+        #expect(await seen.names == expectedSeen)
         for server in await servers.all { await server.stop() }
     }
 
