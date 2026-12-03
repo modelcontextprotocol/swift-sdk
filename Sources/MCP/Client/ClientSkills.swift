@@ -192,12 +192,12 @@ public actor LoadedSkill {
             }
             let data = try await Client.fetch(uri, client: client)
             bytesRead += data.count
-            if options.enforcesLimits, bytesRead > Skill.maximumTotalSize {
+            if options.enforcesLimits, bytesRead > Skill.maximumTotalByteCount {
                 throw SkillVerificationError(
-                    .tooLarge, uri: skill.uri, message: "\(skill.uri) exceeds \(Skill.maximumTotalSize) bytes")
+                    .tooLarge, uri: skill.uri, message: "\(skill.uri) exceeds \(Skill.maximumTotalByteCount) bytes")
             }
             return data
-        case .unrecognized:
+        case .unknown:
             throw SkillVerificationError(.invalidEntry, uri: skill.uri, message: "\(skill.uri) has no valid resources")
         }
     }
@@ -246,11 +246,11 @@ extension Client {
     }
 
     /// The skills extension settings the server declared, or `nil`.
-    public var serverSkills: SkillsSettings? {
-        SkillsSettings(serverCapabilities?.extensions)
+    public var serverSkills: SkillsExtensionSettings? {
+        SkillsExtensionSettings(extensions: serverCapabilities?.extensions)
     }
 
-    private func requireSkills(_ method: String) throws -> SkillsSettings {
+    private func requireSkills(_ method: String) throws -> SkillsExtensionSettings {
         guard let settings = serverSkills else {
             throw MCPError.methodNotFound("\(method): the server does not declare \(ExtensionID.skills)")
         }
@@ -340,10 +340,10 @@ extension Client {
         switch skill.resources {
         case .manifest(let files):
             // The sizes are the server's: checked one by one before they are added.
-            if options.enforcesLimits, files.count > Skill.maximumResources {
+            if options.enforcesLimits, files.count > Skill.maximumResourceCount {
                 throw SkillVerificationError(
                     .tooLarge, uri: skill.uri,
-                    message: "\(skill.uri) has \(files.count) files; the limit is \(Skill.maximumResources)")
+                    message: "\(skill.uri) has \(files.count) files; the limit is \(Skill.maximumResourceCount)")
             }
             if let file = files.first(where: { $0.size < 0 || !Self.isInside($0.uri, root: rootURI) }) {
                 throw SkillVerificationError(
@@ -356,10 +356,10 @@ extension Client {
                 var total = 0
                 for file in files {
                     let (sum, overflow) = total.addingReportingOverflow(file.size)
-                    guard !overflow, sum <= Skill.maximumTotalSize else {
+                    guard !overflow, sum <= Skill.maximumTotalByteCount else {
                         throw SkillVerificationError(
                             .tooLarge, uri: skill.uri,
-                            message: "\(skill.uri) has more than \(Skill.maximumTotalSize) bytes")
+                            message: "\(skill.uri) has more than \(Skill.maximumTotalByteCount) bytes")
                     }
                     total = sum
                 }
@@ -375,11 +375,11 @@ extension Client {
                     .dynamicSkill, uri: skill.uri, message: "\(skill.uri) is dynamic: its content cannot be verified")
             }
             data = try await Self.fetch(skill.uri, client: self)
-            if options.enforcesLimits, data.count > Skill.maximumTotalSize {
+            if options.enforcesLimits, data.count > Skill.maximumTotalByteCount {
                 throw SkillVerificationError(
-                    .tooLarge, uri: skill.uri, message: "\(skill.uri) exceeds \(Skill.maximumTotalSize) bytes")
+                    .tooLarge, uri: skill.uri, message: "\(skill.uri) exceeds \(Skill.maximumTotalByteCount) bytes")
             }
-        case .unrecognized:
+        case .unknown:
             throw SkillVerificationError(.invalidEntry, uri: skill.uri, message: "\(skill.uri) has no valid resources")
         }
         guard let content = String(data: data, encoding: .utf8) else {

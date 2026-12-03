@@ -61,7 +61,7 @@ extension Server {
             guard let uri = params["uri"]?.stringValue else { return nil }
             for source in sources {
                 if let result = try await source.read(uri) {
-                    return Response(id: request.id, result: try Value(result))
+                    return Response(id: request.id, result: try Value(encoding: result))
                 }
             }
             return nil
@@ -105,7 +105,7 @@ extension Server {
             defer { earlierDone = earlierDone && current == .done }
             guard case .page(let cursor) = current, cursor == nil || earlierDone else { continue }
             let page = try await source.list(cursor)
-            let encoded = try Value(page)
+            let encoded = try Value(encoding: page)
             resources += encoded.objectValue?["resources"]?.arrayValue ?? []
             if meta == nil { meta = encoded.objectValue?["_meta"] }
             pages.append(encoded.objectValue ?? [:])

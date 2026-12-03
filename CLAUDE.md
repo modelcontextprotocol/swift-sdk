@@ -274,7 +274,7 @@ YAML 1.2 core schema the harness's `yaml` npm package uses (`.yaml11` opt-in), o
 thread (Yams recursion), bounded (64 KiB, 10,000 nodes). `scripts/frontmatter-corpus.mjs`
 regenerates `Tests/MCPTests/Generated/FrontmatterCorpus.swift` from the harness install;
 `fuzz/FuzzFrontmatter`. `Base/SkillTypes.swift`: `Skill`, `SkillResource`, `ListSkills`,
-`GetSkill`, `ReadResourceDirectory`, `SkillsSettings`.
+`GetSkill`, `ReadResourceDirectory`, `SkillsExtensionSettings`.
 - Server (`Server/Skills.swift`): `withSkills(catalog)`; `SkillCatalog` protocol;
   `SkillPackage` (validated, digests); `InMemorySkillCatalog`. `Server.skillResources`
   answers `resources/read` of skill files before the app's handler and merges `resources/list`
@@ -289,7 +289,7 @@ regenerates `Tests/MCPTests/Generated/FrontmatterCorpus.swift` from the harness 
 
 Outside the protocol (`design/server_cards.md`), pinned to `modelcontextprotocol/ext-server-card`
 at `526201bb`. `Base/ServerCard.swift`: `ServerCard` (the document, `validate()`, `fetch`,
-`cardURL(forEndpoint:)`, `Remote.url(resolving:)`, `mismatches(with:)`), `ServerCardError`.
+`url(forEndpoint:)`, `Remote.url(resolving:)`, `mismatches(with:)`), `ServerCardError`.
 `HTTPServer/ServerCardValidator.swift` answers `<endpoint>/server-card` (ETag, 304, HEAD,
 CORS preflight); the stateless transport passes its 304, the stateful one runs validators for
 other methods. `scripts/server-card-examples.mjs` regenerates
@@ -299,8 +299,8 @@ other methods. `scripts/server-card-examples.mjs` regenerates
 
 `io.modelcontextprotocol/ui` (`design/apps.md`), pinned to `modelcontextprotocol/ext-apps` at
 `v2.0.4` (`7af9a75d`, draft text). `Base/AppTypes.swift`: `ExtensionID.ui`,
-`UIExtensionSettings`, `UIResourceMeta` (`CSP.policy()`, `restrictiveDefault`, `Permissions`),
-`ToolUIMeta`; accessors `Tool.ui` (reads the flat `ui/resourceUri`, never writes it),
+`UIExtensionSettings`, `UIResourceMetadata` (`CSP.contentSecurityPolicy`, `restrictiveDefault`, `Permissions`),
+`UIToolMetadata`; accessors `Tool.ui` (reads the flat `ui/resourceUri`, never writes it),
 `Resource.ui`, `Resource.Content.ui`, `Client.Capabilities.ui`. `Server/Apps.swift`:
 `UIResource`, `withAppResources`, `HandlerContext.clientUISettings`. Views and skills share
 `Server/BuiltInResources.swift` (ordered sources before the app's handler, one

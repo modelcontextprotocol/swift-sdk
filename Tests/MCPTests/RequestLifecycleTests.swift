@@ -45,7 +45,7 @@ private func makeServer(configuration: Server.Configuration = .default) async ->
         case "sample":
             let result = try await server.requestSampling(
                 messages: [.user(.text("Hi"))], maxTokens: 10)
-            if case .text(let text)? = result.content.asArray.first {
+            if case .text(let text)? = result.content.blocks.first {
                 return .init(content: [.text(text: text)])
             }
             return .init(content: [])
@@ -169,7 +169,7 @@ struct RequestLifecycleTests {
         let result = Initialize.Result(
             protocolVersion: Version.v2025_11_25, capabilities: .init(),
             serverInfo: .init(name: "s", version: "1"), instructions: nil)
-        let response: Value = ["jsonrpc": "2.0", "id": id, "result": try Value(result)]
+        let response: Value = ["jsonrpc": "2.0", "id": id, "result": try Value(encoding: result)]
         try await serverEnd.send(try JSONEncoder().encode(response))
         _ = try await connecting.value
         _ = try await iterator.next()  // notifications/initialized
@@ -200,7 +200,7 @@ struct RequestLifecycleTests {
             await handled.set()
         }
         try await client.connect(transport: clientEnd)
-        _ = try await client.callTool(name: "progress", meta: Metadata(progressToken: .unique()))
+        _ = try await client.callTool(name: "progress", meta: Metadata(progressToken: .random))
         #expect(await handled.isSet)
         await client.disconnect()
         await server.stop()
@@ -303,7 +303,7 @@ struct RequestLifecycleTests {
         let result = Initialize.Result(
             protocolVersion: Version.v2025_11_25, capabilities: .init(tools: .init()),
             serverInfo: .init(name: "s", version: "1"), instructions: nil)
-        try await serverEnd.send(try JSONEncoder().encode(["jsonrpc": "2.0", "id": id, "result": try Value(result)] as Value))
+        try await serverEnd.send(try JSONEncoder().encode(["jsonrpc": "2.0", "id": id, "result": try Value(encoding: result)] as Value))
         _ = try await connecting.value
         _ = try await incoming.next()  // notifications/initialized
 
@@ -412,7 +412,7 @@ struct ServerToClientLimitTests {
         let result = Initialize.Result(
             protocolVersion: Version.v2025_11_25, capabilities: .init(),
             serverInfo: .init(name: "s", version: "1"), instructions: nil)
-        try await serverEnd.send(try JSONEncoder().encode(["jsonrpc": "2.0", "id": id, "result": try Value(result)] as Value))
+        try await serverEnd.send(try JSONEncoder().encode(["jsonrpc": "2.0", "id": id, "result": try Value(encoding: result)] as Value))
         _ = try await connecting.value
         _ = try await incoming.next()  // notifications/initialized
         return (serverEnd, incoming)
@@ -567,7 +567,7 @@ struct ServerToClientLimitTests {
         let result = Initialize.Result(
             protocolVersion: Version.v2025_11_25, capabilities: .init(),
             serverInfo: .init(name: "s", version: "1"), instructions: nil)
-        try await serverEnd.send(try JSONEncoder().encode(["jsonrpc": "2.0", "id": id, "result": try Value(result)] as Value))
+        try await serverEnd.send(try JSONEncoder().encode(["jsonrpc": "2.0", "id": id, "result": try Value(encoding: result)] as Value))
         _ = try await connecting.value
         _ = try await incoming.next()  // notifications/initialized
         return (client, stalling, serverEnd, incoming)
@@ -583,8 +583,8 @@ struct ServerToClientLimitTests {
         let connecting = Task { try await client.connect(transport: stalling) }
         let discover = try JSONDecoder().decode(Value.self, from: try #require(await incoming.next()))
         let id = try #require(discover.objectValue?["id"])
-        let result = ServerDiscover.Result(supportedVersions: [Version.v2026_07_28], capabilities: .init())
-        try await serverEnd.send(try JSONEncoder().encode(["jsonrpc": "2.0", "id": id, "result": try Value(result)] as Value))
+        let result = DiscoverServer.Result(supportedVersions: [Version.v2026_07_28], capabilities: .init())
+        try await serverEnd.send(try JSONEncoder().encode(["jsonrpc": "2.0", "id": id, "result": try Value(encoding: result)] as Value))
         _ = try await connecting.value
         return (client, stalling, serverEnd)
     }
@@ -974,7 +974,7 @@ struct ServerToClientLimitTests {
                 protocolVersion: Version.v2025_11_25, capabilities: .init(),
                 serverInfo: .init(name: "s2", version: "1"), instructions: nil)
             try await secondServer.send(
-                try JSONEncoder().encode(["jsonrpc": "2.0", "id": id, "result": try Value(result)] as Value))
+                try JSONEncoder().encode(["jsonrpc": "2.0", "id": id, "result": try Value(encoding: result)] as Value))
             _ = try await secondIncoming.next()  // notifications/initialized
             await reconnected.set()
             return try JSONDecoder().decode(Value.self, from: try #require(await secondIncoming.next()))
@@ -1460,7 +1460,7 @@ struct BatchTests {
             protocolVersion: Version.v2025_11_25, capabilities: .init(tools: .init()),
             serverInfo: .init(name: "s", version: "1"), instructions: nil)
         try await serverEnd.send(
-            try JSONEncoder().encode(["jsonrpc": "2.0", "id": initID, "result": try Value(initResult)] as Value))
+            try JSONEncoder().encode(["jsonrpc": "2.0", "id": initID, "result": try Value(encoding: initResult)] as Value))
         _ = try await connecting.value
         _ = try await incoming.next()  // notifications/initialized
 

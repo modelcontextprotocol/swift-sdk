@@ -260,7 +260,7 @@ struct CancellationTests {
         var events = transport.events.makeAsyncIterator()
         let encoder = JSONEncoder()
         await transport.deliver(
-            try encoder.encode(CallTool.request(id: .string("call-1"), .init(name: "t"))))
+            try encoder.encode(CallTool.request(.init(name: "t"), id: .string("call-1"))))
         while let event = await events.next(), event != "context call-1" {}
 
         // The handler task is not registered while its context lookup waits.
@@ -943,7 +943,7 @@ struct CancellationTests {
         try await client1.connect(transport: clientTransport1)
 
         let request1 = CreateElicitation.request(
-            id: reusedID, .form(.init(message: "Run 1", requestedSchema: .init())))
+            .form(.init(message: "Run 1", requestedSchema: .init())), id: reusedID)
         let task1 = try await server.send(request1)
         try #require(await eventually { await gated1.isHeld })
 
@@ -970,7 +970,7 @@ struct CancellationTests {
         try await client2.connect(transport: clientTransport2)
 
         let request2 = CreateElicitation.request(
-            id: reusedID, .form(.init(message: "Run 2", requestedSchema: .init())))
+            .form(.init(message: "Run 2", requestedSchema: .init())), id: reusedID)
         let task2 = try await server.send(request2)
         try #require(await eventually { await run2Started.isSet })
 

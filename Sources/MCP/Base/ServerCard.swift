@@ -19,7 +19,7 @@ import Foundation
 /// - Server: build a card with ``init(info:endpoint:protocolVersions:name:description:)``
 ///   and serve it with ``ServerCardValidator``.
 /// - Client: get a card with ``fetch(from:session:)``. Find its URL in an AI
-///   Catalog, or use ``cardURL(forEndpoint:)`` for the recommended location.
+///   Catalog, or use ``url(forEndpoint:)`` for the recommended location.
 public struct ServerCard: Hashable, Codable, Sendable {
     /// The media type of a Server Card: `application/mcp-server-card+json`.
     public static let mediaType = "application/mcp-server-card+json"
@@ -191,7 +191,7 @@ extension ServerCard {
         /// - Throws: ``ServerCardError`` with ``ServerCardError/Reason/missingVariable``
         ///   or ``ServerCardError/Reason/invalidCard`` when the result is not an
         ///   `http` or `https` URL.
-        public func url(resolving values: [String: String] = [:]) throws -> URL {
+        public func url(resolving values: [String: String] = [:]) throws(ServerCardError) -> URL {
             var result = ""
             var rest = Substring(url)
             while let open = rest.firstIndex(of: "{") {
@@ -383,7 +383,7 @@ extension ServerCard {
     ///
     /// - Throws: ``ServerCardError`` with ``ServerCardError/Reason/invalidCard``
     ///   and the first problem.
-    public func validate() throws {
+    public func validate() throws(ServerCardError) {
         if let problem = problems().first {
             throw ServerCardError(.invalidCard, problem)
         }
@@ -470,11 +470,11 @@ extension ServerCard {
 
 extension ServerCard {
     /// The largest card ``fetch(from:session:)`` reads: 1 MiB.
-    public static let maximumSize = 1 << 20
+    public static let maximumByteCount = 1 << 20
 
     /// The recommended location of the card of the server at `endpoint`:
     /// `<endpoint>/server-card`.
-    public static func cardURL(forEndpoint endpoint: URL) -> URL {
+    public static func url(forEndpoint endpoint: URL) -> URL {
         guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: true) else {
             return endpoint.appendingPathComponent("server-card")
         }
@@ -506,7 +506,7 @@ extension ServerCard {
     /// URL, or from loopback `http` to loopback `http`; it goes to a loopback
     /// host only from a loopback host, and never to a private IP literal. Host
     /// names are not resolved: a name whose address is private is fetched. The
-    /// body is read up to ``maximumSize``.
+    /// body is read up to ``maximumByteCount``.
     ///
     /// An `Authorization`, `Proxy-Authorization`, `Cookie`, `Mcp-Session-Id` or
     /// `DPoP` in the `httpAdditionalHeaders` of `session`'s configuration is
@@ -604,13 +604,13 @@ extension ServerCard {
         guard http.statusCode == 200 else {
             throw ServerCardError(.httpStatus, "The server answered \(http.statusCode) for \(url.absoluteString)")
         }
-        guard http.expectedContentLength <= Int64(maximumSize) else {
+        guard http.expectedContentLength <= Int64(maximumByteCount) else {
             throw ServerCardError(
-                .tooLarge, "The card has \(http.expectedContentLength) bytes, more than \(maximumSize)")
+                .tooLarge, "The card has \(http.expectedContentLength) bytes, more than \(maximumByteCount)")
         }
-        let data = try await body.collect(limit: maximumSize + 1)
-        guard data.count <= maximumSize else {
-            throw ServerCardError(.tooLarge, "The card has more than \(maximumSize) bytes")
+        let data = try await body.collect(limit: maximumByteCount + 1)
+        guard data.count <= maximumByteCount else {
+            throw ServerCardError(.tooLarge, "The card has more than \(maximumByteCount) bytes")
         }
         let card: ServerCard
         do {
@@ -668,12 +668,12 @@ extension ServerCard {
         /// The field.
         public let field: Field
         /// The card's value.
-        public let card: String
+        public let cardValue: String
         /// The live value; `nil` when the server does not have it.
-        public let server: String?
+        public let serverValue: String?
 
         public var description: String {
-            "\(field): the card says \(card), the server says \(server ?? "nothing")"
+            "\(field): the card says \(cardValue), the server says \(serverValue ?? "nothing")"
         }
     }
 
@@ -682,15 +682,15 @@ extension ServerCard {
     /// A card is advisory. Prefer the live values when the two disagree.
     /// Fields the server does not report, such as a `serverInfo` it does not
     /// send, are not compared.
-    public func mismatches(with discovery: ServerDiscover.Result) -> [Mismatch] {
+    public func mismatches(with discovery: DiscoverServer.Result) -> [Mismatch] {
         var result: [Mismatch] = []
         if let info = discovery.meta?.serverInfo {
-            if info.name != name { result.append(Mismatch(field: .name, card: name, server: info.name)) }
+            if info.name != name { result.append(Mismatch(field: .name, cardValue: name, serverValue: info.name)) }
             if info.version != version {
-                result.append(Mismatch(field: .version, card: version, server: info.version))
+                result.append(Mismatch(field: .version, cardValue: version, serverValue: info.version))
             }
             if let title, let live = info.title, live != title {
-                result.append(Mismatch(field: .title, card: title, server: live))
+                result.append(Mismatch(field: .title, cardValue: title, serverValue: live))
             }
         }
         let served = Set(discovery.supportedVersions)
@@ -698,7 +698,7 @@ extension ServerCard {
         for remote in remotes ?? [] {
             for version in remote.supportedProtocolVersions ?? [] where !served.contains(version) {
                 if reported.insert(version).inserted {
-                    result.append(Mismatch(field: .protocolVersion, card: version, server: nil))
+                    result.append(Mismatch(field: .protocolVersion, cardValue: version, serverValue: nil))
                 }
             }
         }

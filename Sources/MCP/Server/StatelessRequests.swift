@@ -24,13 +24,13 @@ enum StatelessRequests {
 
     /// Methods that exist only at 2026-07-28 and later.
     static let statelessOnlyMethods: Set<String> = [
-        ServerDiscover.name, SubscriptionsListen.name, UpdateTask.name,
+        DiscoverServer.name, OpenSubscriptionStream.name, UpdateTask.name,
     ]
 
     /// Methods whose results carry SEP-2549 cache hints.
     static let cacheableMethods: Set<String> = [
         ListTools.name, ListPrompts.name, ListResources.name,
-        ListResourceTemplates.name, ReadResource.name, ServerDiscover.name,
+        ListResourceTemplates.name, ReadResource.name, DiscoverServer.name,
         ListSkills.name, GetSkill.name,
     ]
 
@@ -110,9 +110,9 @@ enum StatelessRequests {
         case Complete.name:
             return capabilities.completions != nil
         case ListSkills.name, GetSkill.name:
-            return SkillsSettings(capabilities.extensions) != nil
+            return SkillsExtensionSettings(extensions: capabilities.extensions) != nil
         case ReadResourceDirectory.name:
-            return SkillsSettings(capabilities.extensions)?.directoryRead == true
+            return SkillsExtensionSettings(extensions: capabilities.extensions)?.directoryRead == true
         default:
             return true
         }
@@ -128,7 +128,7 @@ enum StatelessRequests {
             object[ResultKeys.resultType] = .string(ResultType.complete.rawValue)
         }
         var meta = object["_meta"]?.objectValue ?? [:]
-        if meta[MetaKey.serverInfo] == nil, let info = try? Value(serverInfo) {
+        if meta[MetaKey.serverInfo] == nil, let info = try? Value(encoding: serverInfo) {
             meta[MetaKey.serverInfo] = info
             object["_meta"] = .object(meta)
         }

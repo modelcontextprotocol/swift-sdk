@@ -73,12 +73,20 @@ extension Method where Result == Empty {
 extension Method {
     /// Create a request with the given parameters.
     public static func request(
-        id: ID = .random,
         _ parameters: Self.Parameters,
+        id: ID = .random,
         meta: Metadata? = nil
     ) -> Request<Self> {
         Request(id: id, method: name, params: parameters, meta: meta)
     }
+
+    /// Replaced by ``request(_:id:meta:)``.
+    @available(*, unavailable, message: "Use request(_:id:meta:)")
+    public static func request(
+        id: ID = .random,
+        _ parameters: Self.Parameters,
+        _meta: Metadata? = nil
+    ) -> Request<Self> { fatalError() }
 
     /// Create a response with the given result.
     public static func response(
@@ -161,7 +169,7 @@ private struct MetaProbe: Decodable {
 /// keys already present in the encoded `_meta` win.
 private func mergingMeta<P: Codable>(_ meta: Metadata, into params: P) throws -> Value {
     var object: [String: Value]
-    switch try Value(params) {
+    switch try Value(encoding: params) {
     case .object(let fields): object = fields
     case .null: object = [:]
     default:
@@ -299,7 +307,7 @@ final class TypedRequestHandler<M: Method>: RequestHandlerBox, @unchecked Sendab
         // Convert result to AnyMethod response
         switch response.result {
         case .success(let result):
-            return Response(id: response.id, result: try Value(result))
+            return Response(id: response.id, result: try Value(encoding: result))
         case .failure(let error):
             return Response(id: response.id, error: error)
         }
@@ -393,7 +401,7 @@ extension AnyResponse {
         case .success(let result):
             self = Response<AnyMethod>(
                 id: response.id,
-                result: .success(try Value(result))
+                result: .success(try Value(encoding: result))
             )
         case .failure(let error):
             self = Response<AnyMethod>(
@@ -444,11 +452,22 @@ public struct Message<N: Notification>: Hashable, Codable, Sendable {
     public var meta: Metadata?
 
     /// Creates a notification message.
-    public init(method: String, params: N.Parameters, meta: Metadata? = nil) {
+    public init(_ params: N.Parameters, meta: Metadata? = nil) {
+        self.method = N.name
+        self.params = params
+        self.meta = meta
+    }
+
+    /// Creates a type-erased notification message with an explicit method name.
+    internal init(method: String, params: N.Parameters, meta: Metadata? = nil) {
         self.method = method
         self.params = params
         self.meta = meta
     }
+
+    /// Replaced by ``init(_:meta:)``.
+    @available(*, unavailable, message: "Use Message(_:meta:) or N.message(_:); the method name comes from N.name")
+    public init(method: String, params: N.Parameters, _meta: Metadata? = nil) { fatalError() }
 
     private enum CodingKeys: String, CodingKey {
         case jsonrpc, method, params
@@ -525,14 +544,14 @@ typealias AnyMessage = Message<AnyNotification>
 extension Notification where Parameters == Empty {
     /// Create a message with empty parameters.
     public static func message() -> Message<Self> {
-        Message(method: name, params: Empty())
+        Message(Empty())
     }
 }
 
 extension Notification {
     /// Create a message with the given parameters.
     public static func message(_ parameters: Parameters) -> Message<Self> {
-        Message(method: name, params: parameters)
+        Message(parameters)
     }
 }
 

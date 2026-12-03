@@ -10,7 +10,7 @@ func makeCachingServer() -> Server {
         configuration: .init(
             cacheHints: [
                 ListTools.name: CacheHint(timeToLive: .seconds(60), scope: .public),
-                ServerDiscover.name: CacheHint(timeToLive: .seconds(300), scope: .public),
+                DiscoverServer.name: CacheHint(timeToLive: .seconds(300), scope: .public),
             ],
             defaultCacheHint: CacheHint(timeToLive: .seconds(5), scope: .private)))
 }

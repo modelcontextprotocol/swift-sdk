@@ -2920,7 +2920,7 @@ struct ServerHandlerContextTests {
         }
         try await server.start(transport: transport)
 
-        try await transport.queue(request: CallTool.request(id: .string("call-7"), .init(name: "t")))
+        try await transport.queue(request: CallTool.request(.init(name: "t"), id: .string("call-7")))
         try await transport.waitForSentMessages(count: 2)
         try await server.log(level: .info, data: "outside-handler")
 
@@ -2942,7 +2942,7 @@ struct ServerHandlerContextTests {
         }
         try await server.start(transport: transport)
 
-        try await transport.queue(request: CallTool.request(id: .string("call-8"), .init(name: "t")))
+        try await transport.queue(request: CallTool.request(.init(name: "t"), id: .string("call-8")))
         try await transport.waitForSentMessages(count: 1)
         let outside = Task { try await server.listRoots() }
         try await transport.waitForSentMessages(count: 2)

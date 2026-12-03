@@ -101,7 +101,7 @@ private func makeDemoServer(
                     "summary": .sampling(.init(messages: [.user(.text("Summarize this"))], maxTokens: 100))
                 ])
             }
-            return .init(content: completion.content.asArray.compactMap {
+            return .init(content: completion.content.blocks.compactMap {
                 if case .text(let string) = $0 { return text(string) }
                 return nil
             })
@@ -142,7 +142,7 @@ private func makeDemoServer(
     }
     await server.withMethodHandler(ListPrompts.self) { _ in
         .init(prompts: [
-            Prompt(name: "greeting", arguments: [.init(name: "name", required: true)]),
+            Prompt(name: "greeting", arguments: [.init(name: "name", isRequired: true)]),
             Prompt(name: "review", arguments: [.init(name: "language")]),
         ])
     }
@@ -577,12 +577,12 @@ struct ClientAppSnippetTests {
         let server = Server(name: "weather", version: "1", capabilities: .init(tools: .init()))
         let view = try UIResource(
             uri: "ui://weather/view", name: "view", html: "<html>view</html>",
-            ui: UIResourceMeta(prefersBorder: true))
+            ui: UIResourceMetadata(prefersBorder: true))
         await server.withAppResources([view])
         var shown = Tool(name: "show", description: "Shows", inputSchema: ["type": "object"])
-        shown.ui = ToolUIMeta(resourceURI: view.uri)
+        shown.ui = UIToolMetadata(resourceURI: view.uri)
         var hidden = Tool(name: "hidden", description: "For the view", inputSchema: ["type": "object"])
-        hidden.ui = ToolUIMeta(resourceURI: view.uri, visibility: [.app])
+        hidden.ui = UIToolMetadata(resourceURI: view.uri, visibility: [.app])
         let plain = Tool(name: "plain", description: "Text only", inputSchema: ["type": "object"])
         let tools = [shown, hidden, plain]
         await server.withMethodHandler(ListTools.self) { _ in

@@ -37,7 +37,7 @@ private let askGreeting = InputRequest.sampling(
     .init(messages: [.user(.text("Generate a greeting"))], maxTokens: 50))
 
 private func sampledText(_ response: InputResponse?) -> String? {
-    response?.sampling?.content.asArray.compactMap { block -> String? in
+    response?.sampling?.content.blocks.compactMap { block -> String? in
         if case .text(let text) = block { return text }
         return nil
     }.joined(separator: " ")

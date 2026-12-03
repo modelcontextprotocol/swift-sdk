@@ -121,7 +121,7 @@ public enum Sampling {
             }
 
             /// Returns content as an array of blocks
-            public var asArray: [ContentBlock] {
+            public var blocks: [ContentBlock] {
                 switch self {
                 case .single(let block):
                     return [block]
@@ -129,6 +129,10 @@ public enum Sampling {
                     return blocks
                 }
             }
+
+            /// Renamed to ``blocks``.
+            @available(*, unavailable, renamed: "blocks")
+            public var asArray: [ContentBlock] { fatalError() }
 
             /// Creates content from a text string (convenience)
             public static func text(_ text: String) -> Content {
@@ -876,7 +880,7 @@ extension CreateSamplingMessage.Parameters {
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/sampling#message-roles
     func toolMessageProblem() -> String? {
         for (index, message) in messages.enumerated() {
-            let blocks = message.content.asArray
+            let blocks = message.content.blocks
             var uses: [String] = []
             var results: [String] = []
             var others = 0
@@ -908,7 +912,7 @@ extension CreateSamplingMessage.Parameters {
                 return "messages[\(index)] has tool uses, and no message with their results follows it"
             }
             let next = messages[index + 1]
-            let answers = Set(next.content.asArray.compactMap { block -> String? in
+            let answers = Set(next.content.blocks.compactMap { block -> String? in
                 if case .toolResult(let result) = block { return result.toolUseID }
                 return nil
             })
@@ -923,7 +927,7 @@ extension CreateSamplingMessage.Parameters {
     }
 
     private static func toolUseIDs(in message: Sampling.Message) -> Set<String> {
-        Set(message.content.asArray.compactMap { block -> String? in
+        Set(message.content.blocks.compactMap { block -> String? in
             if case .toolUse(let use) = block { return use.id }
             return nil
         })

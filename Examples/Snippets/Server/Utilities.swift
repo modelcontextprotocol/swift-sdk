@@ -9,7 +9,7 @@ func registerCompletions(on server: Server) async {
     await server.withMethodHandler(Complete.self) { params in
         let prefix = params.argument.value.lowercased()
         let candidates: [String]
-        switch params.ref {
+        switch params.reference {
         case .prompt(let prompt) where prompt.name == "code_review" && params.argument.name == "language":
             candidates = languages
         case .resource(let template) where template.uri == "file:///project/{path}":

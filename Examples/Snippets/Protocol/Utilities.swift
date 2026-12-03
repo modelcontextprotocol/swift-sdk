@@ -82,7 +82,7 @@ func reportProgress() async throws -> [String] {
         report.yield("\(params.message ?? "") \(Int(params.progress))/\(Int(params.total ?? 0))")
     }
     _ = try await client.callTool(
-        name: "build", meta: Metadata(progressToken: .unique()))
+        name: "build", meta: Metadata(progressToken: .random))
     // endsnippet
     report.finish()
     var lines: [String] = []

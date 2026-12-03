@@ -189,7 +189,7 @@ struct Battery: Sendable {
             return "ok"
         }
         await check("discover", only: .stateless) {
-            let result = try await client.send(ServerDiscover.request(.init())).value
+            let result = try await client.send(DiscoverServer.request(.init())).value
             try require(!result.supportedVersions.isEmpty, "no supportedVersions")
             return result.supportedVersions.joined(separator: ",")
         }
@@ -744,7 +744,7 @@ extension Battery {
 /// interop/ts-client/server.mjs).
 enum AppsFixture {
     static let viewURI = "ui://interop/weather.html"
-    static let meta = UIResourceMeta(csp: .init(connectDomains: ["https://api.example.com"]), prefersBorder: true)
+    static let meta = UIResourceMetadata(csp: .init(connectDomains: ["https://api.example.com"]), prefersBorder: true)
 }
 
 extension Battery {
@@ -811,7 +811,7 @@ func makeClient(_ options: Options, _ counters: Counters, tasks: Bool = false, a
         await counters.add("progress")
         switch message.params.progressToken {
         case .string(let token): await counters.addToken(token)
-        case .integer(let token): await counters.addToken("\(token)")
+        case .number(let token): await counters.addToken("\(token)")
         }
     }
     await client.onNotification(ToolListChangedNotification.self) { _ in await counters.add("toolsChanged") }

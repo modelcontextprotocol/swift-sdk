@@ -25,9 +25,9 @@ struct ProgressTests {
         }
     }
 
-    @Test("ProgressToken integer encoding and decoding")
+    @Test("ProgressToken number encoding and decoding")
     func testProgressTokenIntegerEncodingDecoding() throws {
-        let token = ProgressToken.integer(42)
+        let token = ProgressToken.number(42)
 
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
@@ -36,17 +36,17 @@ struct ProgressTests {
         let decoded = try decoder.decode(ProgressToken.self, from: data)
 
         #expect(decoded == token)
-        if case .integer(let value) = decoded {
+        if case .number(let value) = decoded {
             #expect(value == 42)
         } else {
-            #expect(Bool(false), "Expected integer token")
+            #expect(Bool(false), "Expected number token")
         }
     }
 
-    @Test("ProgressToken unique generation")
+    @Test("ProgressToken random generation")
     func testProgressTokenUnique() {
-        let token1 = ProgressToken.unique()
-        let token2 = ProgressToken.unique()
+        let token1 = ProgressToken.random
+        let token2 = ProgressToken.random
 
         #expect(token1 != token2)
 
@@ -61,8 +61,8 @@ struct ProgressTests {
     func testProgressTokenHashable() {
         let token1 = ProgressToken.string("test")
         let token2 = ProgressToken.string("test")
-        let token3 = ProgressToken.integer(1)
-        let token4 = ProgressToken.integer(1)
+        let token3 = ProgressToken.number(1)
+        let token4 = ProgressToken.number(1)
 
         #expect(token1 == token2)
         #expect(token3 == token4)
@@ -94,9 +94,9 @@ struct ProgressTests {
         let built = ProgressToken.string(String(decoding: Array("e\u{301}".utf16), as: UTF16.self))
         #expect(spelled == built)
         #expect(spelled.hashValue == built.hashValue)
-        #expect(ProgressToken.string("1") != .integer(1))
-        #expect(Set([ProgressToken.string("1"), .integer(1)]).count == 2)
-        #expect(ProgressToken.integer(7).hashValue == ProgressToken.integer(7).hashValue)
+        #expect(ProgressToken.string("1") != .number(1))
+        #expect(Set([ProgressToken.string("1"), .number(1)]).count == 2)
+        #expect(ProgressToken.number(7).hashValue == ProgressToken.number(7).hashValue)
         #if canImport(ObjectiveC)
             let native = "r\u{E9}q-\u{212A}"
             let bridged = NSString(string: native) as String
@@ -124,9 +124,9 @@ struct ProgressTests {
         #expect(meta.fields["progressToken"] == .string("my-token"))
     }
 
-    @Test("RequestMeta with integer progress token")
+    @Test("RequestMeta with number progress token")
     func testRequestMetaWithIntegerProgressToken() throws {
-        let token = ProgressToken.integer(42)
+        let token = ProgressToken.number(42)
         let meta = Metadata(progressToken: token)
 
         #expect(meta.progressToken == token)
@@ -177,7 +177,7 @@ struct ProgressTests {
     func testRequestMetaWithAdditionalFields() throws {
         let meta = Metadata(
             progressToken: .string("token"),
-            additionalFields: ["customField": .string("customValue")]
+            fields: ["customField": .string("customValue")]
         )
 
         let encoder = JSONEncoder()
@@ -192,7 +192,7 @@ struct ProgressTests {
 
     @Test("RequestMeta with only additional fields")
     func testRequestMetaWithOnlyAdditionalFields() throws {
-        let meta = Metadata(additionalFields: [
+        let meta = Metadata(fields: [
             "customKey": .int(123),
             "anotherKey": .string("value")
         ])
@@ -234,7 +234,7 @@ struct ProgressTests {
     @Test("ProgressNotification parameters without optional fields")
     func testProgressNotificationParametersWithoutOptionals() throws {
         let params = ProgressNotification.Parameters(
-            progressToken: .integer(42),
+            progressToken: .number(42),
             progress: 75
         )
 
@@ -244,7 +244,7 @@ struct ProgressTests {
         let data = try encoder.encode(params)
         let decoded = try decoder.decode(ProgressNotification.Parameters.self, from: data)
 
-        #expect(decoded.progressToken == .integer(42))
+        #expect(decoded.progressToken == .number(42))
         #expect(decoded.progress == 75)
         #expect(decoded.total == nil)
         #expect(decoded.message == nil)
@@ -385,7 +385,7 @@ struct ProgressTests {
     func testClientNotificationUpdates() async throws {
         let pair = await InMemoryTransport.createConnectedPair()
         let client = Client(name: "testClient", version: "1", configuration: .handshake)
-        let token = ProgressToken.unique()
+        let token = ProgressToken.random
 
         var progresses: [Double] = []
         await client.onNotification(ProgressNotification.self) { message in
@@ -419,5 +419,28 @@ struct ProgressTests {
         #expect(progresses == [20, 40, 60, 80, 100])
         #expect(result.content == expectedToolCallResult.content)
         #expect(result.isError == nil)
+    }
+
+    @Test("ProgressToken.number encodes as a JSON number and ProgressToken.random is a string")
+    func testProgressTokenNumberWireAndRandom() throws {
+        let wire = try wireString(ProgressToken.number(1))
+        #expect(wire == "1")
+        let decoded = try JSONDecoder().decode(ProgressToken.self, from: Data(wire.utf8))
+        #expect(decoded == .number(1))
+
+        if case .string(let value) = ProgressToken.random {
+            #expect(!value.isEmpty)
+        } else {
+            Issue.record("Expected ProgressToken.random to be a .string")
+        }
+    }
+
+    @Test("Metadata(fields:) encodes directly as a JSON object")
+    func testMetadataFieldsWireEncoding() throws {
+        let meta = Metadata(fields: ["k": "v"])
+        let wire = try wireString(meta)
+        #expect(wire == #"{"k":"v"}"#)
+        let decoded = try JSONDecoder().decode(Metadata.self, from: Data(wire.utf8))
+        #expect(decoded == meta)
     }
 }

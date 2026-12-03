@@ -97,21 +97,40 @@ public enum Complete: Method {
     /// The parameters of `completion/complete`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The reference to what is being completed
-        public let ref: CompletionReference
+        public let reference: CompletionReference
         /// The argument being completed
         public let argument: Argument
         /// Optional context with already-resolved arguments
         public let context: Context?
 
+        /// Renamed to ``reference``.
+        @available(*, unavailable, renamed: "reference")
+        public var ref: CompletionReference { fatalError() }
+
         /// Creates the parameters of a `completion/complete` request.
+        public init(
+            reference: CompletionReference,
+            argument: Argument,
+            context: Context? = nil
+        ) {
+            self.reference = reference
+            self.argument = argument
+            self.context = context
+        }
+
+        /// Renamed to ``init(reference:argument:context:)``.
+        @available(*, unavailable, renamed: "init(reference:argument:context:)")
         public init(
             ref: CompletionReference,
             argument: Argument,
             context: Context? = nil
         ) {
-            self.ref = ref
-            self.argument = argument
-            self.context = context
+            fatalError()
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case reference = "ref"
+            case argument, context
         }
 
         /// The argument being completed

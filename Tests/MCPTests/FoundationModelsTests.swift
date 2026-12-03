@@ -209,7 +209,7 @@ import Testing
             let tool = try MCP.Tool(
                 name: "get_weather", description: "Forecast for a city", arguments: FMWeatherQuery.self)
             expectWire(
-                try Value(tool),
+                try Value(encoding: tool),
                 matches: [
                     "name": "get_weather",
                     "description": "Forecast for a city",
@@ -398,7 +398,7 @@ import Testing
         @Test("A structure result has structured content, JSON text, metadata, and throws on NaN")
         @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
         func resultFromStructure() throws {
-            let meta = Metadata(additionalFields: ["trace": "1"])
+            let meta = Metadata(fields: ["trace": "1"])
             let result = try CallTool.Result(
                 FMForecast(city: "Zürich", high: 21.5), isError: false, meta: meta)
             #expect(result.structuredContent == ["city": "Zürich", "high": 21.5])
@@ -453,7 +453,7 @@ import Testing
         @Test("A string result is text, another value its JSON")
         @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
         func resultFromScalars() throws {
-            let meta = Metadata(additionalFields: ["k": "v"])
+            let meta = Metadata(fields: ["k": "v"])
             let text = try CallTool.Result("Sunny", isError: true, meta: meta)
             #expect(text.content == [.text(text: "Sunny")])
             #expect(text.structuredContent == nil)
@@ -520,7 +520,7 @@ import Testing
         /// ``normalized(_:)``.
         @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
         private func converted(_ schema: Value, name: String = "t") throws -> Value {
-            normalized(try Value(GenerationSchema(jsonSchema: schema, name: name)))
+            normalized(try Value(encoding: GenerationSchema(jsonSchema: schema, name: name)))
         }
 
         /// The encoding of a generation schema without what changes between OS releases.
@@ -1386,7 +1386,7 @@ import Testing
         @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
         func generableRoundTrip(name: String) throws {
             let original = name == "FMNode" ? FMNode.generationSchema : FMWeatherQuery.generationSchema
-            let value = try Value(original)
+            let value = try Value(encoding: original)
             #expect(try converted(value, name: name) == normalized(value))
         }
 
@@ -1436,7 +1436,7 @@ import Testing
             #expect(try Client.LanguageModelTool(emptyDescTool, client: client).description == "")
 
             var appOnly = MCP.Tool(name: "app_only", description: "App", inputSchema: schema)
-            appOnly.ui = ToolUIMeta(resourceURI: "ui://app", visibility: [.app])
+            appOnly.ui = UIToolMetadata(resourceURI: "ui://app", visibility: [.app])
             let visibilityError = #expect(throws: MCPError.self) {
                 try Client.LanguageModelTool(appOnly, client: client)
             }
@@ -1450,7 +1450,7 @@ import Testing
         func endToEnd(configuration: Client.Configuration) async throws {
             let weather = FMWeatherTool()
             var viewOnly = try MCP.Tool(FMEchoTool())
-            viewOnly.ui = ToolUIMeta(resourceURI: "ui://echo", visibility: [.app])
+            viewOnly.ui = UIToolMetadata(resourceURI: "ui://echo", visibility: [.app])
             let unsupported = MCP.Tool(
                 name: "unsupported", description: nil,
                 inputSchema: ["type": "object", "properties": ["a": ["allOf": [["type": "string"], ["minLength": 1]]]]])

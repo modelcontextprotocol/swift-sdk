@@ -104,7 +104,7 @@ import Foundation
         ) throws {
             var outputSchema: Value?
             if let output = T.Output.self as? any Generable.Type {
-                let encoded = try Value(output.generationSchema)
+                let encoded = try Value(encoding: output.generationSchema)
                 if encoded.objectValue?["type"]?.stringValue == "object" {
                     outputSchema = encoded
                 }
@@ -123,7 +123,7 @@ import Foundation
 
         /// `schema` as JSON Schema, which must be an object.
         static func objectSchema(_ schema: GenerationSchema, of role: String) throws -> Value {
-            let value = try Value(schema)
+            let value = try Value(encoding: schema)
             guard value.objectValue?["type"]?.stringValue == "object" else {
                 throw GenerationSchema.JSONSchemaError(
                     pointer: "", reason: "The schema of the tool's \(role) must be an object")

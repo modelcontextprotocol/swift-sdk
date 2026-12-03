@@ -27,7 +27,7 @@ discovery.
 ### `server/discover`
 
 ```swift
-public enum ServerDiscover: Method {
+public enum DiscoverServer: Method {
     public static let name = "server/discover"
     public struct Result: Hashable, Codable, Sendable, CacheableResult {
         public let supportedVersions: [String]

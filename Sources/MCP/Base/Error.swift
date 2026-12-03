@@ -102,13 +102,13 @@ public enum MCPError: Swift.Error, Sendable {
         case .resourceNotFound(let uri, _):
             return ["uri": .string(uri)]
         case .missingRequiredClientCapabilities(let capabilities, _):
-            return ["requiredCapabilities": (try? Value(capabilities)) ?? [:]]
+            return ["requiredCapabilities": (try? Value(encoding: capabilities)) ?? [:]]
         case .unsupportedProtocolVersion(let supported, let requested):
             var data: [String: Value] = ["supported": .array(supported.map { .string($0) })]
             if let requested { data["requested"] = .string(requested) }
             return .object(data)
         case .urlElicitationRequired(_, let elicitations):
-            let items = elicitations.map { (try? Value($0)) ?? .null }
+            let items = elicitations.map { (try? Value(encoding: $0)) ?? .null }
             return ["elicitations": .array(items)]
         case .connectionClosed:
             return nil
@@ -474,5 +474,53 @@ extension MCPError: Hashable {
         case .transportError(let error):
             hasher.combine(error.localizedDescription)
         }
+    }
+}
+
+/// A peer response could not be decoded as the result type of a request.
+public struct ResultDecodingError: LocalizedError, Sendable, CustomStringConvertible {
+    /// The name of the result type the request expected.
+    public let expectedTypeName: String
+    /// The result received from the peer.
+    public let rawResult: Value
+    /// The error raised while decoding the result.
+    public let underlyingError: any Swift.Error
+
+    /// Creates the error for a result that did not decode as `expectedTypeName`.
+    public init(expectedTypeName: String, rawResult: Value, underlyingError: any Swift.Error) {
+        self.expectedTypeName = expectedTypeName
+        self.rawResult = rawResult
+        self.underlyingError = underlyingError
+    }
+
+    /// The expected type and the decoding error, without the result.
+    public var description: String {
+        "Could not decode the result as \(expectedTypeName): \(Self.summary(of: underlyingError))"
+    }
+
+    /// The same summary for `localizedDescription`.
+    public var errorDescription: String? { description }
+
+    /// A `DecodingError` as its coding path and debug description, such as
+    /// `content[0].text: Expected to decode String but found a number instead.`;
+    /// any other error as it prints.
+    private static func summary(of error: any Swift.Error) -> String {
+        guard let error = error as? DecodingError else { return "\(error)" }
+        let context: DecodingError.Context
+        switch error {
+        case .typeMismatch(_, let c), .valueNotFound(_, let c), .keyNotFound(_, let c), .dataCorrupted(let c):
+            context = c
+        @unknown default:
+            return "\(error)"
+        }
+        var path = ""
+        for key in context.codingPath {
+            if let index = key.intValue {
+                path += "[\(index)]"
+            } else {
+                path += path.isEmpty ? key.stringValue : ".\(key.stringValue)"
+            }
+        }
+        return path.isEmpty ? context.debugDescription : "\(path): \(context.debugDescription)"
     }
 }

@@ -1,7 +1,7 @@
 /// Clients at protocol 2026-07-28 and later send `server/discover` to learn the
 /// protocol versions, capabilities and instructions of a server. It replaces
 /// the `initialize` handshake and creates no session.
-public enum ServerDiscover: Method {
+public enum DiscoverServer: Method {
     public static let name = "server/discover"
 
     /// The parameters of `server/discover`.

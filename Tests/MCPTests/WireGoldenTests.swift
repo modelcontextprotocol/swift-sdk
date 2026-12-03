@@ -77,7 +77,7 @@ struct WireGoldenTests {
         )
         let meta = try #require(await seen.meta)
         #expect(meta.logLevel == .debug)
-        #expect(meta.progressToken == .integer(9))
+        #expect(meta.progressToken == .number(9))
     }
 
     @Test("A reply that never comes throws instead of returning fewer messages")

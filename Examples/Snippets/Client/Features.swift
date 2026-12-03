@@ -48,7 +48,7 @@ func connectWithSampling(transport: any Transport) async throws -> Client {
     await client.withSamplingHandler { params in
         // Show the request to the user here, and let them edit or reject it.
         let prompt = params.messages.flatMap { message in
-            message.content.asArray.compactMap { block -> String? in
+            message.content.blocks.compactMap { block -> String? in
                 if case .text(let text) = block { return text }
                 return nil
             }

@@ -80,7 +80,7 @@ struct SkillClientTests {
         let catalog = InMemorySkillCatalog([try pdfPackage()], pageSize: 1)
         let (client, server) = try await connect(catalog)
         defer { Task { await client.disconnect(); await server.stop() } }
-        #expect(await client.serverSkills == SkillsSettings(directoryRead: true))
+        #expect(await client.serverSkills == SkillsExtensionSettings(directoryRead: true))
         let skills = try await client.listAllSkills()
         #expect(skills.map(\.uri) == ["skill://pdf/SKILL.md"])
         #expect(try await client.getSkill(uri: "skill://pdf/SKILL.md") == skills.first)
@@ -187,7 +187,7 @@ struct SkillClientTests {
             }
         }
         var unrecognized = skill
-        unrecognized.resources = .unrecognized("static")
+        unrecognized.resources = .unknown("static")
         #expect(await reason(unrecognized) == .invalidEntry)
         var notListed = skill
         notListed.resources = .manifest([])
@@ -206,7 +206,7 @@ struct SkillClientTests {
 
         var large = skill
         large.resources = .manifest(
-            (0...Skill.maximumResources).map { SkillResource(uri: "skill://pdf/f\($0)", digest: "sha256:00", size: 1) })
+            (0...Skill.maximumResourceCount).map { SkillResource(uri: "skill://pdf/f\($0)", digest: "sha256:00", size: 1) })
         #expect(await reason(large) == .tooLarge)
 
         // Sizes come from the server: they are checked, never summed blindly.
@@ -343,8 +343,8 @@ struct SkillClientTests {
         do {
             _ = try await client.loadSkill(skill)
             Issue.record("\(body) was loaded")
-        } catch let error as ResponseDecodingError {
-            #expect(error.expectedType == String(reflecting: ReadResource.Result.self))
+        } catch let error as ResultDecodingError {
+            #expect(error.expectedTypeName == String(reflecting: ReadResource.Result.self))
             #expect(codingPath(of: error.underlyingError) == ["contents", "0", key])
         }
     }
@@ -396,7 +396,7 @@ struct SkillClientTests {
         }
         let (plain, other) = try await connect(Plain())
         defer { Task { await plain.disconnect(); await other.stop() } }
-        #expect(await plain.serverSkills == SkillsSettings())
+        #expect(await plain.serverSkills == SkillsExtensionSettings())
         await #expect(throws: MCPError.self) { try await plain.readResourceDirectory(uri: "skill://pdf") }
         #expect(try await plain.listSkills().skills.isEmpty)
     }

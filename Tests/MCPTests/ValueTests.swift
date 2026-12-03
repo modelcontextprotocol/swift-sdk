@@ -90,7 +90,7 @@ struct ValueTests {
         #expect(value == .string(string))
         #expect(value.stringValue == string)
         #expect(try wireString(value) == json)
-        #expect(try Value(string) == .string(string))
+        #expect(try Value(encoding: string) == .string(string))
     }
 
     @Test("An object of data: strings decodes and re-encodes unchanged")

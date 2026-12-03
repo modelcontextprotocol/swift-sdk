@@ -335,7 +335,7 @@ struct TransportWrapperForwardingTests {
             try await client.ping()  // server/discover again
             #expect(await transport.sessionID == nil)
             let requests = WrappedServerProtocol.state.requests(to: host)
-            #expect(requests.map(\.method) == [ServerDiscover.name, ServerDiscover.name])
+            #expect(requests.map(\.method) == [DiscoverServer.name, DiscoverServer.name])
             #expect(requests.allSatisfy { $0.sessionID == nil })
             #expect(requests.allSatisfy { $0.httpMethod == "POST" })
             await client.disconnect()
@@ -368,7 +368,7 @@ struct TransportWrapperForwardingTests {
                     try await Task.sleep(for: .milliseconds(20))
                 }
                 #expect(!opened)
-                #expect(WrappedServerProtocol.state.requests(to: host).map(\.method) == [ServerDiscover.name])
+                #expect(WrappedServerProtocol.state.requests(to: host).map(\.method) == [DiscoverServer.name])
                 await client.disconnect()
                 return
             }
@@ -635,7 +635,7 @@ struct TransportWrapperForwardingTests {
                     200,
                     #"{"jsonrpc":"2.0","id":\#(idJSON),"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"wrapped","version":"0"}}}"#,
                     headers: [HTTPHeaderName.sessionID: "session-1"])
-            case ServerDiscover.name where !host.hasSuffix(".handshake.test"):
+            case DiscoverServer.name where !host.hasSuffix(".handshake.test"):
                 reply(
                     200,
                     #"{"jsonrpc":"2.0","id":\#(idJSON),"result":{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"resultType":"complete"}}"#,

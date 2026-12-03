@@ -23,7 +23,7 @@ lifecycle and [docs/migration.md](docs/migration.md) for upgrading.
 | Feature | SEP | API | Design |
 |---|---|---|---|
 | Per-request `_meta` (protocol version, client capabilities, client info, log level) | SEP-2575 | `MetaKey`, `Metadata` accessors, `Server.HandlerContext` | [stateless.md](design/stateless.md) |
-| `server/discover` | SEP-2575 | `ServerDiscover`, `Client.ProtocolMode` | [stateless.md](design/stateless.md) |
+| `server/discover` | SEP-2575 | `DiscoverServer`, `Client.ProtocolMode` | [stateless.md](design/stateless.md) |
 | `subscriptions/listen` | SEP-2575 | `Client.listen(for:)`, `Client.Subscription`, `Server.closeSubscriptions()` | [subscriptions.md](design/subscriptions.md) |
 | Stateless HTTP serving | SEP-2575 | `StatelessHTTPServerTransport`, `HTTPRequest.statelessProtocolVersion` | [stateless.md](design/stateless.md) |
 | `resultType` on results | SEP-2322 | `ResultType`, result annotation | [stateless.md](design/stateless.md) |
@@ -65,7 +65,7 @@ other SDK implements the extension.
 |---|---|---|---|
 | The Server Card document, built from `Server.Info`, with the checks of the format | SEP-2127 | `ServerCard`, `ServerCard.validate()`, `ServerCardError` | [server_cards.md](design/server_cards.md) |
 | Serving at `<endpoint>/server-card`, with `ETag`, `If-None-Match`, caching and CORS | SEP-2127 | `ServerCardValidator` | [server_cards.md](design/server_cards.md) |
-| Fetching, URL templates, and checks against `server/discover` | SEP-2127 | `ServerCard.fetch(from:ifNoneMatch:session:)`, `cardURL(forEndpoint:)`, `Remote.url(resolving:)`, `mismatches(with:)` | [server_cards.md](design/server_cards.md) |
+| Fetching, URL templates, and checks against `server/discover` | SEP-2127 | `ServerCard.fetch(from:ifNoneMatch:session:)`, `url(forEndpoint:)`, `Remote.url(resolving:)`, `mismatches(with:)` | [server_cards.md](design/server_cards.md) |
 
 The format is the one of `modelcontextprotocol/ext-server-card` at `526201bb`; the tests use its
 examples. The SDK does not read AI Catalogs: the application passes the card URL.
@@ -75,9 +75,9 @@ examples. The SDK does not read AI Catalogs: the application passes the card URL
 | Feature | SEP | API | Design |
 |---|---|---|---|
 | Views: `ui://` resources served before the application's handler and merged into `resources/list` | SEP-1865 | `Server.withAppResources(_:listInResources:)`, `UIResource` | [apps.md](design/apps.md) |
-| Tool and resource metadata, with the deprecated flat key read | SEP-1865 | `Tool.ui`, `ToolUIMeta`, `Resource.ui`, `Resource.Content.ui`, `UIResourceMeta`, `isVisibleToModel`, `isCallableFromApp` | [apps.md](design/apps.md) |
+| Tool and resource metadata, with the deprecated flat key read | SEP-1865 | `Tool.ui`, `UIToolMetadata`, `Resource.ui`, `Resource.Content.ui`, `UIResourceMetadata`, `isVisibleToModel`, `isCallableFromApp` | [apps.md](design/apps.md) |
 | The extension settings | SEP-1865 | `Client.Capabilities.ui`, `UIExtensionSettings`, `HandlerContext.clientUISettings` | [apps.md](design/apps.md) |
-| Reading a view with its effective metadata, and its Content Security Policy | SEP-1865 | `Client.readAppResource(uri:listing:)`, `AppResourceContents`, `UIResourceMeta.CSP.policy()`, `restrictiveDefault` | [apps.md](design/apps.md) |
+| Reading a view with its effective metadata, and its Content Security Policy | SEP-1865 | `Client.readAppResource(uri:listing:)`, `AppResourceContents`, `UIResourceMetadata.CSP.contentSecurityPolicy`, `restrictiveDefault` | [apps.md](design/apps.md) |
 
 The wire is the one of `io.modelcontextprotocol/ui` at `ext-apps` `v2.0.4` (`7af9a75d`).
 

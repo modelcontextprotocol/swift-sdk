@@ -257,9 +257,9 @@ public struct SkillPackage: Sendable {
     // MARK: Files
 
     private static func checkLimits(path: String, count: Int, total: Int) throws {
-        guard count <= Skill.maximumResources, total <= Skill.maximumTotalSize else {
+        guard count <= Skill.maximumResourceCount, total <= Skill.maximumTotalByteCount else {
             throw ValidationError(
-                "\(path): \(count) files and \(total) bytes; hosts need accept only \(Skill.maximumResources) files and \(Skill.maximumTotalSize) bytes"
+                "\(path): \(count) files and \(total) bytes; hosts need accept only \(Skill.maximumResourceCount) files and \(Skill.maximumTotalByteCount) bytes"
             )
         }
     }

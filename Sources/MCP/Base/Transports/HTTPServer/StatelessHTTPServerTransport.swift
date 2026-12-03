@@ -431,12 +431,12 @@ public actor StatelessHTTPServerTransport: Transport {
             if let mismatch = Self.versionHeaderError(request, metaVersion: fields.metaProtocolVersion) {
                 return .error(statusCode: 400, mismatch, id: requestID)
             }
-            if case .request(_, SubscriptionsListen.name) = messageKind,
+            if case .request(_, OpenSubscriptionStream.name) = messageKind,
                 !(request.header(HTTPHeaderName.accept) ?? "").contains(ContentType.sse)
             {
                 return .error(
                     statusCode: 406,
-                    .invalidRequest("\(SubscriptionsListen.name) requires Accept: \(ContentType.sse)"),
+                    .invalidRequest("\(OpenSubscriptionStream.name) requires Accept: \(ContentType.sse)"),
                     id: requestID)
             }
             return await handleJSONRPCRequest(

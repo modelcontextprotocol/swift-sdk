@@ -11,16 +11,16 @@ func makeWeatherAppServer() async throws -> Server {
     let dashboard = try UIResource(
         uri: "ui://weather/dashboard.html", name: "dashboard", title: "Weather dashboard",
         html: "<!DOCTYPE html><html><body><div id=\"weather\"></div></body></html>",
-        ui: UIResourceMeta(csp: .init(connectDomains: ["https://api.weather.example"]), prefersBorder: true))
+        ui: UIResourceMetadata(csp: .init(connectDomains: ["https://api.weather.example"]), prefersBorder: true))
     await server.withAppResources([dashboard])
 
     var weather = Tool(
         name: "get_weather", description: "Current weather for a city",
         inputSchema: ["type": "object", "properties": ["city": ["type": "string"]], "required": ["city"]])
-    weather.ui = ToolUIMeta(resourceURI: dashboard.uri)
+    weather.ui = UIToolMetadata(resourceURI: dashboard.uri)
     var refresh = Tool(
         name: "refresh_dashboard", description: "Reloads the dashboard data", inputSchema: ["type": "object"])
-    refresh.ui = ToolUIMeta(resourceURI: dashboard.uri, visibility: [.app])
+    refresh.ui = UIToolMetadata(resourceURI: dashboard.uri, visibility: [.app])
     let tools = [weather, refresh]
 
     await server.withMethodHandler(ListTools.self) { _ in .init(tools: tools) }

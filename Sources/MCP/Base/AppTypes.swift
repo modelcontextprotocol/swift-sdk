@@ -27,7 +27,7 @@ public struct UIExtensionSettings: Hashable, Codable, Sendable {
     /// The settings that `extensions` declares, or `nil` when it does not
     /// declare the extension with an object. Entries of `mimeTypes` that are
     /// not strings are ignored.
-    public init?(_ extensions: [String: Value]?) {
+    public init?(extensions: [String: Value]?) {
         guard let value = extensions?[ExtensionID.ui]?.objectValue else { return nil }
         mimeTypes = value["mimeTypes"]?.arrayValue?.compactMap(\.stringValue) ?? []
     }
@@ -48,7 +48,7 @@ extension Client.Capabilities {
     /// client does not declare the extension. Set it to declare the extension;
     /// setting it replaces the extension's settings object.
     public var ui: UIExtensionSettings? {
-        get { UIExtensionSettings(extensions) }
+        get { UIExtensionSettings(extensions: extensions) }
         set {
             var updated = extensions ?? [:]
             updated[ExtensionID.ui] = newValue?.value
@@ -65,7 +65,7 @@ extension Client.Capabilities {
 /// It can be on the `resources/list` entry, on the `resources/read` content
 /// item, or on both. The content item's value takes precedence. Decoding is
 /// lenient: a field of the wrong type is read as absent.
-public struct UIResourceMeta: Hashable, Codable, Sendable {
+public struct UIResourceMetadata: Hashable, Codable, Sendable {
     /// The external origins that the view uses. `nil` means the restrictive
     /// default policy, ``CSP/restrictiveDefault``.
     public var csp: CSP?
@@ -85,10 +85,10 @@ public struct UIResourceMeta: Hashable, Codable, Sendable {
         self.prefersBorder = prefersBorder
     }
 
-    /// The Content Security Policy for the view: ``CSP/policy()`` of
+    /// The Content Security Policy for the view: ``CSP/contentSecurityPolicy`` of
     /// ``csp``, or ``CSP/restrictiveDefault`` when ``csp`` is `nil`.
     public var contentSecurityPolicy: String {
-        csp?.policy() ?? CSP.restrictiveDefault
+        csp?.contentSecurityPolicy ?? CSP.restrictiveDefault
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -163,7 +163,9 @@ public struct UIResourceMeta: Hashable, Codable, Sendable {
         /// host that does not trust the server's declarations filters
         /// ``connectDomains`` and the other lists first. A host can make the
         /// policy more restrictive, but must not allow more origins.
-        public func policy() -> String {
+        ///
+        /// - Complexity: O(*n*), where *n* is the number of declared domains.
+        public var contentSecurityPolicy: String {
             func sources(_ domains: [String]?) -> String {
                 (domains ?? []).filter(Self.isSafeSource).joined(separator: " ")
             }
@@ -289,7 +291,7 @@ public struct UIResourceMeta: Hashable, Codable, Sendable {
 ///
 /// Decoding is lenient: a field of the wrong type is read as absent, and
 /// entries of `visibility` that are not strings are ignored.
-public struct ToolUIMeta: Hashable, Codable, Sendable {
+public struct UIToolMetadata: Hashable, Codable, Sendable {
     /// The `ui://` URI of the view that renders the tool's results.
     public var resourceURI: String?
     /// Who can call the tool. `nil` means both ``Visibility/model`` and
@@ -369,22 +371,22 @@ extension Tool {
     /// when `_meta.ui` has no `resourceUri`. The setter writes the known
     /// fields of `_meta.ui`, keeps its other top-level keys, and removes the
     /// flat key. Setting `nil` removes `_meta.ui`.
-    public var ui: ToolUIMeta? {
+    public var ui: UIToolMetadata? {
         get {
-            var ui: ToolUIMeta? = UIMetaField.read(meta)
-            if ui?.resourceURI == nil, let legacy = meta?[ToolUIMeta.legacyResourceUriKey]?.stringValue {
-                ui = ToolUIMeta(resourceURI: legacy, visibility: ui?.visibility)
+            var ui: UIToolMetadata? = UIMetaField.read(meta)
+            if ui?.resourceURI == nil, let legacy = meta?[UIToolMetadata.legacyResourceUriKey]?.stringValue {
+                ui = UIToolMetadata(resourceURI: legacy, visibility: ui?.visibility)
             }
             return ui
         }
         set {
-            UIMetaField.write(newValue, keys: ToolUIMeta.keys, into: &meta)
-            UIMetaField.remove(ToolUIMeta.legacyResourceUriKey, from: &meta)
+            UIMetaField.write(newValue, keys: UIToolMetadata.keys, into: &meta)
+            UIMetaField.remove(UIToolMetadata.legacyResourceUriKey, from: &meta)
         }
     }
 
     /// Whether the agent sees the tool: its visibility includes
-    /// ``ToolUIMeta/Visibility/model``, or it has no visibility.
+    /// ``UIToolMetadata/Visibility/model``, or it has no visibility.
     ///
     /// A host must not give the agent a tool for which this is `false`.
     public var isVisibleToModel: Bool {
@@ -392,7 +394,7 @@ extension Tool {
     }
 
     /// Whether a view can call the tool: its visibility includes
-    /// ``ToolUIMeta/Visibility/app``, or it has no visibility.
+    /// ``UIToolMetadata/Visibility/app``, or it has no visibility.
     ///
     /// A host must refuse a view's `tools/call` of a tool for which this is
     /// `false`, and of any tool of another server.
@@ -408,9 +410,9 @@ extension Resource {
     /// The setter writes the known fields of `_meta.ui` and keeps its other
     /// top-level keys; `csp` and `permissions` are written as the SDK models
     /// them. Setting `nil` removes `_meta.ui`.
-    public var ui: UIResourceMeta? {
+    public var ui: UIResourceMetadata? {
         get { UIMetaField.read(meta) }
-        set { UIMetaField.write(newValue, keys: UIResourceMeta.keys, into: &meta) }
+        set { UIMetaField.write(newValue, keys: UIResourceMetadata.keys, into: &meta) }
     }
 }
 
@@ -422,9 +424,9 @@ extension Resource.Content {
     /// The setter writes the known fields of `_meta.ui` and keeps its other
     /// top-level keys; `csp` and `permissions` are written as the SDK models
     /// them. Setting `nil` removes `_meta.ui`.
-    public var ui: UIResourceMeta? {
+    public var ui: UIResourceMetadata? {
         get { UIMetaField.read(meta) }
-        set { UIMetaField.write(newValue, keys: UIResourceMeta.keys, into: &meta) }
+        set { UIMetaField.write(newValue, keys: UIResourceMetadata.keys, into: &meta) }
     }
 }
 
@@ -441,7 +443,7 @@ private enum UIMetaField {
 
     static func write<T: Codable>(_ newValue: T?, keys: [String], into meta: inout Metadata?) {
         var fields = meta?.fields ?? [:]
-        if let newValue, let encoded = (try? Value(newValue))?.objectValue {
+        if let newValue, let encoded = (try? Value(encoding: newValue))?.objectValue {
             var ui = fields[key]?.objectValue ?? [:]
             for known in keys { ui[known] = nil }
             ui.merge(encoded) { _, new in new }

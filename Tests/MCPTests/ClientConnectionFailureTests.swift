@@ -473,7 +473,7 @@ struct OutgoingMessageTests {
                 guard case .transportError(let underlying) = error as? MCPError else { return false }
                 return (underlying as? HTTPStatusError)?.statusCode == 503
             }
-            #expect(await methods.sent == [ServerDiscover.name])
+            #expect(await methods.sent == [DiscoverServer.name])
             await client.disconnect()
         }
 
@@ -545,7 +545,7 @@ struct OutgoingMessageTests {
         override func startLoading() {
             let message = (try? JSONSerialization.jsonObject(with: body())) as? [String: Any] ?? [:]
             let method = message["method"] as? String
-            isDiscover = method == ServerDiscover.name
+            isDiscover = method == DiscoverServer.name
             guard !isDiscover else { return }
             var status = 202
             var data = Data()
@@ -635,7 +635,7 @@ struct OutgoingMessageTests {
                 }
                 #expect(result.protocolVersion == Version.v2026_07_28)
                 #expect(attempt.authorizer.challenges == 1)
-                #expect(ChallengedDiscoverProtocol.state.methods(of: attempt.host) == [ServerDiscover.name])
+                #expect(ChallengedDiscoverProtocol.state.methods(of: attempt.host) == [DiscoverServer.name])
                 await attempt.client.disconnect()
                 return
             }
@@ -661,7 +661,7 @@ struct OutgoingMessageTests {
                 }
                 #expect(result.protocolVersion == Version.v2026_07_28)
                 #expect(attempt.authorizer.challenges == 0)
-                #expect(ChallengedDiscoverProtocol.state.methods(of: attempt.host) == [ServerDiscover.name])
+                #expect(ChallengedDiscoverProtocol.state.methods(of: attempt.host) == [DiscoverServer.name])
                 await attempt.client.disconnect()
                 return
             }
@@ -686,7 +686,7 @@ struct OutgoingMessageTests {
                 }
                 #expect(result.protocolVersion == Version.v2026_07_28)
                 #expect(attempt.authorizer.challenges == 0)
-                #expect(ChallengedDiscoverProtocol.state.methods(of: attempt.host) == [ServerDiscover.name])
+                #expect(ChallengedDiscoverProtocol.state.methods(of: attempt.host) == [DiscoverServer.name])
                 await attempt.client.disconnect()
                 return
             }
@@ -984,9 +984,9 @@ struct OutgoingMessageTests {
             let id = message["id"] as? String ?? ""
             Self.state.record(method, host: host)
             switch method {
-            case ServerDiscover.name where host.hasSuffix(".silent.test"):
+            case DiscoverServer.name where host.hasSuffix(".silent.test"):
                 return
-            case ServerDiscover.name:
+            case DiscoverServer.name:
                 reply(
                     200,
                     #"{"jsonrpc":"2.0","id":"\#(id)","result":{"supportedVersions":["2026-07-28"],"capabilities":{},"resultType":"complete"}}"#

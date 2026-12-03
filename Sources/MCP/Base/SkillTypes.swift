@@ -12,7 +12,7 @@ extension ExtensionID {
 
 /// The settings of the skills extension in a server's
 /// `capabilities.extensions`.
-public struct SkillsSettings: Hashable, Codable, Sendable {
+public struct SkillsExtensionSettings: Hashable, Codable, Sendable {
     /// Whether the server implements `resources/directory/read`.
     public var directoryRead: Bool?
 
@@ -21,9 +21,9 @@ public struct SkillsSettings: Hashable, Codable, Sendable {
         self.directoryRead = directoryRead
     }
 
-    /// The settings `capabilities` declares, or `nil` when it does not
+    /// The settings `extensions` declares, or `nil` when it does not
     /// declare the extension with an object.
-    public init?(_ extensions: [String: Value]?) {
+    public init?(extensions: [String: Value]?) {
         guard let value = extensions?[ExtensionID.skills]?.objectValue else { return nil }
         directoryRead = value["directoryRead"]?.boolValue
     }
@@ -72,14 +72,14 @@ public struct Skill: Hashable, Codable, Sendable {
     public static let manifestFileName = "SKILL.md"
 
     /// The most files a host must accept in one skill, `SKILL.md` included.
-    public static let maximumResources = 512
+    public static let maximumResourceCount = 512
     /// The most bytes a host must accept in one skill: 16 MiB.
-    public static let maximumTotalSize = 16 * 1024 * 1024
+    public static let maximumTotalByteCount = 16 * 1024 * 1024
 
     /// The files of a skill.
     ///
     /// No other case is added in 1.x: a form from a later revision of the
-    /// extension is ``unrecognized(_:)``.
+    /// extension is ``unknown(_:)``.
     public enum Resources: Hashable, Sendable {
         /// Every file of the skill, `SKILL.md` included, each once, with its
         /// digest and size.
@@ -89,7 +89,7 @@ public struct Skill: Hashable, Codable, Sendable {
         /// A value that is neither: an invalid entry, or a form from a later
         /// revision of the extension. A host does not load it. Kept so that
         /// one such entry does not fail a listing.
-        case unrecognized(Value)
+        case unknown(Value)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -104,9 +104,9 @@ public struct Skill: Hashable, Codable, Sendable {
         if let manifest = try? container.decode([SkillResource].self, forKey: .resources) {
             resources = .manifest(manifest)
         } else if let value = try container.decodeIfPresent(Value.self, forKey: .resources) {
-            resources = value == "dynamic" ? .dynamic : .unrecognized(value)
+            resources = value == "dynamic" ? .dynamic : .unknown(value)
         } else {
-            resources = .unrecognized(.null)
+            resources = .unknown(.null)
         }
         meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
     }
@@ -118,8 +118,8 @@ public struct Skill: Hashable, Codable, Sendable {
         switch resources {
         case .manifest(let files): try container.encode(files, forKey: .resources)
         case .dynamic: try container.encode("dynamic", forKey: .resources)
-        case .unrecognized(.null): break
-        case .unrecognized(let value): try container.encode(value, forKey: .resources)
+        case .unknown(.null): break
+        case .unknown(let value): try container.encode(value, forKey: .resources)
         }
         try container.encodeIfPresent(meta, forKey: .meta)
     }

@@ -206,7 +206,7 @@ struct UnknownKindTests {
         let returned = try InputResponse(
             method: CreateElicitation.name, result: ["action": "accept", "content": ["x": "data:,hi"]])
         #expect(returned.elicitation?.content?["x"] == .string("data:,hi"))
-        #expect(try Value(returned) == ["action": "accept", "content": ["x": "data:,hi"]])
+        #expect(try Value(encoding: returned) == ["action": "accept", "content": ["x": "data:,hi"]])
     }
 
     @Test("Elicitation parameters of an unknown mode are kept")
@@ -226,7 +226,7 @@ struct UnknownKindTests {
         var missing = Client.Capabilities()
         request.require(in: &missing)
         #expect(missing.elicitation == .init(form: nil, url: nil))
-        #expect(try Value(missing) == ["elicitation": [:]])
+        #expect(try Value(encoding: missing) == ["elicitation": [:]])
         let (form, _) = try roundTrip(
             CreateElicitation.Parameters.self, #"{"message":"m","requestedSchema":{"type":"object","properties":{}}}"#)
         guard case .form = form else {

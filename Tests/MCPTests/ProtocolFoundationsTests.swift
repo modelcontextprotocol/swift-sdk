@@ -308,7 +308,7 @@ struct EnvelopeMetaTests {
 
     @Test("Empty parameters with _meta encode as an object")
     func testEmptyParamsWithMeta() throws {
-        let request = Ping.request(meta: Metadata(additionalFields: ["k": "v"]))
+        let request = Ping.request(meta: Metadata(fields: ["k": "v"]))
         let params = try #require(try json(request)["params"] as? [String: Any])
         #expect((params["_meta"] as? [String: Any])?["k"] as? String == "v")
     }
@@ -316,9 +316,9 @@ struct EnvelopeMetaTests {
     @Test("Parameter-level _meta wins on conflict and keys are merged")
     func testMetaMerge() throws {
         let params = CallTool.Parameters(
-            name: "t", meta: Metadata(additionalFields: ["shared": "params", "own": 1]))
+            name: "t", meta: Metadata(fields: ["shared": "params", "own": 1]))
         let request = CallTool.request(
-            params, meta: Metadata(additionalFields: ["shared": "request", "extra": true]))
+            params, meta: Metadata(fields: ["shared": "request", "extra": true]))
 
         let encoded = try #require(try json(request)["params"] as? [String: Any])
         let meta = try #require(encoded["_meta"] as? [String: Any])
@@ -345,7 +345,7 @@ struct EnvelopeMetaTests {
     @Test("Notification _meta round-trips")
     func testNotificationMeta() throws {
         var message = ToolListChangedNotification.message()
-        message.meta = Metadata(additionalFields: [MetaKey.subscriptionID: 7])
+        message.meta = Metadata(fields: [MetaKey.subscriptionID: 7])
         let params = try #require(try json(message)["params"] as? [String: Any])
         #expect((params["_meta"] as? [String: Any])?[MetaKey.subscriptionID] as? Int == 7)
 
@@ -358,7 +358,7 @@ struct EnvelopeMetaTests {
     func testDataURLStringsSurviveMetaMerge() throws {
         let uri = "data:text/plain,hello%20world"
         let request = ReadResource.request(
-            .init(uri: uri), meta: Metadata(additionalFields: [MetaKey.protocolVersion: "2026-07-28"]))
+            .init(uri: uri), meta: Metadata(fields: [MetaKey.protocolVersion: "2026-07-28"]))
         let params = try #require(try json(request)["params"] as? [String: Any])
         #expect(params["uri"] as? String == uri)
         #expect((params["_meta"] as? [String: Any])?[MetaKey.protocolVersion] as? String == "2026-07-28")
@@ -366,7 +366,7 @@ struct EnvelopeMetaTests {
         let base64 = "data:image/png;base64,iVBORw0KGgo="
         let call = CallTool.request(
             .init(name: "t", arguments: ["image": .string(base64)]),
-            meta: Metadata(additionalFields: ["k": "v"]))
+            meta: Metadata(fields: ["k": "v"]))
         let callParams = try #require(try json(call)["params"] as? [String: Any])
         #expect((callParams["arguments"] as? [String: Any])?["image"] as? String == base64)
     }
@@ -412,7 +412,7 @@ struct EnvelopeMetaTests {
 
         meta.clientInfo = nil
         #expect(meta[MetaKey.clientInfo] == nil)
-        #expect(Metadata(additionalFields: [MetaKey.clientCapabilities: "bad"]).clientCapabilities == nil)
+        #expect(Metadata(fields: [MetaKey.clientCapabilities: "bad"]).clientCapabilities == nil)
     }
 }
 
@@ -501,7 +501,7 @@ struct ResultTypeAndCacheTests {
             ListResources.Result(resources: []),
             ListResourceTemplates.Result(templates: []),
             ReadResource.Result(contents: []),
-            ServerDiscover.Result(supportedVersions: [Version.v2026_07_28], capabilities: .init()),
+            DiscoverServer.Result(supportedVersions: [Version.v2026_07_28], capabilities: .init()),
             ListSkills.Result(skills: [skill]),
             GetSkill.Result(skill: skill),
         ]
@@ -693,9 +693,9 @@ struct IconTests {
     func encodesTheme() throws {
         let icon = Icon(src: "https://example.com/i.png", mimeType: "image/png", theme: .dark)
         expectWire(
-            try Value(icon),
+            try Value(encoding: icon),
             matches: ["src": "https://example.com/i.png", "mimeType": "image/png", "theme": "dark"])
-        expectWireLacks(try Value(Icon(src: "https://example.com/i.png")), "theme", "mimeType", "sizes")
+        expectWireLacks(try Value(encoding: Icon(src: "https://example.com/i.png")), "theme", "mimeType", "sizes")
     }
 }
 
@@ -726,14 +726,14 @@ struct QualifiedProtocolNamesTests {
         #expect(Foundation.Notification(name: .init("x")).name.rawValue == "x")
     }
 
-    @Test("ServerDiscover request encodes empty params and decodes without params")
+    @Test("DiscoverServer request encodes empty params and decodes without params")
     func serverDiscoverEmptyParams() throws {
-        let request = ServerDiscover.request(id: .string("1"), .init())
+        let request = DiscoverServer.request(.init(), id: .string("1"))
         let wire = try wireString(request)
         #expect(wire == #"{"id":"1","jsonrpc":"2.0","method":"server/discover","params":{}}"#)
 
         let withoutParams = Data(#"{"jsonrpc":"2.0","id":"1","method":"server/discover"}"#.utf8)
-        let decoded = try JSONDecoder().decode(Request<ServerDiscover>.self, from: withoutParams)
+        let decoded = try JSONDecoder().decode(Request<DiscoverServer>.self, from: withoutParams)
         #expect(decoded == request)
     }
 }
@@ -789,14 +789,14 @@ struct AcronymWireKeyGoldenTests {
         #expect(filterWire == #"{"taskIds":["t-1"]}"#)
         #expect(try JSONDecoder().decode(SubscriptionFilter.self, from: Data(filterWire.utf8)) == filter)
 
-        let toolUI = ToolUIMeta(resourceURI: "ui://v")
+        let toolUI = UIToolMetadata(resourceURI: "ui://v")
         let toolUIWire = try wireString(toolUI)
         #expect(toolUIWire == #"{"resourceUri":"ui://v"}"#)
-        #expect(try JSONDecoder().decode(ToolUIMeta.self, from: Data(toolUIWire.utf8)) == toolUI)
+        #expect(try JSONDecoder().decode(UIToolMetadata.self, from: Data(toolUIWire.utf8)) == toolUI)
 
-        let csp = UIResourceMeta.CSP(baseURIDomains: ["https://example.com"])
+        let csp = UIResourceMetadata.CSP(baseURIDomains: ["https://example.com"])
         let cspWire = try wireString(csp)
         #expect(cspWire == #"{"baseUriDomains":["https://example.com"]}"#)
-        #expect(try JSONDecoder().decode(UIResourceMeta.CSP.self, from: Data(cspWire.utf8)) == csp)
+        #expect(try JSONDecoder().decode(UIResourceMetadata.CSP.self, from: Data(cspWire.utf8)) == csp)
     }
 }

@@ -77,7 +77,7 @@ are not resolved (no DNS rebinding protection). It decodes and validates. Errors
   configuration and a `StreamingSessionDelegate` that applies the redirect check; it gets the
   session's `httpAdditionalHeaders`, so `URLProtocol` mocks see them.
 
-`cardURL(forEndpoint:)` appends `/server-card` to the endpoint path (kept percent-encoded),
+`url(forEndpoint:)` appends `/server-card` to the endpoint path (kept percent-encoded),
 without query or fragment.
 `Remote.url(resolving:)` fills `{variable}` placeholders: the given value, then the variable's
 `value`, then its `default`; a required or undeclared variable without a value throws. Values

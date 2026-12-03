@@ -179,7 +179,7 @@ struct GuidesSnippetTests {
     func discoverLists() async throws {
         let server = await eraServer(recentOnly)
         let client = try await connectInMemory(to: server, mode: .automatic)
-        let discovered = try await client.send(ServerDiscover.request(.init())).value
+        let discovered = try await client.send(DiscoverServer.request(.init())).value
         #expect(discovered.supportedVersions == ["2026-07-28", "2025-11-25", "2025-06-18"])
         await client.disconnect()
         await server.stop()

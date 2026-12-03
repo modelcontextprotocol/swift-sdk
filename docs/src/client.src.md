@@ -193,7 +193,7 @@ Prompts: `listPrompts(cursor:)` and `getPrompt(name:arguments:)`. Prompt argumen
 
 %include Examples/Snippets/Client/Tools.swift prompts
 
-Resources: `listResources(cursor:)`, `listResourceTemplates(cursor:)` and `readResource(uri:)`. A `Resource.Content` holds a `body`: `.text(String)` or `.blob(Data)`, decoded from base64. An item with neither `text` nor `blob`, with both, or with a `blob` that is not base64 fails the read with `ResponseDecodingError`; whitespace and missing `=` padding in base64 are accepted, as in image and audio `data`.
+Resources: `listResources(cursor:)`, `listResourceTemplates(cursor:)` and `readResource(uri:)`. A `Resource.Content` holds a `body`: `.text(String)` or `.blob(Data)`, decoded from base64. An item with neither `text` nor `blob`, with both, or with a `blob` that is not base64 fails the read with `ResultDecodingError`; whitespace and missing `=` padding in base64 are accepted, as in image and audio `data`.
 
 %include Examples/Snippets/Client/Tools.swift resources
 
@@ -400,7 +400,7 @@ A Server Card describes a server before the client connects (SEP-2127): its name
 
 - The request asks for `application/mcp-server-card+json`. The URL must have a host and be `https`, or `http` on a loopback host, and its host must not be a private or reserved IP address such as `10.0.0.5` or `169.254.169.254`; loopback hosts are allowed for local development. A redirect is followed only to `https`, or from loopback `http` to loopback `http`, and never to a private IP address; any other throws before it is requested. Host names are not resolved, so a name whose address is private is fetched. The body is read up to 1 MiB. A larger card, an answer other than 200, a body that is not a card, and a card that breaks a rule of the format throw `ServerCardError`.
 - `fetch(from:ifNoneMatch:session:)` sends the `ETag` of an earlier fetch, and returns `.notModified` when the card did not change. Keep a card for its `Cache-Control` time.
-- `ServerCard.cardURL(forEndpoint:)` gives the recommended location, `<endpoint>/server-card`. The SDK does not read AI Catalogs: get the card's URL from the catalog yourself.
+- `ServerCard.url(forEndpoint:)` gives the recommended location, `<endpoint>/server-card`. The SDK does not read AI Catalogs: get the card's URL from the catalog yourself.
 - `Remote.url(resolving:)` fills in the `{variable}` placeholders of a remote's URL: from the values you pass, then the variable's `value`, then its `default`. A required variable, or a variable the remote does not declare, without a value throws. Values are percent-encoded except for letters, digits and `-._~`, so a value cannot change the host or add a path or query; a placeholder at the start of the URL, as in `{base}/mcp`, is inserted as given, and the others are encoded even when it is empty. The result can be `http` on any host, since a card may list a plaintext endpoint: the `https` rule of `fetch` covers the card, not its remotes, so check the scheme before you connect when the connection needs TLS.
 - A card is advisory: do not use it for security decisions. After connecting, `mismatches(with:)` lists what `server/discover` contradicts: the name, the version, the title, and protocol versions the server does not serve. Prefer the live values.
 
@@ -502,7 +502,7 @@ To receive progress for a request, put a progress token in its `_meta` and handl
 
 %include Examples/Snippets/Client/Notifications.swift progress
 
-`ProgressToken` is a string or an integer; `ProgressToken.unique()` makes a UUID string. Each notification carries `progress`, an optional `total` and an optional `message`. The handler receives the notifications of every request, so compare the token. Progress works the same at both eras; at 2026-07-28 over HTTP the notifications arrive on the request's response stream.
+`ProgressToken` is a string or an integer; `ProgressToken.random` makes a UUID string. Each notification carries `progress`, an optional `total` and an optional `message`. The handler receives the notifications of every request, so compare the token. Progress works the same at both eras; at 2026-07-28 over HTTP the notifications arrive on the request's response stream.
 
 ## Batching
 
@@ -541,7 +541,7 @@ The server's capabilities and extensions are in `serverCapabilities` after `conn
 
 Requests throw `MCPError` for protocol errors, `CancellationError` for cancelled requests, and other errors from the transport or from decoding. `MCPError.code` and `MCPError.data` are the JSON-RPC `code` and `data` members.
 
-If a peer result does not decode as the expected type, catch `ResponseDecodingError`. This is a local decoding error, separate from `MCPError`. It applies to client requests, server-to-client requests, `Client.waitForTaskResult(id:)`, and `TaskHandle.result()`. Its `expectedType`, `rawResult` and `underlyingError` show what failed; its printed description leaves out the raw result. `TaskSnapshot.callToolResult` keeps its optional behavior and returns `nil` for a malformed result. For a direct method request, define a `Method` whose `Result` is `Value` to accept the raw result instead.
+If a peer result does not decode as the expected type, catch `ResultDecodingError`. This is a local decoding error, separate from `MCPError`. It applies to client requests, server-to-client requests, `Client.waitForTaskResult(id:)`, and `TaskHandle.result()`. Its `expectedTypeName`, `rawResult` and `underlyingError` show what failed; its printed description leaves out the raw result. `TaskSnapshot.callToolResult` keeps its optional behavior and returns `nil` for a malformed result. For a direct method request, define a `Method` whose `Result` is `Value` to accept the raw result instead.
 
 %include Examples/Snippets/Client/Notifications.swift errors
 

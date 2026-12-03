@@ -710,7 +710,7 @@ public actor Server {
                                 continue
                             }
                             // Handle request in a separate task to avoid blocking the receive loop
-                            let isListen = request.method == SubscriptionsListen.name
+                            let isListen = request.method == OpenSubscriptionStream.name
                             let handling = Task {
                                 _ = try? await self.handleRequest(
                                     request, sendResponse: true, generation: generation)
@@ -1394,7 +1394,7 @@ public actor Server {
             try? await connection.send(data)
         case .v2:
             guard listeners.values.contains(where: { $0.tasks.contains(ExactString(record.id)) }),
-                let snapshot = try? Value(record.snapshot(detailed: true))
+                let snapshot = try? Value(encoding: record.snapshot(detailed: true))
             else { return }
             publish(.task(id: record.id, snapshot: snapshot), to: nil)
         }
@@ -1460,7 +1460,7 @@ public actor Server {
                 read: { uri in try await catalog.readResource(uri: uri) },
                 list: { cursor in try await catalog.listResources(cursor: cursor) }))
         var extensions = capabilities.extensions ?? [:]
-        extensions[ExtensionID.skills] = SkillsSettings(directoryRead: catalog.supportsDirectoryRead ? true : nil).value
+        extensions[ExtensionID.skills] = SkillsExtensionSettings(directoryRead: catalog.supportsDirectoryRead ? true : nil).value
         capabilities.extensions = extensions
         registerDefault(ListSkills.self) { params in
             try await catalog.listSkills(cursor: params.cursor)
@@ -1988,15 +1988,15 @@ public actor Server {
 
     /// Serves one `subscriptions/listen` stream: acknowledges, then forwards
     /// matching events until the client goes away or the server closes it.
-    private func serveListen(_ params: SubscriptionsListen.Parameters) async throws
-        -> SubscriptionsListen.Result
+    private func serveListen(_ params: OpenSubscriptionStream.Parameters) async throws
+        -> OpenSubscriptionStream.Result
     {
         guard let connection, let context = Server.currentHandlerContext else {
             throw MCPError.internalError("Server connection not initialized")
         }
         func checkCapacity() throws {
             guard listeners.count < configuration.maximumSubscriptionStreams else {
-                throw MCPError.invalidRequest("Too many open \(SubscriptionsListen.name) streams")
+                throw MCPError.invalidRequest("Too many open \(OpenSubscriptionStream.name) streams")
             }
         }
         try checkCapacity()
@@ -2038,8 +2038,7 @@ public actor Server {
         defer { listeners[token] = nil }
 
         let ack = Message<SubscriptionsAcknowledgedNotification>(
-            method: SubscriptionsAcknowledgedNotification.name,
-            params: .init(notifications: filter), meta: meta)
+            .init(notifications: filter), meta: meta)
         try await connection.send(encoder.encode(ack), options: TransportSendOptions(relatedRequestID: context.id))
 
         for await event in events {
@@ -2048,7 +2047,7 @@ public actor Server {
                 options: TransportSendOptions(relatedRequestID: context.id))
         }
         try Task.checkCancellation()
-        return SubscriptionsListen.Result(meta: meta)
+        return OpenSubscriptionStream.Result(meta: meta)
     }
 
     /// After the result that closes a `subscriptions/listen` stream the
@@ -2499,7 +2498,7 @@ public actor Server {
         logger: String? = nil,
         data: T
     ) async throws {
-        let value = try Value(data)
+        let value = try Value(encoding: data)
         try await log(level: level, logger: logger, data: value)
     }
 
@@ -2673,7 +2672,7 @@ public actor Server {
         // sent: a client that has the response may reuse the id. After
         // `stop()` the entries of `startingRequests` and `pendingRequestTasks`
         // are gone, or belong to the next connection.
-        let isListenStream = sendResponse && request.method == SubscriptionsListen.name
+        let isListenStream = sendResponse && request.method == OpenSubscriptionStream.name
         // Each return before the handler task is registered calls this once.
         func untrackStarting() {
             if isListenStream { listenRequests[request.id] = nil }
@@ -2998,7 +2997,7 @@ public actor Server {
                 // stays in flight until then, and a cancellation that arrives
                 // meanwhile still skips the teardown.
                 var tearsDown = false
-                if request.method == SubscriptionsListen.name, case .success = response.result {
+                if request.method == OpenSubscriptionStream.name, case .success = response.result {
                     tearsDown = true
                 }
                 if !tearsDown { release() }
@@ -3361,15 +3360,15 @@ public actor Server {
         }
 
         // Notification streams (2026-07-28 and later)
-        registerDefault(SubscriptionsListen.self) { [weak self] params in
+        registerDefault(OpenSubscriptionStream.self) { [weak self] params in
             guard let self else { throw MCPError.internalError("Server is gone") }
             return try await self.serveListen(params)
         }
 
         // Discovery (2026-07-28 and later)
-        registerDefault(ServerDiscover.self) { [weak self] _ in
+        registerDefault(DiscoverServer.self) { [weak self] _ in
             guard let self else { throw MCPError.internalError("Server is gone") }
-            return ServerDiscover.Result(
+            return DiscoverServer.Result(
                 supportedVersions: await self.configuration.protocolVersions,
                 capabilities: await self.advertisedCapabilities(
                     for: Server.currentHandlerContext?.protocolVersion ?? Version.stateless[0]),

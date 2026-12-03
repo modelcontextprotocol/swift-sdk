@@ -75,9 +75,9 @@ sends the frontmatter it parsed byte for byte.
 ### Wire types (`Base/SkillTypes.swift`)
 
 `Skill` (`uri`, `frontmatter: [String: Value]`, `resources`, `meta`), `SkillResource` (`uri`,
-`digest`, `size`), `SkillsSettings` (`directoryRead`), `ListSkills`, `GetSkill` (both
+`digest`, `size`), `SkillsExtensionSettings` (`directoryRead`), `ListSkills`, `GetSkill` (both
 `CacheableResult`) and `ReadResourceDirectory`. `Skill.Resources` is `.manifest`, `.dynamic`, or
-`.unrecognized(Value)`: an entry with a bad `resources` decodes, so one bad entry does not fail a
+`.unknown(Value)`: an entry with a bad `resources` decodes, so one bad entry does not fail a
 listing, and the loader refuses it. The enum is frozen; the SEP defines no other form.
 
 ### Serving (`Server/Skills.swift`)

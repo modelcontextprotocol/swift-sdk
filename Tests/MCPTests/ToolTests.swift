@@ -371,7 +371,7 @@ struct ToolTests {
             priority: 0.75,
             lastModified: "2026-01-01T00:00:00Z"
         )
-        let meta = Metadata(additionalFields: [
+        let meta = Metadata(fields: [
             "vendor.example/source": .string("tool-text")
         ])
         let expected = Tool.Content.text(
@@ -392,7 +392,7 @@ struct ToolTests {
             priority: 0.9,
             lastModified: "2026-01-02T00:00:00Z"
         )
-        let meta = Metadata(additionalFields: [
+        let meta = Metadata(fields: [
             "vendor.example/source": .string("tool-image")
         ])
         let expected = Tool.Content.image(
@@ -414,7 +414,7 @@ struct ToolTests {
             priority: 0.4,
             lastModified: "2026-01-03T00:00:00Z"
         )
-        let meta = Metadata(additionalFields: [
+        let meta = Metadata(fields: [
             "vendor.example/source": .string("tool-audio")
         ])
         let expected = Tool.Content.audio(
@@ -465,7 +465,7 @@ struct ToolTests {
         #expect(codingPath(of: error) == ["data"])
     }
 
-    @Test("A tool result with a non-base64 image fails with ResponseDecodingError")
+    @Test("A tool result with a non-base64 image fails with ResultDecodingError")
     func clientRefusesInvalidImage() async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         await server.withMethodHandler(RawResult<CallTool>.self) { _ in
@@ -480,8 +480,8 @@ struct ToolTests {
         do {
             _ = try await client.callTool(name: "t")
             Issue.record("Expected a response decoding error")
-        } catch let error as ResponseDecodingError {
-            #expect(error.expectedType == String(reflecting: CallTool.Result.self))
+        } catch let error as ResultDecodingError {
+            #expect(error.expectedTypeName == String(reflecting: CallTool.Result.self))
             #expect(codingPath(of: error.underlyingError) == ["content", "0", "data"])
             #expect(!error.description.contains("%%%"))
         }

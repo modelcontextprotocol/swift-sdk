@@ -24,7 +24,7 @@ public struct UIResource: Hashable, Sendable {
     /// The HTML document.
     public var body: Body
     /// The security and rendering configuration of the view.
-    public var ui: UIResourceMeta?
+    public var ui: UIResourceMetadata?
 
     /// The HTML document of a view: text, or bytes sent base64-encoded.
     ///
@@ -47,7 +47,7 @@ public struct UIResource: Hashable, Sendable {
     ///   (lowercase) or has nothing after it.
     public init(
         uri: String, name: String, title: String? = nil, description: String? = nil, body: Body,
-        ui: UIResourceMeta? = nil
+        ui: UIResourceMetadata? = nil
     ) throws {
         let scheme = "ui://"
         // Lowercase, as the extension writes it: views are looked up by the
@@ -69,7 +69,7 @@ public struct UIResource: Hashable, Sendable {
     ///   (lowercase) or has nothing after it.
     public init(
         uri: String, name: String, title: String? = nil, description: String? = nil, html: String,
-        ui: UIResourceMeta? = nil
+        ui: UIResourceMetadata? = nil
     ) throws {
         try self.init(uri: uri, name: name, title: title, description: description, body: .text(html), ui: ui)
     }
@@ -83,7 +83,7 @@ public struct UIResource: Hashable, Sendable {
     }
 
     /// The `resources/read` content item of the view.
-    public var contents: Resource.Content {
+    public var content: Resource.Content {
         var content = Resource.Content(uri: uri, mimeType: Self.mimeType, body: body)
         content.ui = ui
         return content
@@ -107,7 +107,7 @@ struct AppResourceCatalog: Sendable {
     }
 
     func read(uri: String) -> ReadResource.Result? {
-        byURI[uri].map { ReadResource.Result(contents: [$0.contents]) }
+        byURI[uri].map { ReadResource.Result(contents: [$0.content]) }
     }
 
     func list(cursor: String?) throws -> ListResources.Result {
@@ -162,6 +162,6 @@ extension Server.HandlerContext {
     /// scope. It is simpler to give tools their ``Tool/ui`` for every client,
     /// with meaningful `content` for clients without views.
     public var clientUISettings: UIExtensionSettings? {
-        UIExtensionSettings(clientCapabilities?.extensions)
+        UIExtensionSettings(extensions: clientCapabilities?.extensions)
     }
 }

@@ -672,7 +672,7 @@ public enum CallTool: Method {
             isError: Bool? = nil,
             meta: Metadata? = nil
         ) throws {
-            let encoded = try Value(structuredContent)
+            let encoded = try Value(encoding: structuredContent)
             self.init(
                 content: content,
                 structuredContent: Optional.some(encoded),

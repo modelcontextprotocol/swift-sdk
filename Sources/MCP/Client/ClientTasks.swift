@@ -69,7 +69,7 @@ public struct TaskHandle: Sendable {
     ///   (`isError`).
     /// - Throws: The ``MCPError`` the task failed with,
     ///   ``TaskCancelledError`` when it was cancelled, or
-    ///   ``ResponseDecodingError`` when the result does not decode.
+    ///   ``ResultDecodingError`` when the result does not decode.
     public func result() async throws -> CallTool.Result {
         try await client.drive(self)
     }
@@ -107,7 +107,7 @@ extension Client {
     /// requests while it waits; the client's handlers answer them.
     ///
     /// - Throws: The error the tool call failed with, or
-    ///   ``ResponseDecodingError`` when its result does not decode.
+    ///   ``ResultDecodingError`` when its result does not decode.
     public func waitForTaskResult(id: String) async throws -> CallTool.Result {
         try validateTasks(GetTaskPayload.name)
         let payload = try await send(GetTaskPayload.request(.init(taskID: id))).value

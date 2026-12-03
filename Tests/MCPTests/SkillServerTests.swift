@@ -83,7 +83,7 @@ struct SkillPackageTests {
         files["SKILL.md"] = manifest("big")
         #expect(throws: SkillPackage.ValidationError.self) { try SkillPackage(path: "big", files: files) }
         _ = try SkillPackage(path: "big", files: files, enforcesLimits: false)
-        let large = ["SKILL.md": manifest("large"), "blob": Data(count: Skill.maximumTotalSize)]
+        let large = ["SKILL.md": manifest("large"), "blob": Data(count: Skill.maximumTotalByteCount)]
         #expect(throws: SkillPackage.ValidationError.self) { try SkillPackage(path: "large", files: large) }
         #expect(throws: SkillPackage.ValidationError.self) {
             try SkillPackage(path: "pdf", files: ["SKILL.md": manifest("pdf")], scheme: "Not A Scheme")
@@ -103,7 +103,7 @@ struct SkillPackageTests {
         let blob = skill.appendingPathComponent("blob")
         #expect(FileManager.default.createFile(atPath: blob.path, contents: nil))
         let handle = try FileHandle(forWritingTo: blob)
-        try handle.truncate(atOffset: UInt64(Skill.maximumTotalSize) + 1)
+        try handle.truncate(atOffset: UInt64(Skill.maximumTotalByteCount) + 1)
         try handle.close()
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: blob.path)
 
@@ -327,7 +327,7 @@ struct SkillServerTests {
     func discover() async throws {
         let wire = try await server()
         defer { Task { await wire.stop() } }
-        let capabilities = try await result(wire, ServerDiscover.name).objectValue?["capabilities"]
+        let capabilities = try await result(wire, DiscoverServer.name).objectValue?["capabilities"]
         expectWire(
             try #require(capabilities),
             matches: ["extensions": [ExtensionID.skills: ["directoryRead": true]], "resources": [:]])
@@ -501,7 +501,7 @@ struct SkillServerTests {
 
 @Suite("Skill wire types")
 struct SkillWireTests {
-    @Test("Resources: a manifest, dynamic, or kept as unrecognized")
+    @Test("Resources: a manifest, dynamic, or kept as unknown")
     func resources() throws {
         func decode(_ json: String) throws -> Skill {
             try JSONDecoder().decode(Skill.self, from: Data(json.utf8))
@@ -511,8 +511,8 @@ struct SkillWireTests {
         #expect(manifest.resources == .manifest([SkillResource(uri: "skill://a/SKILL.md", digest: "sha256:00", size: 1)]))
         #expect(manifest.frontmatter["icon"] == .string("data:image/png;base64,aGk="))
         #expect(try decode("{\(base),\"resources\":\"dynamic\"}").resources == .dynamic)
-        #expect(try decode("{\(base),\"resources\":\"static\"}").resources == .unrecognized("static"))
-        #expect(try decode("{\(base)}").resources == .unrecognized(.null))
+        #expect(try decode("{\(base),\"resources\":\"static\"}").resources == .unknown("static"))
+        #expect(try decode("{\(base)}").resources == .unknown(.null))
 
         let encoded = String(
             decoding: try JSONEncoder().encode(try decode("{\(base),\"resources\":\"dynamic\"}")), as: UTF8.self)
@@ -520,13 +520,49 @@ struct SkillWireTests {
         #expect(encoded.contains(#""icon":"data:image\/png;base64,aGk=""#))
     }
 
+    @Test("Skill.Resources.unknown round-trips cleanly")
+    func unknownResourcesRoundTrip() throws {
+        let stringSkill = Skill(
+            uri: "skill://a/SKILL.md",
+            frontmatter: ["name": "a", "description": "d"],
+            resources: .unknown("static")
+        )
+        let stringWire = try wireString(stringSkill)
+        #expect(
+            stringWire
+                == #"{"frontmatter":{"description":"d","name":"a"},"resources":"static","uri":"skill://a/SKILL.md"}"#
+        )
+        #expect(try JSONDecoder().decode(Skill.self, from: Data(stringWire.utf8)) == stringSkill)
+
+        let objectSkill = Skill(
+            uri: "skill://a/SKILL.md",
+            frontmatter: ["name": "a", "description": "d"],
+            resources: .unknown(.object(["kind": .string("future")]))
+        )
+        let objectWire = try wireString(objectSkill)
+        #expect(
+            objectWire
+                == #"{"frontmatter":{"description":"d","name":"a"},"resources":{"kind":"future"},"uri":"skill://a/SKILL.md"}"#
+        )
+        #expect(try JSONDecoder().decode(Skill.self, from: Data(objectWire.utf8)) == objectSkill)
+
+        let nullSkill = Skill(
+            uri: "skill://a/SKILL.md",
+            frontmatter: ["name": "a", "description": "d"],
+            resources: .unknown(.null)
+        )
+        let nullWire = try wireString(nullSkill)
+        #expect(nullWire == #"{"frontmatter":{"description":"d","name":"a"},"uri":"skill://a/SKILL.md"}"#)
+        #expect(try JSONDecoder().decode(Skill.self, from: Data(nullWire.utf8)) == nullSkill)
+    }
+
     @Test("Settings: declared as an object, with or without directoryRead")
     func settings() {
-        #expect(SkillsSettings(nil) == nil)
-        #expect(SkillsSettings([ExtensionID.skills: [:]]) == SkillsSettings())
-        #expect(SkillsSettings([ExtensionID.skills: ["directoryRead": true]])?.directoryRead == true)
+        #expect(SkillsExtensionSettings(extensions: nil) == nil)
+        #expect(SkillsExtensionSettings(extensions: [ExtensionID.skills: [:]]) == SkillsExtensionSettings())
+        #expect(SkillsExtensionSettings(extensions: [ExtensionID.skills: ["directoryRead": true]])?.directoryRead == true)
         for value: Value in [.null, false, true, "skills", []] {
-            #expect(SkillsSettings([ExtensionID.skills: value]) == nil, "\(value)")
+            #expect(SkillsExtensionSettings(extensions: [ExtensionID.skills: value]) == nil, "\(value)")
         }
     }
 }

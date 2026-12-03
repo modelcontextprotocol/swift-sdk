@@ -11,7 +11,7 @@ struct PromptTests {
             name: "test_arg",
             title: "Test Argument Title",
             description: "A test argument",
-            required: true
+            isRequired: true
         )
 
         let prompt = Prompt(
@@ -28,7 +28,7 @@ struct PromptTests {
         #expect(prompt.arguments?[0].name == "test_arg")
         #expect(prompt.arguments?[0].title == "Test Argument Title")
         #expect(prompt.arguments?[0].description == "A test argument")
-        #expect(prompt.arguments?[0].required == true)
+        #expect(prompt.arguments?[0].isRequired == true)
     }
 
     @Test("Prompt Message encoding and decoding")
@@ -594,7 +594,7 @@ struct PromptIntegrationTests {
                         name: "position",
                         title: "Job Position",
                         description: "The job position to interview for",
-                        required: true
+                        isRequired: true
                     )
                 ]
             ),
@@ -963,5 +963,15 @@ struct PromptIntegrationTests {
 
         await server.stop()
         await client.disconnect()
+    }
+
+    @Test("Prompt.Argument isRequired encodes as required on the wire and round-trips")
+    func testPromptArgumentIsRequiredWireKey() throws {
+        let argument = Prompt.Argument(name: "a", isRequired: true)
+        let wire = try wireString(argument)
+        #expect(wire == #"{"name":"a","required":true}"#)
+        #expect(!wire.contains("isRequired"))
+        let decoded = try JSONDecoder().decode(Prompt.Argument.self, from: Data(wire.utf8))
+        #expect(decoded == argument)
     }
 }

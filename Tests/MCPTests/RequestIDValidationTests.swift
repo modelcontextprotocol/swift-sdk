@@ -664,8 +664,8 @@ struct ClientRequestIDTests {
     func canonicallyEquivalentIDs() async throws {
         let transport = MockTransport()
         let client = try await connect(transport)
-        let precomposed = try await client.send(ListTools.request(id: .string("\u{E9}"), .init()))
-        let decomposed = try await client.send(ListTools.request(id: .string("e\u{301}"), .init()))
+        let precomposed = try await client.send(ListTools.request(.init(), id: .string("\u{E9}")))
+        let decomposed = try await client.send(ListTools.request(.init(), id: .string("e\u{301}")))
 
         // Answered in the other order, each naming its request by its scalars.
         for (id, name) in [("e\\u0301", "decomposed"), ("\\u00e9", "precomposed")] {

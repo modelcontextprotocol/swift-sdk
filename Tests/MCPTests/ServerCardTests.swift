@@ -125,7 +125,7 @@ struct ServerCardFormatTests {
     @Test("The recommended location is <endpoint>/server-card")
     func cardURL() {
         func url(_ endpoint: String) -> String {
-            ServerCard.cardURL(forEndpoint: URL(string: endpoint)!).absoluteString
+            ServerCard.url(forEndpoint: URL(string: endpoint)!).absoluteString
         }
         #expect(url("https://host/mcp") == "https://host/mcp/server-card")
         #expect(url("https://host/mcp/") == "https://host/mcp/server-card")
@@ -174,7 +174,7 @@ struct ServerCardFormatTests {
                 #expect(resolved.host?.hasSuffix(".example.com") == true, "\(tenant): \(resolved)")
                 #expect(resolved.path == "/mcp/a" && resolved.query == nil && resolved.user == nil, "\(resolved)")
             } catch {
-                #expect((error as? ServerCardError)?.reason == .invalidCard)
+                #expect(error.reason == .invalidCard)
             }
         }
         let resolved = try remote.url(resolving: ["tenant": "acme", "path": "a/b?c=d#e"])
@@ -200,14 +200,36 @@ struct ServerCardFormatTests {
     func mismatches() {
         var meta = Metadata()
         meta.serverInfo = .init(name: "com.example/weather", version: "1.3.0", title: "Weather")
-        let live = ServerDiscover.Result(supportedVersions: ["2026-07-28"], capabilities: .init(), meta: meta)
+        let live = DiscoverServer.Result(supportedVersions: ["2026-07-28"], capabilities: .init(), meta: meta)
         let found = validCard.mismatches(with: live)
         #expect(found.map(\.field) == [.version, .protocolVersion])
-        #expect(found.first?.card == "1.2.0" && found.first?.server == "1.3.0")
-        #expect(found.last?.card == "2025-11-25")
+        #expect(found.first?.cardValue == "1.2.0" && found.first?.serverValue == "1.3.0")
+        #expect(found.last?.cardValue == "2025-11-25")
         // Without serverInfo only the versions are compared.
-        let anonymous = ServerDiscover.Result(supportedVersions: ["2026-07-28", "2025-11-25"], capabilities: .init())
+        let anonymous = DiscoverServer.Result(supportedVersions: ["2026-07-28", "2025-11-25"], capabilities: .init())
         #expect(validCard.mismatches(with: anonymous).isEmpty)
+    }
+
+    @Test("Typed throws expose ServerCardError directly in catch blocks")
+    func typedThrows() {
+        let missing = ServerCard.Remote(type: .streamableHTTP, url: "https://{tenant}.example.com/mcp")
+        do {
+            _ = try missing.url(resolving: [:])
+            Issue.record("Expected missingVariable")
+        } catch {
+            let reason: ServerCardError.Reason = error.reason
+            #expect(reason == .missingVariable)
+        }
+
+        var invalid = validCard
+        invalid.description = ""
+        do {
+            try invalid.validate()
+            Issue.record("Expected invalidCard")
+        } catch {
+            let reason: ServerCardError.Reason = error.reason
+            #expect(reason == .invalidCard)
+        }
     }
 }
 
@@ -351,7 +373,7 @@ struct ServerCardValidatorTests {
             let data: Data
             switch body {
             case "card": data = try JSONEncoder().encode(validCard)
-            case "large": data = Data(repeating: 0x20, count: ServerCard.maximumSize + 1)
+            case "large": data = Data(repeating: 0x20, count: ServerCard.maximumByteCount + 1)
             case "html": data = Data("<html></html>".utf8)
             default: data = try JSONEncoder().encode(invalid)
             }
@@ -370,13 +392,13 @@ struct ServerCardValidatorTests {
             // cancellation instead of racing it.
             let chunk = 64 << 10
             let (session, log) = CardURLProtocol.session([
-                url.absoluteString: .stream(chunk: chunk, count: 640, pauseAfter: ServerCard.maximumSize)
+                url.absoluteString: .stream(chunk: chunk, count: 640, pauseAfter: ServerCard.maximumByteCount)
             ])
             await #expect { _ = try await ServerCard.fetch(from: url, session: session) } throws: {
                 ($0 as? ServerCardError)?.reason == .tooLarge
             }
             let delivered = await log.deliveredWhenStopped()
-            #expect(delivered == ServerCard.maximumSize + chunk, "\(delivered) bytes were delivered")
+            #expect(delivered == ServerCard.maximumByteCount + chunk, "\(delivered) bytes were delivered")
         }
 
         @Test("A Content-Length over the limit is refused before the body is read")
@@ -389,9 +411,9 @@ struct ServerCardValidatorTests {
                 _ = try await ServerCard.fetch(from: url, session: session)
             }
             // Refused on the headers: the message gives the Content-Length. A body
-            // read to the limit ends in "more than \(maximumSize) bytes" instead.
+            // read to the limit ends in "more than \(maximumByteCount) bytes" instead.
             #expect(error?.reason == .tooLarge)
-            #expect(error?.message == "The card has \(contentLength) bytes, more than \(ServerCard.maximumSize)")
+            #expect(error?.message == "The card has \(contentLength) bytes, more than \(ServerCard.maximumByteCount)")
         }
 
         // swift-corelibs-foundation cannot redirect a URLProtocol's request

@@ -11,18 +11,18 @@ let conformanceApps: [UIResource] = [
     try! UIResource(
         uri: viewURI, name: "weather-view", description: "The weather view",
         html: "<!DOCTYPE html><html><body>interop weather view</body></html>",
-        ui: UIResourceMeta(csp: .init(connectDomains: ["https://api.example.com"]), prefersBorder: true))
+        ui: UIResourceMetadata(csp: .init(connectDomains: ["https://api.example.com"]), prefersBorder: true))
 ]
 
 let appTools: [Tool] = {
     var show = Tool(
         name: "show_weather", description: "Shows the weather in a view",
         inputSchema: ["type": "object", "properties": ["city": ["type": "string"]]])
-    show.ui = ToolUIMeta(resourceURI: viewURI)
+    show.ui = UIToolMetadata(resourceURI: viewURI)
     var refresh = Tool(
         name: "refresh_weather", description: "Refreshes the weather view; for the view only",
         inputSchema: ["type": "object", "properties": [:]])
-    refresh.ui = ToolUIMeta(resourceURI: viewURI, visibility: [.app])
+    refresh.ui = UIToolMetadata(resourceURI: viewURI, visibility: [.app])
     return [show, refresh]
 }()
 

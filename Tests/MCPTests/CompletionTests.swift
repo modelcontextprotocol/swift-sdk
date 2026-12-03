@@ -117,7 +117,7 @@ struct CompletionTests {
     func testCompleteRequestInitialization() throws {
         let ref = CompletionReference.prompt(PromptReference(name: "code_review"))
         let argument = Complete.Parameters.Argument(name: "language", value: "py")
-        let request = Complete.request(.init(ref: ref, argument: argument))
+        let request = Complete.request(.init(reference: ref, argument: argument))
 
         #expect(request.method == "completion/complete")
         #expect(request.params.argument.name == "language")
@@ -130,7 +130,7 @@ struct CompletionTests {
         let argument = Complete.Parameters.Argument(name: "framework", value: "fla")
         let context = Complete.Parameters.Context(arguments: ["language": "python"])
 
-        let request = Complete.request(.init(ref: ref, argument: argument, context: context))
+        let request = Complete.request(.init(reference: ref, argument: argument, context: context))
 
         #expect(request.params.context != nil)
         #expect(request.params.context?.arguments["language"] == "python")
@@ -140,7 +140,7 @@ struct CompletionTests {
     func testCompleteRequestEncoding() throws {
         let ref = CompletionReference.prompt(PromptReference(name: "code_review"))
         let argument = Complete.Parameters.Argument(name: "language", value: "py")
-        let request = Complete.request(.init(ref: ref, argument: argument))
+        let request = Complete.request(.init(reference: ref, argument: argument))
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -197,7 +197,7 @@ struct CompletionTests {
         #expect(request.params.argument.name == "language")
         #expect(request.params.argument.value == "py")
 
-        if case .prompt(let promptRef) = request.params.ref {
+        if case .prompt(let promptRef) = request.params.reference {
             #expect(promptRef.name == "code_review")
         } else {
             Issue.record("Expected prompt reference")
@@ -295,7 +295,7 @@ struct CompletionTests {
             #expect(params.argument.name == "language")
             #expect(params.argument.value == "py")
 
-            if case .prompt(let promptRef) = params.ref {
+            if case .prompt(let promptRef) = params.reference {
                 #expect(promptRef.name == "code_review")
             } else {
                 Issue.record("Expected prompt reference")
@@ -348,7 +348,7 @@ struct CompletionTests {
             #expect(params.argument.name == "path")
             #expect(params.argument.value == "/usr/")
 
-            if case .resource(let resourceRef) = params.ref {
+            if case .resource(let resourceRef) = params.reference {
                 #expect(resourceRef.uri == "file:///{path}")
             } else {
                 Issue.record("Expected resource reference")
@@ -652,7 +652,7 @@ struct CompletionTests {
             capabilities: .init(completions: .init())
         )
 
-        let expectedMeta = Metadata(additionalFields: ["k": .string("v")])
+        let expectedMeta = Metadata(fields: ["k": .string("v")])
         await server.withMethodHandler(Complete.self) { _ in
             Complete.Result(
                 completion: .init(values: ["swift"], total: 1, hasMore: false),
@@ -681,5 +681,18 @@ struct CompletionTests {
 
         await client.disconnect()
         await server.stop()
+    }
+
+    @Test("Complete.Parameters reference encodes as ref on the wire and round-trips")
+    func testCompleteParametersReferenceWireKey() throws {
+        let params = Complete.Parameters(
+            reference: .prompt(PromptReference(name: "p")),
+            argument: .init(name: "a", value: "v")
+        )
+        let wire = try wireString(params)
+        #expect(wire == #"{"argument":{"name":"a","value":"v"},"ref":{"name":"p","type":"ref/prompt"}}"#)
+        #expect(!wire.contains("reference"))
+        let decoded = try JSONDecoder().decode(Complete.Parameters.self, from: Data(wire.utf8))
+        #expect(decoded == params)
     }
 }

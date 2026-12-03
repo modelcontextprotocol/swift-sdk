@@ -117,7 +117,7 @@ func cancelLongCall(_ client: Client, timeout: Duration = .seconds(5)) async thr
 /// Receives progress notifications for one call.
 func callWithProgress(_ client: Client, into updates: ProgressInbox) async throws -> [Tool.Content] {
     // snippet: progress
-    let token = ProgressToken.unique()
+    let token = ProgressToken.random
     await client.onNotification(ProgressNotification.self) { message in
         let params = message.params
         guard params.progressToken == token else { return }

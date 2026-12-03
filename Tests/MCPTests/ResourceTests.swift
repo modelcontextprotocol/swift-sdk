@@ -170,7 +170,7 @@ struct ResourceTests {
 
     @Test("resources/subscribe and resources/unsubscribe parameters round-trip with _meta")
     func testSubscriptionParametersMetaWire() throws {
-        let meta = Metadata(additionalFields: ["k": "v"])
+        let meta = Metadata(fields: ["k": "v"])
         let subscribe = SubscribeToResource.Parameters(uri: "a", meta: meta)
         let subscribeWire = try wireString(subscribe)
         #expect(subscribeWire == #"{"_meta":{"k":"v"},"uri":"a"}"#)
@@ -260,7 +260,7 @@ struct ResourceContentsBodyTests {
 
     @Test("The body initializer and the factories make the same item")
     func bodyInitializer() throws {
-        let meta = Metadata(additionalFields: ["vendor.example/k": "v"])
+        let meta = Metadata(fields: ["vendor.example/k": "v"])
         let text = Resource.Content(uri: "u", mimeType: "text/plain", body: .text("hi"), meta: meta)
         #expect(text == .text("hi", uri: "u", mimeType: "text/plain", meta: meta))
         let blob = Resource.Content(uri: "u", body: .blob(Data([1])))

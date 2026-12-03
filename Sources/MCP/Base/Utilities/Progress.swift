@@ -57,7 +57,7 @@ public enum ProgressNotification: Notification {
 /// Progress tokens can be either strings or integers, chosen by the sender
 /// of the request, and MUST be unique across all active requests; the
 /// receiver sends them back unchanged. Two tokens are the same token when
-/// their JSON values are: `.string("1")` and `.integer(1)` differ, and so do
+/// their JSON values are: `.string("1")` and `.number(1)` differ, and so do
 /// two strings with different Unicode scalars. Equality and hashing compare
 /// a string's scalars exactly, as ``ID`` does, unlike Swift `String`
 /// equality, which treats canonically equivalent spellings such as
@@ -70,14 +70,18 @@ public enum ProgressToken: Hashable, Codable, Sendable {
     /// A string token.
     case string(String)
     /// An integer token.
-    case integer(Int)
+    case number(Int)
+
+    /// Renamed to ``number(_:)``.
+    @available(*, unavailable, renamed: "number")
+    public static func integer(_ value: Int) -> ProgressToken { fatalError() }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         if let stringValue = try? container.decode(String.self) {
             self = .string(stringValue)
         } else if let intValue = try? container.decode(Int.self) {
-            self = .integer(intValue)
+            self = .number(intValue)
         } else {
             throw DecodingError.dataCorruptedError(
                 in: container,
@@ -91,15 +95,19 @@ public enum ProgressToken: Hashable, Codable, Sendable {
         switch self {
         case .string(let value):
             try container.encode(value)
-        case .integer(let value):
+        case .number(let value):
             try container.encode(value)
         }
     }
 
-    /// Creates a unique progress token using UUID.
-    public static func unique() -> ProgressToken {
+    /// Creates a random progress token using UUID.
+    public static var random: ProgressToken {
         .string(UUID().uuidString)
     }
+
+    /// Replaced by ``random``.
+    @available(*, unavailable, message: "Use ProgressToken.random")
+    public static func unique() -> ProgressToken { fatalError() }
 
     /// Returns whether two tokens are the same token: integers that are
     /// equal, or strings with the same Unicode scalars.
@@ -107,11 +115,11 @@ public enum ProgressToken: Hashable, Codable, Sendable {
     /// - Complexity: O(*n*), where *n* is the length of the strings in UTF-8.
     public static func == (lhs: ProgressToken, rhs: ProgressToken) -> Bool {
         switch (lhs, rhs) {
-        case (.integer(let lhs), .integer(let rhs)):
+        case (.number(let lhs), .number(let rhs)):
             return lhs == rhs
         case (.string(let lhs), .string(let rhs)):
             return lhs.isExactly(rhs)
-        case (.integer, .string), (.string, .integer):
+        case (.number, .string), (.string, .number):
             return false
         }
     }
@@ -120,7 +128,7 @@ public enum ProgressToken: Hashable, Codable, Sendable {
     /// tokens that are equal hash alike.
     public func hash(into hasher: inout Hasher) {
         switch self {
-        case .integer(let integer):
+        case .number(let integer):
             hasher.combine(0)
             hasher.combine(integer)
         case .string(let string):
@@ -158,7 +166,7 @@ public struct Metadata: Hashable, Codable, Sendable {
             if let stringValue = value.stringValue {
                 return .string(stringValue)
             } else if let intValue = value.intValue {
-                return .integer(intValue)
+                return .number(intValue)
             }
             return nil
         }
@@ -167,7 +175,7 @@ public struct Metadata: Hashable, Codable, Sendable {
                 switch token {
                 case .string(let s):
                     fields["progressToken"] = .string(s)
-                case .integer(let i):
+                case .number(let i):
                     fields["progressToken"] = .int(i)
                 }
             } else {
@@ -181,12 +189,16 @@ public struct Metadata: Hashable, Codable, Sendable {
     /// - Parameters:
     ///   - progressToken: Optional progress token for receiving progress notifications.
     ///     If specified, the caller is requesting out-of-band progress notifications for this request.
-    ///   - additionalFields: Optional dictionary of additional metadata fields.
+    ///   - fields: Optional dictionary of additional metadata fields.
     ///     These fields will be included in the `_meta` object alongside the progress token.
-    public init(progressToken: ProgressToken? = nil, additionalFields: [String: Value] = [:]) {
-        self.fields = additionalFields
+    public init(progressToken: ProgressToken? = nil, fields: [String: Value] = [:]) {
+        self.fields = fields
         self.progressToken = progressToken
     }
+
+    /// Renamed to ``init(progressToken:fields:)``.
+    @available(*, unavailable, renamed: "init(progressToken:fields:)")
+    public init(progressToken: ProgressToken? = nil, additionalFields: [String: Value] = [:]) { fatalError() }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()

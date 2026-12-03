@@ -235,7 +235,7 @@ struct ServerSnippetTests {
                 await client.withSamplingHandler { params in
                     await choices.add(params.toolChoice?.mode?.rawValue ?? "-")
                     // Call the tool first; answer once the result is there.
-                    if case .toolResult(let result)? = params.messages.last?.content.asArray.first,
+                    if case .toolResult(let result)? = params.messages.last?.content.blocks.first,
                         case .text(let weather)? = result.content.first
                     {
                         return .init(model: "m", stopReason: .endTurn, role: .assistant, content: .text("Go to \(weather)"))

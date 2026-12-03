@@ -1,60 +1,12 @@
 import Foundation
 
-/// A peer response could not be decoded as the result type of a request.
-public struct ResponseDecodingError: LocalizedError, Sendable, CustomStringConvertible {
-    /// The result type the request expected.
-    public let expectedType: String
-    /// The result received from the peer.
-    public let rawResult: Value
-    /// The error raised while decoding the result.
-    public let underlyingError: any Swift.Error
-
-    /// Creates the error for a result that did not decode as `expectedType`.
-    public init(expectedType: String, rawResult: Value, underlyingError: any Swift.Error) {
-        self.expectedType = expectedType
-        self.rawResult = rawResult
-        self.underlyingError = underlyingError
-    }
-
-    /// The expected type and the decoding error, without the result.
-    public var description: String {
-        "Could not decode the result as \(expectedType): \(Self.summary(of: underlyingError))"
-    }
-
-    /// The same summary for `localizedDescription`.
-    public var errorDescription: String? { description }
-
-    /// A `DecodingError` as its coding path and debug description, such as
-    /// `content[0].text: Expected to decode String but found a number instead.`;
-    /// any other error as it prints.
-    private static func summary(of error: any Swift.Error) -> String {
-        guard let error = error as? DecodingError else { return "\(error)" }
-        let context: DecodingError.Context
-        switch error {
-        case .typeMismatch(_, let c), .valueNotFound(_, let c), .keyNotFound(_, let c), .dataCorrupted(let c):
-            context = c
-        @unknown default:
-            return "\(error)"
-        }
-        var path = ""
-        for key in context.codingPath {
-            if let index = key.intValue {
-                path += "[\(index)]"
-            } else {
-                path += path.isEmpty ? key.stringValue : ".\(key.stringValue)"
-            }
-        }
-        return path.isEmpty ? context.debugDescription : "\(path): \(context.debugDescription)"
-    }
-}
-
 /// Decodes a wire result and retains the raw value when decoding fails.
 func decodeResponseResult<T: Decodable>(_ value: Value, as type: T.Type = T.self) throws -> T {
     do {
         return try T(decoding: value)
     } catch {
-        throw ResponseDecodingError(
-            expectedType: String(reflecting: type), rawResult: value, underlyingError: error)
+        throw ResultDecodingError(
+            expectedTypeName: String(reflecting: type), rawResult: value, underlyingError: error)
     }
 }
 

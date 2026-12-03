@@ -43,8 +43,8 @@ struct TaskResultDecodingTests {
         do {
             _ = try await client.waitForTaskResult(id: "t1")
             Issue.record("Expected a response decoding error")
-        } catch let error as ResponseDecodingError {
-            #expect(error.expectedType == String(reflecting: CallTool.Result.self))
+        } catch let error as ResultDecodingError {
+            #expect(error.expectedTypeName == String(reflecting: CallTool.Result.self))
             #expect(error.rawResult == malformed)
             #expect(error.underlyingError is DecodingError)
             #expect(!error.description.contains("private tool output"))
@@ -74,8 +74,8 @@ struct TaskResultDecodingTests {
         do {
             _ = try await client.taskHandle(id: "t1").result()
             Issue.record("Expected a response decoding error")
-        } catch let error as ResponseDecodingError {
-            #expect(error.expectedType == String(reflecting: CallTool.Result.self))
+        } catch let error as ResultDecodingError {
+            #expect(error.expectedTypeName == String(reflecting: CallTool.Result.self))
             #expect(error.rawResult == malformed)
             #expect(error.underlyingError is DecodingError)
             #expect(!error.localizedDescription.contains("private tool output"))
@@ -594,7 +594,7 @@ struct StatelessTaskServerTests {
     func discover() async throws {
         let server = try await TaskServer()
         defer { Task { await server.stop() } }
-        let result = try await server.result(ServerDiscover.name)
+        let result = try await server.result(DiscoverServer.name)
         let capabilities = result["capabilities"]?.objectValue
         #expect(capabilities?["extensions"]?.objectValue?[ExtensionID.tasks] == [:])
         #expect(capabilities?["tasks"] == nil)
@@ -814,7 +814,7 @@ struct StatelessTaskServerTests {
             TaskRecord(
                 id: "task-K", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
                 status: .completed, createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10),
-                result: try Value(CallTool.Result(content: [.text(text: "stored")]))))
+                result: try Value(encoding: CallTool.Result(content: [.text(text: "stored")]))))
         let server = try await TaskServer(manager: manager)
         defer { Task { await server.stop() } }
 
@@ -1171,7 +1171,7 @@ struct StatelessTaskServerTests {
         let reply = try await wire.send(
             message(id: 1, method: GetTask.name, params: ["taskId": "x"], capabilities: tasksCapabilities))
         #expect(reply.first?.objectValue?["error"]?.objectValue?["code"] == -32601)
-        let discover = try await wire.send(message(id: 2, method: ServerDiscover.name, capabilities: [:]))
+        let discover = try await wire.send(message(id: 2, method: DiscoverServer.name, capabilities: [:]))
         #expect(
             discover.first?.objectValue?["result"]?.objectValue?["capabilities"]?.objectValue?["extensions"] == nil)
     }
@@ -2184,7 +2184,7 @@ struct TaskNotificationTests {
         let id = try #require(try await server.call("slow", ["seconds": 30])["taskId"])
         let listen = try await server.wire.send(
             message(
-                id: 500, method: SubscriptionsListen.name,
+                id: 500, method: OpenSubscriptionStream.name,
                 params: ["notifications": ["taskIds": [id, "nope", id]]], capabilities: tasksCapabilities))
         let ack = try #require(listen.first?.objectValue)
         #expect(ack["method"] == "notifications/subscriptions/acknowledged")
@@ -2209,7 +2209,7 @@ struct TaskNotificationTests {
         let id = try #require(try await server.call("slow", ["seconds": 30])["taskId"]?.stringValue)
         _ = try await server.wire.send(
             message(
-                id: 500, method: SubscriptionsListen.name,
+                id: 500, method: OpenSubscriptionStream.name,
                 params: ["notifications": ["taskIds": [.string(id)]]], capabilities: tasksCapabilities))
         try await manager.complete(id: id, with: TaskServer.dataResult)
         let note = try await sentMessage(server.wire) {
@@ -2228,7 +2228,7 @@ struct TaskNotificationTests {
         defer { Task { await server.stop() } }
         #expect(
             try await server.errorCode(
-                SubscriptionsListen.name, ["notifications": ["taskIds": ["x"]]], capabilities: [:]) == -32021)
+                OpenSubscriptionStream.name, ["notifications": ["taskIds": ["x"]]], capabilities: [:]) == -32021)
     }
 
     @Test("A status notification wakes the client before the poll interval")
@@ -2394,7 +2394,7 @@ private struct LatePeer {
                 "capabilities": ["tools": [:], "tasks": ["cancel": [:], "requests": ["tools": ["call": [:]]]]],
                 "serverInfo": ["name": "peer", "version": "1"],
             ]
-        case ServerDiscover.name:
+        case DiscoverServer.name:
             return [
                 "resultType": "complete", "supportedVersions": .array([.string(revision)]),
                 "capabilities": ["tools": [:], "extensions": [ExtensionID.tasks: [:]]],
@@ -2904,7 +2904,7 @@ struct ClientTaskEdgeTests {
                 taskID: params.taskID, status: params.taskID == "done" ? .completed : .failed, createdAt: stamp,
                 lastUpdatedAt: stamp)
             if params.taskID == "done" {
-                task.result = try Value(CallTool.Result(content: [.text(text: "stored")]))
+                task.result = try Value(encoding: CallTool.Result(content: [.text(text: "stored")]))
             } else {
                 task.error = .invalidParams("bad input")
             }

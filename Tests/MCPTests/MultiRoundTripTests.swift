@@ -124,7 +124,7 @@ struct MultiRoundTripWireTests {
             "model": .sampling(.init(messages: [.user(.text("Hi"))], maxTokens: 5)),
             "roots": .listRoots,
         ]
-        let value = try Value(requests)
+        let value = try Value(encoding: requests)
         #expect(value.objectValue?["name"]?.objectValue?["method"] == "elicitation/create")
         #expect(value.objectValue?["model"]?.objectValue?["method"] == "sampling/createMessage")
         #expect(value.objectValue?["roots"] == ["method": "roots/list", "params": [:]])
@@ -148,14 +148,14 @@ struct MultiRoundTripWireTests {
         #expect(responses["b"]?.sampling?.model == "m")
         #expect(responses["c"]?.roots?.first?.uri == "file:///x")
         // Plain results on the wire.
-        #expect(try Value(responses["a"]!) == ["action": "accept", "content": ["name": "Ada"]])
+        #expect(try Value(encoding: responses["a"]!) == ["action": "accept", "content": ["name": "Ada"]])
     }
 
     @Test("Input-required results carry resultType and no content")
     func testInputRequiredResultCoding() throws {
         let result = CallTool.Result.inputRequired(["x": .listRoots], requestState: "s")
         #expect(result.resultType == .inputRequired)
-        let value = try Value(result)
+        let value = try Value(encoding: result)
         #expect(
             value == [
                 "resultType": "input_required", "inputRequests": ["x": ["method": "roots/list", "params": [:]]],
@@ -168,7 +168,7 @@ struct MultiRoundTripWireTests {
         // A result without resultType is complete.
         let complete = try CallTool.Result(decoding: ["content": []])
         #expect(complete.resultType == .complete)
-        #expect(try Value(complete).objectValue?["resultType"] == nil)
+        #expect(try Value(encoding: complete).objectValue?["resultType"] == nil)
         #expect(try CallTool.Result(decoding: ["resultType": "complete", "content": []]) == CallTool.Result())
 
         let prompt = try GetPrompt.Result(decoding: ["resultType": "input_required", "requestState": "p"])
@@ -181,7 +181,7 @@ struct MultiRoundTripWireTests {
     func testParameterCoding() throws {
         let params = CallTool.Parameters(
             name: "t", inputResponses: ["a": .elicitation(.init(action: .decline))], requestState: "s")
-        let value = try Value(params)
+        let value = try Value(encoding: params)
         #expect(value.objectValue?["inputResponses"] == ["a": ["action": "decline"]])
         #expect(value.objectValue?["requestState"] == "s")
         #expect(try CallTool.Parameters(decoding: value) == params)

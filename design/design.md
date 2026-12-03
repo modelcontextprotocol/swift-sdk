@@ -84,7 +84,7 @@ The fixtures and examples build with the package, so `swift build` compiles ever
 
 | Directory | Contents |
 |---|---|
-| `Base/` | JSON-RPC envelope (`Messages.swift`), `Value`, `ID`, `MCPError`, `Version` and `ProtocolProfile`, `MetaKey`, `ResultType` and cache types, `ServerDiscover`, `SubscriptionsListen`, MRTR wire types, `Initialize` |
+| `Base/` | JSON-RPC envelope (`Messages.swift`), `Value`, `ID`, `MCPError`, `Version` and `ProtocolProfile`, `MetaKey`, `ResultType` and cache types, `DiscoverServer`, `OpenSubscriptionStream`, MRTR wire types, `Initialize` |
 | `Base/Transports/` | `Transport` implementations: `StdioTransport`, `HTTPClientTransport`, `InMemoryTransport`, `NetworkTransport` (Network.framework), `MCPRequestHeaders` |
 | `Base/Transports/HTTPServer/` | `StatefulHTTPServerTransport`, `StatelessHTTPServerTransport`, `HTTPRequest`/`HTTPResponse`, the validation pipeline (origin, accept, content type, protocol version, session, bearer token, protected resource metadata) |
 | `Base/Authorization/` | OAuth 2.1 client: `OAuthAuthorizer` and its components |

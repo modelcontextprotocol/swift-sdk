@@ -244,7 +244,7 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
                 maxTokens: 100
             )
 
-            let responseText = samplingResult?.content.asArray
+            let responseText = samplingResult?.content.blocks
                 .compactMap { block -> String? in
                     if case .text(let text) = block {
                         return text
@@ -466,8 +466,8 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
         let dynamic = await state.dynamicPromptListed
         let listed: [Prompt] = [
             Prompt(name: "test_simple_prompt", description: "A simple prompt without arguments"),
-            Prompt(name: "test_prompt_with_arguments", description: "A prompt that accepts arguments", arguments: [Prompt.Argument(name: "arg1", description: "First test argument", required: true), Prompt.Argument(name: "arg2", description: "Second test argument", required: true)]),
-            Prompt(name: "test_prompt_with_embedded_resource", description: "A prompt that includes embedded resources", arguments: [Prompt.Argument(name: "resourceUri", description: "URI of the resource to embed", required: true)]),
+            Prompt(name: "test_prompt_with_arguments", description: "A prompt that accepts arguments", arguments: [Prompt.Argument(name: "arg1", description: "First test argument", isRequired: true), Prompt.Argument(name: "arg2", description: "Second test argument", isRequired: true)]),
+            Prompt(name: "test_prompt_with_embedded_resource", description: "A prompt that includes embedded resources", arguments: [Prompt.Argument(name: "resourceUri", description: "URI of the resource to embed", isRequired: true)]),
             Prompt(name: "test_prompt_with_image", description: "A prompt with image content"),
         ]
         return .init(prompts: listed + [inputRequiredPrompt] + (dynamic ? [Prompt(name: "test_dynamic_prompt", description: "Listed after test_trigger_prompt_change")] : []))

@@ -48,12 +48,12 @@ public struct AppResourceContents: Hashable, Sendable {
     public var html: String
     /// The effective metadata: the content item's `_meta.ui`, or the
     /// `resources/list` entry's when the content item has none.
-    public var ui: UIResourceMeta?
+    public var ui: UIResourceMetadata?
     /// The content item as the server sent it.
     public var content: Resource.Content
 
     /// Creates the contents of a view.
-    public init(uri: String, html: String, ui: UIResourceMeta? = nil, content: Resource.Content) {
+    public init(uri: String, html: String, ui: UIResourceMetadata? = nil, content: Resource.Content) {
         self.uri = uri
         self.html = html
         self.ui = ui
@@ -62,7 +62,7 @@ public struct AppResourceContents: Hashable, Sendable {
 
     /// The Content Security Policy for the view, from ``ui``.
     public var contentSecurityPolicy: String {
-        ui?.contentSecurityPolicy ?? UIResourceMeta.CSP.restrictiveDefault
+        ui?.contentSecurityPolicy ?? UIResourceMetadata.CSP.restrictiveDefault
     }
 }
 
@@ -86,7 +86,7 @@ extension Client {
     ///
     /// - Throws: ``AppResourceError`` when `uri` is not a `ui://` URI (in
     ///   lowercase, as ``UIResource`` requires), or the content is not an
-    ///   HTML view; ``ResponseDecodingError`` when the server's content item
+    ///   HTML view; ``ResultDecodingError`` when the server's content item
     ///   has neither `text` nor `blob`, has both, or has a `blob` that is not
     ///   base64; the server's error otherwise.
     public func readAppResource(uri: String, listing: Resource? = nil) async throws -> AppResourceContents {

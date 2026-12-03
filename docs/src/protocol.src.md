@@ -383,7 +383,7 @@ The server answers on the request's stream:
 
 1. `notifications/subscriptions/acknowledged` first, with the honored subset of the filter. The server honors a list-change kind only when it declares `listChanged` for that feature, resource URIs only when it declares `resources.subscribe`, and `taskIds` (the tasks extension) only for the caller's own tasks of a server with [tasks](server.md#tasks). Kinds it does not honor are omitted. A filter with `taskIds` from a client that did not declare the tasks extension is refused with -32021.
 2. Every matching notification, each with `_meta["io.modelcontextprotocol/subscriptionId"]` set to the listen request's JSON-RPC id.
-3. A `SubscriptionsListen.Result` (with the same `subscriptionId` in `_meta`) when the server ends the stream gracefully, with `closeSubscriptions()` or `stop()`. On stdio and other message-stream transports a `notifications/cancelled` for the listen request follows it; over HTTP the end of the response is the teardown. `stop()` waits until both are sent before it disconnects the transport. A stream the client cancelled gets neither.
+3. An `OpenSubscriptionStream.Result` (with the same `subscriptionId` in `_meta`) when the server ends the stream gracefully, with `closeSubscriptions()` or `stop()`. On stdio and other message-stream transports a `notifications/cancelled` for the listen request follows it; over HTTP the end of the response is the teardown. `stop()` waits until both are sent before it disconnects the transport. A stream the client cancelled gets neither.
 
 The server keeps the newest 256 events per stream when the client reads slowly. The events are refetch triggers, so dropping older ones loses no state.
 
@@ -678,7 +678,7 @@ A requester asks for progress by putting a `progressToken` in the request's `_me
 
 %include Examples/Snippets/Protocol/Utilities.swift progress-server
 
-The client registers a handler for `ProgressNotification` and sets the token with `Metadata(progressToken:)`. `ProgressToken.unique()` makes a UUID token.
+The client registers a handler for `ProgressNotification` and sets the token with `Metadata(progressToken:)`. `ProgressToken.random` makes a UUID token.
 
 %include Examples/Snippets/Protocol/Utilities.swift progress-client
 

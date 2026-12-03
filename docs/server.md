@@ -190,7 +190,7 @@ The factories with a `metadata:` label, such as `.text(_:metadata:)`, are deprec
 
 ### Structured content
 
-A tool with an `outputSchema` returns its data in `structuredContent`. `CallTool.Result(content:structuredContent:isError:meta:)` takes any `Codable` value and throws if it cannot be encoded. It converts the value with `Value(_:)`, which sends strings as written. A `Value` that you pass is kept as is. Send the same data as text too, for clients that read only `content`.
+A tool with an `outputSchema` returns its data in `structuredContent`. `CallTool.Result(content:structuredContent:isError:meta:)` takes any `Codable` value and throws if it cannot be encoded. It converts the value with `Value(encoding:)`, which sends strings as written. A `Value` that you pass is kept as is. Send the same data as text too, for clients that read only `content`.
 
 ```swift
 struct Forecast: Codable, Sendable {
@@ -399,7 +399,7 @@ let reviewPrompt = Prompt(
     title: "Code review",
     description: "Asks the model to review a change",
     arguments: [
-        .init(name: "language", description: "Programming language", required: true),
+        .init(name: "language", description: "Programming language", isRequired: true),
         .init(name: "focus", description: "What to look at first"),
     ])
 
@@ -411,7 +411,7 @@ func registerPrompts(on server: Server) async {
         guard params.name == reviewPrompt.name else {
             throw MCPError.invalidParams("Unknown prompt: \(params.name)")
         }
-        // The SDK does not check `required`: validate arguments here.
+        // The SDK does not check `isRequired`: validate arguments here.
         guard let language = params.arguments?["language"] else {
             throw MCPError.invalidParams("Missing required argument: language")
         }
@@ -427,7 +427,7 @@ func registerPrompts(on server: Server) async {
 ```
 
 - `params.arguments` is a `[String: String]?`.
-- `Prompt.Argument.required` is information for the client. The SDK does not enforce it. Throw `MCPError.invalidParams` (-32602) for a missing argument or an unknown prompt.
+- `Prompt.Argument.isRequired` is information for the client. The SDK does not enforce it. Throw `MCPError.invalidParams` (-32602) for a missing argument or an unknown prompt.
 - At 2026-07-28 `prompts/get` without the `prompts` capability fails with -32601.
 
 ### Prompt message content
@@ -730,7 +730,7 @@ func adviseTravel(_ params: CallTool.Parameters, maxRounds: Int = 4) throws -> C
     }
     if let reply = params.inputResponses?["model"]?.sampling {
         guard reply.stopReason == .toolUse else {
-            let answer = reply.content.asArray.compactMap { block -> Tool.Content? in
+            let answer = reply.content.blocks.compactMap { block -> Tool.Content? in
                 if case .text(let text) = block { return .text(text: text) }
                 return nil
             }
@@ -738,7 +738,7 @@ func adviseTravel(_ params: CallTool.Parameters, maxRounds: Int = 4) throws -> C
         }
         history.append(.assistant(reply.content))
         // One tool result for each tool use, and no other content.
-        let results = reply.content.asArray.compactMap { block -> Sampling.Message.Content.ContentBlock? in
+        let results = reply.content.blocks.compactMap { block -> Sampling.Message.Content.ContentBlock? in
             guard case .toolUse(let call) = block else { return nil }
             let city = call.input["city"]?.stringValue ?? ""
             return .toolResult(.init(toolUseID: call.id, content: [.text(currentWeather(in: city))]))
@@ -1137,16 +1137,16 @@ func makeWeatherAppServer() async throws -> Server {
     let dashboard = try UIResource(
         uri: "ui://weather/dashboard.html", name: "dashboard", title: "Weather dashboard",
         html: "<!DOCTYPE html><html><body><div id=\"weather\"></div></body></html>",
-        ui: UIResourceMeta(csp: .init(connectDomains: ["https://api.weather.example"]), prefersBorder: true))
+        ui: UIResourceMetadata(csp: .init(connectDomains: ["https://api.weather.example"]), prefersBorder: true))
     await server.withAppResources([dashboard])
 
     var weather = Tool(
         name: "get_weather", description: "Current weather for a city",
         inputSchema: ["type": "object", "properties": ["city": ["type": "string"]], "required": ["city"]])
-    weather.ui = ToolUIMeta(resourceURI: dashboard.uri)
+    weather.ui = UIToolMetadata(resourceURI: dashboard.uri)
     var refresh = Tool(
         name: "refresh_dashboard", description: "Reloads the dashboard data", inputSchema: ["type": "object"])
-    refresh.ui = ToolUIMeta(resourceURI: dashboard.uri, visibility: [.app])
+    refresh.ui = UIToolMetadata(resourceURI: dashboard.uri, visibility: [.app])
     let tools = [weather, refresh]
 
     await server.withMethodHandler(ListTools.self) { _ in .init(tools: tools) }
@@ -1169,7 +1169,7 @@ The server then:
 
 `UIResource(uri:name:title:description:html:ui:)` throws `UIResource.ValidationError` for a URI that does not start with `ui://` in lowercase. A later view with the URI of an earlier one replaces it. Call `withAppResources` again to replace the views, then send a `ResourceListChangedNotification`, and declare `resources: .init(listChanged: true)` when you create the server: `withAppResources` declares `resources` without it, and listen streams carry the notification only when it is declared.
 
-`UIResourceMeta` is the view's configuration:
+`UIResourceMetadata` is the view's configuration:
 
 | Field | What the host does with it |
 |---|---|
@@ -1178,7 +1178,7 @@ The server then:
 | `domain` | A dedicated origin for the view, in a format that the host defines |
 | `prefersBorder` | Shows a border and background, or not. Without it, the host decides |
 
-`Tool.ui` is the tool's `ToolUIMeta`: `resourceURI`, and `visibility`. Without `visibility`, the agent and the view can both call the tool. `[.app]` hides the tool from the agent, for tools that only the view calls; `[.model]` keeps the view from calling it. The setter keeps the other keys of `_meta`.
+`Tool.ui` is the tool's `UIToolMetadata`: `resourceURI`, and `visibility`. Without `visibility`, the agent and the view can both call the tool. `[.app]` hides the tool from the agent, for tools that only the view calls; `[.model]` keeps the view from calling it. The setter keeps the other keys of `_meta`.
 
 A tool result must make sense without the view: give it `content` with text, for hosts without views, and put the data that the view reads in `structuredContent`. `Server.currentHandlerContext?.clientUISettings` is the extension settings that the client declared, if any. A server can give tools their `ui` only for clients that render views, but at 2026-07-28 a `tools/list` result that differs by client should have the `.private` [cache scope](#cacheable-results). It is simpler to list the same tools for every client.
 
@@ -1284,7 +1284,7 @@ func makeCachingServer() -> Server {
         configuration: .init(
             cacheHints: [
                 ListTools.name: CacheHint(timeToLive: .seconds(60), scope: .public),
-                ServerDiscover.name: CacheHint(timeToLive: .seconds(300), scope: .public),
+                DiscoverServer.name: CacheHint(timeToLive: .seconds(300), scope: .public),
             ],
             defaultCacheHint: CacheHint(timeToLive: .seconds(5), scope: .private)))
 }
@@ -1311,7 +1311,7 @@ func registerCachedRead(on server: Server) async {
 
 ## Completion
 
-A server can suggest values for prompt arguments and resource template variables as the user types. Declare the `completions` capability and register a `completion/complete` handler. `params.ref` names the prompt (`.prompt`) or template (`.resource`), `params.argument` has the name and the partial value, and `params.context?.arguments` has the arguments already resolved.
+A server can suggest values for prompt arguments and resource template variables as the user types. Declare the `completions` capability and register a `completion/complete` handler. `params.reference` names the prompt (`.prompt`) or template (`.resource`), `params.argument` has the name and the partial value, and `params.context?.arguments` has the arguments already resolved.
 
 ```swift
 func registerCompletions(on server: Server) async {
@@ -1320,7 +1320,7 @@ func registerCompletions(on server: Server) async {
     await server.withMethodHandler(Complete.self) { params in
         let prefix = params.argument.value.lowercased()
         let candidates: [String]
-        switch params.ref {
+        switch params.reference {
         case .prompt(let prompt) where prompt.name == "code_review" && params.argument.name == "language":
             candidates = languages
         case .resource(let template) where template.uri == "file:///project/{path}":

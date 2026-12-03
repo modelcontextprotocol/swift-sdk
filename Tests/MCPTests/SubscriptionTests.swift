@@ -315,15 +315,15 @@ struct SubscriptionTests {
     func testWire() throws {
         let filter = SubscriptionFilter(toolsListChanged: true, resourceSubscriptions: ["test://a"])
         expectWire(
-            try Value(filter),
+            try Value(encoding: filter),
             matches: try wireJSON(#"{"toolsListChanged":true,"resourceSubscriptions":["test://a"]}"#))
         var meta = Metadata()
         meta.subscriptionID = .number(7)
         let ack = Message<SubscriptionsAcknowledgedNotification>(
-            method: SubscriptionsAcknowledgedNotification.name, params: .init(notifications: filter),
+            .init(notifications: filter),
             meta: meta)
         expectWire(
-            try Value(ack),
+            try Value(encoding: ack),
             matches: try wireJSON(
                 #"{"method":"notifications/subscriptions/acknowledged","params":{"notifications":{"toolsListChanged":true,"resourceSubscriptions":["test://a"]},"_meta":{"io.modelcontextprotocol/subscriptionId":7}}}"#
             ))

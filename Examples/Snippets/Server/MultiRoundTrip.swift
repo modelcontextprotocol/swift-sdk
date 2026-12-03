@@ -75,7 +75,7 @@ func adviseTravel(_ params: CallTool.Parameters, maxRounds: Int = 4) throws -> C
     }
     if let reply = params.inputResponses?["model"]?.sampling {
         guard reply.stopReason == .toolUse else {
-            let answer = reply.content.asArray.compactMap { block -> Tool.Content? in
+            let answer = reply.content.blocks.compactMap { block -> Tool.Content? in
                 if case .text(let text) = block { return .text(text: text) }
                 return nil
             }
@@ -83,7 +83,7 @@ func adviseTravel(_ params: CallTool.Parameters, maxRounds: Int = 4) throws -> C
         }
         history.append(.assistant(reply.content))
         // One tool result for each tool use, and no other content.
-        let results = reply.content.asArray.compactMap { block -> Sampling.Message.Content.ContentBlock? in
+        let results = reply.content.blocks.compactMap { block -> Sampling.Message.Content.ContentBlock? in
             guard case .toolUse(let call) = block else { return nil }
             let city = call.input["city"]?.stringValue ?? ""
             return .toolResult(.init(toolUseID: call.id, content: [.text(currentWeather(in: city))]))

@@ -38,7 +38,7 @@ private func result(_ id: String, _ text: String = "ok") -> Sampling.Message.Con
 
 /// The user message with one tool result for each tool use in `content`.
 private func toolResults(for content: Sampling.Message.Content) -> Sampling.Message {
-    let results = content.asArray.compactMap { block -> Sampling.Message.Content.ContentBlock? in
+    let results = content.blocks.compactMap { block -> Sampling.Message.Content.ContentBlock? in
         guard case .toolUse(let call) = block else { return nil }
         return result(call.id, weather(call.input["city"]?.stringValue ?? ""))
     }
@@ -76,7 +76,7 @@ private func makeServer(configuration: Server.Configuration = .default) async ->
             history.append(.assistant(first.content))
             history.append(toolResults(for: first.content))
             let second = try await server.requestSampling(messages: history, maxTokens: 1000, tools: [weatherTool])
-            return .init(content: [.text(text: second.content.asArray.first.flatMap(textOf) ?? "")])
+            return .init(content: [.text(text: second.content.blocks.first.flatMap(textOf) ?? "")])
         case "agent":
             var history: [Sampling.Message] = [.user(.text(question))]
             if let state = params.requestState {
@@ -84,7 +84,7 @@ private func makeServer(configuration: Server.Configuration = .default) async ->
             }
             if let reply = params.inputResponses?["model"]?.sampling {
                 guard reply.stopReason == .toolUse else {
-                    return .init(content: [.text(text: reply.content.asArray.first.flatMap(textOf) ?? "")])
+                    return .init(content: [.text(text: reply.content.blocks.first.flatMap(textOf) ?? "")])
                 }
                 history.append(.assistant(reply.content))
                 history.append(toolResults(for: reply.content))
@@ -143,7 +143,7 @@ private func callText(_ result: CallTool.Result) -> String? {
 }
 
 private func sampleArguments(_ params: CreateSamplingMessage.Parameters) throws -> [String: Value] {
-    ["params": try Value(params)]
+    ["params": try Value(encoding: params)]
 }
 
 private let toolsCapability = Client.Capabilities(sampling: .init(tools: .init()))
@@ -236,9 +236,9 @@ struct SamplingToolMessageRuleTests {
     @Test("ToolChoice(mode: .none) is the none mode, not the default")
     func toolChoiceNone() throws {
         #expect(CreateSamplingMessage.ToolChoice(mode: .none).mode == CreateSamplingMessage.ToolChoice.Mode.none)
-        #expect(try Value(CreateSamplingMessage.ToolChoice(mode: .none)) == ["mode": "none"])
-        #expect(try Value(CreateSamplingMessage.ToolChoice(mode: .required)) == ["mode": "required"])
-        #expect(try Value(CreateSamplingMessage.ToolChoice()) == [:])
+        #expect(try Value(encoding: CreateSamplingMessage.ToolChoice(mode: .none)) == ["mode": "none"])
+        #expect(try Value(encoding: CreateSamplingMessage.ToolChoice(mode: .required)) == ["mode": "required"])
+        #expect(try Value(encoding: CreateSamplingMessage.ToolChoice()) == [:])
     }
 
     @Test("Tools and context need their sub-capabilities")

@@ -99,8 +99,8 @@ public enum InputRequest: Hashable, Sendable {
     /// The `params` of the request.
     func params() throws -> Value {
         switch self {
-        case .elicitation(let params): return try Value(params)
-        case .sampling(let params): return try Value(params)
+        case .elicitation(let params): return try Value(encoding: params)
+        case .sampling(let params): return try Value(encoding: params)
         case .listRoots: return [:]
         case .unknown(_, let params): return params
         }

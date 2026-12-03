@@ -288,7 +288,7 @@ struct ClientReceiveLoopTerminationTests {
         #expect(await client.notificationStream == nil)
         // The failed listen stream is not reopened on the closed connection.
         try await Task.sleep(for: Client.notificationStreamBaseDelay + .milliseconds(300))
-        #expect(await transport.sentMethods.filter { $0 == SubscriptionsListen.name }.count == 1)
+        #expect(await transport.sentMethods.filter { $0 == OpenSubscriptionStream.name }.count == 1)
 
         await client.disconnect()
     }
@@ -299,7 +299,7 @@ struct ClientReceiveLoopTerminationTests {
         let client = Client(name: "TestClient", version: "1.0")
 
         let connecting = Task { try await client.connect(transport: transport) }
-        try await transport.waitUntilSent(ServerDiscover.name)
+        try await transport.waitUntilSent(DiscoverServer.name)
         await transport.finishStream()
 
         let result = await outcome(within: Self.completionLimit) { try await connecting.value }

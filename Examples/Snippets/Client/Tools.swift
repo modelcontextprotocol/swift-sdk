@@ -92,7 +92,7 @@ func renderGreeting(_ client: Client) async throws -> [String] {
     // snippet: prompts
     let prompts = try await client.listPrompts().prompts
     for prompt in prompts {
-        let required = prompt.arguments?.filter { $0.required == true }.map(\.name) ?? []
+        let required = prompt.arguments?.filter { $0.isRequired == true }.map(\.name) ?? []
         print("\(prompt.name), required arguments: \(required)")
     }
 

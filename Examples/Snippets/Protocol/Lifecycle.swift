@@ -72,14 +72,14 @@ func connectAutomatically(server: Server) async throws -> String {
 }
 
 /// The `_meta` envelope of a stateless request, built by hand.
-func statelessEnvelope() -> Request<ServerDiscover> {
+func statelessEnvelope() -> Request<DiscoverServer> {
     // snippet: lifecycle-meta-keys
     var meta = Metadata()
     meta.protocolVersion = Version.v2026_07_28
     meta.clientCapabilities = Client.Capabilities()
     meta.clientInfo = Client.Info(name: "raw-client", version: "1.0.0")
     meta.logLevel = .info
-    let request = ServerDiscover.request(.init(), meta: meta)
+    let request = DiscoverServer.request(.init(), meta: meta)
 
     print(request.meta?[MetaKey.protocolVersion] ?? "")  // "2026-07-28"
     // endsnippet

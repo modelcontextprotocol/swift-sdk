@@ -20,7 +20,7 @@ struct MetaFieldsTests {
 
     @Test("Tool encoding and decoding with general fields")
     func testToolGeneralFields() throws {
-        let meta = Metadata(additionalFields: [
+        let meta = Metadata(fields: [
             "vendor.example/outputTemplate": .string("ui://widget/kanban-board.html")
         ])
 
@@ -28,7 +28,7 @@ struct MetaFieldsTests {
             name: "kanban-board",
             title: "Kanban Board",
             description: "Display kanban widget",
-            inputSchema: try Value(["type": "object"]),
+            inputSchema: try Value(encoding: ["type": "object"]),
             meta: meta
         )
 
@@ -49,7 +49,7 @@ struct MetaFieldsTests {
 
     @Test("Meta keys allow nested prefixes")
     func testMetaKeyNestedPrefixes() throws {
-        let meta = Metadata(additionalFields: [
+        let meta = Metadata(fields: [
             "vendor.example/toolInvocation/invoking": .bool(true)
         ])
 
@@ -71,7 +71,7 @@ struct MetaFieldsTests {
 
     @Test("Resource content encodes meta")
     func testResourceContentGeneralFields() throws {
-        let meta = Metadata(additionalFields: [
+        let meta = Metadata(fields: [
             "vendor.example/widgetPrefersBorder": .bool(true)
         ])
 
@@ -94,7 +94,7 @@ struct MetaFieldsTests {
 
     @Test("Initialize.Result encoding with meta")
     func testInitializeResultGeneralFields() throws {
-        let meta = Metadata(additionalFields: ["vendor.example/build": .string("v1.0.0")])
+        let meta = Metadata(fields: ["vendor.example/build": .string("v1.0.0")])
 
         let result = Initialize.Result(
             protocolVersion: "2024-11-05",
@@ -116,12 +116,12 @@ struct MetaFieldsTests {
 
     @Test("ListTools.Result encoding with meta")
     func testListToolsResultGeneralFields() throws {
-        let meta = Metadata(additionalFields: ["vendor.example/page": .int(1)])
+        let meta = Metadata(fields: ["vendor.example/page": .int(1)])
 
         let tool = Tool(
             name: "test",
             description: "A test tool",
-            inputSchema: try Value(["type": "object"])
+            inputSchema: try Value(encoding: ["type": "object"])
         )
 
         let result = ListTools.Result(
@@ -142,7 +142,7 @@ struct MetaFieldsTests {
 
     @Test("CallTool.Result encoding with meta")
     func testCallToolResultGeneralFields() throws {
-        let meta = Metadata(additionalFields: ["vendor.example/executionTime": .int(150)])
+        let meta = Metadata(fields: ["vendor.example/executionTime": .int(150)])
 
         let result = CallTool.Result(
             content: [.text(text: "Result data")],
@@ -162,7 +162,7 @@ struct MetaFieldsTests {
 
     @Test("ListResources.Result encoding with meta")
     func testListResourcesResultGeneralFields() throws {
-        let meta = Metadata(additionalFields: ["vendor.example/cacheControl": .string("max-age=3600")])
+        let meta = Metadata(fields: ["vendor.example/cacheControl": .string("max-age=3600")])
 
         let resource = Resource(
             name: "test.txt",
@@ -189,7 +189,7 @@ struct MetaFieldsTests {
 
     @Test("ReadResource.Result encoding with meta")
     func testReadResourceResultGeneralFields() throws {
-        let meta = Metadata(additionalFields: ["vendor.example/encoding": .string("utf-8")])
+        let meta = Metadata(fields: ["vendor.example/encoding": .string("utf-8")])
 
         let result = ReadResource.Result(
             contents: [.text("file contents", uri: "file://test.txt")],
@@ -208,7 +208,7 @@ struct MetaFieldsTests {
 
     @Test("ListPrompts.Result encoding with meta")
     func testListPromptsResultGeneralFields() throws {
-        let meta = Metadata(additionalFields: ["vendor.example/category": .string("system")])
+        let meta = Metadata(fields: ["vendor.example/category": .string("system")])
 
         let prompt = Prompt(
             name: "greeting",
@@ -233,7 +233,7 @@ struct MetaFieldsTests {
 
     @Test("GetPrompt.Result encoding with meta")
     func testGetPromptResultGeneralFields() throws {
-        let meta = Metadata(additionalFields: ["vendor.example/version": .int(2)])
+        let meta = Metadata(fields: ["vendor.example/version": .int(2)])
 
         let message = Prompt.Message.user("Hello")
 
@@ -255,7 +255,7 @@ struct MetaFieldsTests {
 
     @Test("CreateSamplingMessage.Result encoding with meta")
     func testSamplingResultGeneralFields() throws {
-        let meta = Metadata(additionalFields: ["vendor.example/model-version": .string("gpt-4-0613")])
+        let meta = Metadata(fields: ["vendor.example/model-version": .string("gpt-4-0613")])
 
         let result = CreateSamplingMessage.Result(
             model: "gpt-4",
@@ -277,7 +277,7 @@ struct MetaFieldsTests {
 
     @Test("CreateElicitation.Result encoding with meta")
     func testElicitationResultGeneralFields() throws {
-        let meta = Metadata(additionalFields: ["vendor.example/timestamp": .int(1_640_000_000)])
+        let meta = Metadata(fields: ["vendor.example/timestamp": .int(1_640_000_000)])
 
         let result = CreateElicitation.Result(
             action: .accept,
@@ -308,7 +308,7 @@ struct MetaFieldsTests {
             self.testDescription = name
             self.isEnvelope = isEnvelope
             self.encodeAndVerifyRoundTrip = {
-                let meta = Metadata(additionalFields: ["k": .string("v")])
+                let meta = Metadata(fields: ["k": .string("v")])
                 let original = make(meta)
                 let data = try JSONEncoder().encode(original)
                 let decoded = try JSONDecoder().decode(T.self, from: data)
@@ -319,8 +319,8 @@ struct MetaFieldsTests {
     }
 
     static let metaWireCases: [MetaWireCase] = [
-        MetaWireCase("ServerDiscover.Result") {
-            ServerDiscover.Result(
+        MetaWireCase("DiscoverServer.Result") {
+            DiscoverServer.Result(
                 supportedVersions: [Version.v2026_07_28],
                 capabilities: .init(),
                 meta: $0
@@ -339,8 +339,7 @@ struct MetaFieldsTests {
         },
         MetaWireCase("Message<InitializedNotification>", isEnvelope: true) {
             Message<InitializedNotification>(
-                method: InitializedNotification.name,
-                params: Empty(),
+                Empty(),
                 meta: $0
             )
         },
@@ -362,8 +361,8 @@ struct MetaFieldsTests {
         MetaWireCase("ReadResourceDirectory.Result") {
             ReadResourceDirectory.Result(resources: [], meta: $0)
         },
-        MetaWireCase("SubscriptionsListen.Result") {
-            SubscriptionsListen.Result(meta: $0)
+        MetaWireCase("OpenSubscriptionStream.Result") {
+            OpenSubscriptionStream.Result(meta: $0)
         },
         MetaWireCase("TaskSnapshot") {
             TaskSnapshot(

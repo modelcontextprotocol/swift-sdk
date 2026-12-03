@@ -4169,7 +4169,7 @@ import Testing
                 let json = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
                 let method = json["method"] as? String
                 let id = json["id"]
-                if method == ServerDiscover.name {
+                if method == DiscoverServer.name {
                     let response = HTTPURLResponse(
                         url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
                         headerFields: ["Content-Type": "application/json"])!

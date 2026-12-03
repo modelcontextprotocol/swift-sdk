@@ -331,7 +331,7 @@ the only Linux check most contributors get.
 struct ToolTests {
     @Test("ListTools result round-trips with _meta")
     func testListToolsResultRoundTrip() throws {
-        let meta = Metadata(additionalFields: ["vendor.example/key": .string("value")])
+        let meta = Metadata(fields: ["vendor.example/key": .string("value")])
         let result = ListTools.Result(tools: [], meta: meta)
         let data = try JSONEncoder().encode(result)
         let decoded = try JSONDecoder().decode(ListTools.Result.self, from: data)

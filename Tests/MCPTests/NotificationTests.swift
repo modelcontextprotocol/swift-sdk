@@ -220,4 +220,20 @@ struct NotificationTests {
         await client.disconnect()
         await server.stop()
     }
+
+    @Test("Message(_:) uses the notification's name as method and ToolListChangedNotification wire JSON is unchanged")
+    func testMessageInitializerAndToolListChangedWire() throws {
+        let params = TestNotification.Parameters(event: "created")
+        let message = Message<TestNotification>(params)
+        #expect(message.method == TestNotification.name)
+        #expect(message.params == params)
+        #expect(
+            try wireString(message)
+                == #"{"jsonrpc":"2.0","method":"test.notification","params":{"event":"created"}}"#)
+
+        let toolListChanged = ToolListChangedNotification.message()
+        #expect(
+            try wireString(toolListChanged)
+                == #"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#)
+    }
 }

@@ -1517,11 +1517,11 @@ public actor Client {
         public let notifications: SubscriptionFilter
 
         private let client: Client
-        private let request: RequestHandle<SubscriptionsListen.Result>
+        private let request: RequestHandle<OpenSubscriptionStream.Result>
 
         init(
             id: ID, notifications: SubscriptionFilter, client: Client,
-            request: RequestHandle<SubscriptionsListen.Result>
+            request: RequestHandle<OpenSubscriptionStream.Result>
         ) {
             self.id = id
             self.notifications = notifications
@@ -1755,9 +1755,9 @@ public actor Client {
     public func listen(for notifications: SubscriptionFilter) async throws -> Subscription {
         guard isStateless else {
             throw MCPError.invalidRequest(
-                "\(SubscriptionsListen.name) requires protocol version 2026-07-28 or later")
+                "\(OpenSubscriptionStream.name) requires protocol version 2026-07-28 or later")
         }
-        let request = SubscriptionsListen.request(.init(notifications: notifications))
+        let request = OpenSubscriptionStream.request(.init(notifications: notifications))
         // The acknowledgement, or the request ending before one arrives.
         let (outcomes, outcome) = AsyncStream<Result<SubscriptionFilter, Swift.Error>>.makeStream()
         listenAcknowledgements[request.id] = outcome
@@ -1768,7 +1768,7 @@ public actor Client {
             do {
                 _ = try await handle.value
                 outcome.yield(
-                    .failure(MCPError.internalError("\(SubscriptionsListen.name) ended before it was acknowledged")))
+                    .failure(MCPError.internalError("\(OpenSubscriptionStream.name) ended before it was acknowledged")))
             } catch {
                 outcome.yield(.failure(error))
             }
@@ -1906,7 +1906,7 @@ public actor Client {
         guard message.method == ProgressNotification.name else { return nil }
         switch message.params.objectValue?["progressToken"] {
         case .string(let string): return .string(string)
-        case .int(let int): return .integer(int)
+        case .int(let int): return .number(int)
         default: return nil
         }
     }
@@ -2356,11 +2356,11 @@ public actor Client {
         var retried = false
         while true {
             try ensureCurrent()
-            let request = ServerDiscover.request(
+            let request = DiscoverServer.request(
                 .init(), meta: requestMeta(version: version, merging: nil))
             // Only discovery runs inside the do: an error from the
             // `initialize` fallback must not be handled as a discovery error.
-            let result: ServerDiscover.Result
+            let result: DiscoverServer.Result
             do {
                 let handle = RequestHandle(
                     id: request.id, task: try dispatch(request, markingSendFailures: true))
@@ -2418,8 +2418,8 @@ public actor Client {
     /// the transport spends authorizing the request does not count: the
     /// timeout starts again when authorization ends.
     private func discoverResult(
-        _ handle: RequestHandle<ServerDiscover.Result>, timeout: Duration?
-    ) async throws -> ServerDiscover.Result {
+        _ handle: RequestHandle<DiscoverServer.Result>, timeout: Duration?
+    ) async throws -> DiscoverServer.Result {
         guard let timeout else { return try await handle.value }
         let timer = Task {
             var deadline = ContinuousClock.now + timeout
@@ -2449,7 +2449,7 @@ public actor Client {
     }
 
     /// Records a `server/discover` result as the connection state.
-    private func adopt(_ result: ServerDiscover.Result, version: String) async {
+    private func adopt(_ result: DiscoverServer.Result, version: String) async {
         serverCapabilities = result.capabilities
         await logDeprecationNotices(result.capabilities)
         negotiatedProtocolVersion = version
@@ -2465,7 +2465,7 @@ public actor Client {
     /// `server/discover` instead.
     public func ping() async throws {
         if isStateless {
-            _ = try await send(ServerDiscover.request(.init())).value
+            _ = try await send(DiscoverServer.request(.init())).value
             return
         }
         let request = Ping.request()
@@ -2867,7 +2867,7 @@ public actor Client {
         try validateServerCapability(\.completions, "Completions")
         let request = Complete.request(
             .init(
-                ref: .prompt(.init(name: promptName)),
+                reference: .prompt(.init(name: promptName)),
                 argument: .init(name: argumentName, value: argumentValue),
                 context: resolvedArguments.map { .init(arguments: $0) }
             )
@@ -2912,7 +2912,7 @@ public actor Client {
         try validateServerCapability(\.completions, "Completions")
         let request = Complete.request(
             .init(
-                ref: .resource(.init(uri: resourceURI)),
+                reference: .resource(.init(uri: resourceURI)),
                 argument: .init(name: argumentName, value: argumentValue),
                 context: resolvedArguments.map { .init(arguments: $0) }
             )

@@ -55,7 +55,7 @@ public struct SubscriptionFilter: Hashable, Codable, Sendable {
 /// carries `_meta["io.modelcontextprotocol/subscriptionId"]`, the JSON-RPC id
 /// of the listen request. The result is sent only when the server ends the
 /// stream gracefully.
-public enum SubscriptionsListen: Method {
+public enum OpenSubscriptionStream: Method {
     public static let name = "subscriptions/listen"
 
     /// The parameters of `subscriptions/listen`.
@@ -142,7 +142,7 @@ enum SubscriptionEvent: Hashable, Sendable {
         case ResourceUpdatedNotification.name:
             let uri =
                 (notification.params as? ResourceUpdatedNotification.Parameters)?.uri
-                ?? (try? Value(notification.params))?.objectValue?["uri"]?.stringValue
+                ?? (try? Value(encoding: notification.params))?.objectValue?["uri"]?.stringValue
             guard let uri else { return nil }
             self = .resourceUpdated(uri: uri)
         default: return nil

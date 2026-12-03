@@ -127,7 +127,7 @@ struct SamplingTests {
             temperature: 0.7,
             maxTokens: 150,
             stopSequences: ["END", "STOP"],
-            meta: Metadata(additionalFields: ["provider": "test"])
+            meta: Metadata(fields: ["provider": "test"])
         )
 
         let data = try encoder.encode(parameters)
@@ -604,7 +604,7 @@ struct SamplingIntegrationTests {
             temperature: 0.7,
             maxTokens: 500,
             stopSequences: ["END_ANALYSIS", "\n\n---"],
-            meta: Metadata(additionalFields: [
+            meta: Metadata(fields: [
                 "requestId": "test-123",
                 "priority": "high",
                 "department": "analytics",
@@ -906,7 +906,7 @@ struct SamplingIntegrationTests {
             temperature: 0.7,
             maxTokens: 500,
             stopSequences: ["STOP", "END"],
-            meta: Metadata(additionalFields: [
+            meta: Metadata(fields: [
                 "sessionId": "test-session-123",
                 "userId": "user-456",
             ])
@@ -960,7 +960,7 @@ struct SamplingIntegrationTests {
             temperature: 0.3,  // Lower temperature for analytical tasks
             maxTokens: 400,
             stopSequences: ["---END---"],
-            meta: Metadata(additionalFields: ["analysisType": "customer-feedback"])
+            meta: Metadata(fields: ["analysisType": "customer-feedback"])
         )
 
         // Scenario 2: Creative Content Generation
@@ -980,7 +980,7 @@ struct SamplingIntegrationTests {
             systemPrompt: "You are a creative marketing copywriter.",
             temperature: 0.8,  // Higher temperature for creativity
             maxTokens: 200,
-            meta: Metadata(additionalFields: ["contentType": "marketing-copy"])
+            meta: Metadata(fields: ["contentType": "marketing-copy"])
         )
 
         // Test parameter encoding for both scenarios
@@ -1213,7 +1213,7 @@ struct SamplingContextInclusionCapTests {
             temperature: 0.5,
             maxTokens: 10,
             stopSequences: ["END"],
-            meta: Metadata(additionalFields: ["vendor.example/key": .string("value")]),
+            meta: Metadata(fields: ["vendor.example/key": .string("value")]),
             metadata: ["k": .string("v")]
         )
         let capped = params.capping(includeContext: Sampling.ContextInclusion.none)

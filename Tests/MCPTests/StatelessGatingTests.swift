@@ -291,7 +291,7 @@ struct StatelessGatingTests {
     @Test("A server/discover result with unknown cache hints still decodes")
     func lenientDiscoverResult() throws {
         let json = #"{"supportedVersions":["2026-07-28"],"capabilities":{},"ttlMs":"x","cacheScope":"team"}"#
-        let result = try JSONDecoder().decode(ServerDiscover.Result.self, from: Data(json.utf8))
+        let result = try JSONDecoder().decode(DiscoverServer.Result.self, from: Data(json.utf8))
         #expect(result.timeToLive == nil)
         #expect(result.cacheScope == "team")
     }

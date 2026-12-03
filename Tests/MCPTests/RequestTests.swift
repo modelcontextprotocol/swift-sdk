@@ -34,7 +34,7 @@ struct RequestTests {
 
     @Test("Request encoding and decoding")
     func testRequestEncodingDecoding() throws {
-        let request = CallTool.request(id: 1, CallTool.Parameters(name: "test-tool"))
+        let request = CallTool.request(CallTool.Parameters(name: "test-tool"), id: 1)
 
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()

@@ -9,7 +9,7 @@ let reviewPrompt = Prompt(
     title: "Code review",
     description: "Asks the model to review a change",
     arguments: [
-        .init(name: "language", description: "Programming language", required: true),
+        .init(name: "language", description: "Programming language", isRequired: true),
         .init(name: "focus", description: "What to look at first"),
     ])
 
@@ -21,7 +21,7 @@ func registerPrompts(on server: Server) async {
         guard params.name == reviewPrompt.name else {
             throw MCPError.invalidParams("Unknown prompt: \(params.name)")
         }
-        // The SDK does not check `required`: validate arguments here.
+        // The SDK does not check `isRequired`: validate arguments here.
         guard let language = params.arguments?["language"] else {
             throw MCPError.invalidParams("Missing required argument: language")
         }

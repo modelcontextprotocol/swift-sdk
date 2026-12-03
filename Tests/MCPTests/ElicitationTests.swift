@@ -104,7 +104,7 @@ struct ElicitationTests {
             .init(
                 message: "Please share your GitHub username",
                 requestedSchema: schema,
-                meta: Metadata(additionalFields: ["flow": "onboarding"])
+                meta: Metadata(fields: ["flow": "onboarding"])
             )
         )
 
@@ -307,7 +307,7 @@ struct ElicitationIntegrationTests {
         let result = try await server.requestElicitation(
             message: "Please enter your details",
             requestedSchema: schema,
-            meta: Metadata(additionalFields: ["flow": "onboarding"])
+            meta: Metadata(fields: ["flow": "onboarding"])
         )
 
         // Verify the response
@@ -362,7 +362,7 @@ struct ElicitationIntegrationTests {
             message: "Please authenticate",
             url: "https://example.com/auth",
             elicitationId: "elicit-test-123",
-            meta: Metadata(additionalFields: ["provider": "oauth"])
+            meta: Metadata(fields: ["provider": "oauth"])
         )
 
         // Verify the response

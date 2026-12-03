@@ -709,7 +709,7 @@ public actor HTTPClientTransport: Transport {
             )
             request.addValue(ContentType.json, forHTTPHeaderField: HTTPHeaderName.contentType)
             request.httpBody = message.data
-            if message.method == SubscriptionsListen.name {
+            if message.method == OpenSubscriptionStream.name {
                 request.timeoutInterval = Self.listenIdleTimeout
             }
 

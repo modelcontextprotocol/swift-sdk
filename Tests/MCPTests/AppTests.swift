@@ -26,7 +26,7 @@ private func statelessMessage(id: Int, method: String, params: [String: Value] =
 
 private let dashboardURI = "ui://weather-server/dashboard-template"
 
-private let weatherMeta = UIResourceMeta(
+private let weatherMeta = UIResourceMetadata(
     csp: .init(connectDomains: ["https://api.openweathermap.org"], resourceDomains: ["https://cdn.jsdelivr.net"]),
     prefersBorder: true)
 
@@ -40,7 +40,7 @@ struct AppWireTests {
              "_meta": {"ui": {"resourceUri": "\(dashboardURI)", "visibility": ["model", "app"]}}}
             """
         let tool = try decode(Tool.self, json)
-        #expect(tool.ui == ToolUIMeta(resourceURI: dashboardURI, visibility: [.model, .app]))
+        #expect(tool.ui == UIToolMetadata(resourceURI: dashboardURI, visibility: [.model, .app]))
         #expect(tool.isVisibleToModel)
         #expect(tool.isCallableFromApp)
         #expect(try encoded(tool) == decode(Value.self, json))
@@ -62,13 +62,13 @@ struct AppWireTests {
     func visibility() {
         var tool = Tool(name: "t", description: nil, inputSchema: ["type": "object"])
         #expect(tool.ui == nil && tool.isVisibleToModel && tool.isCallableFromApp)
-        tool.ui = ToolUIMeta(resourceURI: dashboardURI)
+        tool.ui = UIToolMetadata(resourceURI: dashboardURI)
         #expect(tool.isVisibleToModel && tool.isCallableFromApp)
-        tool.ui = ToolUIMeta(visibility: [.model])
+        tool.ui = UIToolMetadata(visibility: [.model])
         #expect(tool.isVisibleToModel && !tool.isCallableFromApp)
-        tool.ui = ToolUIMeta(visibility: [])
+        tool.ui = UIToolMetadata(visibility: [])
         #expect(!tool.isVisibleToModel && !tool.isCallableFromApp)
-        tool.ui = ToolUIMeta(visibility: ["agent"])
+        tool.ui = UIToolMetadata(visibility: ["agent"])
         #expect(tool.ui?.visibility == ["agent"])
         #expect(!tool.isVisibleToModel && !tool.isCallableFromApp)
     }
@@ -78,21 +78,21 @@ struct AppWireTests {
         var tool = try decode(
             Tool.self,
             #"{"name": "t", "inputSchema": {"type": "object"}, "_meta": {"ui/resourceUri": "ui://old", "x": 1}}"#)
-        #expect(tool.ui == ToolUIMeta(resourceURI: "ui://old"))
+        #expect(tool.ui == UIToolMetadata(resourceURI: "ui://old"))
 
         let both = try decode(
             Tool.self,
             #"{"name": "t", "inputSchema": {"type": "object"}, "_meta": {"ui/resourceUri": "ui://old", "ui": {"resourceUri": "ui://new", "visibility": ["app"]}}}"#
         )
-        #expect(both.ui == ToolUIMeta(resourceURI: "ui://new", visibility: [.app]))
+        #expect(both.ui == UIToolMetadata(resourceURI: "ui://new", visibility: [.app]))
 
         let visibilityOnly = try decode(
             Tool.self,
             #"{"name": "t", "inputSchema": {"type": "object"}, "_meta": {"ui/resourceUri": "ui://old", "ui": {"visibility": ["app"]}}}"#
         )
-        #expect(visibilityOnly.ui == ToolUIMeta(resourceURI: "ui://old", visibility: [.app]))
+        #expect(visibilityOnly.ui == UIToolMetadata(resourceURI: "ui://old", visibility: [.app]))
 
-        tool.ui = ToolUIMeta(resourceURI: "ui://new")
+        tool.ui = UIToolMetadata(resourceURI: "ui://new")
         #expect(tool.meta?.fields == ["ui": ["resourceUri": "ui://new"], "x": 1])
     }
 
@@ -102,13 +102,13 @@ struct AppWireTests {
             Tool.self,
             #"{"name": "t", "inputSchema": {"type": "object"}, "_meta": {"other": true, "ui": {"future": 1, "visibility": ["app"]}}}"#
         )
-        tool.ui = ToolUIMeta(resourceURI: "ui://v")
+        tool.ui = UIToolMetadata(resourceURI: "ui://v")
         #expect(tool.meta?.fields == ["other": true, "ui": ["future": 1, "resourceUri": "ui://v"]])
         tool.ui = nil
         #expect(tool.meta?.fields == ["other": true])
 
         var resource = Resource(name: "r", uri: "ui://v")
-        resource.ui = UIResourceMeta(prefersBorder: false)
+        resource.ui = UIResourceMetadata(prefersBorder: false)
         #expect(resource.meta?.fields == ["ui": ["prefersBorder": false]])
         resource.ui = nil
         #expect(resource.meta == nil)
@@ -138,7 +138,7 @@ struct AppWireTests {
     @Test("Permissions are presence flags; domain is kept as is")
     func permissions() throws {
         let meta = try decode(
-            UIResourceMeta.self,
+            UIResourceMetadata.self,
             #"{"permissions": {"camera": {}, "clipboardWrite": true, "microphone": null, "geolocation": false}, "domain": "a904794854a047f6.claudemcpcontent.com"}"#
         )
         #expect(meta.permissions == .init(camera: true, clipboardWrite: true))
@@ -155,13 +155,13 @@ struct AppWireTests {
     @Test("Decoding is lenient: a field of the wrong type is absent")
     func lenientDecoding() throws {
         let meta = try decode(
-            UIResourceMeta.self,
+            UIResourceMetadata.self,
             #"{"csp": {"connectDomains": ["https://a.example", 1], "frameDomains": "x"}, "prefersBorder": "yes", "domain": 3}"#
         )
-        #expect(meta == UIResourceMeta(csp: .init(connectDomains: ["https://a.example"])))
+        #expect(meta == UIResourceMetadata(csp: .init(connectDomains: ["https://a.example"])))
         let tool = try decode(
             Tool.self, #"{"name": "t", "inputSchema": {"type": "object"}, "_meta": {"ui": {"resourceUri": 1, "visibility": "app"}}}"#)
-        #expect(tool.ui == ToolUIMeta())
+        #expect(tool.ui == UIToolMetadata())
         #expect(tool.isVisibleToModel)
         let notObject = try decode(Tool.self, #"{"name": "t", "inputSchema": {"type": "object"}, "_meta": {"ui": "x"}}"#)
         #expect(notObject.ui == nil)
@@ -180,12 +180,12 @@ struct AppWireTests {
         capabilities.ui = nil
         #expect(capabilities.extensions == nil)
 
-        let lenient = UIExtensionSettings([ExtensionID.ui: ["mimeTypes": ["text/html;profile=mcp-app", 1]]])
+        let lenient = UIExtensionSettings(extensions: [ExtensionID.ui: ["mimeTypes": ["text/html;profile=mcp-app", 1]]])
         #expect(lenient?.mimeTypes == [UIResource.mimeType])
-        #expect(UIExtensionSettings([ExtensionID.ui: [:]])?.mimeTypes == [])
-        #expect(UIExtensionSettings([ExtensionID.tasks: [:]]) == nil)
+        #expect(UIExtensionSettings(extensions: [ExtensionID.ui: [:]])?.mimeTypes == [])
+        #expect(UIExtensionSettings(extensions: [ExtensionID.tasks: [:]]) == nil)
         for value: Value in [.null, false, true, "ui", []] {
-            #expect(UIExtensionSettings([ExtensionID.ui: value]) == nil, "\(value)")
+            #expect(UIExtensionSettings(extensions: [ExtensionID.ui: value]) == nil, "\(value)")
         }
     }
 
@@ -195,17 +195,17 @@ struct AppWireTests {
             try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(value))
         }
         var tool = Tool(name: "t", description: nil, inputSchema: ["type": "object"])
-        tool.ui = ToolUIMeta(visibility: ["data:,custom", .app])
+        tool.ui = UIToolMetadata(visibility: ["data:,custom", .app])
         #expect(try wire(tool).objectValue?["_meta"] == ["ui": ["visibility": ["data:,custom", "app"]]])
         #expect(tool.ui?.visibility == ["data:,custom", .app])
         #expect(tool.isCallableFromApp)
 
         var resource = Resource(name: "r", uri: "ui://v")
-        resource.ui = UIResourceMeta(csp: .init(connectDomains: ["data:,x"]), domain: "data:,d")
+        resource.ui = UIResourceMetadata(csp: .init(connectDomains: ["data:,x"]), domain: "data:,d")
         #expect(
             try wire(resource).objectValue?["_meta"]
                 == ["ui": ["csp": ["connectDomains": ["data:,x"]], "domain": "data:,d"]])
-        #expect(resource.ui == UIResourceMeta(csp: .init(connectDomains: ["data:,x"]), domain: "data:,d"))
+        #expect(resource.ui == UIResourceMetadata(csp: .init(connectDomains: ["data:,x"]), domain: "data:,d"))
     }
 }
 
@@ -214,20 +214,20 @@ struct AppCSPTests {
     @Test("Without csp, the restrictive default of the specification")
     func restrictiveDefault() {
         #expect(
-            UIResourceMeta.CSP.restrictiveDefault
+            UIResourceMetadata.CSP.restrictiveDefault
                 == "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
                 + "img-src 'self' data:; media-src 'self' data:; object-src 'none'; connect-src 'none'")
-        #expect(UIResourceMeta().contentSecurityPolicy == UIResourceMeta.CSP.restrictiveDefault)
+        #expect(UIResourceMetadata().contentSecurityPolicy == UIResourceMetadata.CSP.restrictiveDefault)
     }
 
     @Test("With csp, the construction of the specification")
     func construction() {
-        let csp = UIResourceMeta.CSP(
+        let csp = UIResourceMetadata.CSP(
             connectDomains: ["https://api.weather.com", "wss://realtime.service.com"],
             resourceDomains: ["https://cdn.jsdelivr.net", "https://*.cloudflare.com"],
             frameDomains: ["https://www.youtube.com"], baseURIDomains: ["https://cdn.example.com"])
         #expect(
-            csp.policy()
+            csp.contentSecurityPolicy
                 == "default-src 'none'; "
                 + "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://*.cloudflare.com; "
                 + "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://*.cloudflare.com; "
@@ -237,7 +237,7 @@ struct AppCSPTests {
                 + "media-src 'self' data: https://cdn.jsdelivr.net https://*.cloudflare.com; "
                 + "frame-src https://www.youtube.com; object-src 'none'; base-uri https://cdn.example.com")
         #expect(
-            UIResourceMeta.CSP().policy()
+            UIResourceMetadata.CSP().contentSecurityPolicy
                 == "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
                 + "connect-src 'self'; img-src 'self' data:; font-src 'self'; media-src 'self' data:; "
                 + "frame-src 'none'; object-src 'none'; base-uri 'self'")
@@ -245,13 +245,13 @@ struct AppCSPTests {
 
     @Test("An origin that could add a keyword or a directive is dropped")
     func injection() {
-        let csp = UIResourceMeta.CSP(
+        let csp = UIResourceMetadata.CSP(
             connectDomains: [
                 "https://ok.example", "https://a.example; script-src *", "'unsafe-eval'", "https://b.example c",
                 "https://c.example,d", "\"x\"", "https://d.example\n", "", "https://e.example\u{0}",
             ],
             frameDomains: ["'self'; img-src *"])
-        let policy = csp.policy()
+        let policy = csp.contentSecurityPolicy
         #expect(policy.contains("connect-src 'self' https://ok.example;"))
         #expect(policy.contains("frame-src 'none';"))
         #expect(!policy.contains("unsafe-eval") && !policy.contains("*") && !policy.contains("b.example"))
@@ -323,7 +323,7 @@ struct AppServerTests {
     func discover() async throws {
         let wire = try await server(views: [try view()])
         defer { Task { await wire.stop() } }
-        let capabilities = try await result(wire, ServerDiscover.name).objectValue?["capabilities"]
+        let capabilities = try await result(wire, DiscoverServer.name).objectValue?["capabilities"]
         expectWire(try #require(capabilities), matches: ["extensions": [ExtensionID.ui: [:]], "resources": [:]])
     }
 
@@ -375,9 +375,9 @@ struct AppServerTests {
     func bodyIsContentBody() throws {
         #expect(UIResource.Body.self == Resource.Content.Body.self)
         let view = try UIResource(uri: "ui://b", name: "b", body: .blob(Data("<html>é</html>".utf8)))
-        #expect(view.contents.body == view.body)
+        #expect(view.content.body == view.body)
         #expect(
-            try wireString(view.contents)
+            try wireString(view.content)
                 == #"{"blob":"PGh0bWw+w6k8L2h0bWw+","mimeType":"text/html;profile=mcp-app","uri":"ui://b"}"#)
     }
 
@@ -552,16 +552,16 @@ struct AppClientTests {
         let text = try await client.readAppResource(uri: "ui://t")
         #expect(text.html == "<html>t</html>")
         #expect(text.ui == weatherMeta)
-        #expect(text.contentSecurityPolicy == weatherMeta.csp?.policy())
+        #expect(text.contentSecurityPolicy == weatherMeta.csp?.contentSecurityPolicy)
         let blob = try await client.readAppResource(uri: "ui://b")
         #expect(blob.html == "<html>é</html>")
         #expect(blob.ui == nil)
-        #expect(blob.contentSecurityPolicy == UIResourceMeta.CSP.restrictiveDefault)
+        #expect(blob.contentSecurityPolicy == UIResourceMetadata.CSP.restrictiveDefault)
     }
 
     /// A server whose read has no meta and whose listing has `listed`, over
     /// two pages.
-    private func listingOnlyServer(_ server: Server, listed: UIResourceMeta, content: UIResourceMeta? = nil) async {
+    private func listingOnlyServer(_ server: Server, listed: UIResourceMetadata, content: UIResourceMetadata? = nil) async {
         await server.withMethodHandler(ListResources.self) { params in
             var entry = Resource(name: "v", uri: "ui://v", mimeType: UIResource.mimeType)
             entry.ui = listed
@@ -577,7 +577,7 @@ struct AppClientTests {
 
     @Test("The content item's meta takes precedence over the listing's")
     func contentWins() async throws {
-        let content = UIResourceMeta(prefersBorder: false)
+        let content = UIResourceMetadata(prefersBorder: false)
         let (client, server) = try await connect { await listingOnlyServer($0, listed: weatherMeta, content: content) }
         defer { Task { await client.disconnect(); await server.stop() } }
         var entry = Resource(name: "v", uri: "ui://v")
@@ -591,7 +591,7 @@ struct AppClientTests {
         let (client, server) = try await connect { await listingOnlyServer($0, listed: weatherMeta) }
         defer { Task { await client.disconnect(); await server.stop() } }
         var entry = Resource(name: "v", uri: "ui://v")
-        entry.ui = UIResourceMeta(domain: "given.example")
+        entry.ui = UIResourceMetadata(domain: "given.example")
         #expect(try await client.readAppResource(uri: "ui://v", listing: entry).ui?.domain == "given.example")
         #expect(try await client.readAppResource(uri: "ui://v").ui == weatherMeta)
         let otherEntry = Resource(name: "o", uri: "ui://other", meta: entry.meta)
@@ -608,17 +608,17 @@ struct AppClientTests {
         let view = try await client.readAppResource(uri: "ui://v")
         #expect(view.html == "<html></html>")
         #expect(view.ui == nil)
-        #expect(view.contentSecurityPolicy == UIResourceMeta.CSP.restrictiveDefault)
+        #expect(view.contentSecurityPolicy == UIResourceMetadata.CSP.restrictiveDefault)
     }
 
     @Test("A content item's _meta.ui that is not an object gives no meta; a null one, the listing's")
     func malformedContentMeta() async throws {
-        for (ui, expected) in [(Value.int(5), UIResourceMeta?.none), (.null, weatherMeta)] {
+        for (ui, expected) in [(Value.int(5), UIResourceMetadata?.none), (.null, weatherMeta)] {
             let (client, server) = try await connect { server in
                 await listingOnlyServer(server, listed: weatherMeta)
                 await server.withMethodHandler(ReadResource.self) { params in
                     var item = Resource.Content.text("<html></html>", uri: params.uri, mimeType: UIResource.mimeType)
-                    item.meta = Metadata(additionalFields: ["ui": ui])
+                    item.meta = Metadata(fields: ["ui": ui])
                     return .init(contents: [item])
                 }
             }
@@ -663,7 +663,7 @@ struct AppClientTests {
     }
 
     @Test(
-        "A malformed content item fails readAppResource with ResponseDecodingError",
+        "A malformed content item fails readAppResource with ResultDecodingError",
         arguments: [
             (Value.object([:]), "text"), (["text": "<html></html>", "blob": "PGh0bWw+"], "blob"),
             (["blob": "PGh0bWw+!"], "blob"),
@@ -680,8 +680,8 @@ struct AppClientTests {
         do {
             _ = try await client.readAppResource(uri: "ui://v")
             Issue.record("\(body) was read")
-        } catch let error as ResponseDecodingError {
-            #expect(error.expectedType == String(reflecting: ReadResource.Result.self))
+        } catch let error as ResultDecodingError {
+            #expect(error.expectedTypeName == String(reflecting: ReadResource.Result.self))
             #expect(codingPath(of: error.underlyingError) == ["contents", "0", key])
         }
     }
@@ -729,7 +729,7 @@ struct AppClientTests {
             await server.withMethodHandler(ListTools.self) { _ in
                 var tool = Tool(name: "weather", description: "Weather", inputSchema: ["type": "object"])
                 if Server.currentHandlerContext?.clientUISettings?.supports() == true {
-                    tool.ui = ToolUIMeta(resourceURI: dashboardURI)
+                    tool.ui = UIToolMetadata(resourceURI: dashboardURI)
                 }
                 return .init(tools: [tool])
             }

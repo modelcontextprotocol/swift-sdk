@@ -116,7 +116,7 @@ meta.protocolVersion = Version.v2026_07_28
 meta.clientCapabilities = Client.Capabilities()
 meta.clientInfo = Client.Info(name: "raw-client", version: "1.0.0")
 meta.logLevel = .info
-let request = ServerDiscover.request(.init(), meta: meta)
+let request = DiscoverServer.request(.init(), meta: meta)
 
 print(request.meta?[MetaKey.protocolVersion] ?? "")  // "2026-07-28"
 ```
@@ -630,7 +630,7 @@ The server answers on the request's stream:
 
 1. `notifications/subscriptions/acknowledged` first, with the honored subset of the filter. The server honors a list-change kind only when it declares `listChanged` for that feature, resource URIs only when it declares `resources.subscribe`, and `taskIds` (the tasks extension) only for the caller's own tasks of a server with [tasks](server.md#tasks). Kinds it does not honor are omitted. A filter with `taskIds` from a client that did not declare the tasks extension is refused with -32021.
 2. Every matching notification, each with `_meta["io.modelcontextprotocol/subscriptionId"]` set to the listen request's JSON-RPC id.
-3. A `SubscriptionsListen.Result` (with the same `subscriptionId` in `_meta`) when the server ends the stream gracefully, with `closeSubscriptions()` or `stop()`. On stdio and other message-stream transports a `notifications/cancelled` for the listen request follows it; over HTTP the end of the response is the teardown. `stop()` waits until both are sent before it disconnects the transport. A stream the client cancelled gets neither.
+3. An `OpenSubscriptionStream.Result` (with the same `subscriptionId` in `_meta`) when the server ends the stream gracefully, with `closeSubscriptions()` or `stop()`. On stdio and other message-stream transports a `notifications/cancelled` for the listen request follows it; over HTTP the end of the response is the teardown. `stop()` waits until both are sent before it disconnects the transport. A stream the client cancelled gets neither.
 
 The server keeps the newest 256 events per stream when the client reads slowly. The events are refetch triggers, so dropping older ones loses no state.
 
@@ -1122,7 +1122,7 @@ await server.withMethodHandler(CallTool.self) { params in
 }
 ```
 
-The client registers a handler for `ProgressNotification` and sets the token with `Metadata(progressToken:)`. `ProgressToken.unique()` makes a UUID token.
+The client registers a handler for `ProgressNotification` and sets the token with `Metadata(progressToken:)`. `ProgressToken.random` makes a UUID token.
 
 ```swift
 await client.onNotification(ProgressNotification.self) { message in
@@ -1130,7 +1130,7 @@ await client.onNotification(ProgressNotification.self) { message in
     report.yield("\(params.message ?? "") \(Int(params.progress))/\(Int(params.total ?? 0))")
 }
 _ = try await client.callTool(
-    name: "build", meta: Metadata(progressToken: .unique()))
+    name: "build", meta: Metadata(progressToken: .random))
 ```
 
 The era does not change progress. At 2026-07-28 the token travels in `_meta` next to the protocol keys; the client keeps it when it adds them. Over `StatefulHTTPServerTransport` the notifications go to the request's SSE stream. Over `StatelessHTTPServerTransport` they turn the reply into an SSE stream when the request's `Accept` includes `text/event-stream`; otherwise they are dropped.

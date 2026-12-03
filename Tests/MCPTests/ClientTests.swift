@@ -797,7 +797,7 @@ struct ClientTests {
         _ = try await client.listResources()
         let methods = await recording.methods
         #expect(methods.contains(ListResources.name))
-        #expect(!methods.contains(SubscriptionsListen.name))
+        #expect(!methods.contains(OpenSubscriptionStream.name))
 
         await client.disconnect()
         await server.stop()
@@ -862,12 +862,12 @@ struct ClientUndecodableResponseTests {
         do {
             _ = try await context.value
             Issue.record("Expected a response decoding error")
-        } catch let error as ResponseDecodingError {
-            #expect(error.expectedType == String(reflecting: ExpectedResult.Result.self))
+        } catch let error as ResultDecodingError {
+            #expect(error.expectedTypeName == String(reflecting: ExpectedResult.Result.self))
             #expect(error.rawResult.objectValue?["count"] == "not a number")
             #expect(error.rawResult.objectValue?["_meta"] != nil)
-            #expect(error.description.contains(error.expectedType))
-            #expect(error.localizedDescription.contains(error.expectedType))
+            #expect(error.description.contains(error.expectedTypeName))
+            #expect(error.localizedDescription.contains(error.expectedTypeName))
             #expect(error.description.contains("count: Expected to decode Int"))
             #expect(error.localizedDescription.contains("count: Expected to decode Int"))
             #expect(!error.description.contains("DecodingError.Context"))
@@ -883,21 +883,21 @@ struct ClientUndecodableResponseTests {
         }
     }
 
-    @Test("A response decoding error built by a caller keeps its fields")
+    @Test("A result decoding error built by a caller keeps its fields")
     func responseDecodingErrorInit() {
         struct Underlying: Swift.Error, CustomStringConvertible {
             var description: String { "bad shape" }
         }
-        let error = ResponseDecodingError(
-            expectedType: "Example.Result", rawResult: ["secret": "value"], underlyingError: Underlying())
-        #expect(error.expectedType == "Example.Result")
+        let error = ResultDecodingError(
+            expectedTypeName: "Example.Result", rawResult: ["secret": "value"], underlyingError: Underlying())
+        #expect(error.expectedTypeName == "Example.Result")
         #expect(error.rawResult == ["secret": "value"])
         #expect(error.underlyingError is Underlying)
         #expect(error.localizedDescription == "Could not decode the result as Example.Result: bad shape")
         #expect(!String(describing: error).contains("secret"))
     }
 
-    @Test("A response decoding error prints a decoding error as its path and reason")
+    @Test("A result decoding error prints a decoding error as its path and reason")
     func responseDecodingErrorSummary() {
         struct Key: CodingKey {
             let stringValue: String
@@ -906,7 +906,7 @@ struct ClientUndecodableResponseTests {
             init(intValue: Int) { (self.stringValue, self.intValue) = ("Index \(intValue)", intValue) }
         }
         func summary(_ underlying: DecodingError) -> String {
-            ResponseDecodingError(expectedType: "R", rawResult: .null, underlyingError: underlying).description
+            ResultDecodingError(expectedTypeName: "R", rawResult: .null, underlyingError: underlying).description
         }
         let nested = DecodingError.Context(
             codingPath: [Key(stringValue: "content"), Key(intValue: 0), Key(stringValue: "text")],

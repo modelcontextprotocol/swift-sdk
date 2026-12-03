@@ -35,7 +35,7 @@ public struct SubscriptionFilter: Hashable, Codable, Sendable {
     public var resourcesListChanged: Bool?
     public var resourceSubscriptions: [String]?
 }
-public enum SubscriptionsListen: Method { /* Parameters(notifications:), Result(meta:) */ }
+public enum OpenSubscriptionStream: Method { /* Parameters(notifications:), Result(meta:) */ }
 public struct SubscriptionsAcknowledgedNotification: Notification { /* Parameters(notifications:) */ }
 ```
 
@@ -56,7 +56,7 @@ stateless-only method; a handshake request gets -32601.
 3. Send the acknowledgement with `relatedRequestID` set to the listen request.
 4. Forward each event as a notification with `subscriptionId` set to the request id.
 5. When the event stream finishes, call `Task.checkCancellation()`, then return
-   `SubscriptionsListen.Result` with `subscriptionId` in `_meta`.
+   `OpenSubscriptionStream.Result` with `subscriptionId` in `_meta`.
 6. `defer` removes the listener.
 
 Registration happens before the acknowledgement, so an event published in between is buffered.

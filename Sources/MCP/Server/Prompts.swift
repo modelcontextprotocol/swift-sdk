@@ -80,19 +80,39 @@ public struct Prompt: Hashable, Codable, Sendable {
         /// The argument description
         public let description: String?
         /// Whether the argument is required
-        public let required: Bool?
+        public let isRequired: Bool?
+
+        /// Renamed to ``isRequired``.
+        @available(*, unavailable, message: "Use isRequired")
+        public var required: Bool? { fatalError() }
 
         /// Creates a prompt argument.
         public init(
             name: String,
             title: String? = nil,
             description: String? = nil,
-            required: Bool? = nil
+            isRequired: Bool? = nil
         ) {
             self.name = name
             self.title = title
             self.description = description
-            self.required = required
+            self.isRequired = isRequired
+        }
+
+        /// Replaced by ``init(name:title:description:isRequired:)``.
+        @available(*, unavailable, message: "Use init(name:title:description:isRequired:)")
+        public init(
+            name: String,
+            title: String? = nil,
+            description: String? = nil,
+            required: Bool? = nil
+        ) {
+            fatalError()
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case name, title, description
+            case isRequired = "required"
         }
     }
 
