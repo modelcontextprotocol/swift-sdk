@@ -89,7 +89,7 @@ public actor StatelessHTTPServerTransport: Transport {
     private struct Exchange {
         /// The JSON-RPC id the client sent.
         let clientID: ID
-        /// The originating HTTP request, surfaced via ``Server/currentHandlerContext``.
+        /// The originating HTTP request, surfaced via ``Server/HandlerContext/httpRequest``.
         let request: HTTPRequest
         /// Messages the server sends for this request, ending with the response.
         let outgoing: AsyncStream<Outgoing>.Continuation
@@ -680,7 +680,7 @@ public actor StatelessHTTPServerTransport: Transport {
 
     /// Returns the HTTP request of the in-flight exchange with internal id `id`.
     ///
-    /// ``Server`` puts it in ``Server/HandlerContext/httpContext``.
+    /// ``Server`` puts it in ``Server/HandlerContext/httpRequest``.
     ///
     /// - Parameter id: The internal JSON-RPC ID the transport gave the request.
     /// - Returns: The HTTP request, or `nil` once the response is sent.

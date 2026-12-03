@@ -255,8 +255,7 @@ struct HandlerContextTests {
         let receivedLogs = CapturedValue<LogMessageNotification.Parameters>()
         let receivedURL = CapturedValue<String>()
 
-        await server.setHandler(for: CallTool.self) { params, _ in
-            let context = try #require(Server.currentHandlerContext)
+        await server.setHandler(for: CallTool.self) { params, context in
             #expect(context.method == CallTool.name)
             try await context.notify(ResourceListChangedNotification.message())
             try await context.reportProgress(1, total: 2, message: "half")
@@ -354,8 +353,7 @@ struct HandlerContextTests {
         )
 
         let logLevels = Mutex<[LogLevel]>([])
-        await server.setHandler(for: CallTool.self) { _, _ in
-            let context = try #require(Server.currentHandlerContext)
+        await server.setHandler(for: CallTool.self) { _, context in
             #expect(context.isStateless)
             #expect(context.logLevel == .warning)
 
@@ -446,8 +444,7 @@ struct HandlerContextTests {
             version: "1.0",
             capabilities: .init(logging: .init(), resources: .init(listChanged: true), tools: .init())
         )
-        await server.setHandler(for: CallTool.self) { _, _ in
-            let context = try #require(Server.currentHandlerContext)
+        await server.setHandler(for: CallTool.self) { _, context in
             await captured.set(context)
             return .init(content: [.text(text: "done")])
         }
@@ -508,8 +505,7 @@ struct HandlerContextTests {
                 version: "1.0",
                 capabilities: .init(logging: .init(), resources: .init(listChanged: true), tools: .init())
             )
-            await server.setHandler(for: CallTool.self) { _, _ in
-                let context = try #require(Server.currentHandlerContext)
+            await server.setHandler(for: CallTool.self) { _, context in
                 await captured.set(context)
                 return .init(content: [.text(text: "stdio-done")])
             }
@@ -550,8 +546,7 @@ struct HandlerContextTests {
             version: "1.0",
             capabilities: .init(logging: .init(), resources: .init(listChanged: true), tools: .init())
         )
-        await server.setHandler(for: CallTool.self) { _, _ in
-            let context = try #require(Server.currentHandlerContext)
+        await server.setHandler(for: CallTool.self) { _, context in
             await captured.set(context)
             return .init(content: [.text(text: "http-done")])
         }
@@ -639,8 +634,7 @@ struct HandlerContextTests {
             version: "1.0",
             capabilities: .init(logging: .init(), resources: .init(listChanged: true), tools: .init())
         )
-        await server.setHandler(for: CallTool.self) { _, _ in
-            let context = try #require(Server.currentHandlerContext)
+        await server.setHandler(for: CallTool.self) { _, context in
             await captured.set(context)
             return .init(content: [.text(text: "stateless-done")])
         }
@@ -694,8 +688,7 @@ struct HandlerContextTests {
             version: "1.0",
             capabilities: .init(logging: .init(), resources: .init(listChanged: true), tools: .init())
         )
-        await server.setHandler(for: CallTool.self) { _, _ in
-            let context = try #require(Server.currentHandlerContext)
+        await server.setHandler(for: CallTool.self) { _, context in
             Task.detached {
                 await releaseDetached.wait()
                 let dataOK =
@@ -744,8 +737,7 @@ struct HandlerContextTests {
             version: "1.0",
             capabilities: .init(logging: .init(), resources: .init(listChanged: true), tools: .init())
         )
-        await server.setHandler(for: CallTool.self) { _, _ in
-            let context = try #require(Server.currentHandlerContext)
+        await server.setHandler(for: CallTool.self) { _, context in
             let cancelledGate = TestGate()
 
             Task.detached {
@@ -802,8 +794,7 @@ struct HandlerContextTests {
             version: "1.0",
             capabilities: .init(tools: .init())
         )
-        await server.setHandler(for: CallTool.self) { _, _ in
-            let context = try #require(Server.currentHandlerContext)
+        await server.setHandler(for: CallTool.self) { _, context in
             let started = TestGate()
             let spammer = Task.detached {
                 await started.open()
@@ -892,8 +883,7 @@ struct HandlerContextTests {
             ])
         }
 
-        await server.setHandler(for: CallTool.self) { params, _ in
-            let context = try #require(Server.currentHandlerContext)
+        await server.setHandler(for: CallTool.self) { params, context in
             switch params.name {
             case "work":
                 return try await context.runAsTask { task in
@@ -991,8 +981,7 @@ struct HandlerContextTests {
 
         // 2. Cancel a task and assert reportProgress throws requestFinished afterwards.
         let cancelledTaskCapture = CapturedValue<TaskContext>()
-        await server.setHandler(for: CallTool.self) { _, _ in
-            let context = try #require(Server.currentHandlerContext)
+        await server.setHandler(for: CallTool.self) { _, context in
             return try await context.runAsTask { task in
                 await cancelledTaskCapture.set(task)
                 try await task.waitUntilFinished()
@@ -1045,8 +1034,7 @@ struct HandlerContextTests {
                 )
             ])
         }
-        await server.setHandler(for: CallTool.self) { _, _ in
-            let context = try #require(Server.currentHandlerContext)
+        await server.setHandler(for: CallTool.self) { _, context in
             return try await context.runAsTask { task in
                 let result = try await task.requestElicitation(
                     message: "Authorize",
@@ -1180,5 +1168,236 @@ struct HandlerContextTests {
         try await client.notify(RootsListChangedNotification.message())
         try await client.ping()
         #expect(log.withLock { $0 } == ["first", "second", "second"])
+    }
+
+    @Test("Server-level operations inside a handler never attach; context operations carry requestID and route to POST")
+    func serverOperationsNeverAttach() async throws {
+        // 1. MockTransport: server.notify records relatedRequestID == nil, context.notify records requestID.
+        let mock = MockTransport()
+        let server = Server(
+            name: "assoc-server",
+            version: "1.0",
+            capabilities: .init(resources: .init(listChanged: true), tools: .init())
+        )
+        await server.setHandler(for: CallTool.self) { _, context in
+            try await server.notify(ResourceListChangedNotification.message())
+            try await context.notify(ResourceListChangedNotification.message())
+            return .init(content: [.text(text: "ok")])
+        }
+        try await server.start(transport: mock)
+        defer { Task { await server.stop() } }
+
+        await mock.queue(data: makeHandshakeInitializeJSON(id: "init"))
+        try await mock.waitForSentMessages(count: 1)
+        await mock.queue(data: Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+
+        await mock.queue(data: makeCallToolJSON(id: "req-42"))
+        // 1 init response + 2 notifications + 1 call response = 4 sent messages.
+        try await mock.waitForSentMessages(count: 4)
+        let relatedIDs = await mock.relatedRequestIDs
+        #expect(relatedIDs.count == 4)
+        #expect(relatedIDs[1] == nil)
+        #expect(relatedIDs[2] == .string("req-42"))
+
+        // 2. StatefulHTTPServerTransport: server.notify goes to GET stream, context.notify goes to POST stream.
+        let transport = StatefulHTTPServerTransport(validators: [])
+        let httpServer = Server(
+            name: "http-assoc-server",
+            version: "1.0",
+            capabilities: .init(tools: .init())
+        )
+        await httpServer.setHandler(for: CallTool.self) { _, context in
+            try await httpServer.notify(ProgressNotification.message(.init(progressToken: .string("server-tok"), progress: 1)))
+            try await context.notify(ProgressNotification.message(.init(progressToken: .string("context-tok"), progress: 2)))
+            return .init(content: [.text(text: "routed")])
+        }
+        try await httpServer.start(transport: transport)
+        defer { Task { await httpServer.stop() } }
+
+        let initResponse = await transport.handleRequest(
+            HTTPRequest(
+                method: "POST",
+                headers: [
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                ],
+                body: makeHandshakeInitializeJSON(id: "init")
+            )
+        )
+        guard case .stream(let initStream, let initHeaders) = initResponse else {
+            Issue.record("Expected stream response for initialize")
+            return
+        }
+        let sessionID = try #require(initHeaders[HTTPHeaderName.sessionID])
+        _ = try await collectStreamData(initStream)
+
+        let getResponse = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    "Accept": "text/event-stream",
+                    "Mcp-Session-Id": sessionID,
+                ]
+            )
+        )
+        guard case .stream(let getStream, _) = getResponse else {
+            Issue.record("Expected GET stream")
+            return
+        }
+        let getBytes = Task { try await collectStreamData(getStream) }
+
+        let callResponse = await transport.handleRequest(
+            HTTPRequest(
+                method: "POST",
+                headers: [
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                    "Mcp-Session-Id": sessionID,
+                ],
+                body: makeCallToolJSON(id: "h-route")
+            )
+        )
+        guard case .stream(let callStream, _) = callResponse else {
+            Issue.record("Expected POST stream")
+            return
+        }
+        let postText = String(decoding: try await collectStreamData(callStream), as: UTF8.self)
+        #expect(postText.contains("context-tok"))
+        #expect(!postText.contains("server-tok"))
+
+        await httpServer.stop()
+        let getText = String(decoding: try await getBytes.value, as: UTF8.self)
+        #expect(getText.contains("server-tok"))
+        #expect(!getText.contains("context-tok"))
+    }
+
+    @Test("stop() throws CancellationError for a handler awaiting requestElicitation and connectionClosed for a non-handler caller")
+    func stopDuringRequestElicitation() async throws {
+        // 1. Handler awaiting context.requestElicitation receives CancellationError when stop() runs.
+        let (peer1, server1Transport) = InMemoryTransport.makePair()
+        let server1 = Server(name: "stop-handler", version: "1.0", capabilities: .init(tools: .init()))
+        let handlerError = CapturedValue<String>()
+        await server1.setHandler(for: CallTool.self) { _, context in
+            do {
+                _ = try await context.requestElicitation(message: "Waiting...")
+                await handlerError.set("returned")
+            } catch is CancellationError {
+                await handlerError.set("CancellationError")
+            } catch {
+                await handlerError.set("\(error)")
+            }
+            return .init(content: [])
+        }
+        try await server1.start(transport: server1Transport)
+        try await peer1.connect()
+        defer { Task { await peer1.disconnect() } }
+
+        var incoming1 = (await peer1.receive()).makeAsyncIterator()
+        try await peer1.send(makeHandshakeInitializeJSON(id: "init"))
+        _ = try await nextJSON(from: &incoming1)
+        try await peer1.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+        try await peer1.send(makeCallToolJSON(id: "call-1"))
+        let elicit1 = try await nextJSON(from: &incoming1)
+        #expect(elicit1["method"] == .string(CreateElicitation.name))
+
+        await server1.stop()
+        #expect(await handlerError.get() == "CancellationError")
+
+        // 2. Non-handler caller awaiting server.requestElicitation receives MCPError.connectionClosed when stop() runs.
+        let (peer2, server2Transport) = InMemoryTransport.makePair()
+        let server2 = Server(name: "stop-outside", version: "1.0")
+        try await server2.start(transport: server2Transport)
+        try await peer2.connect()
+        defer { Task { await peer2.disconnect() } }
+
+        var incoming2 = (await peer2.receive()).makeAsyncIterator()
+        try await peer2.send(makeHandshakeInitializeJSON(id: "init"))
+        _ = try await nextJSON(from: &incoming2)
+        try await peer2.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+
+        let outsideTask = Task {
+            try await server2.requestElicitation(message: "Outside?")
+        }
+        let elicit2 = try await nextJSON(from: &incoming2)
+        #expect(elicit2["method"] == .string(CreateElicitation.name))
+
+        await server2.stop()
+        do {
+            _ = try await outsideTask.value
+            Issue.record("Expected MCPError.connectionClosed")
+        } catch MCPError.connectionClosed {
+            // Expected
+        } catch {
+            Issue.record("Expected MCPError.connectionClosed, got \(error)")
+        }
+    }
+
+    @Test("SkillCatalog methods receive the caller's Server.HandlerContext")
+    func skillCatalogReceivesContext() async throws {
+        actor RecordingCatalog: SkillCatalog {
+            let base: InMemorySkillCatalog
+            var seenClients: [String: String?] = [:]
+            nonisolated var supportsDirectoryRead: Bool { true }
+
+            init(base: InMemorySkillCatalog) {
+                self.base = base
+            }
+
+            func listSkills(cursor: String?, context: Server.HandlerContext) async throws -> ListSkills.Result {
+                seenClients["listSkills"] = context.clientInfo?.name
+                return try await base.listSkills(cursor: cursor, context: context)
+            }
+
+            func skill(uri: String, context: Server.HandlerContext) async throws -> Skill? {
+                seenClients["skill"] = context.clientInfo?.name
+                return await base.skill(uri: uri, context: context)
+            }
+
+            func readResource(uri: String, context: Server.HandlerContext) async throws -> ReadResource.Result? {
+                seenClients["readResource"] = context.clientInfo?.name
+                return await base.readResource(uri: uri, context: context)
+            }
+
+            func readDirectory(
+                uri: String, cursor: String?, context: Server.HandlerContext
+            ) async throws -> ReadResourceDirectory.Result? {
+                seenClients["readDirectory"] = context.clientInfo?.name
+                return try await base.readDirectory(uri: uri, cursor: cursor, context: context)
+            }
+
+            func listResources(cursor: String?, context: Server.HandlerContext) async throws -> ListResources.Result {
+                seenClients["listResources"] = context.clientInfo?.name
+                return try await base.listResources(cursor: cursor, context: context)
+            }
+        }
+
+        let pkg = try SkillPackage(
+            path: "acme/demo",
+            files: ["SKILL.md": Data("---\nname: demo\ndescription: Demo skill\n---\n# Demo\n".utf8)]
+        )
+        let catalog = RecordingCatalog(base: InMemorySkillCatalog([pkg]))
+        let server = Server(name: "skill-ctx", version: "1.0")
+        await server.serveSkills(from: catalog)
+
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        defer { Task { await server.stop() } }
+
+        let client = Client(name: "skill-caller", version: "1.0")
+        _ = try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect() } }
+
+        _ = try await client.listSkills()
+        _ = try await client.getSkill(uri: pkg.skill.uri)
+        _ = try await client.readResource(uri: pkg.skill.uri)
+        _ = try await client.readResourceDirectory(uri: "skill://acme/demo")
+        _ = try await client.listResources()
+
+        let recorded = await catalog.seenClients
+        #expect(recorded["listSkills"] == "skill-caller")
+        #expect(recorded["skill"] == "skill-caller")
+        #expect(recorded["readResource"] == "skill-caller")
+        #expect(recorded["readDirectory"] == "skill-caller")
+        #expect(recorded["listResources"] == "skill-caller")
     }
 }

@@ -98,8 +98,8 @@ struct GuidesSnippetTests {
     ])
     func serverRequestsAllowed(mode: Client.ProtocolMode, expected: String) async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
-        await server.setHandler(for: CallTool.self) { _, _ in
-            .init(content: [.text(text: "\(canSendServerRequests())")])
+        await server.setHandler(for: CallTool.self) { _, context in
+            .init(content: [.text(text: "\(canSendServerRequests(context))")])
         }
         let client = try await connectInMemory(to: server, mode: mode)
         #expect(firstText(try await client.callTool(name: "x").content) == expected)
@@ -316,11 +316,9 @@ struct GuidesSnippetTests {
     @Test("A handler that reads its context")
     func contextHandler() async throws {
         let context = Server.HandlerContext(
-            id: 1, httpContext: nil, protocolVersion: Version.v2026_07_28,
+            requestID: 1, method: CallTool.name, protocolVersion: Version.v2026_07_28,
             clientInfo: .init(name: "tester", version: "1"), isStateless: true)
-        let result = try await Server.$currentHandlerContext.withValue(context) {
-            try await whoAmI(.init(name: "whoami"))
-        }
+        let result = try await whoAmI(.init(name: "whoami"), context: context)
         #expect(result.content == [.text(text: "tester")])
     }
     // endsnippet
@@ -521,8 +519,8 @@ struct GuidesSnippetTests {
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func serverRequestAtStateless() async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
-        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
-            _ = try await server?.requestSampling(messages: [], maxTokens: 10)
+        await server.setHandler(for: CallTool.self) { _, context in
+            _ = try await context.requestSampling(messages: [], maxTokens: 10)
             return .init(content: [])
         }
         let client = try await connectInMemory(to: server, mode: .automatic)

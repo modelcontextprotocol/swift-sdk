@@ -197,8 +197,8 @@ the request again without `requestState`. See [server.md](server.md#protecting-r
 
 | Detail | Cause | Fix |
 |---|---|---|
-| `<method> cannot be sent at protocol version 2026-07-28` | A handler of a stateless request called `requestSampling`, `requestElicitation` or `listRoots`, or code outside a handler did, on a connection that served a stateless request or a server that serves no handshake revision. | Return an input-required result; see [Era mix-ups](#era-mix-ups). |
-| `<method> cannot be sent outside a client request: the transport has no stream for it` | Code outside a handler called `requestSampling`, `requestElicitation` or `listRoots` behind a `StatelessHTTPServerTransport`. | Call it from the handler of the request that needs the answer. |
+| `<method> cannot be sent at protocol version 2026-07-28` | A handler of a stateless request called `context.requestSampling` or `context.requestElicitation`, or code outside a handler called `Server.requestSampling`, `Server.requestElicitation` or `Server.listRoots` on a connection that served a stateless request or a server that serves no handshake revision. | Return an input-required result; see [Era mix-ups](#era-mix-ups). |
+| `<method> cannot be sent outside a client request: the transport has no stream for it` | Code called `Server.requestSampling`, `Server.requestElicitation` or `Server.listRoots` behind a `StatelessHTTPServerTransport`. | Call `context.requestSampling` or `context.requestElicitation` from the handler of the request that needs the answer. |
 | `Server is already initialized` | A second `initialize` reached the same `Server` on a connection or session. | Use one `Server` per session or connection. |
 | `Server is not initialized` | A `strict` server received a request before `initialize`. | Connect with `connect(transport:)`, which initializes. |
 | `<method> requires input; enable Configuration.multiRoundTrip or use send(_:)` | `callTool`, `getPrompt` or `readResource` received an input-required result while `multiRoundTrip.isEnabled` is `false`. | Enable it, or call `send(_:)` and run the rounds. |
@@ -242,7 +242,7 @@ or roots. `data.requiredCapabilities` lists them, and
 
 - Client: declare the capability in `Client(capabilities:)` and register the
   matching handler.
-- Server: check `Server.currentHandlerContext?.clientCapabilities` before
+- Server: check `context.clientCapabilities` before
   asking, and return a result that works without the input.
 
 In the handshake era the server sends the request itself; a client without a
@@ -325,7 +325,7 @@ Each era has features the other lacks; see
 | Symptom | Cause | Fix |
 |---|---|---|
 | `requestSampling`, `requestElicitation` or `listRoots` fails with -32600 | The handler serves a stateless request. | Return an input-required result, which works in both eras (below). |
-| A raw `logging/setLevel` fails with -32601 at 2026-07-28 | The method was removed. | Call `Client.setLoggingLevel(_:)`, or set `Configuration.logLevel`. Servers read `currentHandlerContext?.logLevel`. |
+| A raw `logging/setLevel` fails with -32601 at 2026-07-28 | The method was removed. | Call `Client.setLoggingLevel(_:)`, or set `Configuration.logLevel`. Servers read `context.logLevel`. |
 | `logging/setLevel` fails with -32601 in the handshake era | The server does not declare the `logging` capability. | Declare it; the server then answers `logging/setLevel`. |
 | No log notifications at 2026-07-28 | The request's `_meta` has no log level, or the message is below it. | Set `Client.Configuration.logLevel`. |
 | No list-changed notifications at 2026-07-28 | They are sent only on listen streams. | Register the list-changed handler on the client, declare `listChanged` on the server, and send with `server.notify(_:)`. |

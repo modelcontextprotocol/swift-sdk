@@ -44,7 +44,7 @@ private func sampledText(_ response: InputResponse?) -> String? {
 }
 
 /// Handles the SEP-2322 tools; `nil` for any other tool.
-func callInputRequiredTool(_ params: CallTool.Parameters) throws -> CallTool.Result? {
+func callInputRequiredTool(_ params: CallTool.Parameters, context: Server.HandlerContext) throws -> CallTool.Result? {
     let responses = params.inputResponses ?? [:]
     switch params.name {
     case "test_input_required_result_elicitation":
@@ -105,7 +105,7 @@ func callInputRequiredTool(_ params: CallTool.Parameters) throws -> CallTool.Res
 
     case "test_input_required_result_capabilities":
         guard responses.isEmpty else { return text("Received \(responses.keys.sorted().joined(separator: ", "))") }
-        let declared = Server.currentHandlerContext?.clientCapabilities ?? .init()
+        let declared = context.clientCapabilities ?? .init()
         var requests: [String: InputRequest] = [:]
         if declared.elicitation != nil { requests["user_name"] = askName }
         if declared.sampling != nil { requests["capital_question"] = askCapital }

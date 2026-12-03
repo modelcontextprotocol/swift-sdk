@@ -62,8 +62,8 @@ func calculatorAdds() async throws {
 
 ## Testing handlers directly
 
-A handler is a closure from parameters to a result. Written as a function, it
-can be registered and also called directly:
+A handler is a closure from parameters and a `Server.HandlerContext` to a result.
+Written as a function, it can be registered and also called directly:
 
 ```swift
 /// A tool handler written as a function, so that tests can call it directly.
@@ -103,14 +103,13 @@ func addHandler() async throws {
 }
 ```
 
-`Server.currentHandlerContext` is `nil` in a direct call. A handler that reads
-it gets one from `Server.HandlerContext(id:httpContext:...)` and
-`$currentHandlerContext.withValue`:
+A handler that reads its context takes a `Server.HandlerContext` built with
+`Server.HandlerContext(requestID:method:...)`:
 
 ```swift
 /// A handler that reads the request's context.
-@Sendable func whoAmI(_ params: CallTool.Parameters) async throws -> CallTool.Result {
-    let client = Server.currentHandlerContext?.clientInfo?.name ?? "unknown"
+@Sendable func whoAmI(_ params: CallTool.Parameters, context: Server.HandlerContext) async throws -> CallTool.Result {
+    let client = context.clientInfo?.name ?? "unknown"
     return CallTool.Result(content: [.text(text: client)])
 }
 ```
@@ -119,11 +118,9 @@ it gets one from `Server.HandlerContext(id:httpContext:...)` and
 @Test("A handler that reads its context")
 func contextHandler() async throws {
     let context = Server.HandlerContext(
-        id: 1, httpContext: nil, protocolVersion: Version.v2026_07_28,
+        requestID: 1, method: CallTool.name, protocolVersion: Version.v2026_07_28,
         clientInfo: .init(name: "tester", version: "1"), isStateless: true)
-    let result = try await Server.$currentHandlerContext.withValue(context) {
-        try await whoAmI(.init(name: "whoami"))
-    }
+    let result = try await whoAmI(.init(name: "whoami"), context: context)
     #expect(result.content == [.text(text: "tester")])
 }
 ```

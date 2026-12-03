@@ -28,11 +28,11 @@ let appTools: [Tool] = {
 
 /// The result of an app tool; `nil` for another tool. The text says whether
 /// the client declared that it renders HTML views.
-func callAppTool(_ params: CallTool.Parameters) -> CallTool.Result? {
+func callAppTool(_ params: CallTool.Parameters, context: Server.HandlerContext) -> CallTool.Result? {
     switch params.name {
     case "show_weather":
         let city = params.arguments?["city"]?.stringValue ?? "Paris"
-        let declared = Server.currentHandlerContext?.clientUISettings?.supports() == true
+        let declared = context.clientUISettings?.supports() == true
         return .init(content: [.text(text: "Weather in \(city): sunny (view \(declared ? "declared" : "not declared"))")])
     case "refresh_weather":
         return .init(content: [.text(text: "Refreshed")])

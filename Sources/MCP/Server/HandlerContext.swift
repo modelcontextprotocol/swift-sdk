@@ -98,11 +98,9 @@ extension Server {
         /// The feature profile of ``protocolVersion``.
         public var profile: ProtocolProfile? { protocolVersion.map(Version.profile(for:)) }
 
-        /// The JSON-RPC request ID (internal compatibility alias until call sites move to ``requestID``).
-        package var id: ID { requestID }
-
-        /// The originating HTTP request (compatibility alias until call sites move to ``httpRequest``).
-        public var httpContext: HTTPRequest? { httpRequest }
+        /// Renamed to ``httpRequest``.
+        @available(*, unavailable, renamed: "httpRequest")
+        public var httpContext: HTTPRequest? { fatalError() }
 
         /// Shared lifetime state checked before each operation and finished before writing the response.
         let lifetime: RequestLifetime
@@ -142,31 +140,6 @@ extension Server {
             self.isStateless = isStateless
             self.lifetime = RequestLifetime()
             self.server = nil
-        }
-
-        /// Creates a context, for testing a handler without a server.
-        ///
-        /// Its operations throw ``MCPError/notConnected``.
-        public init(
-            id: ID,
-            httpContext: HTTPRequest?,
-            protocolVersion: String? = nil,
-            clientCapabilities: Client.Capabilities? = nil,
-            clientInfo: Client.Info? = nil,
-            logLevel: LogLevel? = nil,
-            isStateless: Bool = false
-        ) {
-            self.init(
-                requestID: id,
-                method: "",
-                meta: nil,
-                httpRequest: httpContext,
-                protocolVersion: protocolVersion,
-                clientCapabilities: clientCapabilities,
-                clientInfo: clientInfo,
-                logLevel: logLevel,
-                isStateless: isStateless
-            )
         }
 
         /// Creates a live handler context bound to `server` and `lifetime`.

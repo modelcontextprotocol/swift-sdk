@@ -430,10 +430,10 @@ struct AppServerTests {
         let timeToLive: Duration
         let cacheScope: CacheScope
 
-        func listSkills(cursor: String?) async throws -> ListSkills.Result { .init(skills: []) }
-        func skill(uri: String) async throws -> Skill? { nil }
-        func readResource(uri: String) async throws -> ReadResource.Result? { nil }
-        func listResources(cursor: String?) async throws -> ListResources.Result {
+        func listSkills(cursor: String?, context: Server.HandlerContext) async throws -> ListSkills.Result { .init(skills: []) }
+        func skill(uri: String, context: Server.HandlerContext) async throws -> Skill? { nil }
+        func readResource(uri: String, context: Server.HandlerContext) async throws -> ReadResource.Result? { nil }
+        func listResources(cursor: String?, context: Server.HandlerContext) async throws -> ListResources.Result {
             .init(
                 resources: [Resource(name: "s", uri: "skill://s/SKILL.md")],
                 timeToLive: timeToLive,
@@ -726,9 +726,9 @@ struct AppClientTests {
         let (client, server) = try await connect(
             configuration: handshake ? .handshake : .default, capabilities: capabilities
         ) { server in
-            await server.setHandler(for: ListTools.self) { _, _ in
+            await server.setHandler(for: ListTools.self) { _, context in
                 var tool = Tool(name: "weather", description: "Weather", inputSchema: ["type": "object"])
-                if Server.currentHandlerContext?.clientUISettings?.supports() == true {
+                if context.clientUISettings?.supports() == true {
                     tool.ui = UIToolMetadata(resourceURI: dashboardURI)
                 }
                 return .init(tools: [tool])

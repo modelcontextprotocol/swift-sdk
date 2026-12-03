@@ -75,7 +75,7 @@ private func makeDemoServer(
             ? .init(tools: Array(demoTools.prefix(4)), nextCursor: "page-2")
             : .init(tools: Array(demoTools.dropFirst(4)))
     }
-    await server.setHandler(for: CallTool.self) { [server] params, _ in
+    await server.setHandler(for: CallTool.self) { params, context in
         let responses = params.inputResponses ?? [:]
         switch params.name {
         case "echo":
@@ -129,11 +129,8 @@ private func makeDemoServer(
             try await Task.sleep(for: .seconds(30))
             return .init(content: [text("done")])
         case "index":
-            if let token = params.meta?.progressToken {
-                for step in 1...2 {
-                    try await server.notify(
-                        ProgressNotification.message(.init(progressToken: token, progress: Double(step), total: 2)))
-                }
+            for step in 1...2 {
+                try await context.reportProgress(Double(step), total: 2)
             }
             return .init(content: [text("indexed")])
         default:
@@ -585,9 +582,9 @@ struct ClientAppSnippetTests {
         hidden.ui = UIToolMetadata(resourceURI: view.uri, visibility: [.app])
         let plain = Tool(name: "plain", description: "Text only", inputSchema: ["type": "object"])
         let tools = [shown, hidden, plain]
-        await server.setHandler(for: ListTools.self) { _, _ in
+        await server.setHandler(for: ListTools.self) { _, context in
             // The host declares the extension in both eras.
-            .init(tools: Server.currentHandlerContext?.clientUISettings == UIExtensionSettings() ? tools : [])
+            .init(tools: context.clientUISettings == UIExtensionSettings() ? tools : [])
         }
         let capabilities = await makeAppHost().capabilities
         let client = Client(

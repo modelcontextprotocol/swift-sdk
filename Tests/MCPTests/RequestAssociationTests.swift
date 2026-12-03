@@ -67,20 +67,19 @@ private struct Connection {
     @available(*, deprecated, message: "Uses the deprecated roots and sampling APIs (SEP-2577)")
     private func register() async {
         let gate = gate, late = late
-        await server.setHandler(for: CallTool.self) { [weak server] params, _ in
+        await server.setHandler(for: CallTool.self) { [weak server] params, context in
             guard let server else { throw MCPError.internalError("gone") }
             switch params.name {
             case "sample":
-                _ = try await server.requestSampling(messages: [.user("Hi")], maxTokens: 10)
+                _ = try await context.requestSampling(messages: [.user("Hi")], maxTokens: 10)
             case "elicit":
-                _ = try await server.requestElicitation(message: "Name?", requestedSchema: .init())
+                _ = try await context.requestElicitation(message: "Name?", requestedSchema: .init())
             case "bridge":
                 guard params.inputResponses?["model"] != nil else {
                     return .inputRequired(["model": .sampling(.init(messages: [.user("Hi")], maxTokens: 10))])
                 }
             case "later":
-                // The task inherits the handler context, but runs after the
-                // handler returned.
+                // Runs after the handler returned, calling server directly with no client request.
                 Task {
                     await gate.wait()
                     let result = try? await server.requestSampling(messages: [.user("Hi")], maxTokens: 10)
@@ -172,7 +171,10 @@ struct RequestAssociationTests {
     func statelessInHandler() async throws {
         let connection = try await Connection.make(configuration: .init())
         defer { Task { await connection.close() } }
-        await #expect(throws: MCPError.invalidRequest("sampling/createMessage cannot be sent at protocol version 2026-07-28")) {
+        await #expect(
+            throws: MCPError.invalidRequest(
+                "sampling/createMessage cannot be sent at protocol version 2026-07-28: return an input-required result")
+        ) {
             _ = try await connection.client.callTool(name: "sample")
         }
         #expect(connection.warnings.isEmpty)

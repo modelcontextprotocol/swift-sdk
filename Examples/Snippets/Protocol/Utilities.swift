@@ -59,13 +59,9 @@ func pingServer(_ client: Client) async throws {
 func reportProgress() async throws -> [String] {
     let server = Server(name: "example", version: "1.0.0", capabilities: .init(tools: .init()))
     // snippet: progress-server
-    await server.setHandler(for: CallTool.self) { params, _ in
-        if let token = params.meta?.progressToken {
-            for step in 1...3 {
-                try await server.notify(
-                    ProgressNotification.message(
-                        .init(progressToken: token, progress: Double(step), total: 3, message: "step \(step)")))
-            }
+    await server.setHandler(for: CallTool.self) { _, context in
+        for step in 1...3 {
+            try await context.reportProgress(Double(step), total: 3, message: "step \(step)")
         }
         return .init(content: [])
     }

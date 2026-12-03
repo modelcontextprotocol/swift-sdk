@@ -270,7 +270,7 @@ struct ServerSnippetTests {
         #expect(await code { _ = try await client.callTool(name: "deploy") } == -32021)
 
         let checked = Server(name: "checked", version: "1.0", capabilities: .init(tools: .init()))
-        await checked.setHandler(for: CallTool.self) { _, _ in confirmation("Proceed?") }
+        await checked.setHandler(for: CallTool.self) { _, context in confirmation("Proceed?", context: context) }
         let other = try await connect(checked, mode: .automatic)
         defer { Task { await other.disconnect(); await checked.stop() } }
         #expect(try await other.callTool(name: "x").isError)
@@ -427,8 +427,8 @@ struct ServerSnippetTests {
     @Test("Handler context reports the era", arguments: eras)
     func handlerContext(mode: Client.ProtocolMode) async throws {
         let server = makeServer()
-        await server.setHandler(for: CallTool.self) { _, _ in
-            .init(content: [.text(text: describeCaller())])
+        await server.setHandler(for: CallTool.self) { _, context in
+            .init(content: [.text(text: describeCaller(context))])
         }
         let client = try await connect(server, mode: mode)
         defer { Task { await client.disconnect(); await server.stop() } }
@@ -436,8 +436,8 @@ struct ServerSnippetTests {
         let expected = await client.isStateless ? "2026-07-28 (stateless)" : "2025-11-25 (handshake)"
         #expect(description.contains(expected))
         #expect(description.contains("client: probe"))
-        #expect(describeCaller() == "not in a handler")
-        #expect(bearerToken() == nil)
+        let plain = Server.HandlerContext(requestID: 1, method: CallTool.name)
+        #expect(bearerToken(from: plain) == nil)
     }
 
     @Test("Pagination", arguments: eras)
@@ -529,7 +529,7 @@ struct ServerSnippetTests {
         #expect(manager.configuration.maximumActiveTasksPerPrincipal == 10)
         #expect(manager.bindsPrincipals)
         let context = Server.HandlerContext(
-            id: 1, httpContext: HTTPRequest(method: "POST", headers: ["Authorization": "alice"]))
+            requestID: 1, method: CallTool.name, httpRequest: HTTPRequest(method: "POST", headers: ["Authorization": "alice"]))
         #expect(manager.owner(of: context) == "alice")
 
         let jobs = TaskManager()
@@ -538,8 +538,8 @@ struct ServerSnippetTests {
         await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [Tool(name: "export", description: nil, inputSchema: [:], execution: .init(taskSupport: .required))])
         }
-        await server.setHandler(for: CallTool.self) { params, _ in
-            try await startExternalJob(params.name, manager: jobs) { name, done in
+        await server.setHandler(for: CallTool.self) { params, context in
+            try await startExternalJob(params.name, context: context, manager: jobs) { name, done in
                 Task { await done("\(name) exported") }
             }
         }

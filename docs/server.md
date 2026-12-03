@@ -588,15 +588,15 @@ func makeDynamicServer() async -> (Server, ToolCatalog) {
 }
 ```
 
-`Server.notify(_:)` delivers a notification as follows:
+`Server.notify(_:)` delivers a notification outside a request:
 
 | Situation | Delivery |
 | --- | --- |
-| The server has an `initialize` session | On the connection. Called from a handler, on the stream of the request being handled (HTTP). |
+| The server has an `initialize` session | On the connection |
 | Stateless clients | Only on `subscriptions/listen` streams whose filter asks for that kind |
 | No transport (before `start` or after `stop`) | Throws `MCPError.notConnected` |
 
-Other notifications, such as progress and log messages, always go on the connection.
+From inside a handler, call `context.notify(_:)` to send a notification on that request's stream (HTTP); list-changed and resource-updated notifications sent through it are also delivered to matching listen streams. For progress, call `context.reportProgress(_:total:message:)`.
 
 ### Listen streams
 
@@ -704,8 +704,8 @@ At 2026-07-28 the SDK checks each input request against the capabilities the cli
 
 ```swift
 /// Asks for confirmation only when the client can answer.
-func confirmation(_ message: String) -> CallTool.Result {
-    guard Server.currentHandlerContext?.clientCapabilities?.elicitation != nil else {
+func confirmation(_ message: String, context: Server.HandlerContext) -> CallTool.Result {
+    guard context.clientCapabilities?.elicitation != nil else {
         // Returning the input request anyway fails with -32021 at 2026-07-28.
         return CallTool.Result(
             content: [.text(text: "This tool needs a client with elicitation")],
@@ -806,7 +806,7 @@ func makeClusteredServer(
             keys: [currentKey, previousKey],  // keys[0] seals; every key verifies
             timeToLive: .seconds(300),
             // Never a header the client sets itself, such as X-User-ID.
-            principal: { context in context.httpContext.flatMap(authenticatedUser) }))
+            principal: { context in context.httpRequest.flatMap(authenticatedUser) }))
 }
 ```
 
@@ -873,7 +873,7 @@ A task lets a tool call outlive its request: the server answers at once with a t
 | Tool error (`isError`) | The task fails | The task completes |
 | Listing | `tasks/list`, with a principal | None |
 
-One handler serves both. Set the server up with `serveTasks(with:)`, declare each tool's `execution.taskSupport` in `tools/list`, and return `runAsTask` from the `tools/call` handler:
+One handler serves both. Set the server up with `serveTasks(with:)`, declare each tool's `execution.taskSupport` in `tools/list`, and return `context.runAsTask` from the `tools/call` handler:
 
 ```swift
 /// A server whose `report` tool runs as a task when the client can use one.
@@ -887,9 +887,9 @@ func makeReportServer(tasks: TaskManager = TaskManager()) async -> Server {
                 execution: .init(taskSupport: .optional))
         ])
     }
-    await server.setHandler(for: CallTool.self) { params, _ in
+    await server.setHandler(for: CallTool.self) { params, context in
         guard params.name == "report" else { throw MCPError.invalidParams("Unknown tool: \(params.name)") }
-        return try await Server.runAsTask { task in
+        return try await context.runAsTask { task in
             await task.setStatusMessage("Collecting data")
             let answer = try await task.requestElicitation(
                 message: "Include drafts?",
@@ -903,11 +903,11 @@ func makeReportServer(tasks: TaskManager = TaskManager()) async -> Server {
 }
 ```
 
-`runAsTask` creates a task when the client can use one: it declared the extension (2026-07-28) or sent `task` (2025-11-25). The result then describes the task, and the work runs on after the handler returns. Otherwise the work runs inline and its result is returned. The `TaskContext` the work receives:
+`context.runAsTask` creates a task when the client can use one: it declared the extension (2026-07-28) or sent `task` (2025-11-25). The result then describes the task, and the work runs on after the handler returns. Otherwise the work runs inline and its result is returned. The `TaskContext` the work receives:
 
 | Member | Effect |
 |---|---|
-| `requestInput(_:)`, `elicit(message:requestedSchema:)` | Asks the client and waits. In a task the requests are reported with the task; inline they go to the client directly (handshake), or fail with -32021 at 2026-07-28, where inline work cannot ask. The SDK renames a key the task used before. |
+| `requestInput(_:)`, `requestElicitation(message:requestedSchema:meta:)`, `requestElicitation(message:url:elicitationID:meta:)` | Asks the client and waits. In a task the requests are reported with the task; inline they go to the client directly (handshake), or fail with -32021 at 2026-07-28, where inline work cannot ask. The SDK renames a key the task used before. |
 | `setStatusMessage(_:)` | Sets the task's `statusMessage`. |
 | `reportProgress(_:total:message:)` | Progress for the call's token: for the task's lifetime at 2025-11-25, nothing in a 2026-07-28 task. |
 | `isTask`, `taskID`, `handlerContext` | Whether the work runs as a task, its id, and the context of the request that started it. |
@@ -943,7 +943,7 @@ func makeTaskManager(authenticatedUser: @escaping @Sendable (HTTPRequest) -> Str
             maximumActiveTasksPerPrincipal: 10)
     ) { context in
         // Never a header the client sets itself, such as X-User-ID.
-        context.httpContext.flatMap(authenticatedUser)
+        context.httpRequest.flatMap(authenticatedUser)
     }
 }
 ```
@@ -966,10 +966,10 @@ Work that another system runs, such as a job queue, finishes the task itself wit
 ```swift
 /// Hands the work to a job system, which completes the task when the job ends.
 func startExternalJob(
-    _ name: String, manager: TaskManager,
+    _ name: String, context: Server.HandlerContext, manager: TaskManager,
     submit: @escaping @Sendable (_ name: String, _ done: @escaping @Sendable (String) async -> Void) -> Void
 ) async throws -> CallTool.Result {
-    try await Server.runAsTask { task in
+    try await context.runAsTask { task in
         guard let id = task.taskID else {
             throw MCPError.invalidRequest("\(name) runs only as a task")
         }
@@ -1069,7 +1069,7 @@ The package computes the entry: every file with the SHA-256 and length of its by
 
 ### Custom catalogs
 
-A `SkillCatalog` answers four questions: a page of the listing, the entry of a skill, the contents of a file, and, optionally, the children of a directory. The listing may be empty or partial: a skill that is not listed is still served by URI. A skill generated on each read has no digests to publish; its entry says `resources: "dynamic"`:
+A `SkillCatalog` answers four questions, each with the request's `Server.HandlerContext`: a page of the listing (`listSkills(cursor:context:)`), the entry of a skill (`skill(uri:context:)`), the contents of a file (`readResource(uri:context:)`), and, optionally, the children of a directory (`readDirectory(uri:cursor:context:)`). The listing may be empty or partial: a skill that is not listed is still served by URI. A skill generated on each read has no digests to publish; its entry says `resources: "dynamic"`:
 
 ```swift
 /// A skill generated on each read: not listed, served by URI, with no
@@ -1078,15 +1078,15 @@ struct DailyReportSkill: SkillCatalog {
     static let uri = "skill://reports/daily/SKILL.md"
     static let frontmatter: [String: Value] = ["name": "daily", "description": "Today's figures"]
 
-    func listSkills(cursor: String?) async throws -> ListSkills.Result {
+    func listSkills(cursor: String?, context: Server.HandlerContext) async throws -> ListSkills.Result {
         ListSkills.Result(skills: [])
     }
 
-    func skill(uri: String) async throws -> Skill? {
+    func skill(uri: String, context: Server.HandlerContext) async throws -> Skill? {
         uri == Self.uri ? Skill(uri: uri, frontmatter: Self.frontmatter, resources: .dynamic) : nil
     }
 
-    func readResource(uri: String) async throws -> ReadResource.Result? {
+    func readResource(uri: String, context: Server.HandlerContext) async throws -> ReadResource.Result? {
         guard uri == Self.uri else { return nil }
         let text = "---\nname: daily\ndescription: Today's figures\n---\n\nSales: \(Int.random(in: 1...100))\n"
         return ReadResource.Result(contents: [.text(text, uri: uri, mimeType: "text/markdown")])
@@ -1180,7 +1180,7 @@ The server then:
 
 `Tool.ui` is the tool's `UIToolMetadata`: `resourceURI`, and `visibility`. Without `visibility`, the agent and the view can both call the tool. `[.app]` hides the tool from the agent, for tools that only the view calls; `[.model]` keeps the view from calling it. The setter keeps the other keys of `_meta`.
 
-A tool result must make sense without the view: give it `content` with text, for hosts without views, and put the data that the view reads in `structuredContent`. `Server.currentHandlerContext?.clientUISettings` is the extension settings that the client declared, if any. A server can give tools their `ui` only for clients that render views, but at 2026-07-28 a `tools/list` result that differs by client should have the `.private` [cache scope](#cacheable-results). It is simpler to list the same tools for every client.
+A tool result must make sense without the view: give it `content` with text, for hosts without views, and put the data that the view reads in `structuredContent`. `context.clientUISettings` is the extension settings that the client declared, if any. A server can give tools their `ui` only for clients that render views, but at 2026-07-28 a `tools/list` result that differs by client should have the `.private` [cache scope](#cacheable-results). It is simpler to list the same tools for every client.
 
 The SDK does not implement the View-Host bridge (`ui/initialize` and the other `ui/*` messages between a view and its host).
 
@@ -1188,23 +1188,23 @@ The SDK does not implement the View-Host bridge (`ui/initialize` and the other `
 
 `requestSampling` and `listRoots` are deprecated by the specification (SEP-2577); elicitation is not. See [Deprecated by the specification](rough_edges.md#deprecated-by-the-specification).
 
-Handshake clients accept requests from the server. `Server` has methods for them:
+Handshake clients accept requests from the server. Inside a handler, call them on `Server.HandlerContext` so they belong to that client request:
 
 | Method | Request | Client capability |
 | --- | --- | --- |
-| `requestSampling(messages:modelPreferences:systemPrompt:includeContext:temperature:maxTokens:stopSequences:tools:toolChoice:meta:)` | `sampling/createMessage` | `sampling`; `sampling.tools` for `tools` or `toolChoice` |
-| `requestElicitation(message:requestedSchema:mode:meta:)` | `elicitation/create` (form) | `elicitation` |
-| `requestElicitation(message:url:elicitationId:meta:)` | `elicitation/create` (URL) | `elicitation` |
-| `listRoots()` | `roots/list` | `roots` |
+| `context.requestSampling(messages:modelPreferences:systemPrompt:includeContext:temperature:maxTokens:stopSequences:tools:toolChoice:meta:)` | `sampling/createMessage` | `sampling`; `sampling.tools` for `tools` or `toolChoice` |
+| `context.requestElicitation(message:requestedSchema:meta:)` | `elicitation/create` (form) | `elicitation` |
+| `context.requestElicitation(message:url:elicitationID:meta:)` | `elicitation/create` (URL) | `elicitation` |
+| `context.requestInput(_:)` | Any mix of elicitation, sampling and roots | The capabilities each entry needs |
+| `server.listRoots()` | `roots/list` | `roots` |
 
 ```swift
 /// Asks the client while it handles `clean`, so the request belongs to that
 /// `tools/call` (SEP-2260). 2025-11-25 and earlier only: at 2026-07-28 this
 /// call throws -32600; return input requests instead.
 func registerCleanTool(on server: Server) async {
-    await server.setHandler(for: CallTool.self) { [weak server] _, _ in
-        guard let server else { throw MCPError.internalError("Server is gone") }
-        let answer = try await server.requestElicitation(
+    await server.setHandler(for: CallTool.self) { _, context in
+        let answer = try await context.requestElicitation(
             message: "Clean the workspace?",
             requestedSchema: .init(properties: ["confirm": ["type": "boolean"]], requiredProperties: ["confirm"]))
         let confirmed = answer.action == .accept && answer.content?["confirm"]?.boolValue == true
@@ -1213,11 +1213,11 @@ func registerCleanTool(on server: Server) async {
 }
 ```
 
-- Send them from the handler of the request that needs them, as the snippet does. The request then belongs to that client request, as SEP-2260 requires, and over HTTP it goes on that request's stream. A request sent after the handler returned, or from code that handles no request, is sent anyway, because 2025-11-25 allows it; the SDK logs one warning for each method (`sampling/createMessage`, `elicitation/create`). `roots/list` is not checked.
+- Send them through the handler's `context`, as the snippet does. The request then belongs to that client request, as SEP-2260 requires, and over HTTP it goes on that request's stream. Calling a context operation after the handler returned throws `MCPError.requestFinished`, and after the request is cancelled throws `CancellationError`. `Server` also exposes `requestSampling`, `requestElicitation(message:requestedSchema:meta:)`, `requestElicitation(message:url:elicitationID:meta:)` and `listRoots()` for requests not tied to a client request, because 2025-11-25 allows it; the SDK logs one warning for each method (`sampling/createMessage`, `elicitation/create`). `roots/list` is not checked.
 - In strict mode they fail with -32601 when the client did not declare the capability. Otherwise the request is sent, and a client without a handler answers with an error.
 - `requestSampling` with `tools` or `toolChoice` fails with -32601 when the client did not declare `sampling.tools`, also when the server is not strict: the specification forbids the request. It fails with -32602 when the messages break the rules in [Sampling with tools](#sampling-with-tools). It checks both before it sends the request.
-- At 2026-07-28 they throw -32600 "... cannot be sent at protocol version 2026-07-28". Use [multi round-trip requests](#multi-round-trip-requests), which serve both eras. Outside a handler, for example in a detached task or a task body, the connection decides: a request throws once the connection has served a stateless request, or when the server serves no handshake revision.
-- Behind a `StatelessHTTPServerTransport` a request outside a handler throws -32600 "... cannot be sent outside a client request": the transport has no stream for it.
+- At 2026-07-28 they throw -32600 "... cannot be sent at protocol version 2026-07-28". Use [multi round-trip requests](#multi-round-trip-requests), which serve both eras. On `Server` (outside a handler), the connection decides: a request throws once the connection has served a stateless request, or when the server serves no handshake revision.
+- Behind a `StatelessHTTPServerTransport`, calling `Server.requestSampling`, `Server.requestElicitation` or `Server.listRoots` throws -32600 "... cannot be sent outside a client request": the transport has no stream for it.
 
 ### Roots
 
@@ -1343,7 +1343,7 @@ func registerCompletions(on server: Server) async {
 
 Logging is deprecated by the specification (SEP-2577), with roots and sampling. It works on every revision that has it. To migrate, log to stderr (stdio) or use OpenTelemetry. See [Deprecated by the specification](rough_edges.md#deprecated-by-the-specification).
 
-A server sends log messages to the client with `Server.log(level:logger:data:)`. `data` is a `Value` or any `Codable` value. `LogLevel` is `Comparable`, from `.debug` to `.emergency`. Declare the `logging` capability so that clients know they may set a level.
+From a handler, send log messages to the client with `context.log(level:logger:data:)`; outside a handler, `Server.log(level:logger:data:)` sends without attaching to a request. `data` is a `Value` or any `Encodable` (`Codable` on `Server`) value. `LogLevel` is `Comparable`, from `.debug` to `.emergency`. Declare the `logging` capability so that clients know they may set a level.
 
 The eras choose the level differently:
 
@@ -1351,7 +1351,7 @@ The eras choose the level differently:
 | --- | --- | --- |
 | How the client sets the level | `logging/setLevel` request, once | `_meta["io.modelcontextprotocol/logLevel"]` on each request |
 | Who stores it | The SDK, per connection, when the server declares `logging` | The SDK, per request |
-| Who filters | `log` drops messages below the level; before the client sets one, it sends every message | `log` called from the handler drops messages below the level, and all messages when the request set none |
+| Who filters | `log` drops messages below the level; before the client sets one, it sends every message | `context.log` drops messages below the level, and all messages when the request set none |
 | `logging/setLevel` | Served by the SDK, or by your `SetLoggingLevel` handler; without the `logging` capability, -32601 | -32601 |
 
 ```swift
@@ -1362,38 +1362,38 @@ func makeLoggingServer() async -> Server {
     let server = Server(
         name: "deployer", version: "1.0.0",
         capabilities: .init(logging: .init(), tools: .init()))
-    // The server keeps its handlers: a strong capture would keep it alive.
-    await server.setHandler(for: CallTool.self) { [weak server] _, _ in
-        guard let server else { return .init(content: [.text(text: "Server stopped")], isError: true) }
-        try await server.log(level: .info, logger: "deploy", data: ["message": "starting"])
-        try await server.log(level: .error, logger: "deploy", data: ["message": "failed"])
+    await server.setHandler(for: CallTool.self) { _, context in
+        try await context.log(level: .info, logger: "deploy", data: ["message": "starting"])
+        try await context.log(level: .error, logger: "deploy", data: ["message": "failed"])
         return .init(content: [])
     }
     return server
 }
 ```
 
-Outside a handler there is no request: `log` applies the connection's `logging/setLevel` level, if any. The messages are `notifications/message` notifications; called from a handler, they go on the stream of the request being handled.
+Outside a handler, `Server.log(level:logger:data:)` applies the connection's `logging/setLevel` level, if any. The messages are `notifications/message` notifications; called through `context.log`, they go on the stream of the request being handled.
 
 ## Handler context
 
-`Server.currentHandlerContext` is a task-local `Server.HandlerContext`, set while a handler runs and `nil` elsewhere. It describes the request being handled:
+Every request handler receives a `Server.HandlerContext` as its second parameter (`setHandler(for:) { params, context in ... }`). It describes the request being handled and provides the request-scoped operations (`notify`, `reportProgress`, `log`, `requestSampling`, `requestElicitation`, `requestInput`, `runAsTask`):
 
 | Property | Handshake request | Stateless request |
 | --- | --- | --- |
+| `requestID` | The JSON-RPC ID of the request | Same |
+| `method` | The method of the request, such as `tools/call` | Same |
+| `meta` | The request's `_meta`, if any | Same |
 | `protocolVersion` | The version negotiated by `initialize` (`nil` before it) | From `_meta` |
 | `clientCapabilities` | From `initialize` | From `_meta` |
 | `clientInfo` | From `initialize` | From `_meta`, if sent |
 | `logLevel` | `nil` | From `_meta`, if sent |
 | `isStateless` | `false` | `true` |
 | `profile` | `ProtocolProfile` of `protocolVersion`: flags such as `allowsServerRequests`, `usesSubscriptionsListen`, `usesStandardHeaders` | Same |
-| `httpContext` | The `HTTPRequest`, if the transport provides one | Same |
+| `httpRequest` | The `HTTPRequest`, if the transport provides one | Same |
 
 Read capabilities from the context, not from what one client sent earlier: at 2026-07-28 each request declares its own.
 
 ```swift
-func describeCaller() -> String {
-    guard let context = Server.currentHandlerContext else { return "not in a handler" }
+func describeCaller(_ context: Server.HandlerContext) -> String {
     let era = context.isStateless ? "stateless" : "handshake"
     return [
         "protocol: \(context.protocolVersion ?? "none") (\(era))",
@@ -1407,27 +1407,26 @@ func describeCaller() -> String {
 
 ### HTTP context
 
-`httpContext` is the originating `HTTPRequest` (method, headers, body, path), from the transport's `httpRequest(for:)`. `StatefulHTTPServerTransport` and `StatelessHTTPServerTransport` return it; `StdioTransport` and `InMemoryTransport` return `nil`. `HTTPRequest.value(forHeader:)` looks headers up case-insensitively and joins repeated ones; `values(forHeader:)` returns the value of each field line.
+`httpRequest` is the originating `HTTPRequest` (method, headers, body, path), from the transport's `httpRequest(for:)`. `StatefulHTTPServerTransport` and `StatelessHTTPServerTransport` return it; `StdioTransport` and `InMemoryTransport` return `nil`. `HTTPRequest.value(forHeader:)` looks headers up case-insensitively and joins repeated ones; `values(forHeader:)` returns the value of each field line.
 
 ```swift
 /// The bearer token of the HTTP request being handled, if any.
-func bearerToken() -> String? {
-    guard let header = Server.currentHandlerContext?.httpContext?.value(forHeader: HTTPHeaderName.authorization),
+func bearerToken(from context: Server.HandlerContext) -> String? {
+    guard let header = context.httpRequest?.value(forHeader: HTTPHeaderName.authorization),
         header.hasPrefix("Bearer ")
     else { return nil }
     return String(header.dropFirst("Bearer ".count))
 }
 
-/// Detached tasks do not inherit task-locals: capture the context first.
-func audit(_ tool: String, record: @escaping @Sendable (String, String?) async -> Void) {
-    let context = Server.currentHandlerContext
+/// Pass the context into detached work; its data properties stay readable after the handler returns.
+func audit(_ tool: String, context: Server.HandlerContext, record: @escaping @Sendable (String, String?) async -> Void) {
     Task.detached {
-        await record(tool, context?.clientInfo?.name)
+        await record(tool, context.clientInfo?.name)
     }
 }
 ```
 
-`Task.detached` does not inherit task-locals. Capture the context before you detach. A plain `Task { }` started in a handler inherits it.
+Pass `context` explicitly to helpers or into `Task.detached`. Its data properties stay readable after the handler returns; its operations throw `MCPError.requestFinished` once the handler returns, or `CancellationError` if the request is cancelled.
 
 ## Capabilities and extensions
 
@@ -1461,8 +1460,8 @@ func makeServerWithExtension() -> Server {
 }
 
 /// Whether the client declared the audit extension, for this request.
-func clientSupportsAudit() -> Bool {
-    Server.currentHandlerContext?.clientCapabilities?.extensions?[auditExtension] != nil
+func clientSupportsAudit(_ context: Server.HandlerContext) -> Bool {
+    context.clientCapabilities?.extensions?[auditExtension] != nil
 }
 ```
 

@@ -29,8 +29,8 @@ func makeCalculatorServer() async -> Server {
 
 // snippet: testing-context-handler
 /// A handler that reads the request's context.
-@Sendable func whoAmI(_ params: CallTool.Parameters) async throws -> CallTool.Result {
-    let client = Server.currentHandlerContext?.clientInfo?.name ?? "unknown"
+@Sendable func whoAmI(_ params: CallTool.Parameters, context: Server.HandlerContext) async throws -> CallTool.Result {
+    let client = context.clientInfo?.name ?? "unknown"
     return CallTool.Result(content: [.text(text: client)])
 }
 // endsnippet

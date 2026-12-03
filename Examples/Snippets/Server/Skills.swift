@@ -47,15 +47,15 @@ struct DailyReportSkill: SkillCatalog {
     static let uri = "skill://reports/daily/SKILL.md"
     static let frontmatter: [String: Value] = ["name": "daily", "description": "Today's figures"]
 
-    func listSkills(cursor: String?) async throws -> ListSkills.Result {
+    func listSkills(cursor: String?, context: Server.HandlerContext) async throws -> ListSkills.Result {
         ListSkills.Result(skills: [])
     }
 
-    func skill(uri: String) async throws -> Skill? {
+    func skill(uri: String, context: Server.HandlerContext) async throws -> Skill? {
         uri == Self.uri ? Skill(uri: uri, frontmatter: Self.frontmatter, resources: .dynamic) : nil
     }
 
-    func readResource(uri: String) async throws -> ReadResource.Result? {
+    func readResource(uri: String, context: Server.HandlerContext) async throws -> ReadResource.Result? {
         guard uri == Self.uri else { return nil }
         let text = "---\nname: daily\ndescription: Today's figures\n---\n\nSales: \(Int.random(in: 1...100))\n"
         return ReadResource.Result(contents: [.text(text, uri: uri, mimeType: "text/markdown")])

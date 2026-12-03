@@ -239,8 +239,10 @@ struct RequestStateTests {
         let principal: @Sendable (Server.HandlerContext) -> String? = { $0.clientInfo?.name }
         let protection = try RequestStateProtection(keys: [key], timeToLive: .seconds(60), principal: principal)
         let boundary = RequestStateBoundary(protection: protection, audience: "srv")
-        let alice = Server.HandlerContext(id: 1, httpContext: nil, clientInfo: .init(name: "alice", version: "1"))
-        let bob = Server.HandlerContext(id: 2, httpContext: nil, clientInfo: .init(name: "bob", version: "1"))
+        let alice = Server.HandlerContext(
+            requestID: 1, method: CallTool.name, clientInfo: .init(name: "alice", version: "1"))
+        let bob = Server.HandlerContext(
+            requestID: 2, method: CallTool.name, clientInfo: .init(name: "bob", version: "1"))
         func bound(_ target: String, _ arguments: Value) -> () -> RequestStateBoundary.Binding {
             { RequestStateBoundary.binding(target: target, arguments: arguments) }
         }

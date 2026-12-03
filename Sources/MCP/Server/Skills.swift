@@ -13,30 +13,30 @@ import Foundation
 /// a large catalog, or serve skills whose `resources` is
 /// ``Skill/Resources/dynamic``.
 public protocol SkillCatalog: Sendable {
-    /// Whether the catalog answers ``readDirectory(uri:cursor:)``; the server
+    /// Whether the catalog answers ``readDirectory(uri:cursor:context:)``; the server
     /// then declares `directoryRead`. Defaults to `false`.
     var supportsDirectoryRead: Bool { get }
 
     /// A page of the listing. It may be empty or partial: a skill that is not
     /// listed is still served by URI.
-    func listSkills(cursor: String?) async throws -> ListSkills.Result
+    func listSkills(cursor: String?, context: Server.HandlerContext) async throws -> ListSkills.Result
 
     /// The entry of the skill whose `SKILL.md` is at `uri`, or `nil` when the
     /// catalog serves no such skill.
-    func skill(uri: String) async throws -> Skill?
+    func skill(uri: String, context: Server.HandlerContext) async throws -> Skill?
 
     /// The contents of a skill file, or `nil` when `uri` is not one; the
     /// application's `resources/read` handler is asked next.
-    func readResource(uri: String) async throws -> ReadResource.Result?
+    func readResource(uri: String, context: Server.HandlerContext) async throws -> ReadResource.Result?
 
     /// The children of the directory at `uri`, or `nil` when it is not a
     /// directory. Defaults to `nil`.
-    func readDirectory(uri: String, cursor: String?) async throws -> ReadResourceDirectory.Result?
+    func readDirectory(uri: String, cursor: String?, context: Server.HandlerContext) async throws -> ReadResourceDirectory.Result?
 
     /// A page of the skills' `SKILL.md` resources for `resources/list`.
     /// Defaults to one per listed skill: its name, description and
     /// `text/markdown`.
-    func listResources(cursor: String?) async throws -> ListResources.Result
+    func listResources(cursor: String?, context: Server.HandlerContext) async throws -> ListResources.Result
 }
 
 extension SkillCatalog {
@@ -44,13 +44,13 @@ extension SkillCatalog {
     public var supportsDirectoryRead: Bool { false }
 
     /// `nil`: no directory reads.
-    public func readDirectory(uri: String, cursor: String?) async throws -> ReadResourceDirectory.Result? {
+    public func readDirectory(uri: String, cursor: String?, context: Server.HandlerContext) async throws -> ReadResourceDirectory.Result? {
         nil
     }
 
     /// The `SKILL.md` resource of each skill on the page of `listSkills`.
-    public func listResources(cursor: String?) async throws -> ListResources.Result {
-        let page = try await listSkills(cursor: cursor)
+    public func listResources(cursor: String?, context: Server.HandlerContext) async throws -> ListResources.Result {
+        let page = try await listSkills(cursor: cursor, context: context)
         return ListResources.Result(resources: page.skills.map(\.manifestResource), nextCursor: page.nextCursor)
     }
 }
@@ -376,7 +376,7 @@ public actor InMemorySkillCatalog: SkillCatalog {
     }
 
     /// A page of the skills, in order.
-    public func listSkills(cursor: String?) async throws -> ListSkills.Result {
+    public func listSkills(cursor: String?, context: Server.HandlerContext) async throws -> ListSkills.Result {
         let start = try offset(cursor, count: skills.count)
         let end = start + min(pageSize, skills.count - start)
         return ListSkills.Result(
@@ -384,12 +384,12 @@ public actor InMemorySkillCatalog: SkillCatalog {
     }
 
     /// The entry of the skill whose `SKILL.md` is at `uri`.
-    public func skill(uri: String) async -> Skill? {
+    public func skill(uri: String, context: Server.HandlerContext) async -> Skill? {
         bySkillURI[uri]?.skill
     }
 
     /// The contents of the skill file at `uri`.
-    public func readResource(uri: String) async -> ReadResource.Result? {
+    public func readResource(uri: String, context: Server.HandlerContext) async -> ReadResource.Result? {
         for package in skills {
             if let (data, mimeType) = package.file(at: uri) {
                 return ReadResource.Result(contents: [SkillPackage.contents(data, uri: uri, mimeType: mimeType)])
@@ -399,7 +399,7 @@ public actor InMemorySkillCatalog: SkillCatalog {
     }
 
     /// A page of the children of the directory at `uri`.
-    public func readDirectory(uri: String, cursor: String?) async throws -> ReadResourceDirectory.Result? {
+    public func readDirectory(uri: String, cursor: String?, context: Server.HandlerContext) async throws -> ReadResourceDirectory.Result? {
         guard let children = directories[uri] else { return nil }
         let start = try offset(cursor, count: children.count)
         let end = start + min(pageSize, children.count - start)
@@ -459,9 +459,8 @@ extension Server {
     /// that is not a skill) and `resources/directory/read`. A `resources/read`
     /// of a skill file is answered from the catalog, before the application's
     /// handler, which never sees it: an access check in that handler does not
-    /// cover skill files. Check access in the catalog, whose methods run with
-    /// ``Server/currentHandlerContext`` set, or refuse the client in the
-    /// ``Server/AdmissionCheck`` passed to `Server.init`.
+    /// cover skill files. Check access in the catalog with `context`, or refuse
+    /// the client in the ``Server/AdmissionCheck`` passed to `Server.init`.
     /// With `listsInResources`, `resources/list` includes the skills'
     /// `SKILL.md` resources: the first page is the application handler's
     /// first page and the skills' first page, so a client that reads one

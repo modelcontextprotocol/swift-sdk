@@ -245,11 +245,10 @@ actor StreamTransport: Transport {
 /// Registers a handler that hands its context to detached work.
 func registerDetachedWork(on server: Server) async {
     // snippet: transport-task-local
-    await server.setHandler(for: CallTool.self) { params, _ in
-        // Task-locals do not flow into detached tasks: capture first.
-        let context = Server.currentHandlerContext
+    await server.setHandler(for: CallTool.self) { _, context in
+        // Pass the context into detached work: its properties stay readable.
         let userAgent = await Task.detached {
-            context?.httpContext?.value(forHeader: "User-Agent") ?? "unknown"
+            context.httpRequest?.value(forHeader: "User-Agent") ?? "unknown"
         }.value
         return .init(content: [.text(text: userAgent)])
     }

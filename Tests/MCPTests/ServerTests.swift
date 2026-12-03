@@ -462,9 +462,9 @@ struct ServerDefaultHandlerTests {
     @available(*, deprecated, message: "Tests the deprecated logging API (SEP-2577)")
     func setLevelFilters() async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(logging: .init(), tools: .init()))
-        await server.setHandler(for: CallTool.self) { _, _ in
-            try await server.log(level: .debug, data: "hidden")
-            try await server.log(level: .warning, data: "shown")
+        await server.setHandler(for: CallTool.self) { _, context in
+            try await context.log(level: .debug, data: "hidden")
+            try await context.log(level: .warning, data: "shown")
             return .init(content: [])
         }
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
@@ -595,9 +595,9 @@ struct ServerLifecycleTests {
     @Test("a restarted server serves a new handshake client")
     func restartServesNewHandshake() async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
-        let (contexts, sink) = AsyncStream<Server.HandlerContext?>.makeStream()
-        await server.setHandler(for: ListTools.self) { _, _ in
-            sink.yield(Server.currentHandlerContext)
+        let (contexts, sink) = AsyncStream<Server.HandlerContext>.makeStream()
+        await server.setHandler(for: ListTools.self) { _, context in
+            sink.yield(context)
             return .init(tools: [])
         }
         var seen = contexts.makeAsyncIterator()
@@ -615,7 +615,7 @@ struct ServerLifecycleTests {
             let connection = try await client.connect(transport: clientTransport)
             #expect(!connection.isStateless)
             _ = try await client.listTools()
-            let context = try #require(await seen.next() ?? nil)
+            let context = try #require(await seen.next())
             #expect(context.clientInfo?.name == (isSecond ? "second" : "first"))
             #expect((context.clientCapabilities?.roots != nil) == isSecond)
             #expect((context.clientCapabilities?.sampling != nil) == !isSecond)

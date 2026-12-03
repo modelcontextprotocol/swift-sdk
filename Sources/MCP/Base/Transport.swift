@@ -130,7 +130,7 @@ public protocol Transport: Actor {
 
     /// Returns the HTTP request that carried request `id`, while that request is in flight.
     ///
-    /// ``Server`` puts it in ``Server/HandlerContext/httpContext`` for the request's
+    /// ``Server`` puts it in ``Server/HandlerContext/httpRequest`` for the request's
     /// handler. The default implementation returns `nil`.
     ///
     /// - Parameter id: The JSON-RPC ID of a request the transport received.

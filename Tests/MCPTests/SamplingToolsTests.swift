@@ -66,16 +66,15 @@ private func modelAnswer(_ params: CreateSamplingMessage.Parameters) -> CreateSa
 private func makeServer(configuration: Server.Configuration = .default) async -> Server {
     let server = Server(
         name: "sampler", version: "1.0", capabilities: .init(tools: .init()), configuration: configuration)
-    await server.setHandler(for: CallTool.self) { [weak server] params, _ in
-        guard let server else { throw MCPError.internalError("gone") }
+    await server.setHandler(for: CallTool.self) { params, context in
         switch params.name {
         case "direct":
             var history: [Sampling.Message] = [.user(.text(question))]
-            let first = try await server.requestSampling(
+            let first = try await context.requestSampling(
                 messages: history, maxTokens: 1000, tools: [weatherTool], toolChoice: .init(mode: .auto))
             history.append(.assistant(first.content))
             history.append(toolResults(for: first.content))
-            let second = try await server.requestSampling(messages: history, maxTokens: 1000, tools: [weatherTool])
+            let second = try await context.requestSampling(messages: history, maxTokens: 1000, tools: [weatherTool])
             return .init(content: [.text(text: second.content.blocks.first.flatMap(textOf) ?? "")])
         case "agent":
             var history: [Sampling.Message] = [.user(.text(question))]
@@ -101,7 +100,7 @@ private func makeServer(configuration: Server.Configuration = .default) async ->
         case "sample":
             let raw = params.arguments?["params"] ?? [:]
             let sampling = try CreateSamplingMessage.Parameters(decoding: raw)
-            _ = try await server.requestSampling(
+            _ = try await context.requestSampling(
                 messages: sampling.messages, includeContext: sampling.includeContext,
                 maxTokens: sampling.maxTokens, tools: sampling.tools, toolChoice: sampling.toolChoice)
             return .init(content: [.text(text: "sent")])

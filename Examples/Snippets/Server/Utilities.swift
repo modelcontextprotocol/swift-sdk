@@ -33,11 +33,9 @@ func makeLoggingServer() async -> Server {
     let server = Server(
         name: "deployer", version: "1.0.0",
         capabilities: .init(logging: .init(), tools: .init()))
-    // The server keeps its handlers: a strong capture would keep it alive.
-    await server.setHandler(for: CallTool.self) { [weak server] _, _ in
-        guard let server else { return .init(content: [.text(text: "Server stopped")], isError: true) }
-        try await server.log(level: .info, logger: "deploy", data: ["message": "starting"])
-        try await server.log(level: .error, logger: "deploy", data: ["message": "failed"])
+    await server.setHandler(for: CallTool.self) { _, context in
+        try await context.log(level: .info, logger: "deploy", data: ["message": "starting"])
+        try await context.log(level: .error, logger: "deploy", data: ["message": "failed"])
         return .init(content: [])
     }
     return server

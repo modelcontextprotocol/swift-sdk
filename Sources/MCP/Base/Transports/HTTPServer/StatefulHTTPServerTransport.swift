@@ -65,7 +65,7 @@ public actor StatefulHTTPServerTransport: Transport {
     private var requestSSEContinuations: [ID: AsyncThrowingStream<Data, Swift.Error>.Continuation] = [:]
 
     /// Maps request ID → originating HTTP request, surfaced to handlers via
-    /// `Server.currentHandlerContext?.httpContext`. Cleared when the response is routed,
+    /// `context.httpRequest`. Cleared when the response is routed,
     /// the stream is closed, or the session terminates.
     private var httpRequestContexts: [ID: HTTPRequest] = [:]
 
@@ -1034,7 +1034,7 @@ public actor StatefulHTTPServerTransport: Transport {
     /// Returns the HTTP request that carried the JSON-RPC request `id`, until
     /// its response is routed, its stream closes or the session terminates.
     ///
-    /// ``Server`` puts it in ``Server/HandlerContext/httpContext``.
+    /// ``Server`` puts it in ``Server/HandlerContext/httpRequest``.
     ///
     /// - Parameter id: The JSON-RPC ID of a request the client POSTed.
     /// - Returns: The HTTP request, or `nil` when the request is no longer in flight.

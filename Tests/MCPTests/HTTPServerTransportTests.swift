@@ -323,10 +323,9 @@ private actor HeldElicitation {
 
     static func makeServer(holding held: HeldElicitation) async -> Server {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
-        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
-            guard let server else { throw MCPError.internalError("The server is gone") }
+        await server.setHandler(for: CallTool.self) { _, context in
             let elicitation = Task {
-                try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
+                try await context.requestElicitation(message: "Confirm?", requestedSchema: .init())
             }
             await held.hold(elicitation)
             _ = try? await elicitation.value
@@ -1424,10 +1423,9 @@ struct StatefulHTTPServerTransportTests {
         let held = HeldElicitation()
         let handlerResumed = Flag()
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
-        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
-            guard let server else { throw MCPError.internalError("The server is gone") }
+        await server.setHandler(for: CallTool.self) { _, context in
             let elicitation = Task {
-                try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
+                try await context.requestElicitation(message: "Confirm?", requestedSchema: .init())
             }
             await held.hold(elicitation)
             _ = try? await elicitation.value
@@ -1499,10 +1497,9 @@ struct StatefulHTTPServerTransportTests {
         let transport = makeStatefulTransport()
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         let handlerCancelled = Flag()
-        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
-            guard let server else { throw MCPError.internalError("The server is gone") }
+        await server.setHandler(for: CallTool.self) { _, context in
             do {
-                _ = try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
+                _ = try await context.requestElicitation(message: "Confirm?", requestedSchema: .init())
             } catch is CancellationError {
                 await handlerCancelled.set()
                 throw CancellationError()
@@ -1554,10 +1551,9 @@ struct StatefulHTTPServerTransportTests {
         let transport = makeStatefulTransport()
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         let handlerCancelled = Flag()
-        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
-            guard let server else { throw MCPError.internalError("The server is gone") }
+        await server.setHandler(for: CallTool.self) { _, context in
             do {
-                _ = try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
+                _ = try await context.requestElicitation(message: "Confirm?", requestedSchema: .init())
             } catch is CancellationError {
                 await handlerCancelled.set()
                 throw CancellationError()
@@ -2406,10 +2402,9 @@ struct StatelessHTTPServerTransportTests {
         let transport = makeStatelessTransport()
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         let handlerCancelled = Flag()
-        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
-            guard let server else { throw MCPError.internalError("The server is gone") }
+        await server.setHandler(for: CallTool.self) { _, context in
             do {
-                _ = try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
+                _ = try await context.requestElicitation(message: "Confirm?", requestedSchema: .init())
             } catch is CancellationError {
                 await handlerCancelled.set()
                 throw CancellationError()
@@ -2743,9 +2738,9 @@ private func nextServerRequestID(_ transport: StatelessHTTPServerTransport) asyn
     throw MCPError.connectionClosed
 }
 
-// MARK: - httpRequest(for:) / Server.currentHandlerContext
+// MARK: - httpRequest(for:) / Server.HandlerContext
 
-@Suite("Server.currentHandlerContext Tests")
+@Suite("Server.HandlerContext HTTP Tests")
 struct ServerHandlerContextTests {
 
     // MARK: Stateful transport — httpRequest(for:)
@@ -2870,7 +2865,7 @@ struct ServerHandlerContextTests {
 
     // MARK: Server integration — end-to-end
 
-    @Test("Server handler reads HTTP context via Server.currentHandlerContext")
+    @Test("Server handler reads HTTP request via HandlerContext")
     func testServerHandlerReadsHTTPContext() async throws {
         actor Captured {
             var auth: String?
@@ -2887,12 +2882,11 @@ struct ServerHandlerContextTests {
         let transport = makeStatelessTransport()
         let server = Server(name: "TestServer", version: "1.0")
 
-        await server.setHandler(for: CallTool.self) { _, _ in
-            let ctx = Server.currentHandlerContext
+        await server.setHandler(for: CallTool.self) { _, context in
             await captured.record(
-                auth: ctx?.httpContext?.value(forHeader: "Authorization"),
-                path: ctx?.httpContext?.path,
-                id: ctx?.id
+                auth: context.httpRequest?.value(forHeader: "Authorization"),
+                path: context.httpRequest?.path,
+                id: context.requestID
             )
             return CallTool.Result(content: [.text(text: "ok")])
         }
@@ -2937,8 +2931,8 @@ struct ServerHandlerContextTests {
             name: "TestServer", version: "1.0",
             capabilities: .init(logging: .init(), tools: .init())
         )
-        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
-            try await server?.log(level: .info, data: "from-handler")
+        await server.setHandler(for: CallTool.self) { _, context in
+            try await context.log(level: .info, data: "from-handler")
             return CallTool.Result(content: [.text(text: "ok")])
         }
         try await server.start(transport: transport)
@@ -2955,34 +2949,33 @@ struct ServerHandlerContextTests {
     }
 
     @Test("Handler requests to the client carry the originating request ID")
-    @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func testHandlerRequestsCarryRelatedRequestID() async throws {
         let transport = MockTransport()
         let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
-        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
-            _ = try await server?.listRoots()
+        await server.setHandler(for: CallTool.self) { _, context in
+            _ = try await context.requestElicitation(message: "Confirm?")
             return CallTool.Result(content: [.text(text: "ok", annotations: nil, meta: nil)])
         }
         try await server.start(transport: transport)
 
         try await transport.queue(request: CallTool.request(.init(name: "t"), id: .string("call-8")))
         try await transport.waitForSentMessages(count: 1)
-        let outside = Task { try await server.listRoots() }
+        let outside = Task { try await server.requestElicitation(message: "Confirm?") }
         try await transport.waitForSentMessages(count: 2)
 
         #expect(await transport.relatedRequestIDs == [.string("call-8"), nil])
-        #expect(await transport.sentMessages.allSatisfy { $0.contains("roots/list") })
+        #expect(await transport.sentMessages.allSatisfy { $0.contains("elicitation/create") })
 
         outside.cancel()
         await server.stop()
     }
 
-    @Test("Non-HTTP transport yields nil httpContext")
+    @Test("Non-HTTP transport yields nil httpRequest")
     func testNonHTTPTransportNilContext() async throws {
         actor Captured {
-            var httpContext: HTTPRequest?
+            var httpRequest: HTTPRequest?
             var sawDispatch = false
-            func set(_ v: HTTPRequest?) { httpContext = v; sawDispatch = true }
+            func set(_ v: HTTPRequest?) { httpRequest = v; sawDispatch = true }
         }
         let captured = Captured()
 
@@ -2993,9 +2986,9 @@ struct ServerHandlerContextTests {
         // clobber our override.
         try await server.start(transport: transport)
 
-        // Override the Ping handler so we can observe the task-local during dispatch.
-        await server.setHandler(for: Ping.self) { _, _ in
-            await captured.set(Server.currentHandlerContext?.httpContext)
+        // Override the Ping handler so we can observe the handler context during dispatch.
+        await server.setHandler(for: Ping.self) { _, context in
+            await captured.set(context.httpRequest)
             return Empty()
         }
 
@@ -3008,7 +3001,7 @@ struct ServerHandlerContextTests {
         }
 
         #expect(await captured.sawDispatch == true)
-        #expect(await captured.httpContext == nil)
+        #expect(await captured.httpRequest == nil)
 
         await server.stop()
         await transport.disconnect()

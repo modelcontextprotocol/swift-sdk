@@ -240,8 +240,8 @@ struct StatelessServerTests {
     func testHandlerContext() async throws {
         let server = await makeServer()
         let recorder = ContextRecorder()
-        await server.setHandler(for: CallTool.self) { _, _ in
-            await recorder.record(Server.currentHandlerContext)
+        await server.setHandler(for: CallTool.self) { _, context in
+            await recorder.record(context)
             return .init(content: [])
         }
         let wire = WireExchange(server: server)
@@ -264,9 +264,9 @@ struct StatelessServerTests {
     @available(*, deprecated, message: "Tests the deprecated logging API (SEP-2577)")
     func testLogGate() async throws {
         let server = await makeServer()
-        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
-            try await server?.log(level: .info, data: "info")
-            try await server?.log(level: .error, data: "error")
+        await server.setHandler(for: CallTool.self) { _, context in
+            try await context.log(level: .info, data: "info")
+            try await context.log(level: .error, data: "error")
             return .init(content: [])
         }
         let wire = WireExchange(server: server)
@@ -501,11 +501,8 @@ struct StatelessHTTPTests {
     @Test("Notifications before the result produce an SSE stream")
     func testSSEWhenNotifying() async throws {
         let server = await makeServer()
-        await server.setHandler(for: CallTool.self) { [weak server] params, _ in
-            if let token = params.meta?.progressToken {
-                try await server?.notify(
-                    ProgressNotification.message(.init(progressToken: token, progress: 1, total: 2)))
-            }
+        await server.setHandler(for: CallTool.self) { _, context in
+            try await context.reportProgress(1, total: 2)
             return .init(content: [.text(text: "done")])
         }
         let transport = try await start(server)
@@ -533,8 +530,8 @@ struct StatelessHTTPTests {
     @Test("A handshake handler's list-changed notification goes on its request's stream")
     func testSessionlessListChanged() async throws {
         let server = await makeServer()
-        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
-            try await server?.notify(ToolListChangedNotification.message())
+        await server.setHandler(for: CallTool.self) { _, context in
+            try await context.notify(ToolListChangedNotification.message())
             return .init(content: [.text(text: "done", annotations: nil, meta: nil)])
         }
         let transport = try await start(server)
@@ -562,12 +559,12 @@ struct StatelessHTTPTests {
         #expect(body.objectValue?["result"] != nil)
     }
 
-    @Test("notify(_:where:) asks recipients about the handshake request whose stream it would use")
+    @Test("server.notify(_:where:) does not send on a sessionless handshake request's stream")
     func testSessionlessListChangedRecipients() async throws {
         let server = await makeServer()
         await server.setHandler(for: CallTool.self) { [weak server] _, _ in
             try await server?.notify(ToolListChangedNotification.message()) {
-                $0.httpContext?.value(forHeader: "X-Tenant") == "a"
+                $0.httpRequest?.value(forHeader: "X-Tenant") == "a"
             }
             return .init(content: [.text(text: "done", annotations: nil, meta: nil)])
         }
@@ -586,11 +583,12 @@ struct StatelessHTTPTests {
             for try await chunk in stream { text += String(decoding: chunk, as: UTF8.self) }
             return text
         }
-        let accepted = try await call(tenant: "a")
-        #expect(accepted.contains("notifications/tools/list_changed"))
-        let refused = try await call(tenant: "b")
-        #expect(!refused.contains("notifications/tools/list_changed"))
-        #expect(refused.contains(#""id":"h""#))
+        let tenantA = try await call(tenant: "a")
+        #expect(!tenantA.contains("notifications/tools/list_changed"))
+        #expect(tenantA.contains(#""id":"h""#))
+        let tenantB = try await call(tenant: "b")
+        #expect(!tenantB.contains("notifications/tools/list_changed"))
+        #expect(tenantB.contains(#""id":"h""#))
     }
 
     @Test("Concurrent requests with the same id do not collide")
@@ -1119,8 +1117,8 @@ struct ParameterHeaderLookupTests {
         let server = await makeServer()
         let route = Tool(name: "route", description: nil, inputSchema: routeSchema)
         // Only caller b sees `route`.
-        await server.setHandler(for: ListTools.self) { _, _ in
-            .init(tools: Server.currentHandlerContext?.httpContext?.value(forHeader: "X-User") == "b" ? [route] : [])
+        await server.setHandler(for: ListTools.self) { _, context in
+            .init(tools: context.httpRequest?.value(forHeader: "X-User") == "b" ? [route] : [])
         }
         await server.setHandler(for: CallTool.self) { params, _ in
             .init(content: [.text(text: params.name)])

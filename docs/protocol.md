@@ -141,24 +141,26 @@ The request encodes as:
 }
 ```
 
-Handlers do not parse `_meta`. They read `Server.currentHandlerContext`, a task-local `HandlerContext`:
+Handlers do not parse `_meta`. Every request handler receives a `Server.HandlerContext` as its second parameter:
 
 | Property | Stateless request | Handshake request |
 |---|---|---|
+| `requestID` | the JSON-RPC ID of the request | same |
+| `method` | the method of the request, such as `tools/call` | same |
+| `meta` | the request's `_meta`, if any | same |
 | `protocolVersion` | from `_meta` | negotiated by `initialize` |
 | `clientCapabilities` | from `_meta` | sent in `initialize` |
 | `clientInfo` | from `_meta`, if sent | sent in `initialize` |
 | `logLevel` | from `_meta`; `nil` means no log notifications | `nil` (the level is set with `logging/setLevel`) |
 | `isStateless` | `true` | `false` |
 | `profile` | `Version.profile(for:)` of the version | same |
-| `httpContext` | the originating `HTTPRequest` on HTTP server transports | same |
+| `httpRequest` | the originating `HTTPRequest` on HTTP server transports | same |
 
 ```swift
-await server.setHandler(for: CallTool.self) { params, _ in
-    let context = Server.currentHandlerContext
-    let version = context?.protocolVersion ?? "unknown"
-    let caller = context?.clientInfo?.name ?? "anonymous"
-    let stateless = context?.isStateless ?? false
+await server.setHandler(for: CallTool.self) { _, context in
+    let version = context.protocolVersion ?? "unknown"
+    let caller = context.clientInfo?.name ?? "anonymous"
+    let stateless = context.isStateless
     return .init(content: [.text(text: "\(caller) at \(version), stateless: \(stateless)")])
 }
 ```
@@ -589,7 +591,7 @@ The client and server also call hooks on every transport. Each has a default imp
 | `authorizationEnd(of:)` | client, while `server/discover` waits | not counting a sign-in against `discoveryTimeout` |
 | `prepare(servingProtocolVersions:)` | server, in `start(transport:)` before `connect()` | the versions -32022 lists |
 | `isSessionless` | server | serving each handshake request on its own, without `initialize` |
-| `httpRequest(for:)` | server, before each handler | `HandlerContext.httpContext` |
+| `httpRequest(for:)` | server, before each handler | `HandlerContext.httpRequest` |
 
 A transport that wraps another one, to log or count messages, adopts `TransportWrapper`: it forwards every requirement and hook to `wrapped`, so the wrapped transport keeps its behavior. Implement only what the wrapper changes, with the exact signature from `Transport`: a method whose signature only nearly matches a requirement compiles and is never called. [Troubleshooting](troubleshooting.md#recording-the-messages) has an example.
 
@@ -598,16 +600,15 @@ A transport that wraps another one, to log or count messages, adopts `TransportW
 - `Client`, `Server` and every transport are actors. Their methods are safe to call from any task.
 - The server reads messages in one loop. Each request runs in its own task, so a slow handler does not block others. Notifications are handled in order, in the loop.
 - Handlers are `@Sendable` closures and run outside the server's isolation; they call back into the server with `await`.
-- `Server.currentHandlerContext` is a `@TaskLocal`. It is set for the handler task and child tasks; it is `nil` in detached tasks and outside handlers.
-- A notification sent with `await server.notify(_:)` from a handler is handed to the transport before `notify` returns. Over HTTP it goes to the stream of the request being handled.
+- Each request handler receives its `Server.HandlerContext` as a parameter. Pass it explicitly to helpers or into `Task.detached`; its data properties stay readable after the handler returns, while its operations throw `MCPError.requestFinished` once the handler returns (or `CancellationError` after cancellation).
+- A notification sent with `await context.notify(_:)` from a handler is handed to the transport before `notify` returns. Over HTTP it goes to the stream of the request being handled.
 - MCP gives no ordering between messages on different HTTP streams.
 
 ```swift
-await server.setHandler(for: CallTool.self) { params, _ in
-    // Task-locals do not flow into detached tasks: capture first.
-    let context = Server.currentHandlerContext
+await server.setHandler(for: CallTool.self) { _, context in
+    // Pass the context into detached work: its properties stay readable.
     let userAgent = await Task.detached {
-        context?.httpContext?.value(forHeader: "User-Agent") ?? "unknown"
+        context.httpRequest?.value(forHeader: "User-Agent") ?? "unknown"
     }.value
     return .init(content: [.text(text: userAgent)])
 }
@@ -653,9 +654,9 @@ let server = Server(
 try await server.notify(ToolListChangedNotification.message())
 ```
 
-`notify` publishes list-changed and resource-updated notifications to every matching listen stream, of every caller; `notify(_:where:)` reaches only the streams whose caller's `HandlerContext` the closure accepts. It also sends them on the connection, but only after an `initialize` handshake; at 2026-07-28 they go only to listen streams. Behind `StatelessHTTPServerTransport`, a handler of a handshake request sends them on its request's stream; `notify(_:where:)` does so only when the closure accepts that request's context. Over `StatelessHTTPServerTransport` the transport rewrites the internal request id in `subscriptionId` back to the client's id.
+`notify` publishes list-changed and resource-updated notifications to every matching listen stream, of every caller; `notify(_:where:)` reaches only the streams whose caller's `HandlerContext` the closure accepts. It also sends them on the connection, but only after an `initialize` handshake; at 2026-07-28 they go only to listen streams. From inside a handler, `context.notify(_:)` sends on that request's stream (including handshake requests behind `StatelessHTTPServerTransport`) and also publishes list-changed and resource-updated notifications to matching listen streams. Over `StatelessHTTPServerTransport` the transport rewrites the internal request id in `subscriptionId` back to the client's id.
 
-By default any caller may listen to any list change and resource URI. To restrict streams per caller, set an authorizer: it runs before the acknowledgement with the requested filter and the caller's `HandlerContext` (including `httpContext`), and returns the filter to serve or throws an `MCPError` to refuse the stream:
+By default any caller may listen to any list change and resource URI. To restrict streams per caller, set an authorizer: it runs before the acknowledgement with the requested filter and the caller's `HandlerContext` (including `httpRequest`), and returns the filter to serve or throws an `MCPError` to refuse the stream:
 
 ```swift
 await server.setSubscriptionAuthorizer { filter, context in
@@ -966,7 +967,7 @@ Responses:
 | `.insufficientScope(requiredScopes:)` | 403 | `error="insufficient_scope"`, `scope="…"` |
 | `.malformedRequest`, a malformed Bearer header (`Bearer` without a token, two tokens, two `Authorization` lines) | 400 | adds `error="invalid_request"` and `error_description` |
 
-Handlers see the request headers, including `Authorization`, through `Server.currentHandlerContext?.httpContext`. The SDK does not pass the validated `BearerTokenInfo` to handlers; decode the token again or cache the result by token (see [Session hijacking](#session-hijacking)).
+Handlers see the request headers, including `Authorization`, through `context.httpRequest`. The SDK does not pass the validated `BearerTokenInfo` to handlers; decode the token again or cache the result by token (see [Session hijacking](#session-hijacking)).
 
 ## Security
 
@@ -987,9 +988,9 @@ A server must accept only tokens issued for itself and must not forward client t
 - The SDK never forwards a token. Do not copy the `Authorization` header into calls to other services; get a separate token for them.
 
 ```swift
-await server.setHandler(for: CallTool.self) { params, _ in
+await server.setHandler(for: CallTool.self) { _, context in
     // The pipeline has already validated the token for this request.
-    guard let authorization = Server.currentHandlerContext?.httpContext?.value(forHeader: "Authorization"),
+    guard let authorization = context.httpRequest?.value(forHeader: "Authorization"),
         let claims = verifyToken(String(authorization.dropFirst("Bearer ".count)))
     else {
         throw MCPError.invalidRequest("Unauthenticated")
@@ -1042,7 +1043,7 @@ let server = Server(
     requestStateProtection: try RequestStateProtection(
         keys: [key],  // at least 32 random bytes, shared by every instance
         principal: { context in  // bind state to the authenticated user
-            context.httpContext?.value(forHeader: "Authorization")
+            context.httpRequest?.value(forHeader: "Authorization")
                 .flatMap { verifyToken(String($0.dropFirst("Bearer ".count)))?.subject }
         }))
 ```
@@ -1114,16 +1115,12 @@ The server answers `ping` with an empty result. `Server` has no method to ping t
 
 ### Progress
 
-A requester asks for progress by putting a `progressToken` in the request's `_meta`. The handler reads it from its parameters and sends `notifications/progress` with the same token. `progress` should increase; `total` and `message` are optional.
+A requester asks for progress by putting a `progressToken` in the request's `_meta`. The handler calls `context.reportProgress(_:total:message:)`, which sends `notifications/progress` with that token on the request's stream (and does nothing when the request carried no token). `progress` should increase; `total` and `message` are optional.
 
 ```swift
-await server.setHandler(for: CallTool.self) { params, _ in
-    if let token = params.meta?.progressToken {
-        for step in 1...3 {
-            try await server.notify(
-                ProgressNotification.message(
-                    .init(progressToken: token, progress: Double(step), total: 3, message: "step \(step)")))
-        }
+await server.setHandler(for: CallTool.self) { _, context in
+    for step in 1...3 {
+        try await context.reportProgress(Double(step), total: 3, message: "step \(step)")
     }
     return .init(content: [])
 }
@@ -1161,7 +1158,7 @@ Every JSON-RPC error the SDK sends or receives is an `MCPError`. `code` is the J
 | `serverError(code:message:data:)` | any code | as sent | Implementation-defined codes, -32000 and -32001 from a peer, -32021 with unreadable capabilities, or -32042 when its data cannot fit the typed case. |
 | `notConnected` | -32603 | none | Local only: called before connecting or after disconnecting. |
 | `alreadyConnected` | -32603 | none | Local only: `connect()` or `Server.start` called while already connected or connecting. |
-| `requestFinished` | -32603 | none | Local only: `Batch.add(_:)` called after `withBatch` returned. |
+| `requestFinished` | -32603 | none | Local only: `Batch.add(_:)` called after `withBatch` returned, or a `Server.HandlerContext` operation called after its handler returned. |
 | `connectionClosed` | -32000 | none | Local only: the connection or transport closed, or `disconnect()` / `stop()` cancelled an in-flight call. |
 | `transportError(_:)` | -32001 | `{"error"}` | Local only: an I/O error. |
 

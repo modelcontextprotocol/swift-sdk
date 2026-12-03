@@ -15,10 +15,9 @@ private func makeStatelessServer(
         name: "discoverable", version: "3.1.4", instructions: "Hello",
         capabilities: .init(logging: .init(), tools: .init()),
         configuration: .init(protocolVersions: versions))
-    await server.setHandler(for: ListTools.self) { _, _ in
-        let context = Server.currentHandlerContext
+    await server.setHandler(for: ListTools.self) { _, context in
         let summary =
-            "\(context?.isStateless ?? false)|\(context?.clientInfo?.name ?? "-")|\(context?.logLevel?.rawValue ?? "-")"
+            "\(context.isStateless)|\(context.clientInfo?.name ?? "-")|\(context.logLevel?.rawValue ?? "-")"
         return .init(tools: [Tool(name: summary, description: nil, inputSchema: ["type": "object"])])
     }
     return server

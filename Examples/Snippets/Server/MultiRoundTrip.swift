@@ -53,8 +53,8 @@ func summarizeWorkspace(_ params: CallTool.Parameters) -> CallTool.Result {
 
 // snippet: mrtr-capabilities
 /// Asks for confirmation only when the client can answer.
-func confirmation(_ message: String) -> CallTool.Result {
-    guard Server.currentHandlerContext?.clientCapabilities?.elicitation != nil else {
+func confirmation(_ message: String, context: Server.HandlerContext) -> CallTool.Result {
+    guard context.clientCapabilities?.elicitation != nil else {
         // Returning the input request anyway fails with -32021 at 2026-07-28.
         return CallTool.Result(
             content: [.text(text: "This tool needs a client with elicitation")],
@@ -108,9 +108,8 @@ func currentWeather(in city: String) -> String {
 /// `tools/call` (SEP-2260). 2025-11-25 and earlier only: at 2026-07-28 this
 /// call throws -32600; return input requests instead.
 func registerCleanTool(on server: Server) async {
-    await server.setHandler(for: CallTool.self) { [weak server] _, _ in
-        guard let server else { throw MCPError.internalError("Server is gone") }
-        let answer = try await server.requestElicitation(
+    await server.setHandler(for: CallTool.self) { _, context in
+        let answer = try await context.requestElicitation(
             message: "Clean the workspace?",
             requestedSchema: .init(properties: ["confirm": ["type": "boolean"]], requiredProperties: ["confirm"]))
         let confirmed = answer.action == .accept && answer.content?["confirm"]?.boolValue == true
@@ -178,7 +177,7 @@ func makeClusteredServer(
             keys: [currentKey, previousKey],  // keys[0] seals; every key verifies
             timeToLive: .seconds(300),
             // Never a header the client sets itself, such as X-User-ID.
-            principal: { context in context.httpContext.flatMap(authenticatedUser) }))
+            principal: { context in context.httpRequest.flatMap(authenticatedUser) }))
 }
 // endsnippet
 

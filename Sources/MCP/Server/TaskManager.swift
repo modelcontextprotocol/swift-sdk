@@ -329,7 +329,7 @@ public actor TaskManager {
     }
 
     /// Identifies the caller of a request, for example from
-    /// `context.httpContext`; `nil` when there is none.
+    /// `context.httpRequest`; `nil` when there is none.
     ///
     /// A caller without a principal cannot use tasks: no task is created for
     /// it (a tool that requires a task fails with -32603, any other runs
@@ -533,9 +533,7 @@ public actor TaskManager {
         work[key] = Task {
             let outcome: Outcome
             do {
-                let result = try await Server.$currentHandlerContext.withValue(nil) {
-                    try await body(context)
-                }
+                let result = try await body(context)
                 if result.isInputRequired || result.task != nil {
                     outcome = .error(.internalError("Server bug: a task's work returned input requests or a task"))
                 } else {
@@ -1187,23 +1185,5 @@ extension Server.HandlerContext {
             progress: taskProgress)
         await runtime.manager.start(record.id, body, context: context)
         return CallTool.Result.creating(record.snapshot(detailed: false))
-    }
-}
-
-extension Server {
-    /// Runs `body` as a task when the current request can use one; see
-    /// ``HandlerContext/runAsTask(timeToLive:pollInterval:_:)``. Outside a handler,
-    /// `body` runs inline.
-    public static func runAsTask(
-        timeToLive: Duration? = nil,
-        pollInterval: Duration? = nil,
-        _ body: @escaping @Sendable (TaskContext) async throws -> CallTool.Result
-    ) async throws -> CallTool.Result {
-        guard let context = currentHandlerContext else {
-            return try await body(
-                TaskContext(
-                    taskID: nil, handlerContext: .init(id: .string(""), httpContext: nil), manager: nil, bridge: nil))
-        }
-        return try await context.runAsTask(timeToLive: timeToLive, pollInterval: pollInterval, body)
     }
 }

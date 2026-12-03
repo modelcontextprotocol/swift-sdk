@@ -15,9 +15,9 @@ struct BuiltInResourceSource: Sendable {
     let lists: Bool
     /// The contents of the resource at a URI; `nil` when the source does not
     /// have it.
-    let read: @Sendable (String) async throws -> ReadResource.Result?
+    let read: @Sendable (String, Server.HandlerContext) async throws -> ReadResource.Result?
     /// A page of the source's resources, by its own cursor.
-    let list: @Sendable (String?) async throws -> ListResources.Result
+    let list: @Sendable (String?, Server.HandlerContext) async throws -> ListResources.Result
 
     /// The sources, in the order that `resources/read` consults them and
     /// `resources/list` lists them.
@@ -63,7 +63,7 @@ extension Server {
         if request.method == ReadResource.name {
             guard let uri = params["uri"]?.stringValue else { return nil }
             for source in sources {
-                if let result = try await source.read(uri) {
+                if let result = try await source.read(uri, context) {
                     return Response(id: request.id, result: try Value(encoding: result))
                 }
             }
@@ -108,7 +108,7 @@ extension Server {
             let current = position.sources[source.key] ?? .done
             defer { earlierDone = earlierDone && current == .done }
             guard case .page(let cursor) = current, cursor == nil || earlierDone else { continue }
-            let page = try await source.list(cursor)
+            let page = try await source.list(cursor, context)
             let encoded = try Value(encoding: page)
             resources += encoded.objectValue?["resources"]?.arrayValue ?? []
             if meta == nil { meta = encoded.objectValue?["_meta"] }

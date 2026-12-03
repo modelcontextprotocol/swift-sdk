@@ -15,9 +15,9 @@ func makeReportServer(tasks: TaskManager = TaskManager()) async -> Server {
                 execution: .init(taskSupport: .optional))
         ])
     }
-    await server.setHandler(for: CallTool.self) { params, _ in
+    await server.setHandler(for: CallTool.self) { params, context in
         guard params.name == "report" else { throw MCPError.invalidParams("Unknown tool: \(params.name)") }
-        return try await Server.runAsTask { task in
+        return try await context.runAsTask { task in
             await task.setStatusMessage("Collecting data")
             let answer = try await task.requestElicitation(
                 message: "Include drafts?",
@@ -46,7 +46,7 @@ func makeTaskManager(authenticatedUser: @escaping @Sendable (HTTPRequest) -> Str
             maximumActiveTasksPerPrincipal: 10)
     ) { context in
         // Never a header the client sets itself, such as X-User-ID.
-        context.httpContext.flatMap(authenticatedUser)
+        context.httpRequest.flatMap(authenticatedUser)
     }
 }
 // endsnippet
@@ -54,10 +54,10 @@ func makeTaskManager(authenticatedUser: @escaping @Sendable (HTTPRequest) -> Str
 // snippet: tasks-external
 /// Hands the work to a job system, which completes the task when the job ends.
 func startExternalJob(
-    _ name: String, manager: TaskManager,
+    _ name: String, context: Server.HandlerContext, manager: TaskManager,
     submit: @escaping @Sendable (_ name: String, _ done: @escaping @Sendable (String) async -> Void) -> Void
 ) async throws -> CallTool.Result {
-    try await Server.runAsTask { task in
+    try await context.runAsTask { task in
         guard let id = task.taskID else {
             throw MCPError.invalidRequest("\(name) runs only as a task")
         }

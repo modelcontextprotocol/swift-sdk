@@ -195,9 +195,9 @@ func protectedTransport() -> StatefulHTTPServerTransport {
 /// Reads the bearer token in a handler, to act on behalf of the user.
 func registerUserAwareTool(on server: Server) async {
     // snippet: security-session-binding
-    await server.setHandler(for: CallTool.self) { params, _ in
+    await server.setHandler(for: CallTool.self) { _, context in
         // The pipeline has already validated the token for this request.
-        guard let authorization = Server.currentHandlerContext?.httpContext?.value(forHeader: "Authorization"),
+        guard let authorization = context.httpRequest?.value(forHeader: "Authorization"),
             let claims = verifyToken(String(authorization.dropFirst("Bearer ".count)))
         else {
             throw MCPError.invalidRequest("Unauthenticated")
@@ -216,7 +216,7 @@ func serverWithSharedRequestStateKey(key: Data) throws -> Server {
         requestStateProtection: try RequestStateProtection(
             keys: [key],  // at least 32 random bytes, shared by every instance
             principal: { context in  // bind state to the authenticated user
-                context.httpContext?.value(forHeader: "Authorization")
+                context.httpRequest?.value(forHeader: "Authorization")
                     .flatMap { verifyToken(String($0.dropFirst("Bearer ".count)))?.subject }
             }))
     // endsnippet

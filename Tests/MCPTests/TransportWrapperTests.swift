@@ -441,13 +441,13 @@ struct TransportWrapperForwardingTests {
             Issue.record("The sign-in of server/discover started after every discovery timeout")
         }
 
-        @Test("A handler behind a wrapped stateful transport reads httpContext")
+        @Test("A handler behind a wrapped stateful transport reads httpRequest")
         func statefulHTTPContext() async throws {
             let transport = StatefulHTTPServerTransport()
             let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
             let captured = CapturedAuthorization()
-            await server.setHandler(for: CallTool.self) { _, _ in
-                await captured.set(Server.currentHandlerContext?.httpContext?.value(forHeader: "Authorization"))
+            await server.setHandler(for: CallTool.self) { _, context in
+                await captured.set(context.httpRequest?.value(forHeader: "Authorization"))
                 return CallTool.Result(content: [.text(text: "ok")])
             }
             try await server.start(transport: PassThrough(transport))

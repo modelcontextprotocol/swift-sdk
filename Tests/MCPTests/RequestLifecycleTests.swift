@@ -36,18 +36,16 @@ private func makeServer(
     await server.setHandler(for: ListTools.self) { _, _ in
         .init(tools: [Tool(name: "era", description: nil, inputSchema: ["type": "object"])])
     }
-    await server.setHandler(for: CallTool.self) { params, _ in
+    await server.setHandler(for: CallTool.self) { params, context in
         switch params.name {
         case "log":
-            try await server.log(level: .info, data: "hello")
+            try await context.log(level: .info, data: "hello")
             return .init(content: [.text(text: "logged")])
         case "progress":
-            if let token = params.meta?.progressToken {
-                try await server.notify(ProgressNotification.message(.init(progressToken: token, progress: 1)))
-            }
+            try await context.reportProgress(1)
             return .init(content: [.text(text: "done")])
         case "sample":
-            let result = try await server.requestSampling(
+            let result = try await context.requestSampling(
                 messages: [.user(.text("Hi"))], maxTokens: 10)
             if case .text(let text)? = result.content.blocks.first {
                 return .init(content: [.text(text: text)])
@@ -59,8 +57,7 @@ private func makeServer(
             }
             return .init(content: [.text(text: "confirmed")])
         default:
-            let stateless = Server.currentHandlerContext?.isStateless == true
-            return .init(content: [.text(text: stateless ? "stateless" : "handshake")])
+            return .init(content: [.text(text: context.isStateless ? "stateless" : "handshake")])
         }
     }
     return server
@@ -213,9 +210,9 @@ struct RequestLifecycleTests {
     @Test("A response waits only for progress of its own token, not of a canonically equivalent one")
     func progressTokensMatchExactly() async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
-        await server.setHandler(for: CallTool.self) { [weak server] params, _ in
-            if params.name == "b", let token = params.meta?.progressToken {
-                try await server?.notify(ProgressNotification.message(.init(progressToken: token, progress: 1)))
+        await server.setHandler(for: CallTool.self) { params, context in
+            if params.name == "b" {
+                try await context.reportProgress(1)
             }
             return .init(content: [.text(text: params.name)])
         }

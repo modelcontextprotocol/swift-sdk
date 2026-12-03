@@ -132,20 +132,20 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
         return .init(tools: listed + inputRequiredTools + taskTools + appTools + (dynamic ? [Tool(name: "test_dynamic_tool", description: "Listed after test_trigger_tool_change", inputSchema: .object(["type": "object", "properties": [:]]))] : []))
     }
 
-    await server.setHandler(for: CallTool.self) { [weak server, transport] params, _ in
-        if let result = try callInputRequiredTool(params) { return result }
-        if let result = try await callTaskTool(params) { return result }
-        if let result = callAppTool(params) { return result }
+    await server.setHandler(for: CallTool.self) { [transport] params, context in
+        if let result = try callInputRequiredTool(params, context: context) { return result }
+        if let result = try await callTaskTool(params, context: context) { return result }
+        if let result = callAppTool(params, context: context) { return result }
         switch params.name {
         case "test_simple_text":
             return .init(content: [.text(text: "This is a simple text response for testing.")], isError: false)
         case "test_trigger_tool_change":
             await state.listDynamicTool()
-            try await server?.notify(ToolListChangedNotification.message())
+            try await context.notify(ToolListChangedNotification.message())
             return .init(content: [.text(text: "Tool list changed")], isError: false)
         case "test_trigger_prompt_change":
             await state.listDynamicPrompt()
-            try await server?.notify(PromptListChangedNotification.message())
+            try await context.notify(PromptListChangedNotification.message())
             return .init(content: [.text(text: "Prompt list changed")], isError: false)
         case "test_dynamic_tool":
             return .init(content: [.text(text: "Dynamic tool")], isError: false)
@@ -177,38 +177,29 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             }
             return .init(content: [.text(text: "\(a + b)")], isError: false)
         case "test_tool_with_progress":
-            if let token = params.meta?.progressToken {
-                let notification1 = ProgressNotification.message(
-                    .init(progressToken: token, progress: 0, total: 100)
-                )
-                try await server?.notify(notification1)
+            if params.meta?.progressToken != nil {
+                try await context.reportProgress(0, total: 100)
                 try await Task.sleep(for: .milliseconds(50))
 
-                let notification2 = ProgressNotification.message(
-                    .init(progressToken: token, progress: 50, total: 100)
-                )
-                try await server?.notify(notification2)
+                try await context.reportProgress(50, total: 100)
                 try await Task.sleep(for: .milliseconds(50))
 
-                let notification3 = ProgressNotification.message(
-                    .init(progressToken: token, progress: 100, total: 100)
-                )
-                try await server?.notify(notification3)
+                try await context.reportProgress(100, total: 100)
             }
 
             return .init(content: [.text(text: "This is a simple text response for testing.")], isError: false)
         case "json_schema_2020_12_tool":
             return .init(content: [.text(text: "This is a simple text response for testing.")], isError: false)
         case "test_tool_with_logging":
-            try await server?.log(level: .info, data: "Tool execution started")
+            try await context.log(level: .info, data: "Tool execution started")
             try await Task.sleep(for: .milliseconds(50))
-            try await server?.log(level: .info, data: "Tool processing data")
+            try await context.log(level: .info, data: "Tool processing data")
             try await Task.sleep(for: .milliseconds(50))
-            try await server?.log(level: .info, data: "Tool execution completed")
+            try await context.log(level: .info, data: "Tool execution completed")
             return .init(content: [.text(text: "Logging test completed")], isError: false)
         case "test_missing_capability":
             // SEP-2575: a request must not rely on undeclared client capabilities.
-            guard Server.currentHandlerContext?.clientCapabilities?.sampling != nil else {
+            guard context.clientCapabilities?.sampling != nil else {
                 throw MCPError.missingRequiredClientCapabilities(
                     Client.Capabilities(sampling: .init()),
                     message: "sampling capability required but not declared by client")
@@ -216,7 +207,7 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             return .init(content: [.text(text: "Client declared the sampling capability; tool executed.")], isError: false)
         case "test_logging_tool":
             // Logged only when the request set _meta io.modelcontextprotocol/logLevel.
-            try await server?.log(level: .info, data: "test_logging_tool executed")
+            try await context.log(level: .info, data: "test_logging_tool executed")
             return .init(content: [.text(text: "Log attempted; the server gates on the request log level.")], isError: false)
         case "test_streaming_elicitation":
             // The response stream carries no independent requests at 2026-07-28.
@@ -225,10 +216,8 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             // SEP-1699: Close the SSE stream mid-call to trigger client reconnection.
             // The client should reconnect via GET with Last-Event-ID and receive the
             // response on the new stream.
-            if let requestID = Server.currentHandlerContext?.id,
-                let stateful = transport as? StatefulHTTPServerTransport
-            {
-                await stateful.closeSSEStream(forRequestID: requestID)
+            if let stateful = transport as? StatefulHTTPServerTransport {
+                await stateful.closeSSEStream(forRequestID: context.requestID)
             }
             // Wait briefly for the client to reconnect before sending the response.
             try await Task.sleep(for: .milliseconds(100))
@@ -239,19 +228,19 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
                 return .init(content: [.text(text: "Missing required argument: prompt")], isError: true)
             }
 
-            let samplingResult = try await server?.requestSampling(
+            let samplingResult = try await context.requestSampling(
                 messages: [.user(.text(prompt))],
                 maxTokens: 100
             )
 
-            let responseText = samplingResult?.content.blocks
+            let responseText = samplingResult.content.blocks
                 .compactMap { block -> String? in
                     if case .text(let text) = block {
                         return text
                     }
                     return nil
                 }
-                .joined(separator: "\n") ?? "No response"
+                .joined(separator: "\n")
 
             return .init(content: [.text(text: responseText)], isError: false)
         case "test_elicitation":
@@ -260,7 +249,7 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
                 return .init(content: [.text(text: "Missing required argument: message")], isError: true)
             }
 
-            let elicitationResult = try await server?.requestElicitation(
+            let elicitationResult = try await context.requestElicitation(
                 message: message,
                 requestedSchema: Elicitation.RequestedSchema(
                     properties: [
@@ -272,12 +261,12 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             )
 
             return .init(
-                content: [.text(text: "Elicitation completed: action=\(elicitationResult?.action.rawValue ?? "unknown"), content=\(elicitationResult?.content ?? [:])")],
+                content: [.text(text: "Elicitation completed: action=\(elicitationResult.action.rawValue), content=\(elicitationResult.content ?? [:])")],
                 isError: false
             )
         case "test_elicitation_sep1034_defaults":
             // Test elicitation with default values (SEP-1034)
-            let elicitationResult = try await server?.requestElicitation(
+            let elicitationResult = try await context.requestElicitation(
                 message: "Please provide the following information:",
                 requestedSchema: Elicitation.RequestedSchema(
                     properties: [
@@ -307,12 +296,12 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             )
 
             return .init(
-                content: [.text(text: "Elicitation completed: action=\(elicitationResult?.action.rawValue ?? "unknown"), content=\(elicitationResult?.content ?? [:])")],
+                content: [.text(text: "Elicitation completed: action=\(elicitationResult.action.rawValue), content=\(elicitationResult.content ?? [:])")],
                 isError: false
             )
         case "test_elicitation_sep1330_enums":
             // Test elicitation with enum variants (SEP-1330)
-            let elicitationResult = try await server?.requestElicitation(
+            let elicitationResult = try await context.requestElicitation(
                 message: "Select options for enum testing:",
                 requestedSchema: Elicitation.RequestedSchema(
                     properties: [
@@ -360,12 +349,12 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             )
 
             return .init(
-                content: [.text(text: "Elicitation completed: action=\(elicitationResult?.action.rawValue ?? "unknown"), content=\(elicitationResult?.content ?? [:])")],
+                content: [.text(text: "Elicitation completed: action=\(elicitationResult.action.rawValue), content=\(elicitationResult.content ?? [:])")],
                 isError: false
             )
         case "test_client_elicitation_defaults":
             // Tool for client-side elicitation defaults test
-            let elicitationResult = try await server?.requestElicitation(
+            let elicitationResult = try await context.requestElicitation(
                 message: "Please provide your information (defaults available):",
                 requestedSchema: Elicitation.RequestedSchema(
                     properties: [
@@ -395,7 +384,7 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             )
 
             // Verify the client applied defaults correctly
-            guard let content = elicitationResult?.content,
+            guard let content = elicitationResult.content,
                   let name = content["name"]?.stringValue,
                   let age = content["age"]?.intValue,
                   let score = content["score"]?.doubleValue,

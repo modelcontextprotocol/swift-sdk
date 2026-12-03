@@ -30,26 +30,26 @@ private struct AlteredCatalog: SkillCatalog {
 
     var supportsDirectoryRead: Bool { true }
 
-    func listSkills(cursor: String?) async throws -> ListSkills.Result {
-        var page = try await base.listSkills(cursor: cursor)
+    func listSkills(cursor: String?, context: Server.HandlerContext) async throws -> ListSkills.Result {
+        var page = try await base.listSkills(cursor: cursor, context: context)
         page.skills = page.skills.map(alter)
         return page
     }
 
-    func skill(uri: String) async throws -> Skill? {
-        await base.skill(uri: uri).map(alter)
+    func skill(uri: String, context: Server.HandlerContext) async throws -> Skill? {
+        await base.skill(uri: uri, context: context).map(alter)
     }
 
-    func readResource(uri: String) async throws -> ReadResource.Result? {
+    func readResource(uri: String, context: Server.HandlerContext) async throws -> ReadResource.Result? {
         await recorder.record(uri)
         if let content, let data = content(uri) {
             return .init(contents: [.text(String(decoding: data, as: UTF8.self), uri: uri, mimeType: "text/markdown")])
         }
-        return await base.readResource(uri: uri)
+        return await base.readResource(uri: uri, context: context)
     }
 
-    func readDirectory(uri: String, cursor: String?) async throws -> ReadResourceDirectory.Result? {
-        try await base.readDirectory(uri: uri, cursor: cursor)
+    func readDirectory(uri: String, cursor: String?, context: Server.HandlerContext) async throws -> ReadResourceDirectory.Result? {
+        try await base.readDirectory(uri: uri, cursor: cursor, context: context)
     }
 }
 
@@ -272,13 +272,15 @@ struct SkillClientTests {
     func endlessListing() async throws {
         struct Endless: SkillCatalog {
             let skill: Skill
-            func listSkills(cursor: String?) async throws -> ListSkills.Result {
+            func listSkills(cursor: String?, context: Server.HandlerContext) async throws -> ListSkills.Result {
                 .init(skills: [skill], nextCursor: String((Int(cursor ?? "0") ?? 0) + 1))
             }
-            func skill(uri: String) async throws -> Skill? { nil }
-            func readResource(uri: String) async throws -> ReadResource.Result? { nil }
+            func skill(uri: String, context: Server.HandlerContext) async throws -> Skill? { nil }
+            func readResource(uri: String, context: Server.HandlerContext) async throws -> ReadResource.Result? { nil }
         }
-        let skill = try #require(try await InMemorySkillCatalog([try pdfPackage()]).listSkills(cursor: nil).skills.first)
+        let context = Server.HandlerContext(requestID: 1, method: ListSkills.name)
+        let skill = try #require(
+            try await InMemorySkillCatalog([try pdfPackage()]).listSkills(cursor: nil, context: context).skills.first)
         let (client, server) = try await connect(Endless(skill: skill))
         defer { Task { await client.disconnect(); await server.stop() } }
         #expect(try await client.listAllSkills().count == Client.maximumSkillPages)
@@ -315,9 +317,13 @@ struct SkillClientTests {
     /// A catalog that leaves the reads of its files to the application's handler.
     private struct UnreadableCatalog: SkillCatalog {
         let base: InMemorySkillCatalog
-        func listSkills(cursor: String?) async throws -> ListSkills.Result { try await base.listSkills(cursor: cursor) }
-        func skill(uri: String) async throws -> Skill? { await base.skill(uri: uri) }
-        func readResource(uri: String) async throws -> ReadResource.Result? { nil }
+        func listSkills(cursor: String?, context: Server.HandlerContext) async throws -> ListSkills.Result {
+            try await base.listSkills(cursor: cursor, context: context)
+        }
+        func skill(uri: String, context: Server.HandlerContext) async throws -> Skill? {
+            await base.skill(uri: uri, context: context)
+        }
+        func readResource(uri: String, context: Server.HandlerContext) async throws -> ReadResource.Result? { nil }
     }
 
     @Test(
@@ -390,9 +396,11 @@ struct SkillClientTests {
         await #expect(throws: MCPError.self) { try await client.getSkill(uri: "skill://pdf/SKILL.md") }
 
         struct Plain: SkillCatalog {
-            func listSkills(cursor: String?) async throws -> ListSkills.Result { .init(skills: []) }
-            func skill(uri: String) async throws -> Skill? { nil }
-            func readResource(uri: String) async throws -> ReadResource.Result? { nil }
+            func listSkills(cursor: String?, context: Server.HandlerContext) async throws -> ListSkills.Result {
+                .init(skills: [])
+            }
+            func skill(uri: String, context: Server.HandlerContext) async throws -> Skill? { nil }
+            func readResource(uri: String, context: Server.HandlerContext) async throws -> ReadResource.Result? { nil }
         }
         let (plain, other) = try await connect(Plain())
         defer { Task { await plain.disconnect(); await other.stop() } }

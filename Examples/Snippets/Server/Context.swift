@@ -3,8 +3,7 @@ import MCP
 // Snippets for docs/server.md: handler context, capabilities, pagination.
 
 // snippet: handler-context
-func describeCaller() -> String {
-    guard let context = Server.currentHandlerContext else { return "not in a handler" }
+func describeCaller(_ context: Server.HandlerContext) -> String {
     let era = context.isStateless ? "stateless" : "handshake"
     return [
         "protocol: \(context.protocolVersion ?? "none") (\(era))",
@@ -18,18 +17,17 @@ func describeCaller() -> String {
 
 // snippet: http-context
 /// The bearer token of the HTTP request being handled, if any.
-func bearerToken() -> String? {
-    guard let header = Server.currentHandlerContext?.httpContext?.value(forHeader: HTTPHeaderName.authorization),
+func bearerToken(from context: Server.HandlerContext) -> String? {
+    guard let header = context.httpRequest?.value(forHeader: HTTPHeaderName.authorization),
         header.hasPrefix("Bearer ")
     else { return nil }
     return String(header.dropFirst("Bearer ".count))
 }
 
-/// Detached tasks do not inherit task-locals: capture the context first.
-func audit(_ tool: String, record: @escaping @Sendable (String, String?) async -> Void) {
-    let context = Server.currentHandlerContext
+/// Pass the context into detached work; its data properties stay readable after the handler returns.
+func audit(_ tool: String, context: Server.HandlerContext, record: @escaping @Sendable (String, String?) async -> Void) {
     Task.detached {
-        await record(tool, context?.clientInfo?.name)
+        await record(tool, context.clientInfo?.name)
     }
 }
 // endsnippet
@@ -48,8 +46,8 @@ func makeServerWithExtension() -> Server {
 }
 
 /// Whether the client declared the audit extension, for this request.
-func clientSupportsAudit() -> Bool {
-    Server.currentHandlerContext?.clientCapabilities?.extensions?[auditExtension] != nil
+func clientSupportsAudit(_ context: Server.HandlerContext) -> Bool {
+    context.clientCapabilities?.extensions?[auditExtension] != nil
 }
 // endsnippet
 

@@ -398,14 +398,9 @@ struct ProgressTests {
 
         let server = Server(name: "testServer", version: "1")
         let expectedToolCallResult = CallTool.Result(content: [.text(text: "success")])
-        await server.setHandler(for: CallTool.self) { params, _ in
-            if let token = params.meta?.progressToken {
-                for i in 1...5 {
-                    let notification = ProgressNotification.message(
-                        .init(progressToken: token, progress: Double(i * 20))
-                    )
-                    try await server.notify(notification)
-                }
+        await server.setHandler(for: CallTool.self) { _, context in
+            for i in 1...5 {
+                try await context.reportProgress(Double(i * 20))
             }
 
             return .init(content: [.text(text: "success")])

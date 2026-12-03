@@ -631,10 +631,9 @@ struct CancellationTests {
         let elicitationStarted = Flag()
         let handlerResumed = Flag()
         let heldTask = TaskHolder<CreateElicitation.Result>()
-        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
-            guard let server else { throw MCPError.internalError("The server is gone") }
+        await server.setHandler(for: CallTool.self) { _, context in
             let elicitation = Task {
-                try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
+                try await context.requestElicitation(message: "Confirm?", requestedSchema: .init())
             }
             await heldTask.hold(elicitation)
             _ = try? await elicitation.value

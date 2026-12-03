@@ -80,14 +80,14 @@ flags instead of comparing version strings.
 Versions are compared as `YYYY-MM-DD` strings, so an unknown later version,
 such as `2099-01-01`, gets the 2026-07-28 profile.
 
-In a handler, `Server.currentHandlerContext?.profile` is the profile of the
+In a handler, `context.profile` is the profile of the
 request being handled:
 
 ```swift
 /// Whether the request being handled may send sampling, elicitation or
 /// roots requests to its client.
-func canSendServerRequests() -> Bool {
-    guard let profile = Server.currentHandlerContext?.profile else { return false }
+func canSendServerRequests(_ context: Server.HandlerContext) -> Bool {
+    guard let profile = context.profile else { return false }
     return profile.allowsServerRequests  // false at 2026-07-28
 }
 ```
@@ -150,25 +150,27 @@ unless `isStrict` is set.
 
 ### What a handler sees
 
-`Server.currentHandlerContext` describes the request being handled:
+A handler's `Server.HandlerContext` parameter describes the request being handled:
 
 | Member | Handshake era | Stateless era |
 |---|---|---|
+| `requestID` | The JSON-RPC ID of the request | The JSON-RPC ID of the request |
+| `method` | The method of the request | The method of the request |
+| `meta` | The request's `_meta`, if any | The request's `_meta` |
 | `protocolVersion` | The version negotiated by `initialize`, or `nil` before it | From `_meta` |
 | `clientCapabilities` | From `initialize` | From `_meta` |
 | `clientInfo` | From `initialize` | From `_meta`, if sent |
 | `logLevel` | `nil` | From `_meta`, if sent |
 | `isStateless` | `false` | `true` |
 | `profile` | The profile of `protocolVersion` | The profile of `protocolVersion` |
-| `httpContext` | The HTTP request, on HTTP transports | The HTTP request, on HTTP transports |
+| `httpRequest` | The HTTP request, on HTTP transports | The HTTP request, on HTTP transports |
 
 ```swift
 /// A tool that reports how its request was served.
 func registerEraTool(on server: Server) async {
-    await server.setHandler(for: CallTool.self) { _, _ in
-        let context = Server.currentHandlerContext
-        let era = context?.isStateless == true ? "stateless" : "handshake"
-        let text = "\(context?.protocolVersion ?? "unknown") (\(era))"
+    await server.setHandler(for: CallTool.self) { _, context in
+        let era = context.isStateless ? "stateless" : "handshake"
+        let text = "\(context.protocolVersion ?? "unknown") (\(era))"
         return CallTool.Result(content: [.text(text: text)])
     }
 }
@@ -185,7 +187,7 @@ For a stateless request, the server also:
   `resources/read` and `server/discover`, when the result does not set them.
   The values come from `Configuration.cacheHints[method]`, else
   `Configuration.defaultCacheHint` (`.uncached`: 0 ms, private);
-- sends a `log(level:logger:data:)` notification only when the request's
+- sends a `context.log(level:logger:data:)` notification only when the request's
   `_meta` log level is set and the message is at or above it;
 - refuses `requestSampling`, `requestElicitation` and `listRoots` with -32600.
   Handlers return an input-required result instead; see

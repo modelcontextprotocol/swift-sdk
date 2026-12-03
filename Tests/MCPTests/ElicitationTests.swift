@@ -3,6 +3,7 @@ import Testing
 import struct Foundation.Data
 import class Foundation.JSONDecoder
 import class Foundation.JSONEncoder
+import struct Foundation.URL
 
 @testable import MCP
 
@@ -360,8 +361,8 @@ struct ElicitationIntegrationTests {
         // Server requests elicitation with URL parameters
         let result = try await server.requestElicitation(
             message: "Please authenticate",
-            url: "https://example.com/auth",
-            elicitationId: "elicit-test-123",
+            url: try #require(URL(string: "https://example.com/auth")),
+            elicitationID: "elicit-test-123",
             meta: Metadata(fields: ["provider": "oauth"])
         )
 
@@ -672,7 +673,9 @@ struct ElicitationIntegrationTests {
         let elicitation = Task {
             if url {
                 try await server.requestElicitation(
-                    message: "Sign in", url: "https://example.com/auth", elicitationId: "e-1")
+                    message: "Sign in",
+                    url: try #require(URL(string: "https://example.com/auth")),
+                    elicitationID: "e-1")
             } else {
                 try await server.requestElicitation(message: "Your name?", requestedSchema: .init())
             }
@@ -696,10 +699,9 @@ struct ElicitationIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "ElicitationCancelServer", version: "1.0", capabilities: .init(tools: .init()))
         let toolCancelled = Flag()
-        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
-            guard let server else { throw MCPError.internalError("The server is gone") }
+        await server.setHandler(for: CallTool.self) { _, context in
             do {
-                _ = try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
+                _ = try await context.requestElicitation(message: "Confirm?", requestedSchema: .init())
             } catch {
                 if error is CancellationError { await toolCancelled.set() }
                 throw error

@@ -613,11 +613,11 @@ struct CompletionTests {
             capabilities: .init(completions: .init())
         )
 
-        await server.setHandler(for: Complete.self) { params, _ in
+        await server.setHandler(for: Complete.self) { params, context in
             #expect(params.argument.name == "framework")
             #expect(params.argument.value == "fla")
             #expect(params.context?.arguments["language"] == "python")
-            #expect(Server.currentHandlerContext?.isStateless == true)
+            #expect(context.isStateless == true)
             return .init(completion: .init(values: ["flask"], total: 1, hasMore: false))
         }
 

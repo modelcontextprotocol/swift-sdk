@@ -31,16 +31,15 @@ A test with it:
 
 ## Testing handlers directly
 
-A handler is a closure from parameters to a result. Written as a function, it
-can be registered and also called directly:
+A handler is a closure from parameters and a `Server.HandlerContext` to a result.
+Written as a function, it can be registered and also called directly:
 
 %include Examples/Snippets/Guides/Testing.swift testing-handler-function
 
 %include Examples/Tests/GuidesSnippetTests.swift testing-handler-test
 
-`Server.currentHandlerContext` is `nil` in a direct call. A handler that reads
-it gets one from `Server.HandlerContext(id:httpContext:...)` and
-`$currentHandlerContext.withValue`:
+A handler that reads its context takes a `Server.HandlerContext` built with
+`Server.HandlerContext(requestID:method:...)`:
 
 %include Examples/Snippets/Guides/Testing.swift testing-context-handler
 

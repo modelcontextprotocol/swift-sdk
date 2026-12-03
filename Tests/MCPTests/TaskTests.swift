@@ -424,34 +424,34 @@ private func makeTaskServer(
         configuration: .init(protocolVersions: versions))
     await server.serveTasks(with: manager)
     await server.setHandler(for: ListTools.self) { _, _ in .init(tools: TaskServer.tools) }
-    await server.setHandler(for: CallTool.self) { params, _ in
+    await server.setHandler(for: CallTool.self) { params, context in
         let seconds = params.arguments?["seconds"]?.intValue ?? 0
         switch params.name {
         case "sync":
             return .init(content: [.text(text: "sync")])
         case "ask":
-            return try await Server.runAsTask { task in
+            return try await context.runAsTask { task in
                 let answer = try await task.requestElicitation(message: "Name?")
                 return .init(content: [.text(text: answer.content?["name"]?.stringValue ?? "?")])
             }
         case "askTwice":
-            return try await Server.runAsTask { task in
+            return try await context.runAsTask { task in
                 let first = try await task.requestInput(["q": .elicitation(message: "One?")])
                 let second = try await task.requestInput(["q": .elicitation(message: "Two?")])
                 let names = [first["q"], second["q"]].map { $0?.elicitation?.content?["name"]?.stringValue ?? "?" }
                 return .init(content: [.text(text: names.joined(separator: ","))])
             }
         case "askKelvin":
-            return try await Server.runAsTask { task in
+            return try await context.runAsTask { task in
                 let answer = try await task.requestInput(["K": .elicitation(message: "Name?")])
                 return .init(content: [.text(text: answer["K"]?.elicitation?.content?["name"]?.stringValue ?? "?")])
             }
         case "toolError":
-            return try await Server.runAsTask { _ in .init(content: [.text(text: "bad")], isError: true) }
+            return try await context.runAsTask { _ in .init(content: [.text(text: "bad")], isError: true) }
         case "dataText":
-            return try await Server.runAsTask { _ in TaskServer.dataResult }
+            return try await context.runAsTask { _ in TaskServer.dataResult }
         case "lateAnswer":
-            let created = try await Server.runAsTask { _ in
+            let created = try await context.runAsTask { _ in
                 await ran.increment()
                 do {
                     try await Task.sleep(for: .seconds(30))
@@ -466,7 +466,7 @@ private func makeTaskServer(
             try? await Task.sleep(for: .seconds(30))
             return created
         case "giveUp":
-            return try await Server.runAsTask { task in
+            return try await context.runAsTask { task in
                 let ask = Task { try await task.requestInput(["q": .elicitation(message: "Anyone?")]) }
                 try await Task.sleep(for: .milliseconds(150))
                 ask.cancel()
@@ -475,18 +475,18 @@ private func makeTaskServer(
                 return .init(content: [.text(text: "gave up")])
             }
         case "progress":
-            return try await Server.runAsTask { task in
+            return try await context.runAsTask { task in
                 try await Task.sleep(for: .milliseconds(20))
                 try await task.reportProgress(1, total: 2, message: "half")
                 return .init(content: [.text(text: "done")])
             }
         case "protocolError":
-            return try await Server.runAsTask { _ in throw MCPError.invalidParams("nope") }
+            return try await context.runAsTask { _ in throw MCPError.invalidParams("nope") }
         case "plainError":
             struct Plain: Error {}
-            return try await Server.runAsTask { _ in throw Plain() }
+            return try await context.runAsTask { _ in throw Plain() }
         default:
-            return try await Server.runAsTask(timeToLive: params.arguments?["ttlMs"]?.intValue.map { .milliseconds($0) }) {
+            return try await context.runAsTask(timeToLive: params.arguments?["ttlMs"]?.intValue.map { .milliseconds($0) }) {
                 task in
                 await ran.increment()
                 do {
@@ -875,9 +875,9 @@ struct StatelessTaskServerTests {
         await customStore.insert(expired)
         let customManager = TaskManager(store: customStore) { $0.clientInfo?.name }
         let kelvinContext = Server.HandlerContext(
-            id: 1, httpContext: nil, clientInfo: .init(name: kelvinOwner, version: "1"))
+            requestID: 1, method: CallTool.name, clientInfo: .init(name: kelvinOwner, version: "1"))
         let signContext = Server.HandlerContext(
-            id: 2, httpContext: nil, clientInfo: .init(name: signOwner, version: "1"))
+            requestID: 2, method: CallTool.name, clientInfo: .init(name: signOwner, version: "1"))
 
         // Mismatched spelling must return nil without expiring or removing the real task.
         #expect(try await customManager.lookup(signID, context: kelvinContext, generation: .v2) == nil)
@@ -1016,8 +1016,8 @@ struct StatelessTaskServerTests {
         await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [Tool(name: "job", description: nil, inputSchema: [:], execution: .init(taskSupport: .required))])
         }
-        await server.setHandler(for: CallTool.self) { _, _ in
-            try await Server.runAsTask { task in
+        await server.setHandler(for: CallTool.self) { _, context in
+            try await context.runAsTask { task in
                 do {
                     try await task.waitUntilFinished()
                 } catch {
@@ -1054,8 +1054,8 @@ struct StatelessTaskServerTests {
         await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [Tool(name: "job", description: nil, inputSchema: [:], execution: .init(taskSupport: .required))])
         }
-        await server.setHandler(for: CallTool.self) { _, _ in
-            try await Server.runAsTask { context in
+        await server.setHandler(for: CallTool.self) { _, handlerContext in
+            try await handlerContext.runAsTask { context in
                 do {
                     try await context.waitUntilFinished()
                 } catch {
@@ -1183,11 +1183,11 @@ struct StatelessTaskServerTests {
         await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [Tool(name: "t", description: nil, inputSchema: [:], execution: .init(taskSupport: .required))])
         }
-        await server.setHandler(for: CallTool.self) { params, _ in
+        await server.setHandler(for: CallTool.self) { params, context in
             guard let name = params.inputResponses?["n"]?.elicitation?.content?["name"]?.stringValue else {
                 return .inputRequired(["n": .elicitation(message: "Name?")])
             }
-            return try await Server.runAsTask { _ in .init(content: [.text(text: "Hello, \(name)")]) }
+            return try await context.runAsTask { _ in .init(content: [.text(text: "Hello, \(name)")]) }
         }
         let wire = WireExchange(server: server)
         try await wire.start()
@@ -2025,8 +2025,8 @@ struct HandshakeClientTaskTests {
         await next.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [Tool(name: "slow", description: nil, inputSchema: [:])])
         }
-        await next.setHandler(for: CallTool.self) { _, _ in
-            try await Server.runAsTask { task in .init(content: [.text(text: task.isTask ? "task" : "inline")]) }
+        await next.setHandler(for: CallTool.self) { _, context in
+            try await context.runAsTask { task in .init(content: [.text(text: task.isTask ? "task" : "inline")]) }
         }
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await next.start(transport: serverTransport)
@@ -2509,14 +2509,14 @@ struct TaskLifecycleEdgeTests {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         await server.serveTasks()
         // Only caller b may run `special` as a task.
-        await server.setHandler(for: ListTools.self) { _, _ in
-            let b = Server.currentHandlerContext?.clientInfo?.name == "b"
+        await server.setHandler(for: ListTools.self) { _, context in
+            let b = context.clientInfo?.name == "b"
             return .init(tools: [
                 Tool(name: "special", description: nil, inputSchema: [:], execution: b ? .init(taskSupport: .optional) : nil)
             ])
         }
-        await server.setHandler(for: CallTool.self) { _, _ in
-            try await Server.runAsTask { task in .init(content: [.text(text: task.isTask ? "task" : "inline")]) }
+        await server.setHandler(for: CallTool.self) { _, context in
+            try await context.runAsTask { task in .init(content: [.text(text: task.isTask ? "task" : "inline")]) }
         }
         let wire = WireExchange(server: server)
         try await wire.start()
@@ -2593,7 +2593,7 @@ struct TaskLifecycleEdgeTests {
     @Test("Change waiters are removed when they time out and when the task expires")
     func changeWaitersAreRemoved() async throws {
         let manager = TaskManager()
-        let context = Server.HandlerContext(id: 1, httpContext: nil)
+        let context = Server.HandlerContext(requestID: 1, method: CallTool.name)
         let record = try #require(
             try await manager.create(
                 context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
@@ -2619,7 +2619,7 @@ struct TaskLifecycleEdgeTests {
         let manager = TaskManager(configuration: .init(maximumTimeToLive: nil))
         let record = try #require(
             try await manager.create(
-                context: Server.HandlerContext(id: 1, httpContext: nil), method: CallTool.name,
+                context: Server.HandlerContext(requestID: 1, method: CallTool.name), method: CallTool.name,
                 protocolVersion: Version.v2025_11_25, requestedTTL: .milliseconds(Int.max), ttl: nil, pollInterval: nil))
         #expect(record.timeToLive == .milliseconds(Int.max))
         try await manager.waitForChange(record.id, from: record, timeout: .milliseconds(1))
@@ -2718,7 +2718,7 @@ struct TaskLifecycleEdgeTests {
         let start = ContinuousClock.now
         let record = try #require(
             try await manager.create(
-                context: Server.HandlerContext(id: 1, httpContext: nil), method: CallTool.name,
+                context: Server.HandlerContext(requestID: 1, method: CallTool.name), method: CallTool.name,
                 protocolVersion: Version.v2026_07_28, requestedTTL: nil, ttl: .milliseconds(200), pollInterval: nil))
         try await manager.waitForChange(record.id, from: record, timeout: .seconds(120))
         let elapsed = ContinuousClock.now - start

@@ -152,11 +152,11 @@ a time. One authorizer serves one resource.
 ### Handler context
 
 ```swift
-@TaskLocal public static var currentHandlerContext: HandlerContext? = nil
-
 public struct HandlerContext: Sendable {
-    package let id: ID                         // JSON-RPC id seen by the server
-    public let httpContext: HTTPRequest?
+    public let requestID: ID
+    public let method: String
+    public let meta: Metadata?
+    public let httpRequest: HTTPRequest?
     public let protocolVersion: String?
     public let clientCapabilities: Client.Capabilities?
     public let clientInfo: Client.Info?
@@ -166,22 +166,22 @@ public struct HandlerContext: Sendable {
 }
 ```
 
-`Server.handleRequest` builds the context and starts the handler task inside
-`Server.$currentHandlerContext.withValue(_:)`. For a handshake request the fields come from
-`initialize`; for a stateless request they come from the request's `_meta`.
+`Server.handleRequest` builds the context and passes it as the second parameter of every handler
+registered with `setHandler(for:_:)`. For a handshake request the fields come from `initialize`;
+for a stateless request they come from the request's `_meta`.
 
-Why a task-local:
+Request-scoped operations (`notify`, `reportProgress`, `log`, `requestInput`,
+`requestElicitation`, `requestSampling`, `runAsTask`) live on `HandlerContext`. Every copy of a
+context shares a `Mutex`-guarded `RequestLifetime`. The dispatcher finishes the lifetime on the
+server actor before sending the response (and cancels it on `notifications/cancelled` or
+`stop()`), and drains in-flight context sends before writing the response so no notification or
+progress frame follows a response. After the handler returns, data properties stay readable while
+operations throw `MCPError.requestFinished` (or `CancellationError` if cancelled). Server-level
+methods (`Server.notify`, `Server.log`, `Server.requestElicitation`, `Server.requestSampling`,
+`Server.listRoots`) never attach to a request.
 
-- The handler signature stays `(M.Parameters) async throws -> M.Result`. Per-request data was
-  added in 1.0.0 without changing `withMethodHandler`.
-- The SDK reads the same value: `Server.notify` and server-to-client requests pass
-  `currentHandlerContext?.id` as `relatedRequestID`, `Server.log` gates on `logLevel`, the MRTR
-  wrapper reads `isStateless` and `clientCapabilities`, and `RequestStateProtection.principal`
-  receives the context.
-- Child tasks created with `Task { }` inherit it. `Task.detached` does not; capture the value first.
-
-`id` is `package`: the SDK uses it to route messages and to cancel requests. Under
-`StatelessHTTPServerTransport` it is an internal id (`mcp-http-<uuid>`), not the client's id.
+Under `StatelessHTTPServerTransport`, `requestID` is the internal routing ID assigned by the
+transport (`mcp-http-<uuid>`), not the client's raw JSON-RPC ID.
 
 ## Transports
 
@@ -236,7 +236,7 @@ an SSE body as `AsyncThrowingStream<Data, Error>`. `conformance/everything-serve
 and `Examples/http-server` are SwiftNIO adapters.
 
 Both server transports implement the `httpRequest(for:)` hook. `Server` asks for the
-`HTTPRequest` of each request id and puts it in `HandlerContext.httpContext`. Handlers read
+`HTTPRequest` of each request id and puts it in `HandlerContext.httpRequest`. Handlers read
 headers and authentication data there. The stateless transport also implements
 `prepare(servingProtocolVersions:)`, for the versions its validators accept, and
 `isSessionless`, which makes `Server` serve each handshake request without `initialize`.
@@ -572,9 +572,12 @@ and Go SDKs:
 - **`Version.latestHandshake = supported.max()`.** The base code did this. It would have switched every
   `initialize` to 2026-07-28 when that revision was added to `supported`. `latest` is now a
   constant, and stateless revisions live in their own list.
-- **Extending the task-local instead of the handler signature.** `HandlerContext` already carried
-  `httpContext`; the per-request protocol fields were added there, so `withMethodHandler` did not
-  change.
+- **Passing the request context via a `@TaskLocal` (`Server.currentHandlerContext`).** Rejected
+  for 1.0: a task-local is invisible in the handler signature, silently drops to `nil` across
+  `Task.detached`, cannot enforce a per-request finished lifetime on `Server`-level operations,
+  and makes unit-testing handlers awkward without `withValue`. Passing `HandlerContext` as an
+  explicit parameter makes request-scoped data and operations discoverable, safe across detached
+  tasks, and directly testable.
 - **A union result type for input-required results**, as in the Python SDK. Rejected because
   `Method.Result` is one associated type ([mrtr.md](mrtr.md)).
 - **Answering -32603 to handshake clients for input-required results**, as the Python SDK does.

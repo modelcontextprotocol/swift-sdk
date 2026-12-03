@@ -17,8 +17,8 @@ func versionLists() -> (handshake: [String], stateless: [String], supported: Set
 // snippet: versions-profile
 /// Whether the request being handled may send sampling, elicitation or
 /// roots requests to its client.
-func canSendServerRequests() -> Bool {
-    guard let profile = Server.currentHandlerContext?.profile else { return false }
+func canSendServerRequests(_ context: Server.HandlerContext) -> Bool {
+    guard let profile = context.profile else { return false }
     return profile.allowsServerRequests  // false at 2026-07-28
 }
 // endsnippet
@@ -38,10 +38,9 @@ let recentOnly = Server.Configuration(
 // snippet: versions-handler-era
 /// A tool that reports how its request was served.
 func registerEraTool(on server: Server) async {
-    await server.setHandler(for: CallTool.self) { _, _ in
-        let context = Server.currentHandlerContext
-        let era = context?.isStateless == true ? "stateless" : "handshake"
-        let text = "\(context?.protocolVersion ?? "unknown") (\(era))"
+    await server.setHandler(for: CallTool.self) { _, context in
+        let era = context.isStateless ? "stateless" : "handshake"
+        let text = "\(context.protocolVersion ?? "unknown") (\(era))"
         return CallTool.Result(content: [.text(text: text)])
     }
 }

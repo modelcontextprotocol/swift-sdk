@@ -202,19 +202,26 @@ struct SkillPackageTests {
 
 @Suite("In-memory skill catalog")
 struct InMemorySkillCatalogTests {
+    private let listContext = Server.HandlerContext(requestID: 1, method: ListSkills.name)
+    private let getContext = Server.HandlerContext(requestID: 1, method: GetSkill.name)
+    private let readContext = Server.HandlerContext(requestID: 1, method: ReadResource.name)
+    private let dirContext = Server.HandlerContext(requestID: 1, method: ReadResourceDirectory.name)
+
     @Test("Pages of the listing, an invalid cursor, replacing the skills")
     func listing() async throws {
         let catalog = InMemorySkillCatalog(try ["a", "b", "c"].map { try package($0) }, pageSize: 2)
-        let first = try await catalog.listSkills(cursor: nil)
+        let first = try await catalog.listSkills(cursor: nil, context: listContext)
         #expect(first.skills.map(\.name) == ["a", "b"])
-        let second = try await catalog.listSkills(cursor: try #require(first.nextCursor))
+        let second = try await catalog.listSkills(cursor: try #require(first.nextCursor), context: listContext)
         #expect(second.skills.map(\.name) == ["c"])
         #expect(second.nextCursor == nil)
-        await #expect(throws: MCPError.invalidParams("Invalid cursor")) { try await catalog.listSkills(cursor: "x") }
+        await #expect(throws: MCPError.invalidParams("Invalid cursor")) {
+            try await catalog.listSkills(cursor: "x", context: listContext)
+        }
 
         await catalog.replaceSkills(with: [try package("a"), try package("d"), try package("a", ["new.md": data("n")])])
-        #expect(try await catalog.listSkills(cursor: nil).skills.map(\.name) == ["d", "a"])
-        #expect(await catalog.readResource(uri: "skill://a/new.md") != nil)
+        #expect(try await catalog.listSkills(cursor: nil, context: listContext).skills.map(\.name) == ["d", "a"])
+        #expect(await catalog.readResource(uri: "skill://a/new.md", context: readContext) != nil)
     }
 
     @Test("A cursor past the end is -32602; at the end, an empty page")
@@ -222,22 +229,22 @@ struct InMemorySkillCatalogTests {
         let catalog = InMemorySkillCatalog(try ["a", "b", "c"].map { try package($0) }, pageSize: 2)
         for cursor in ["4", "1000", String(Int.max)] {
             await #expect(throws: MCPError.invalidParams("Invalid cursor"), "\(cursor)") {
-                try await catalog.listSkills(cursor: cursor)
+                try await catalog.listSkills(cursor: cursor, context: listContext)
             }
             await #expect(throws: MCPError.invalidParams("Invalid cursor"), "\(cursor)") {
-                try await catalog.readDirectory(uri: "skill://a", cursor: cursor)
+                try await catalog.readDirectory(uri: "skill://a", cursor: cursor, context: dirContext)
             }
         }
-        let end = try await catalog.listSkills(cursor: "3")
+        let end = try await catalog.listSkills(cursor: "3", context: listContext)
         #expect(end.skills.isEmpty)
         #expect(end.nextCursor == nil)
-        let last = try await catalog.listSkills(cursor: "2")
+        let last = try await catalog.listSkills(cursor: "2", context: listContext)
         #expect(last.skills.map(\.name) == ["c"])
-        #expect(try await catalog.readDirectory(uri: "skill://a", cursor: "1")?.resources.isEmpty == true)
+        #expect(try await catalog.readDirectory(uri: "skill://a", cursor: "1", context: dirContext)?.resources.isEmpty == true)
 
         let unbounded = InMemorySkillCatalog(try ["a", "b", "c"].map { try package($0) }, pageSize: .max)
-        #expect(try await unbounded.listSkills(cursor: "1").skills.map(\.name) == ["b", "c"])
-        #expect(try await unbounded.readDirectory(uri: "skill://a", cursor: "0")?.resources.count == 1)
+        #expect(try await unbounded.listSkills(cursor: "1", context: listContext).skills.map(\.name) == ["b", "c"])
+        #expect(try await unbounded.readDirectory(uri: "skill://a", cursor: "0", context: dirContext)?.resources.count == 1)
     }
 
     @Test("Packages with one skill URI: the last wins, its entry, bytes and directories")
@@ -248,13 +255,13 @@ struct InMemorySkillCatalogTests {
         await replaced.replaceSkills(with: [first, second])
         for catalog in [InMemorySkillCatalog([first, second]), replaced] {
             #expect(await catalog.skills.count == 1)
-            let entry = try #require(await catalog.skill(uri: "skill://a/SKILL.md"))
+            let entry = try #require(await catalog.skill(uri: "skill://a/SKILL.md", context: getContext))
             guard case .manifest(let files) = entry.resources else { Issue.record("no manifest"); return }
             let x = try #require(files.first { $0.uri == "skill://a/x.md" })
-            let read = try #require(await catalog.readResource(uri: "skill://a/x.md"))
+            let read = try #require(await catalog.readResource(uri: "skill://a/x.md", context: readContext))
             #expect(read.contents.first?.body == .text("two"))
             #expect(x.digest == SkillResource.digest(of: data("two")))
-            let root = try await catalog.readDirectory(uri: "skill://a", cursor: nil)
+            let root = try await catalog.readDirectory(uri: "skill://a", cursor: nil, context: dirContext)
             #expect(root?.resources.map(\.name) == ["SKILL.md", "x.md"])
         }
     }
@@ -265,23 +272,24 @@ struct InMemorySkillCatalogTests {
             try package("pdf", ["templates/invoice.md": data("i"), "templates/regional/eu.md": data("e")]),
             try package("acme/billing/refunds"),
         ])
-        #expect(await catalog.skill(uri: "skill://pdf/SKILL.md")?.name == "pdf")
-        #expect(await catalog.skill(uri: "skill://pdf/templates/invoice.md") == nil)
-        let read = try #require(await catalog.readResource(uri: "skill://pdf/templates/invoice.md"))
+        #expect(await catalog.skill(uri: "skill://pdf/SKILL.md", context: getContext)?.name == "pdf")
+        #expect(await catalog.skill(uri: "skill://pdf/templates/invoice.md", context: getContext) == nil)
+        let read = try #require(await catalog.readResource(uri: "skill://pdf/templates/invoice.md", context: readContext))
         #expect(read.contents.first?.body == .text("i"))
         #expect(read.contents.first?.mimeType == "text/markdown")
-        #expect(await catalog.readResource(uri: "skill://pdf/missing.md") == nil)
+        #expect(await catalog.readResource(uri: "skill://pdf/missing.md", context: readContext) == nil)
 
-        let root = try #require(try await catalog.readDirectory(uri: "skill://pdf", cursor: nil))
+        let root = try #require(try await catalog.readDirectory(uri: "skill://pdf", cursor: nil, context: dirContext))
         #expect(root.resources.map(\.name) == ["SKILL.md", "templates"])
         #expect(root.resources.last?.mimeType == ReadResourceDirectory.directoryMIMEType)
-        let templates = try #require(try await catalog.readDirectory(uri: "skill://pdf/templates", cursor: nil))
+        let templates = try #require(
+            try await catalog.readDirectory(uri: "skill://pdf/templates", cursor: nil, context: dirContext))
         #expect(templates.resources.map(\.uri) == ["skill://pdf/templates/invoice.md", "skill://pdf/templates/regional"])
         #expect(templates.resources.first?.size == 1)
-        let prefix = try #require(try await catalog.readDirectory(uri: "skill://acme", cursor: nil))
+        let prefix = try #require(try await catalog.readDirectory(uri: "skill://acme", cursor: nil, context: dirContext))
         #expect(prefix.resources.map(\.uri) == ["skill://acme/billing"])
-        #expect(try await catalog.readDirectory(uri: "skill://pdf/SKILL.md", cursor: nil) == nil)
-        #expect(try await catalog.readDirectory(uri: "skill://pdf/", cursor: nil) == nil)
+        #expect(try await catalog.readDirectory(uri: "skill://pdf/SKILL.md", cursor: nil, context: dirContext) == nil)
+        #expect(try await catalog.readDirectory(uri: "skill://pdf/", cursor: nil, context: dirContext) == nil)
     }
 }
 
