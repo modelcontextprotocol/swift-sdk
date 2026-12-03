@@ -39,7 +39,7 @@ each change that breaks source code.
 | `HTTPClientTransport` errors | HTTP statuses and OAuth failures are `transportError` with `HTTPStatusError` or `OAuthAuthorizationError`, not `internalError` with a message | Match the typed errors |
 | `Transport` protocol | `logger` is `nonisolated`; `send(_:options:)` with `TransportSendOptions` replaces `send(_:)`; `receive()` is `async`; `HTTPContextProviding` removed (`httpRequestContext(for:)` → `httpRequest(for:)`); `HTTPClientTransport.updateNegotiatedProtocolVersion(_:)` → `didNegotiate(protocolVersion:)` | Update custom transports; wrap transports with `TransportWrapper` |
 | HTTP request validation | `HTTPRequestValidationPipeline` and `validationPipeline:` removed; `validate` methods and `TokenValidator` are `async` | Pass `validators:` (defaulting to `defaultValidators`) and mark custom validators `async` |
-| `NetworkTransport` | `HeartbeatConfiguration`, `BufferConfiguration`, and old 5-arg `init` removed; reconnection off by default; heartbeats no longer sent | Use `init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:)`; opt in to reconnection if needed |
+| `NetworkTransport` | `Heartbeat`, `HeartbeatConfiguration`, `BufferConfiguration`, and old 5-arg `init` removed; reconnection off by default; heartbeats no longer sent | Use `init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:)`; opt in to reconnection if needed |
 | `MCPError.isResourceTemporarilyUnavailable(_:)` | Removed; transports handle `EAGAIN` internally | Remove calls |
 | `Server.waitUntilCompleted()` | Now `async throws`; `Server.start` throws on overlapping starts or a `stop()` while connecting | Add `try` and handle or propagate transport and start errors |
 | `Client.withBatch` and `Client.Batch` | `withBatch(body:)` becomes generic `@discardableResult withBatch(isolation:body:)`; `Client.Batch` is a `Sendable` struct whose `addRequest(_:)` throws after return | Trailing-closure calls compile unchanged; drop `nonisolated(unsafe)` workarounds and avoid escaping `Batch` |
@@ -627,8 +627,9 @@ let defaults = StatefulHTTPServerTransport()
 
 ### `NetworkTransport` and `MCPError.isResourceTemporarilyUnavailable`
 
-- `NetworkTransport.HeartbeatConfiguration`, `NetworkTransport.BufferConfiguration`,
-  and `NetworkTransport.init(connection:logger:heartbeatConfig:reconnectionConfig:bufferConfig:)`
+- `NetworkTransport.Heartbeat`, `NetworkTransport.HeartbeatConfiguration`,
+  `NetworkTransport.BufferConfiguration`, and
+  `NetworkTransport.init(connection:logger:heartbeatConfig:reconnectionConfig:bufferConfig:)`
   are removed.
 - Use `NetworkTransport.init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:)`:
   - `maximumMessageLength` defaults to 16 MiB (`Int.max` removes the limit).

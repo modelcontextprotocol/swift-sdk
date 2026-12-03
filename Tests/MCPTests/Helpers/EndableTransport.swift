@@ -34,6 +34,7 @@ actor EndableTransport: Transport {
     let servesStateless: Bool
     let finishesStreamOnDisconnect: Bool
 
+    private(set) var connectCallCount = 0
     private(set) var receiveCallCount = 0
     private(set) var disconnectCount = 0
     private(set) var sentBatchCount = 0
@@ -79,6 +80,7 @@ actor EndableTransport: Transport {
     }
 
     func connect() async throws {
+        connectCallCount += 1
         guard holdsNextConnect else { return }
         holdsNextConnect = false
         try await withCheckedThrowingContinuation { heldConnect = $0 }
@@ -94,6 +96,7 @@ actor EndableTransport: Transport {
 
     /// Ends the held `connect()`: it throws `error` when given, and returns otherwise.
     func releaseHeldConnect(throwing error: (any Swift.Error)? = nil) {
+        holdsNextConnect = false
         if let error {
             heldConnect?.resume(throwing: error)
         } else {

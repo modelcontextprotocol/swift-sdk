@@ -550,10 +550,11 @@ public actor Server {
     ///     requests other than `initialize` are then refused with -32600.
     /// - Throws: The error ``Transport/connect()`` throws;
     ///   ``MCPError/internalError(_:)`` when the server is already starting or running,
-    ///   or when ``stop()`` is called while `connect()` is pending and `connect()` then
-    ///   succeeds. When `start` fails after beginning a run without a ``stop()``, the run
-    ///   fails with the error: ``waitUntilCompleted()`` throws it until the next `start`.
-    ///   A ``stop()`` meanwhile ends the run normally instead.
+    ///   or when ``stop()`` is called while `start` is preparing or connecting and
+    ///   `connect()` does not throw first. When `start` fails after beginning a run
+    ///   without a ``stop()``, the run fails with the error: ``waitUntilCompleted()``
+    ///   throws it until the next `start`. A ``stop()`` meanwhile ends the run normally
+    ///   instead.
     public func start(
         transport: any Transport,
         initializeHook: (@Sendable (Client.Info, Client.Capabilities) async throws -> Void)? = nil,
@@ -561,19 +562,31 @@ public actor Server {
     ) async throws {
         // A stop() in progress releases the waiters of its run once it has disconnected:
         // the next run begins after that, in FIFO order across queued start/stop calls.
-        var resumedFromQueue = false
-        while isStopping || (isDrainingStopWaiters && !resumedFromQueue) {
-            resumedFromQueue = false
+        var needsStopWaiterHandoff = false
+        while isStopping || (isDrainingStopWaiters && !needsStopWaiterHandoff) {
+            needsStopWaiterHandoff = false
             await withCheckedContinuation { stopWaiters.append($0) }
-            resumedFromQueue = true
+            needsStopWaiterHandoff = true
         }
         defer {
-            if resumedFromQueue {
+            if needsStopWaiterHandoff {
                 resumeNextStopWaiter()
             }
         }
         guard loopOutcome != nil else {
             throw MCPError.internalError("Server is already started")
+        }
+        if connection != nil || task != nil {
+            // A previous run ended on its own without stop(): tear down its
+            // connection state and disconnect its transport before starting the
+            // new run, keeping concurrent start()/stop() calls queued until done.
+            isStopping = true
+            isDrainingStopWaiters = false
+            needsStopWaiterHandoff = true
+            do {
+                defer { isStopping = false }
+                await tearDownConnection()
+            }
         }
         // A new run begins: from here on waitUntilCompleted() waits for it, not for the
         // outcome of the run before.
@@ -595,12 +608,15 @@ public actor Server {
         }
         // Hand off the queue before the first suspension so any waiter behind us
         // (such as a queued stop() or second start()) observes this run.
-        if resumedFromQueue {
-            resumedFromQueue = false
+        if needsStopWaiterHandoff {
+            needsStopWaiterHandoff = false
             resumeNextStopWaiter()
         }
         do {
             await transport.prepare(servingProtocolVersions: configuration.protocolVersions)
+            guard !stopped() else {
+                throw MCPError.internalError("Server stopped while starting")
+            }
             try await transport.connect()
             guard !stopped() else {
                 // stop() disconnects the transport, if it has not yet, and ends the run.
@@ -817,6 +833,17 @@ public actor Server {
             isStopping = false
             resumeNextStopWaiter()
         }
+        // Waiters return once the transport is disconnected below, whatever the stream does.
+        let stoppedRun = loopRun
+        await tearDownConnection()
+        loopDidEnd(run: stoppedRun, error: nil)
+    }
+
+    /// Tears down the current connection's subscriptions, task observer, in-flight requests,
+    /// handshake state, and transport. Called under `isStopping = true` from ``stop()`` and
+    /// from ``start(transport:initializeHook:statelessRequestHook:)`` when restarting after a
+    /// run whose receive stream ended without ``stop()``.
+    private func tearDownConnection() async {
         closeSubscriptions()
         // The handlers resume only once this suspends: closing the
         // transport first lost their results.
@@ -831,8 +858,6 @@ public actor Server {
         notifiedTasks = [:]
         task?.cancel()
         task = nil
-        // Waiters return once the transport is disconnected below, whatever the stream does.
-        let stoppedRun = loopRun
         unassociatedRequestMethods = []
         clientLogLevel = nil
         toolNameWarnings = ToolNameWarnings()
@@ -873,7 +898,6 @@ public actor Server {
         let stoppedConnection = connection
         connection = nil
         await stoppedConnection?.disconnect()
-        loopDidEnd(run: stoppedRun, error: nil)
     }
 
     /// Waits until the message handling loop ends, and throws the error it ended with.

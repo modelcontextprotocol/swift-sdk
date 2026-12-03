@@ -69,8 +69,8 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   `validators:` (defaulting to `defaultValidators`), and `HTTPRequestValidator.validate`,
   `BearerTokenValidator.TokenValidator` and `StandardValidationPipeline.validate` are `async`
   ([details](docs/migration.md#async-http-request-validation)).
-- `NetworkTransport.HeartbeatConfiguration`, `BufferConfiguration` and the old five-parameter
-  initializer are removed in favor of
+- `NetworkTransport.Heartbeat`, `HeartbeatConfiguration`, `BufferConfiguration` and the old
+  five-parameter initializer are removed in favor of
   `init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:)`; reconnection is
   off by default and heartbeats are no longer sent. `MCPError.isResourceTemporarilyUnavailable(_:)`
   is removed ([details](docs/migration.md#networktransport-and-mcperrorisresourcetemporarilyunavailable)).

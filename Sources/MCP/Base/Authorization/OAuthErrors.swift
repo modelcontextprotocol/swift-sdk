@@ -170,7 +170,8 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
     /// The client ID that failed.
     public let clientID: String?
 
-    /// Why the value failed, for ``Code/invalidResourceURI``.
+    /// Why the value failed, for ``Code/invalidResourceURI`` and optionally
+    /// ``Code/protectedResourceMismatch``.
     public let detail: String?
 
     /// What the SDK required: one value for most codes, several for

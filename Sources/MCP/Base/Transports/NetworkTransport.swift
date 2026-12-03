@@ -618,7 +618,7 @@ import Logging
         /// Caps timeouts before adding them to `ContinuousClock.now` so values such
         /// as `.seconds(Int64.max)` cannot overflow `Instant` or `Task.sleep(until:)`.
         private static let maxTimeoutSeconds: Double = 100 * 365 * 24 * 60 * 60
-        private static let maxTimeoutDuration: Duration = .seconds(100 * 365 * 24 * 60 * 60)
+        private static let maxTimeoutDuration: Duration = .seconds(Int64(100) * 365 * 24 * 60 * 60)
 
         private static func deadline(after duration: Duration) -> ContinuousClock.Instant {
             .now + min(duration, maxTimeoutDuration)

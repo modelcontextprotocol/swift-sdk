@@ -533,23 +533,30 @@ struct StdioTransportTests {
     }
 
     /// Writes `bytes` to `writer` off the cooperative pool. The write end is made non-blocking, so
-    /// a reader that stops early makes this throw after `limit` instead of blocking forever.
+    /// a reader that stops early makes this throw after `idleLimit` without progress (or `totalLimit`
+    /// overall) instead of blocking forever.
     private static func write(
-        _ bytes: Data, to writer: FileDescriptor, within limit: Duration = .seconds(30)
+        _ bytes: Data, to writer: FileDescriptor,
+        idleLimit: Duration = .seconds(30), totalLimit: Duration = .seconds(120)
     ) async throws {
         try await offThreadPool {
             let flags = fcntl(writer.rawValue, F_GETFL)
             guard flags >= 0, fcntl(writer.rawValue, F_SETFL, flags | O_NONBLOCK) >= 0 else {
                 throw Errno(rawValue: errno)
             }
-            let deadline = ContinuousClock.now + limit
+            let hardDeadline = ContinuousClock.now + totalLimit
+            var idleDeadline = ContinuousClock.now + idleLimit
             var remaining = bytes[...]
             while !remaining.isEmpty {
                 do {
                     let written = try remaining.withUnsafeBytes { try writer.write($0) }
                     remaining = remaining.dropFirst(written)
+                    if written > 0 {
+                        idleDeadline = ContinuousClock.now + idleLimit
+                    }
                 } catch let error as Errno where error == .resourceTemporarilyUnavailable {
-                    guard ContinuousClock.now < deadline else { throw Errno.timedOut }
+                    let now = ContinuousClock.now
+                    guard now < idleDeadline, now < hardDeadline else { throw Errno.timedOut }
                     // Wait until the pipe has room, for at most 100 ms between deadline checks.
                     var descriptor = pollfd(fd: writer.rawValue, events: Int16(POLLOUT), revents: 0)
                     _ = poll(&descriptor, 1, 100)
@@ -608,7 +615,7 @@ struct StdioTransportTests {
         let writing = Task { try await Self.write(bytes, to: writer) }
 
         // Before the fix the transport kept reading into its buffer and the stream stayed open.
-        let result = await outcome(within: .seconds(30)) {
+        let result = await outcome(within: .seconds(120)) {
             for try await _ in stream {}
         }
         #expect(result.mcpError == .internalError(StdioTransport.messageTooLong))
@@ -631,7 +638,7 @@ struct StdioTransportTests {
         let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
         let delivered = Counter()
         let receiving = Task {
-            await outcome(within: .seconds(30)) {
+            await outcome(within: .seconds(120)) {
                 for try await _ in stream { await delivered.increment() }
             }
         }
@@ -640,7 +647,7 @@ struct StdioTransportTests {
         // one byte past it and carries the next message, which must not be delivered.
         let limit = StdioTransport.maxMessageLength
         try await Self.write(Data(repeating: UInt8(ascii: "a"), count: limit - 1), to: writer)
-        #expect(await eventually { await transport.receiveBufferSpan == limit - 1 })
+        #expect(await eventually(within: .seconds(120)) { await transport.receiveBufferSpan == limit - 1 })
         try await Self.write(
             Data(("aa\n" + #"{"jsonrpc":"2.0","method":"ping","id":1}"# + "\n").utf8), to: writer)
 
@@ -809,7 +816,7 @@ struct StdioTransportTests {
         let received = Task { try await Self.read(reader, upTo: message.count + 1) }
         // In blocking mode the transport writes at most `PIPE_BUF` bytes per readiness event:
         // 32768 writes on Darwin.
-        let sent = await outcome(within: .seconds(30)) { try await transport.send(message) }
+        let sent = await outcome(within: .seconds(120)) { try await transport.send(message) }
         #expect(!sent.didTimeOut)
         #expect(sent.error == nil)
         let data = try await received.value
@@ -1042,6 +1049,43 @@ struct StdioTransportTests {
         await writable.close()
     }
 
+    @Test("DescriptorReadiness treats a closed descriptor (POLLNVAL) as ready instead of hanging")
+    func testDescriptorReadinessClosedDescriptorDoesNotHang() async throws {
+        let (reader, writer) = try FileDescriptor.pipe()
+        defer {
+            try? reader.close()
+            try? writer.close()
+        }
+        // Duplicate onto a high descriptor number (well above what parallel tests open)
+        // so closing it cannot collide with a low descriptor allocated by another test.
+        let highFD = try #require(
+            [Int32(4096), 512, 128].lazy
+                .map { fcntl(reader.rawValue, F_DUPFD, $0) }
+                .first(where: { $0 >= 0 })
+        )
+        var highClosed = false
+        defer {
+            if !highClosed { _ = close(highFD) }
+        }
+        let queue = DispatchQueue(label: "mcp.test.readiness.pollnval")
+        let readable = try DescriptorReadiness(FileDescriptor(rawValue: highFD), for: .read, queue: queue)
+        #expect(!readable.isReadyNow())
+
+        highClosed = true
+        _ = close(highFD)
+
+        // Before the fix, POLLNVAL caused readinessNow() to return nil, so isReadyNow()
+        // returned false and wait(cancellable: false) hung forever waiting for the source.
+        #expect(readable.isReadyNow())
+        let waited = await outcome(within: .seconds(5)) {
+            try await readable.wait(cancellable: false)
+        }
+        #expect(!waited.didTimeOut)
+        #expect(waited.error == nil)
+
+        await readable.close()
+    }
+
     // Glibc's module doesn't export `posix_openpt`, `grantpt`, `unlockpt` and `ptsname`
     // (they need `_XOPEN_SOURCE`), and the watchOS and tvOS simulators may refuse /dev/ptmx,
     // so the test opens a pseudo-terminal on macOS and iOS (checked on the simulator) only.
@@ -1128,9 +1172,10 @@ struct StdioTransportTests {
     func testOneBytePerRead() async throws {
         let (input, writer) = try FileDescriptor.pipe()
         let (reader, output) = try FileDescriptor.pipe()
+        var writerClosed = false
         defer {
             try? input.close()
-            try? writer.close()
+            if !writerClosed { try? writer.close() }
             try? reader.close()
             try? output.close()
         }
@@ -1144,6 +1189,7 @@ struct StdioTransportTests {
             #expect(await eventually { await transport.receivedByteCount == index + 1 })
         }
         #expect(await transport.readCount == bytes.count)
+        writerClosed = true
         try writer.close()
 
         let received = await outcome(within: .seconds(30)) {

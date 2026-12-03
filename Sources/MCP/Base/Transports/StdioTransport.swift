@@ -246,7 +246,7 @@ import Synchronization
                     receivedByteCount &+= bytesRead
                     bytesSinceYield += bytesRead
 
-                    pendingData.append(Data(buffer[..<bytesRead]))
+                    pendingData.append(contentsOf: buffer[..<bytesRead])
 
                     // Process complete messages
                     var tooLong = false
@@ -701,8 +701,9 @@ import Synchronization
             repeat {
                 result = poll(&entry, 1, 0)
             } while result < 0 && errno == EINTR
-            guard result >= 0, entry.revents & Int16(POLLNVAL) == 0 else { return nil }
-            // An error or hang-up is ready too: the read or write that follows reports it.
+            guard result >= 0 else { return nil }
+            // An error, hang-up or invalid descriptor (POLLNVAL) is ready too:
+            // the read or write that follows reports it without blocking.
             return result == 1
         }
 

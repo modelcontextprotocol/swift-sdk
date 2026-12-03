@@ -608,6 +608,10 @@ public actor TaskManager {
                 timeout = min(timeout, .seconds(remaining))
             }
         }
+        guard timeout > .zero else {
+            try Task.checkCancellation()
+            return
+        }
         let key = ExactString(id)
         guard let current = active[key] else {
             // It may also have just finished here.

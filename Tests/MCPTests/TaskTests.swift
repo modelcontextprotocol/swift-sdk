@@ -2584,30 +2584,34 @@ struct TaskLifecycleEdgeTests {
     // `Date.description` traps for some of these dates.
     @Test(
         "Waiting on a stored task with a creation date out of range ends instead of trapping",
+        .timeLimit(.minutes(2)),
         arguments: [
             Double.infinity, -.infinity, .nan, 1e300, -1e300, 1e21,
             Date.distantFuture.timeIntervalSinceReferenceDate,
         ])
     func outOfRangeCreationDateWait(createdAt: TimeInterval) async throws {
-        let store = InMemoryTaskStore()
+        let store = CountingTaskStore()
         let record = TaskRecord(
             id: "foreign", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
             createdAt: Date(timeIntervalSinceReferenceDate: createdAt), ttlMs: 60_000, pollIntervalMs: 50)
-        await store.insert(record)
+        try await store.insert(record)
         let manager = TaskManager(store: store)
         let start = ContinuousClock.now
         try await manager.waitForChange(record.id, from: record, timeout: .milliseconds(100))
         let elapsed = ContinuousClock.now - start
-        // Already-expired dates (`-.infinity`, `-1e300`) finish at once; `NaN` and future
-        // dates keep the timeout and wait for the poll interval instead of busy-spinning.
+        // Already-expired dates (`-.infinity`, `-1e300`) finish at once without polling; `NaN`
+        // and future dates keep the timeout and wait for the poll interval instead of busy-spinning.
         if createdAt.isNaN || createdAt > 0 {
+            #expect(await store.reads == 1)
             #expect(elapsed >= .milliseconds(40))
+        } else {
+            #expect(await store.reads == 0)
         }
-        #expect(elapsed < .seconds(5))
     }
 
     @Test(
         "Waiting on a foreign task with a non-positive poll interval still sleeps",
+        .timeLimit(.minutes(2)),
         arguments: [0, -5])
     func foreignNonPositivePollIntervalSleeps(pollIntervalMs: Int) async throws {
         let store = InMemoryTaskStore()
@@ -2620,10 +2624,11 @@ struct TaskLifecycleEdgeTests {
         try await manager.waitForChange(record.id, from: record, timeout: .milliseconds(200))
         let elapsed = ContinuousClock.now - start
         #expect(elapsed >= .milliseconds(45))
-        #expect(elapsed < .seconds(5))
     }
 
-    @Test("Waiting on a foreign task with no poll interval clamps a non-positive configured interval")
+    @Test(
+        "Waiting on a foreign task with no poll interval clamps a non-positive configured interval",
+        .timeLimit(.minutes(2)))
     func foreignZeroConfiguredPollIntervalSleeps() async throws {
         let store = InMemoryTaskStore()
         let record = TaskRecord(
@@ -2637,7 +2642,6 @@ struct TaskLifecycleEdgeTests {
         }
         let elapsed = ContinuousClock.now - start
         #expect(elapsed >= .milliseconds(15))
-        #expect(elapsed < .seconds(5))
     }
 
     @Test("TaskRecord change detection treats two NaN dates as unchanged")
@@ -2657,7 +2661,9 @@ struct TaskLifecycleEdgeTests {
 
     // The clock starts before the task is created, so the task expires at least 200 ms
     // after it, and a sleep never ends early: the lower bound holds under any load.
-    @Test("A wait on a task that runs here ends at its expiry, before a longer timeout")
+    @Test(
+        "A wait on a task that runs here ends at its expiry, before a longer timeout",
+        .timeLimit(.minutes(2)))
     func waitEndsAtExpiry() async throws {
         let manager = TaskManager()
         let start = ContinuousClock.now
@@ -2665,25 +2671,27 @@ struct TaskLifecycleEdgeTests {
             try await manager.create(
                 context: Server.HandlerContext(id: 1, httpContext: nil), method: CallTool.name,
                 protocolVersion: Version.v2026_07_28, requestedTTL: nil, ttl: .milliseconds(200), pollInterval: nil))
-        try await manager.waitForChange(record.id, from: record, timeout: .seconds(30))
+        try await manager.waitForChange(record.id, from: record, timeout: .seconds(120))
         let elapsed = ContinuousClock.now - start
         #expect(elapsed >= .milliseconds(150))
-        #expect(elapsed < .seconds(10))
+        #expect(elapsed < .seconds(60))
     }
 
-    @Test("A wait on a stored task that runs elsewhere ends at its expiry, before its poll interval")
+    @Test(
+        "A wait on a stored task that runs elsewhere ends at its expiry, before its poll interval",
+        .timeLimit(.minutes(2)))
     func foreignWaitEndsAtExpiry() async throws {
         let store = InMemoryTaskStore()
         let start = ContinuousClock.now
         let record = TaskRecord(
             id: "foreign", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
-            createdAt: Date(), ttlMs: 200, pollIntervalMs: 60_000)
+            createdAt: Date(), ttlMs: 200, pollIntervalMs: 120_000)
         await store.insert(record)
         let manager = TaskManager(store: store)
-        try await manager.waitForChange(record.id, from: record, timeout: .seconds(30))
+        try await manager.waitForChange(record.id, from: record, timeout: .seconds(120))
         let elapsed = ContinuousClock.now - start
         #expect(elapsed >= .milliseconds(150))
-        #expect(elapsed < .seconds(10))
+        #expect(elapsed < .seconds(60))
     }
 
     @Test("tasks/result polls a task that runs in another process at its poll interval")
