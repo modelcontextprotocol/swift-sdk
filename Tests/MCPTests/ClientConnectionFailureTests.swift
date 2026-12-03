@@ -899,7 +899,7 @@ struct OutgoingMessageTests {
         var firstSignInStart: ContinuousClock.Instant? { state.withLock { $0.firstChallenge } }
         /// Sign-ins that returned or threw.
         var signInsEnded: Int { state.withLock { $0.endedCount } }
-        var maxAuthorizationAttempts: Int { 2 }
+        var maximumAuthorizationAttempts: Int { 2 }
 
         /// Ends every sign-in, and lets later ones end at once.
         func release() {

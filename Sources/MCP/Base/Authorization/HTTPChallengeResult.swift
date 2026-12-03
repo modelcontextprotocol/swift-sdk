@@ -12,7 +12,7 @@ public struct HTTPChallengeResult: Hashable, Sendable {
     /// challenge with the nonce it sent, keeping the token (RFC 9449 §9).
     ///
     /// ``HTTPClientTransport`` allows one such retry per request without
-    /// counting it against ``HTTPClientAuthorizer/maxAuthorizationAttempts``;
+    /// counting it against ``HTTPClientAuthorizer/maximumAuthorizationAttempts``;
     /// a second one fails the request. The transport ignores this value when
     /// ``shouldRetry`` is `false`.
     public var isDPoPNonceRetry: Bool
@@ -36,7 +36,7 @@ public struct HTTPChallengeResult: Hashable, Sendable {
     /// nonce, keeping the token (RFC 9449 §9).
     ///
     /// The transport allows one such retry per request, not counted against
-    /// ``HTTPClientAuthorizer/maxAuthorizationAttempts``.
+    /// ``HTTPClientAuthorizer/maximumAuthorizationAttempts``.
     public static let retryWithDPoPNonce = HTTPChallengeResult(shouldRetry: true, isDPoPNonceRetry: true)
 
     /// A result that doesn't send the request again: the request fails with the

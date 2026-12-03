@@ -92,7 +92,7 @@ public struct OAuthURLValidator: Sendable {
         guard scheme == OAuthURLScheme.https
             || (scheme == OAuthURLScheme.http && OAuthLoopbackHost.isLoopback(host))
         else {
-            throw OAuthAuthorizationError.insecureOAuthEndpoint(
+            throw OAuthAuthorizationError.insecureEndpoint(
                 context: context,
                 url: OAuthURLValidator.redacted(url)
             )

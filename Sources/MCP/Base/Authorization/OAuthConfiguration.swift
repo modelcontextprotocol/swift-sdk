@@ -297,28 +297,43 @@ public struct OAuthConfiguration: Sendable {
         /// Maximum number of total attempts for a single MCP request, including
         /// the initial attempt (`1` allows no non-nonce retry; the default `3`
         /// allows up to `2` retries).
-        public let maxAuthorizationAttempts: Int
+        public let maximumAuthorizationAttempts: Int
 
         /// Maximum number of scope step-up attempts for a resource and operation.
-        public let maxScopeUpgradeAttempts: Int
+        public let maximumScopeUpgradeAttempts: Int
 
         /// Creates a retry policy.
         ///
         /// Both values are clamped to a minimum of `1`.
         ///
         /// - Parameters:
-        ///   - maxAuthorizationAttempts: Maximum total attempts per request (initial attempt plus retries). Defaults to 3.
-        ///   - maxScopeUpgradeAttempts: Maximum scope step-up attempts per resource+operation. Defaults to 2.
+        ///   - maximumAuthorizationAttempts: Maximum total attempts per request (initial attempt plus retries). Defaults to 3.
+        ///   - maximumScopeUpgradeAttempts: Maximum scope step-up attempts per resource+operation. Defaults to 2.
         public init(
-            maxAuthorizationAttempts: Int = 3,
-            maxScopeUpgradeAttempts: Int = 2
+            maximumAuthorizationAttempts: Int = 3,
+            maximumScopeUpgradeAttempts: Int = 2
         ) {
-            self.maxAuthorizationAttempts = max(1, maxAuthorizationAttempts)
-            self.maxScopeUpgradeAttempts = max(1, maxScopeUpgradeAttempts)
+            self.maximumAuthorizationAttempts = max(1, maximumAuthorizationAttempts)
+            self.maximumScopeUpgradeAttempts = max(1, maximumScopeUpgradeAttempts)
         }
 
         /// The default policy: 3 authorization attempts and 2 scope step-up attempts.
         public static let `default` = RetryPolicy()
+
+        /// Renamed to ``maximumAuthorizationAttempts``.
+        @available(*, unavailable, renamed: "maximumAuthorizationAttempts")
+        public var maxAuthorizationAttempts: Int { fatalError() }
+
+        /// Renamed to ``maximumScopeUpgradeAttempts``.
+        @available(*, unavailable, renamed: "maximumScopeUpgradeAttempts")
+        public var maxScopeUpgradeAttempts: Int { fatalError() }
+
+        /// Renamed to ``init(maximumAuthorizationAttempts:maximumScopeUpgradeAttempts:)``.
+        @available(*, unavailable, renamed: "init(maximumAuthorizationAttempts:maximumScopeUpgradeAttempts:)")
+        public init(
+            maxAuthorizationAttempts: Int = 3,
+            maxScopeUpgradeAttempts: Int = 2
+        ) { fatalError() }
     }
 
     // MARK: - Endpoint Overrides
@@ -335,17 +350,17 @@ public struct OAuthConfiguration: Sendable {
         /// assertion, so it must be this URL (RFC 8414 §3.3), or the grant
         /// fails with
         /// ``OAuthAuthorizationError/authorizationServerIssuerMismatch(expected:actual:)``.
-        public let authorizationServerURL: URL?
+        public let authorizationServer: URL?
 
         /// Optional override for the token endpoint.
         ///
         /// Token requests, and with them the assertion of the
         /// ``GrantType/jwtBearer`` grant and the client credentials, go only
         /// here. The authorization server is still discovered from the
-        /// protected resource metadata unless ``authorizationServerURL`` is
+        /// protected resource metadata unless ``authorizationServer`` is
         /// set, and its issuer is the
         /// ``AssertionContext/audience`` the assertion provider is asked for;
-        /// set ``authorizationServerURL`` too to fix both.
+        /// set ``authorizationServer`` too to fix both.
         public let tokenEndpoint: URL?
 
         /// Optional override for the resource indicator used in token requests (RFC 8707 §2).
@@ -360,18 +375,35 @@ public struct OAuthConfiguration: Sendable {
         /// Creates endpoint overrides. A `nil` value is not overridden.
         public init(
             protectedResourceMetadataURL: URL? = nil,
-            authorizationServerURL: URL? = nil,
+            authorizationServer: URL? = nil,
             tokenEndpoint: URL? = nil,
             resource: URL? = nil
         ) {
             self.protectedResourceMetadataURL = protectedResourceMetadataURL
-            self.authorizationServerURL = authorizationServerURL
+            self.authorizationServer = authorizationServer
             self.tokenEndpoint = tokenEndpoint
             self.resource = resource
         }
 
-        /// No overrides.
-        public static let none = EndpointOverrides()
+        /// No overrides; discover every endpoint automatically.
+        public static let discovered = EndpointOverrides()
+
+        /// Renamed to ``discovered``.
+        @available(*, unavailable, renamed: "discovered")
+        public static var none: EndpointOverrides { fatalError() }
+
+        /// Renamed to ``authorizationServer``.
+        @available(*, unavailable, renamed: "authorizationServer")
+        public var authorizationServerURL: URL? { fatalError() }
+
+        /// Renamed to ``init(protectedResourceMetadataURL:authorizationServer:tokenEndpoint:resource:)``.
+        @available(*, unavailable, renamed: "init(protectedResourceMetadataURL:authorizationServer:tokenEndpoint:resource:)")
+        public init(
+            protectedResourceMetadataURL: URL? = nil,
+            authorizationServerURL: URL? = nil,
+            tokenEndpoint: URL? = nil,
+            resource: URL? = nil
+        ) { fatalError() }
     }
 
     // MARK: - Access Token Provider
@@ -536,7 +568,7 @@ public struct OAuthConfiguration: Sendable {
     /// named in the MCP server's metadata may receive the assertion.
     ///
     /// Off by default: the assertion goes only to
-    /// ``EndpointOverrides/authorizationServerURL`` or
+    /// ``EndpointOverrides/authorizationServer`` or
     /// ``EndpointOverrides/tokenEndpoint``, and the grant fails with
     /// ``OAuthAuthorizationError/authorizationServerNotConfigured`` without
     /// them. When on, the MCP server chooses where the assertion goes; an
@@ -552,17 +584,21 @@ public struct OAuthConfiguration: Sendable {
     /// Optional delegate for browser-based authorization code flows.
     public let authorizationDelegate: (any OAuthAuthorizationDelegate)?
 
-    /// How many seconds before token expiry ``OAuthAuthorizer`` proactively refreshes a token
+    /// How long before token expiry ``OAuthAuthorizer`` proactively refreshes a token
     /// when ``OAuthAuthorizer/prepare(for:session:)`` is called.
     ///
-    /// Set to `0` to disable proactive refresh. Defaults to 60 seconds. A token
+    /// Set to `.zero` to disable proactive refresh. Defaults to 60 seconds. A token
     /// issued with a shorter lifetime is refreshed halfway between its issue
-    /// and ``OAuthTokenExpirySkew/defaultSeconds`` before its expiry, and one
-    /// that lives no longer than that skew is not refreshed proactively. Each
+    /// and the default 30-second expiry skew of ``OAuthAccessToken/isExpired(at:skew:)``,
+    /// and one that lives no longer than that skew is not refreshed proactively. Each
     /// token is tried once: when the refresh fails, the next 401 recovers.
-    /// Must be greater than ``OAuthTokenExpirySkew/defaultSeconds`` (30 s) to have any effect,
-    /// since tokens within the default skew window are already treated as expired.
-    public let proactiveRefreshWindowSeconds: TimeInterval
+    /// Must be greater than 30 seconds to have any effect, since tokens within the
+    /// default skew window are already treated as expired.
+    public let proactiveRefreshWindow: Duration
+
+    /// Replaced by ``proactiveRefreshWindow``.
+    @available(*, unavailable, message: "Use proactiveRefreshWindow, a Duration")
+    public var proactiveRefreshWindowSeconds: TimeInterval { fatalError() }
 
     /// Creates an OAuth configuration.
     ///
@@ -583,15 +619,15 @@ public struct OAuthConfiguration: Sendable {
     ///   - dpop: Sender-constrained tokens with DPoP. `nil` uses Bearer tokens.
     ///   - authorizationDelegate: Optional delegate that presents the authorization URL to the
     ///     user for interactive `authorization_code` flows.
-    ///   - proactiveRefreshWindowSeconds: Seconds before expiry at which a token is proactively
-    ///     refreshed. Defaults to 60. Set to 0 to disable proactive refresh.
+    ///   - proactiveRefreshWindow: How long before expiry a token is proactively
+    ///     refreshed. Defaults to 60 seconds. Set to `.zero` to disable proactive refresh.
     ///   - allowsDiscoveredAuthorizationServer: Whether the `.jwtBearer` grant may send its
     ///     assertion to the authorization server named in the MCP server's metadata.
     public init(
         grantType: GrantType = .clientCredentials,
         authentication: TokenEndpointAuthentication,
         retryPolicy: RetryPolicy = .default,
-        endpointOverrides: EndpointOverrides = .none,
+        endpointOverrides: EndpointOverrides = .discovered,
         authorizationRedirectURI: URL? = nil,
         clientName: String = "mcp-swift-sdk",
         applicationType: ApplicationType? = nil,
@@ -600,7 +636,7 @@ public struct OAuthConfiguration: Sendable {
         assertionProvider: AssertionProvider? = nil,
         dpop: DPoP? = nil,
         authorizationDelegate: (any OAuthAuthorizationDelegate)? = nil,
-        proactiveRefreshWindowSeconds: TimeInterval = 60,
+        proactiveRefreshWindow: Duration = .seconds(60),
         allowsDiscoveredAuthorizationServer: Bool = false
     ) {
         self.assertionProvider = assertionProvider
@@ -618,7 +654,7 @@ public struct OAuthConfiguration: Sendable {
         self.additionalTokenRequestParameters = additionalTokenRequestParameters
         self.accessTokenProvider = accessTokenProvider
         self.authorizationDelegate = authorizationDelegate
-        self.proactiveRefreshWindowSeconds = proactiveRefreshWindowSeconds
+        self.proactiveRefreshWindow = proactiveRefreshWindow
     }
 }
 

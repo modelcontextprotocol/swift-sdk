@@ -59,7 +59,7 @@ struct OAuthAuthorizationErrorTests {
         #expect(statusless.code == .tokenRequestFailed)
         #expect(statusless.statusCode == nil)
         #expect(statusless.errorDescription == "Token request failed with status unknown")
-        let blocked = OAuthAuthorizationError.insecureOAuthEndpoint(context: "Token endpoint", url: "http://a")
+        let blocked = OAuthAuthorizationError.insecureEndpoint(context: "Token endpoint", url: "http://a")
         #expect(blocked.errorDescription == "Token endpoint must use https or loopback http: http://a")
     }
 
@@ -91,5 +91,40 @@ struct OAuthAuthorizationErrorTests {
         case .tokenRequestFailed: Issue.record("Matched a known code")
         default: break
         }
+    }
+
+    @Test("Renamed error codes have matching raw values")
+    func renamedErrorCodesAndRawValues() {
+        #expect(
+            OAuthAuthorizationError.Code.protectedResourceMetadataDiscoveryFailed.rawValue
+                == "protectedResourceMetadataDiscoveryFailed")
+        #expect(
+            OAuthAuthorizationError.Code.clientIDMetadataDocumentNotSupported.rawValue
+                == "clientIDMetadataDocumentNotSupported")
+        #expect(OAuthAuthorizationError.Code.insecureEndpoint.rawValue == "insecureEndpoint")
+
+        #expect(
+            OAuthAuthorizationError.protectedResourceMetadataDiscoveryFailed.code
+                == .protectedResourceMetadataDiscoveryFailed)
+        #expect(
+            OAuthAuthorizationError.clientIDMetadataDocumentNotSupported(
+                clientID: "https://client.example/meta.json"
+            ).code == .clientIDMetadataDocumentNotSupported)
+        #expect(
+            OAuthAuthorizationError.insecureEndpoint(context: "test", url: "http://example.com").code
+                == .insecureEndpoint)
+    }
+
+    @Test("Pattern matching catches insecureEndpoint by code")
+    func catchInsecureEndpointByCode() {
+        var matched = false
+        do {
+            throw OAuthAuthorizationError.insecureEndpoint(context: "test", url: "http://example.com")
+        } catch OAuthAuthorizationError.insecureEndpoint {
+            matched = true
+        } catch {
+            Issue.record("Unexpected error \(error)")
+        }
+        #expect(matched)
     }
 }

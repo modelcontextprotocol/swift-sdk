@@ -993,7 +993,7 @@ import Testing
                 opensStandaloneStream: false,
                 authorizer: OAuthAuthorizer(configuration: .init(
                     authentication: .none(clientID: "test-client"),
-                    retryPolicy: .init(maxAuthorizationAttempts: 8, maxScopeUpgradeAttempts: 1)
+                    retryPolicy: .init(maximumAuthorizationAttempts: 8, maximumScopeUpgradeAttempts: 1)
                 )),
                 logger: nil
             )
@@ -2675,7 +2675,7 @@ import Testing
 
         static func proof(for method: String, _ url: URL) -> String { "proof for \(method) \(url.absoluteString)" }
 
-        let maxAuthorizationAttempts = 1
+        let maximumAuthorizationAttempts = 1
         var failingPath: String?
 
         func authorizationHeaders(for url: URL, method: String) throws -> [String: String] {
@@ -3531,7 +3531,7 @@ import Testing
     /// first request); records the challenges, and the responses it sees with
     /// their `DPoP-Nonce`.
     final class RecordingRedirectAuthorizer: HTTPClientAuthorizer, Sendable {
-        let maxAuthorizationAttempts = 1
+        let maximumAuthorizationAttempts = 1
         let landedHeaders: [String: String]
         private let state = Mutex<(challenges: [HTTPAuthorizationChallenge], responses: [(url: URL, nonce: String?)])>(
             ([], []))
@@ -3565,7 +3565,7 @@ import Testing
     /// Authorizes the first request, and waits in the call for a redirect's
     /// headers until that call is cancelled.
     final class RedirectWaitingAuthorizer: HTTPClientAuthorizer, Sendable {
-        let maxAuthorizationAttempts = 1
+        let maximumAuthorizationAttempts = 1
         /// Yields when the call for the redirect starts.
         let (entered, enteredContinuation) = AsyncStream<Void>.makeStream()
         /// Yields when that call is cancelled.
@@ -3613,7 +3613,7 @@ import Testing
     final class SuspendingAuthorizer: HTTPClientAuthorizer, Sendable {
         enum Stage { case prepare, headers, challenge }
 
-        let maxAuthorizationAttempts = 3
+        let maximumAuthorizationAttempts = 3
         let stage: Stage
         let gate = AuthorizerGate()
         let (entered, enteredContinuation) = AsyncStream<Void>.makeStream()
@@ -3647,7 +3647,7 @@ import Testing
     /// (any, when `nil`) until its gate opens, as one reading a Keychain item
     /// behind Face ID does.
     actor HeaderSuspendingAuthorizer: HTTPClientAuthorizer {
-        nonisolated let maxAuthorizationAttempts = 1
+        nonisolated let maximumAuthorizationAttempts = 1
         nonisolated let gate = AuthorizerGate()
         /// Yields when the suspending call starts.
         nonisolated let entered: AsyncStream<Void>

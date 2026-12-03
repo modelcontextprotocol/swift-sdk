@@ -115,7 +115,7 @@ import Testing
             #expect(metadata == expected)
         }
 
-        @Test("Throws metadataDiscoveryFailed when all candidates fail and no fallback issuer")
+        @Test("Throws protectedResourceMetadataDiscoveryFailed when all candidates fail and no fallback issuer")
         func testFetchProtectedResourceMetadataThrowsWhenAllFail() async throws {
             let (session, key) = makeIsolatedSession()
             await IsolatedMockURLProtocol.setHandler(key: key) { request in

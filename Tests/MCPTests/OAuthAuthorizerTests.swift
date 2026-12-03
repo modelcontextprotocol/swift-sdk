@@ -282,7 +282,7 @@ struct OAuthAuthorizerTests {
     @Test("prepare propagates a validation error")
     func testPreparePropagatesValidationError() async {
         let validator = MockURLValidator()
-        validator.shouldThrow = OAuthAuthorizationError.insecureOAuthEndpoint(
+        validator.shouldThrow = OAuthAuthorizationError.insecureEndpoint(
             context: "test", url: "http://example.com")
         let authorizer = makeAuthorizer(urlValidator: validator)
 
@@ -601,7 +601,7 @@ struct OAuthAuthorizerTests {
         grantType: OAuthConfiguration.GrantType = .clientCredentials,
         authentication: OAuthConfiguration.TokenEndpointAuthentication = .clientSecretBasic(
             clientID: "client", clientSecret: "secret"),
-        endpointOverrides: OAuthConfiguration.EndpointOverrides = .none,
+        endpointOverrides: OAuthConfiguration.EndpointOverrides = .discovered,
         discoveryClient: MockDiscoveryClient,
         tokenClient: MockTokenClient = MockTokenClient(),
         registrar: MockClientRegistrar = MockClientRegistrar(),
@@ -746,7 +746,7 @@ struct OAuthAuthorizerTests {
         let discovery = MockDiscoveryClient(authorizationServer: server, tokenEndpoint: tokenEndpoint)
         let tokenClient = MockTokenClient()
         let authorizer = makeValidatingAuthorizer(
-            endpointOverrides: .init(authorizationServerURL: server), discoveryClient: discovery,
+            endpointOverrides: .init(authorizationServer: server), discoveryClient: discovery,
             tokenClient: tokenClient)
 
         let handled = try await authorizer.handleChallenge(
@@ -808,7 +808,7 @@ struct OAuthAuthorizerTests {
         let registrar = MockClientRegistrar()
         let authorizer = makeValidatingAuthorizer(
             authentication: .none(clientID: "plain-client"),
-            endpointOverrides: .init(authorizationServerURL: serverURL),
+            endpointOverrides: .init(authorizationServer: serverURL),
             discoveryClient: MockDiscoveryClient(
                 authorizationServer: serverURL, tokenEndpoint: serverURL.appendingPathComponent("token")),
             registrar: registrar)

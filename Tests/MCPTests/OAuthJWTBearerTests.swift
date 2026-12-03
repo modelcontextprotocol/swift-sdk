@@ -119,7 +119,7 @@ struct OAuthJWTBearerGrantTests {
         let authorizer = jwtBearerAuthorizer(
             .init(
                 grantType: .jwtBearer, authentication: .none(clientID: ""),
-                endpointOverrides: .init(authorizationServerURL: URL(string: "https://auth.example.com")!),
+                endpointOverrides: .init(authorizationServer: URL(string: "https://auth.example.com")!),
                 assertionProvider: { _, _ in
                     await calls.append(1)
                     return "jwt-\(await calls.values.count)"
@@ -140,7 +140,7 @@ struct OAuthJWTBearerGrantTests {
         let authorizer = jwtBearerAuthorizer(
             .init(
                 grantType: .jwtBearer, authentication: .none(clientID: ""),
-                endpointOverrides: .init(authorizationServerURL: URL(string: "https://auth.example.com")!)),
+                endpointOverrides: .init(authorizationServer: URL(string: "https://auth.example.com")!)),
             discovery: discovery, tokenClient: tokenClient)
         await #expect {
             _ = try await authorizer.handleChallenge(
@@ -181,7 +181,7 @@ struct OAuthJWTBearerGrantTests {
         let authorizer = jwtBearerAuthorizer(
             .init(
                 grantType: .jwtBearer, authentication: .none(clientID: ""),
-                endpointOverrides: .init(authorizationServerURL: URL(string: "https://pinned.example.com")!),
+                endpointOverrides: .init(authorizationServer: URL(string: "https://pinned.example.com")!),
                 assertionProvider: { context, _ in
                     await audiences.append(context.audience)
                     return "jwt"
@@ -369,8 +369,8 @@ struct OAuthJWTBearerGrantTests {
                 }
                 return try json(url, 404, [:])
             }
-            let tokenEndpoint = try await OAuthTokenExchange.tokenEndpoint(
-                issuer: URL(string: "https://idp.example.com")!, session: session)
+            let tokenEndpoint = try await OAuthTokenExchange.discoverTokenEndpoint(
+                forIssuer: URL(string: "https://idp.example.com")!, session: session)
             #expect(tokenEndpoint == URL(string: "https://idp.example.com/oauth/token")!)
         }
 
@@ -400,8 +400,8 @@ struct OAuthJWTBearerGrantTests {
                     "issuer": "https://localhost:8443", "token_endpoint": "https://localhost:8443/token",
                 ])
             }
-            let tokenEndpoint = try await OAuthTokenExchange.tokenEndpoint(
-                issuer: URL(string: "https://localhost:8443")!, session: session)
+            let tokenEndpoint = try await OAuthTokenExchange.discoverTokenEndpoint(
+                forIssuer: URL(string: "https://localhost:8443")!, session: session)
             #expect(tokenEndpoint == URL(string: "https://localhost:8443/token")!)
         }
 
@@ -427,7 +427,7 @@ struct OAuthJWTBearerGrantTests {
                 return try json(url, 200, ["issuer": issuer, "token_endpoint": endpoint])
             }
             let discover = {
-                try await OAuthTokenExchange.tokenEndpoint(issuer: URL(string: issuer)!, session: session)
+                try await OAuthTokenExchange.discoverTokenEndpoint(forIssuer: URL(string: issuer)!, session: session)
             }
             if allowed {
                 #expect(try await discover() == URL(string: endpoint)!)
@@ -482,8 +482,8 @@ struct OAuthJWTBearerGrantTests {
             }
             let validator = OAuthURLValidator(allowLoopbackHTTPForAuthorizationServer: allowsLoopbackHTTP)
             let discover = {
-                try await OAuthTokenExchange.tokenEndpoint(
-                    issuer: URL(string: issuer)!, session: session, urlValidator: validator)
+                try await OAuthTokenExchange.discoverTokenEndpoint(
+                    forIssuer: URL(string: issuer)!, session: session, urlValidator: validator)
             }
             if let refusal {
                 await #expect {
@@ -522,7 +522,7 @@ struct OAuthJWTBearerGrantTests {
                 return try json(request.url!, 404, [:])
             }
             await #expect {
-                _ = try await OAuthTokenExchange.tokenEndpoint(issuer: URL(string: issuer)!, session: session)
+                _ = try await OAuthTokenExchange.discoverTokenEndpoint(forIssuer: URL(string: issuer)!, session: session)
             } throws: { error in
                 (error as? OAuthAuthorizationError)?.errorDescription == refusal.errorDescription
             }
@@ -574,7 +574,7 @@ struct OAuthJWTBearerGrantTests {
                 identityProvider: .init(
                     endpoint: .tokenEndpoint(URL(string: "https://idp.example.com/token")!),
                     authentication: .none(clientID: "idp-client")),
-                idToken: { _ in "user-id-token" },
+                idTokenProvider: { _ in "user-id-token" },
                 allowsDiscoveredAuthorizationServer: pinned == nil)
         }
 
@@ -768,7 +768,7 @@ struct OAuthJWTBearerDestinationTests {
         let authorizer = jwtBearerAuthorizer(
             .init(
                 grantType: .jwtBearer, authentication: .none(clientID: ""),
-                endpointOverrides: .init(authorizationServerURL: URL(string: "https://auth.example.com")!),
+                endpointOverrides: .init(authorizationServer: URL(string: "https://auth.example.com")!),
                 assertionProvider: { _, _ in jwt(audience: "sts.example.com") }),
             tokenClient: tokenClient)
         #expect(try await authorizer.handleChallenge(statusCode: 401, headers: headers401, endpoint: endpoint, session: .shared))
@@ -801,7 +801,7 @@ struct OAuthJWTBearerDestinationTests {
         let authorizer = jwtBearerAuthorizer(
             .init(
                 grantType: .jwtBearer, authentication: .none(clientID: ""),
-                endpointOverrides: .init(authorizationServerURL: URL(string: "https://auth.example.com")!),
+                endpointOverrides: .init(authorizationServer: URL(string: "https://auth.example.com")!),
                 assertionProvider: { _, _ in
                     await calls.append(1)
                     return "jwt"
@@ -822,7 +822,7 @@ struct OAuthJWTBearerDestinationTests {
         let authorizer = jwtBearerAuthorizer(
             .init(
                 grantType: .jwtBearer, authentication: .none(clientID: ""),
-                endpointOverrides: .init(authorizationServerURL: URL(string: "https://auth.example.com")!),
+                endpointOverrides: .init(authorizationServer: URL(string: "https://auth.example.com")!),
                 assertionProvider: { _, _ in "jwt" }),
             tokenClient: tokenClient, storage: storage)
         #expect(try await authorizer.handleChallenge(statusCode: 401, headers: headers401, endpoint: endpoint, session: .shared))
@@ -867,7 +867,7 @@ struct OAuthJWTBearerDestinationTests {
         let authorizer = jwtBearerAuthorizer(
             .init(
                 grantType: .jwtBearer, authentication: .none(clientID: ""),
-                endpointOverrides: .init(authorizationServerURL: URL(string: "https://auth.example.com")!),
+                endpointOverrides: .init(authorizationServer: URL(string: "https://auth.example.com")!),
                 assertionProvider: { _, _ in
                     await calls.append(1)
                     if await calls.values.count == 2 {
@@ -897,7 +897,7 @@ struct OAuthJWTBearerDestinationTests {
         let authorizer = jwtBearerAuthorizer(
             .init(
                 grantType: .jwtBearer, authentication: .none(clientID: ""),
-                endpointOverrides: .init(authorizationServerURL: URL(string: "https://auth.example.com")!),
+                endpointOverrides: .init(authorizationServer: URL(string: "https://auth.example.com")!),
                 assertionProvider: { _, _ in
                     await calls.append(1)
                     return "jwt"
@@ -919,7 +919,7 @@ struct OAuthJWTBearerDestinationTests {
         let authorizer = jwtBearerAuthorizer(
             .init(
                 grantType: .jwtBearer, authentication: .none(clientID: ""),
-                endpointOverrides: .init(authorizationServerURL: URL(string: "https://auth.example.com")!),
+                endpointOverrides: .init(authorizationServer: URL(string: "https://auth.example.com")!),
                 assertionProvider: { _, _ in "jwt" }),
             tokenClient: tokens, storage: storage)
         #expect(try await authorizer.handleChallenge(statusCode: 401, headers: headers401, endpoint: endpoint, session: .shared))
@@ -966,7 +966,7 @@ struct OAuthJWTBearerDestinationTests {
                 authentication: .clientSecretBasic(clientID: "c", clientSecret: "s"),
                 authorizationServer: URL(string: "https://auth.example.com")!,
                 identityProvider: .init(endpoint: .issuer(URL(string: "https://login.example.com")!), authentication: .none(clientID: "i")),
-                idToken: { _ in "id-token" }))
+                idTokenProvider: { _ in "id-token" }))
         for _ in 0..<3 {
             #expect(try await authorizer.handleChallenge(statusCode: 401, headers: headers401, endpoint: endpoint, session: session))
         }
@@ -1011,7 +1011,7 @@ struct OAuthJWTBearerDestinationTests {
                         if await signatures.values.count == 1 { throw CancellationError() }
                         return "client-assertion"
                     }),
-                idToken: { _ in "id-token" }))
+                idTokenProvider: { _ in "id-token" }))
         await #expect(throws: CancellationError.self) {
             _ = try await authorizer.handleChallenge(statusCode: 401, headers: headers401, endpoint: endpoint, session: session)
         }
@@ -1052,7 +1052,7 @@ struct OAuthJWTBearerDestinationTests {
                 authentication: .clientSecretBasic(clientID: "c", clientSecret: "s"),
                 authorizationServer: URL(string: "https://auth.example.com")!,
                 identityProvider: .init(endpoint: .issuer(URL(string: issuer)!), authentication: .none(clientID: "i")),
-                idToken: { _ in "id-token" }))
+                idTokenProvider: { _ in "id-token" }))
 
         if allowed {
             #expect(try await authorizer.handleChallenge(statusCode: 401, headers: headers401, endpoint: endpoint, session: session))

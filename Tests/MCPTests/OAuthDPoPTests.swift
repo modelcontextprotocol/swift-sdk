@@ -72,7 +72,7 @@ private func accessTokenHash(_ token: String) -> String {
 }
 
 private func dpopAuthorizer(
-    dpop: OAuthConfiguration.DPoP? = .init(),
+    dpop: OAuthConfiguration.DPoP? = .ephemeral(),
     tokenStorage: any OAuthTokenStorage = InMemoryOAuthTokenStorage(),
     discovery: MockDiscoveryClient = MockDiscoveryClient(),
     tokenClient: any OAuthTokenRequesting = MockTokenClient()
@@ -107,7 +107,7 @@ private func dpopTokenClient(_ token: String = "dpop-token") -> MockTokenClient 
 
 @Suite("DPoP proofs")
 struct DPoPProofTests {
-    let signer = DPoPProofSigner(configuration: .init())
+    let signer = DPoPProofSigner(configuration: .ephemeral())
 
     @Test("A proof is an ES256 dpop+jwt signed by the key in its jwk header")
     func structure() async throws {
@@ -337,7 +337,7 @@ struct DPoPProofTests {
 
     @Test("The thumbprint is the RFC 7638 hash of the canonical JWK")
     func thumbprint() throws {
-        let configuration = OAuthConfiguration.DPoP()
+        let configuration = OAuthConfiguration.DPoP.ephemeral()
         let jwk = DPoPProofSigner.jwk(of: configuration.key.publicKey)
         let canonical = #"{"crv":"P-256","kty":"EC","x":"\#(jwk["x"]!)","y":"\#(jwk["y"]!)"}"#
         let expected = Data(SHA256.hash(data: Data(canonical.utf8))).base64URLEncodedString()
@@ -358,6 +358,13 @@ struct DPoPProofTests {
         #expect(dpop?.errorDescription == "Resource server requires nonce in DPoP proof")
         #expect(parser.parseBearer(from: headers)?.parameters == ["realm": "mcp"])
         #expect(parser.parseChallenge(scheme: "Basic", from: headers) == nil)
+    }
+
+    @Test("DPoP.ephemeral() generates distinct key thumbprints on successive calls")
+    func ephemeralGeneratesDistinctKeys() {
+        let first = OAuthConfiguration.DPoP.ephemeral()
+        let second = OAuthConfiguration.DPoP.ephemeral()
+        #expect(first.keyThumbprint != second.keyThumbprint)
     }
 }
 
@@ -382,12 +389,12 @@ private struct VendorNonceParser: OAuthWWWAuthenticateParsing {
 }
 
 private func vendorNonceAuthorizer(
-    maxAuthorizationAttempts: Int = 3, tokenClient: MockTokenClient
+    maximumAuthorizationAttempts: Int = 3, tokenClient: MockTokenClient
 ) -> OAuthAuthorizer {
     OAuthAuthorizer(
         configuration: .init(
             authentication: .none(clientID: "client"),
-            retryPolicy: .init(maxAuthorizationAttempts: maxAuthorizationAttempts), dpop: .init()),
+            retryPolicy: .init(maximumAuthorizationAttempts: maximumAuthorizationAttempts), dpop: .ephemeral()),
         challengeParser: VendorNonceParser(), urlValidator: MockURLValidator(),
         discoveryClient: MockDiscoveryClient(), tokenEndpointClient: tokenClient,
         clientRegistrar: MockClientRegistrar(), authCodeFlow: MockAuthCodeFlow())
@@ -413,7 +420,7 @@ struct DPoPAuthorizerTests {
 
     @Test("The stored token records the key thumbprint")
     func storesThumbprint() async throws {
-        let dpop = OAuthConfiguration.DPoP()
+        let dpop = OAuthConfiguration.DPoP.ephemeral()
         let storage = InMemoryOAuthTokenStorage()
         let authorizer = dpopAuthorizer(dpop: dpop, tokenStorage: storage, tokenClient: dpopTokenClient())
         _ = try await authorizer.handleChallenge(
@@ -470,7 +477,7 @@ struct DPoPAuthorizerTests {
 
         let discovery = MockDiscoveryClient()
         discovery.protectedResourceMetadataResult.dpopBoundAccessTokensRequired = true
-        let dpop = OAuthConfiguration.DPoP()
+        let dpop = OAuthConfiguration.DPoP.ephemeral()
         let storage = InMemoryOAuthTokenStorage()
         storage.save(
             OAuthAccessToken(
@@ -547,7 +554,7 @@ struct DPoPAuthorizerTests {
 
     @Test("A token saved after the inspected one was loaded is not discarded")
     func otherKeyReplacedMeanwhile() async throws {
-        let dpop = OAuthConfiguration.DPoP()
+        let dpop = OAuthConfiguration.DPoP.ephemeral()
         let storage = ReplacedTokenStorage(
             first: OAuthAccessToken(
                 value: "old", tokenType: "DPoP", expiresAt: nil, scopes: [], authorizationServer: nil,
@@ -587,7 +594,7 @@ struct DPoPAuthorizerTests {
 
     @Test("The refresh token of a token bound to another key is not used (RFC 9449 section 5)")
     func refreshTokenOfOtherKey() async throws {
-        let dpop = OAuthConfiguration.DPoP()
+        let dpop = OAuthConfiguration.DPoP.ephemeral()
         let storage = InMemoryOAuthTokenStorage()
         storage.save(OAuthAccessToken(
             value: "old", tokenType: "DPoP", expiresAt: Date().addingTimeInterval(-60), scopes: [],
@@ -607,7 +614,7 @@ struct DPoPAuthorizerTests {
 
     @Test("A DPoP-bound token is refreshed with a proof of its key and stays bound to it")
     func refreshBoundToken() async throws {
-        let dpop = OAuthConfiguration.DPoP()
+        let dpop = OAuthConfiguration.DPoP.ephemeral()
         let storage = InMemoryOAuthTokenStorage()
         storage.save(OAuthAccessToken(
             value: "old", tokenType: "DPoP", expiresAt: Date().addingTimeInterval(-60), scopes: [],
@@ -656,7 +663,7 @@ struct DPoPAuthorizerTests {
     func dualSchemeStepUp() async throws {
         // RFC 9449 §7.2: the error is in the challenge of the scheme used.
         func stepUp(sent scheme: String, tokenType: String, challenge: String) async throws -> Set<String>? {
-            let dpop = OAuthConfiguration.DPoP()
+            let dpop = OAuthConfiguration.DPoP.ephemeral()
             let storage = InMemoryOAuthTokenStorage()
             storage.save(OAuthAccessToken(
                 value: "old", tokenType: tokenType, expiresAt: nil, scopes: ["read"],
@@ -762,7 +769,7 @@ struct DPoPAuthorizerTests {
 
         let tokenClient = MockTokenClient()
         tokenClient.tokenResponse = decoded
-        let dpop = OAuthConfiguration.DPoP()
+        let dpop = OAuthConfiguration.DPoP.ephemeral()
         let storage = InMemoryOAuthTokenStorage()
         let authorizer = dpopAuthorizer(dpop: dpop, tokenStorage: storage, tokenClient: tokenClient)
         _ = try await authorizer.handleChallenge(
@@ -865,7 +872,7 @@ struct DPoPAuthorizerTests {
     @Suite("DPoP token requests", .serialized)
     struct DPoPTokenRequestTests {
         let client = OAuthTokenEndpointClient(urlValidator: OAuthURLValidator())
-        let signer = DPoPProofSigner(configuration: .init())
+        let signer = DPoPProofSigner(configuration: .ephemeral())
 
         @Test("The token request carries a proof for POST to the token endpoint")
         func proof() async throws {
@@ -955,7 +962,7 @@ struct DPoPAuthorizerTests {
     private final class RecordingAuthorizer: HTTPClientAuthorizer, Sendable {
         private let recorded = Mutex<[(url: URL, method: String)]>([])
         var requests: [(url: URL, method: String)] { recorded.withLock { $0 } }
-        let maxAuthorizationAttempts = 1
+        let maximumAuthorizationAttempts = 1
         func prepare(for endpoint: URL, session: URLSession) async throws {}
         func authorizationHeaders(for url: URL, method: String) throws -> [String: String] {
             recorded.withLock { $0.append((url, method)) }
@@ -974,13 +981,13 @@ struct DPoPAuthorizerTests {
             var challenges = 0
             var responses: [URL] = []
         }
-        let maxAuthorizationAttempts: Int
+        let maximumAuthorizationAttempts: Int
         private let state = Mutex(State())
         var challenges: Int { state.withLock { $0.challenges } }
         var responses: [URL] { state.withLock { $0.responses } }
 
-        init(maxAuthorizationAttempts: Int = 5) {
-            self.maxAuthorizationAttempts = maxAuthorizationAttempts
+        init(maximumAuthorizationAttempts: Int = 5) {
+            self.maximumAuthorizationAttempts = maximumAuthorizationAttempts
         }
 
         func prepare(for endpoint: URL, session: URLSession) async throws {}
@@ -1005,7 +1012,7 @@ struct DPoPAuthorizerTests {
     /// Retries every challenge, and reports each retry as a DPoP nonce retry
     /// or not, whatever the challenge says.
     private final class ClassifyingAuthorizer: HTTPClientAuthorizer, Sendable {
-        let maxAuthorizationAttempts = 1
+        let maximumAuthorizationAttempts = 1
         let nonceRetry: Bool
 
         init(nonceRetry: Bool) {
@@ -1081,7 +1088,7 @@ struct DPoPAuthorizerTests {
                     url: request.url!, statusCode: 401, httpVersion: "HTTP/1.1",
                     headerFields: ["WWW-Authenticate": #"DPoP error="use_dpop_nonce""#])!
             }
-            let authorizer = NonceAuthorizer(maxAuthorizationAttempts: 1)
+            let authorizer = NonceAuthorizer(maximumAuthorizationAttempts: 1)
             let transport = HTTPClientTransport(
                 endpoint: endpoint, configuration: configuration, opensStandaloneStream: false,
                 authorizer: authorizer)
@@ -1140,7 +1147,7 @@ struct DPoPAuthorizerTests {
                         ? ["WWW-Authenticate": #"DPoP error="vendor_nonce""#, "DPoP-Nonce": "vendor-n"] : [:])!
             }
             let tokenClient = dpopTokenClient()
-            let authorizer = vendorNonceAuthorizer(maxAuthorizationAttempts: 1, tokenClient: tokenClient)
+            let authorizer = vendorNonceAuthorizer(maximumAuthorizationAttempts: 1, tokenClient: tokenClient)
             _ = try await authorizer.handleChallenge(
                 statusCode: 401, headers: headers401, endpoint: endpoint, session: .shared)
             let transport = HTTPClientTransport(
@@ -1170,7 +1177,7 @@ struct DPoPAuthorizerTests {
                     url: request.url!, statusCode: count <= 2 ? 401 : 202, httpVersion: "HTTP/1.1",
                     headerFields: headers)!
             }
-            let authorizer = NonceAuthorizer(maxAuthorizationAttempts: 2)
+            let authorizer = NonceAuthorizer(maximumAuthorizationAttempts: 2)
             let transport = HTTPClientTransport(
                 endpoint: endpoint, configuration: configuration, opensStandaloneStream: false,
                 authorizer: authorizer)
@@ -1202,7 +1209,7 @@ struct DPoPAuthorizerTests {
                     headerFields: ["Content-Type": "text/event-stream"])!
                 return (response, Data("data: \(notification)\n\n".utf8))
             }
-            let authorizer = NonceAuthorizer(maxAuthorizationAttempts: 1)
+            let authorizer = NonceAuthorizer(maximumAuthorizationAttempts: 1)
             let transport = HTTPClientTransport(
                 endpoint: endpoint, configuration: configuration, opensStandaloneStream: true,
                 sessionIDWaitTimeout: .milliseconds(10), authorizer: authorizer)

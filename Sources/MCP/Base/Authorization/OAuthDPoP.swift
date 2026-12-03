@@ -61,10 +61,14 @@ extension OAuthConfiguration {
 
         /// Creates a DPoP configuration that signs with a software key.
         ///
-        /// - Parameter privateKey: The signing key. Defaults to a new key,
-        ///   which lives as long as the configuration.
-        public init(privateKey: P256.Signing.PrivateKey = P256.Signing.PrivateKey()) {
+        /// - Parameter privateKey: The signing key.
+        public init(privateKey: P256.Signing.PrivateKey) {
             self.key = privateKey
+        }
+
+        /// Returns a DPoP configuration with a new software key, which lives as long as the configuration.
+        public static func ephemeral() -> DPoP {
+            DPoP(privateKey: P256.Signing.PrivateKey())
         }
 
         /// The RFC 7638 JWK thumbprint of the public key (the `jkt` that

@@ -37,7 +37,8 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
         /// No authorization server URL could be found in the Protected Resource Metadata.
         public static let missingAuthorizationServer = Code(rawValue: "missingAuthorizationServer")
         /// All Protected Resource Metadata discovery candidates returned errors or invalid documents.
-        public static let metadataDiscoveryFailed = Code(rawValue: "metadataDiscoveryFailed")
+        public static let protectedResourceMetadataDiscoveryFailed = Code(
+            rawValue: "protectedResourceMetadataDiscoveryFailed")
         /// All Authorization Server Metadata discovery candidates (RFC 8414 / OIDC) returned errors.
         public static let authorizationServerMetadataDiscoveryFailed = Code(
             rawValue: "authorizationServerMetadataDiscoveryFailed")
@@ -77,13 +78,14 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
         public static let registrationResponseInvalid = Code(rawValue: "registrationResponseInvalid")
         /// The authorization server supports neither Client ID Metadata Documents nor dynamic
         /// registration: ``clientID``.
-        public static let cimdNotSupported = Code(rawValue: "cimdNotSupported")
+        public static let clientIDMetadataDocumentNotSupported = Code(
+            rawValue: "clientIDMetadataDocumentNotSupported")
         /// A URL resolves to a private or reserved IP address, or names a
         /// loopback host while the server that named it is not on one,
         /// blocked against SSRF: ``context``, ``url``.
         public static let privateIPAddressBlocked = Code(rawValue: "privateIPAddressBlocked")
         /// An endpoint is neither HTTPS nor loopback HTTP: ``context``, ``url``.
-        public static let insecureOAuthEndpoint = Code(rawValue: "insecureOAuthEndpoint")
+        public static let insecureEndpoint = Code(rawValue: "insecureEndpoint")
         /// An authorization server endpoint is not HTTPS: ``context``, ``url``.
         public static let insecureAuthorizationServerEndpoint = Code(
             rawValue: "insecureAuthorizationServerEndpoint")
@@ -111,9 +113,6 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
         /// The authorization server does not advertise `S256`; plain PKCE is not accepted:
         /// ``actual`` lists the advertised methods.
         public static let pkceS256NotSupported = Code(rawValue: "pkceS256NotSupported")
-        /// PKCE S256 challenge generation is unavailable. Not thrown: SHA-256 comes from
-        /// swift-crypto on every platform.
-        public static let pkceS256Unavailable = Code(rawValue: "pkceS256Unavailable")
         /// The `issuer` of the Authorization Server Metadata is not the URL it was resolved
         /// from (RFC 8414 §3): ``expected``, ``actual``.
         public static let authorizationServerIssuerMismatch = Code(rawValue: "authorizationServerIssuerMismatch")
@@ -230,7 +229,7 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
         switch code {
         case .missingAuthorizationServer:
             return "No authorization server was found in protected resource metadata"
-        case .metadataDiscoveryFailed:
+        case .protectedResourceMetadataDiscoveryFailed:
             return "Failed to discover protected resource metadata"
         case .authorizationServerMetadataDiscoveryFailed:
             return "Failed to discover authorization server metadata"
@@ -266,13 +265,13 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
             return "Client registration failed with status \(status)"
         case .registrationResponseInvalid:
             return "Client registration response is invalid"
-        case .cimdNotSupported:
+        case .clientIDMetadataDocumentNotSupported:
             return
                 "Authorization server does not support Client ID Metadata Documents; configure pre-registered credentials or ensure the server advertises client_id_metadata_document_supported: \(clientID ?? "")"
         case .privateIPAddressBlocked:
             return
                 "\(context) resolves to a private or reserved IP address which is blocked for SSRF protection: \(url)"
-        case .insecureOAuthEndpoint:
+        case .insecureEndpoint:
             return "\(context) must use https or loopback http: \(url)"
         case .insecureAuthorizationServerEndpoint:
             return "\(context) must use https: \(url)"
@@ -294,8 +293,6 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
             return "Authorization server metadata must include code_challenge_methods_supported for PKCE"
         case .pkceS256NotSupported:
             return "Authorization server metadata must support PKCE S256 (advertised: \(actual))"
-        case .pkceS256Unavailable:
-            return "PKCE S256 code challenge generation is unavailable on this platform"
         case .authorizationServerIssuerMismatch:
             return "Authorization server issuer mismatch. Expected \(expected), got \(actual)"
         case .authorizationResponseIssuerMismatch:
@@ -308,7 +305,7 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
             return "Token exchange issued \(actual.isEmpty ? "no token type" : actual), expected \(expected)"
         case .authorizationServerNotConfigured:
             return
-                "The jwt-bearer grant needs endpointOverrides.authorizationServerURL or tokenEndpoint, or allowsDiscoveredAuthorizationServer"
+                "The jwt-bearer grant needs endpointOverrides.authorizationServer or tokenEndpoint, or allowsDiscoveredAuthorizationServer"
         case .assertionAudienceMismatch:
             return "The assertion audience \(actual) is none of \(expected)"
         case .dpopRequired:
@@ -330,8 +327,9 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
 extension OAuthAuthorizationError {
     /// See ``Code/missingAuthorizationServer``.
     public static let missingAuthorizationServer = Self(code: .missingAuthorizationServer)
-    /// See ``Code/metadataDiscoveryFailed``.
-    public static let metadataDiscoveryFailed = Self(code: .metadataDiscoveryFailed)
+    /// See ``Code/protectedResourceMetadataDiscoveryFailed``.
+    public static let protectedResourceMetadataDiscoveryFailed = Self(
+        code: .protectedResourceMetadataDiscoveryFailed)
     /// See ``Code/authorizationServerMetadataDiscoveryFailed``.
     public static let authorizationServerMetadataDiscoveryFailed = Self(
         code: .authorizationServerMetadataDiscoveryFailed)
@@ -354,8 +352,6 @@ extension OAuthAuthorizationError {
     public static let authorizationResponseMissingCode = Self(code: .authorizationResponseMissingCode)
     /// See ``Code/pkceCodeChallengeMethodsMissing``.
     public static let pkceCodeChallengeMethodsMissing = Self(code: .pkceCodeChallengeMethodsMissing)
-    /// See ``Code/pkceS256Unavailable``.
-    public static let pkceS256Unavailable = Self(code: .pkceS256Unavailable)
     /// See ``Code/authorizationResponseMissingIssuer``.
     public static let authorizationResponseMissingIssuer = Self(code: .authorizationResponseMissingIssuer)
     /// See ``Code/assertionProviderMissing``.
@@ -413,12 +409,12 @@ extension OAuthAuthorizationError {
         Self(code: .protectedResourceMismatch, expected: [expected], actual: [actual])
     }
 
-    /// Every error with code ``Code/cimdNotSupported``, for `catch` and `case` patterns.
-    public static let cimdNotSupported = Self(code: .cimdNotSupported)
+    /// Every error with code ``Code/clientIDMetadataDocumentNotSupported``, for `catch` and `case` patterns.
+    public static let clientIDMetadataDocumentNotSupported = Self(code: .clientIDMetadataDocumentNotSupported)
 
-    /// See ``Code/cimdNotSupported``.
-    public static func cimdNotSupported(clientID: String) -> Self {
-        Self(code: .cimdNotSupported, clientID: clientID)
+    /// See ``Code/clientIDMetadataDocumentNotSupported``.
+    public static func clientIDMetadataDocumentNotSupported(clientID: String) -> Self {
+        Self(code: .clientIDMetadataDocumentNotSupported, clientID: clientID)
     }
 
     /// Every error with code ``Code/privateIPAddressBlocked``, for `catch` and `case` patterns.
@@ -429,12 +425,12 @@ extension OAuthAuthorizationError {
         Self(code: .privateIPAddressBlocked, context: context, url: url)
     }
 
-    /// Every error with code ``Code/insecureOAuthEndpoint``, for `catch` and `case` patterns.
-    public static let insecureOAuthEndpoint = Self(code: .insecureOAuthEndpoint)
+    /// Every error with code ``Code/insecureEndpoint``, for `catch` and `case` patterns.
+    public static let insecureEndpoint = Self(code: .insecureEndpoint)
 
-    /// See ``Code/insecureOAuthEndpoint``.
-    public static func insecureOAuthEndpoint(context: String, url: String) -> Self {
-        Self(code: .insecureOAuthEndpoint, context: context, url: url)
+    /// See ``Code/insecureEndpoint``.
+    public static func insecureEndpoint(context: String, url: String) -> Self {
+        Self(code: .insecureEndpoint, context: context, url: url)
     }
 
     /// Every error with code ``Code/insecureAuthorizationServerEndpoint``, for `catch` and `case` patterns.
@@ -524,4 +520,20 @@ extension OAuthAuthorizationError {
     public static func dpopAlgorithmUnsupported(supported: [String]) -> Self {
         Self(code: .dpopAlgorithmUnsupported, expected: ["ES256"], actual: supported)
     }
+
+    /// Renamed to ``protectedResourceMetadataDiscoveryFailed``.
+    @available(*, unavailable, renamed: "protectedResourceMetadataDiscoveryFailed")
+    public static var metadataDiscoveryFailed: Self { fatalError() }
+
+    /// Renamed to ``clientIDMetadataDocumentNotSupported``.
+    @available(*, unavailable, renamed: "clientIDMetadataDocumentNotSupported")
+    public static var cimdNotSupported: Self { fatalError() }
+
+    /// Renamed to ``insecureEndpoint``.
+    @available(*, unavailable, renamed: "insecureEndpoint")
+    public static var insecureOAuthEndpoint: Self { fatalError() }
+
+    /// Removed in 1.0: PKCE S256 is always available.
+    @available(*, unavailable, message: "Never thrown: PKCE S256 is always available")
+    public static var pkceS256Unavailable: Self { fatalError() }
 }

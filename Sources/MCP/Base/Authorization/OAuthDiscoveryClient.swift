@@ -31,7 +31,7 @@ extension OAuthDiscoveryFetching {
 
 /// Metadata could not be fetched: a candidate failed with a network error,
 /// a status other than 404 or 410, or a body that is not metadata. Unlike
-/// ``OAuthAuthorizationError/metadataDiscoveryFailed`` it says nothing about
+/// ``OAuthAuthorizationError/protectedResourceMetadataDiscoveryFailed`` it says nothing about
 /// whether the server publishes metadata, so the SDK does not fall back to
 /// default endpoints.
 struct OAuthMetadataUnavailable: LocalizedError, Sendable {
@@ -111,7 +111,7 @@ struct OAuthDiscoveryClient: Sendable {
     ///
     /// - Throws: `CancellationError` when cancelled; ``OAuthMetadataUnavailable``
     ///   when a candidate failed otherwise and none succeeded;
-    ///   ``OAuthAuthorizationError/metadataDiscoveryFailed`` when every
+    ///   ``OAuthAuthorizationError/protectedResourceMetadataDiscoveryFailed`` when every
     ///   candidate is absent and there is no fallback.
     func fetchProtectedResourceMetadata(
         candidates: [URL],
@@ -142,7 +142,7 @@ struct OAuthDiscoveryClient: Sendable {
                 isFallback: true
             )
         }
-        throw OAuthAuthorizationError.metadataDiscoveryFailed
+        throw OAuthAuthorizationError.protectedResourceMetadataDiscoveryFailed
     }
 
     /// Fetches Authorization Server Metadata from the first candidate that serves it.

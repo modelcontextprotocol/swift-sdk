@@ -106,8 +106,8 @@ enum OAuthLoopbackHost {
 
 /// Clock skew tolerance applied when checking token expiry.
 ///
-/// ``OAuthAccessToken/isExpired(now:skewSeconds:)`` treats a token as expired
-/// when `now + skewSeconds >= expiresAt`, giving the client a safety margin to
+/// ``OAuthAccessToken/isExpired(at:skew:)`` treats a token as expired
+/// when `date + skew >= expiresAt`, giving the client a safety margin to
 /// refresh tokens before they actually expire on the server.
 public enum OAuthTokenExpirySkew {
     /// Default clock skew buffer: 30 seconds.

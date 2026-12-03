@@ -80,7 +80,7 @@ struct OAuthClientRegistrar: Sendable {
 
         guard let registrationEndpoint = asMetadata.registrationEndpoint else {
             if hasClientIDMetadataDocument && !supportsClientIDMetadataDocument {
-                throw OAuthAuthorizationError.cimdNotSupported(clientID: clientID)
+                throw OAuthAuthorizationError.clientIDMetadataDocumentNotSupported(clientID: clientID)
             }
             // No client ID, and no way to get one: do not send an empty client_id.
             if clientID.isEmpty {

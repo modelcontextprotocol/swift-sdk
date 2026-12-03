@@ -190,7 +190,7 @@ struct HTTPClientConnectionLimitTests {
         }
         private let state = Mutex(State())
 
-        var maxAuthorizationAttempts: Int { 3 }
+        var maximumAuthorizationAttempts: Int { 3 }
         var handledChallenges: [Int] { state.withLock { $0.challenges } }
         /// The `Authorization` value of each challenged request.
         var sentAuthorizations: [String?] { state.withLock { $0.sent } }
@@ -221,7 +221,7 @@ struct HTTPClientConnectionLimitTests {
         let stage: Stage
         init(_ stage: Stage) { self.stage = stage }
 
-        var maxAuthorizationAttempts: Int { 3 }
+        var maximumAuthorizationAttempts: Int { 3 }
 
         func prepare(for endpoint: URL, session: URLSession) async throws {
             if stage == .prepare { throw CancellationError() }
@@ -786,7 +786,7 @@ struct HTTPClientConnectionLimitTests {
         /// endpoint itself, when the default `prepare(for:session:)` did.
         func isInsecureEndpointError(_ error: any Error) -> Bool {
             guard case .transportError(let underlying) = error as? MCPError else { return false }
-            return (underlying as? OAuthAuthorizationError)?.code == .insecureOAuthEndpoint
+            return (underlying as? OAuthAuthorizationError)?.code == .insecureEndpoint
         }
 
         // An authorizer can't skip the endpoint check, whether it keeps the
@@ -926,7 +926,7 @@ struct HTTPClientConnectionLimitTests {
 
     /// An actor conformer: its token changes after each challenge it answers.
     private actor RenewingActorAuthorizer: HTTPClientAuthorizer {
-        nonisolated let maxAuthorizationAttempts = 2
+        nonisolated let maximumAuthorizationAttempts = 2
         private var token = "old"
         private(set) var challenges: [HTTPAuthorizationChallenge] = []
         private(set) var responses = 0
@@ -950,7 +950,7 @@ struct HTTPClientConnectionLimitTests {
     private final class FailingPrepareAuthorizer: HTTPClientAuthorizer, Sendable {
         struct Failure: Error {}
 
-        let maxAuthorizationAttempts = 1
+        let maximumAuthorizationAttempts = 1
         private let succeedingCalls: Int
         private let calls = Mutex(0)
         var prepareCalls: Int { calls.withLock { $0 } }
@@ -976,7 +976,7 @@ struct HTTPClientConnectionLimitTests {
 
     /// Implements only the requirements without a default.
     private struct HeadersOnlyAuthorizer: HTTPClientAuthorizer {
-        let maxAuthorizationAttempts = 1
+        let maximumAuthorizationAttempts = 1
 
         func authorizationHeaders(for url: URL, method: String) -> [String: String] {
             ["Authorization": "Bearer t"]
@@ -990,7 +990,7 @@ struct HTTPClientConnectionLimitTests {
     /// Implements `prepare(for:session:)` without checking the endpoint, and
     /// counts the calls to each of its methods.
     private final class NoOpPrepareAuthorizer: HTTPClientAuthorizer {
-        let maxAuthorizationAttempts = 1
+        let maximumAuthorizationAttempts = 1
         private let counts = Mutex<[String: Int]>([:])
         /// The calls to every method.
         var calls: Int { counts.withLock { $0.values.reduce(0, +) } }

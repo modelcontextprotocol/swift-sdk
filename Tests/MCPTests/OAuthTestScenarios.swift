@@ -2352,7 +2352,7 @@ import Testing
                 testEndpoint: testEndpoint,
                 oauthConfiguration: .init(
                     authentication: .none(clientID: "test-client"),
-                    proactiveRefreshWindowSeconds: 400
+                    proactiveRefreshWindow: .seconds(400)
                 ),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":96}"#.data(using: .utf8)!,
                 expectedResponseData: firstResponseData,

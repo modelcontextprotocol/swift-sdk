@@ -687,7 +687,7 @@ struct TransportWrapperForwardingTests {
 
         private let state = Mutex(State())
 
-        var maxAuthorizationAttempts: Int { 2 }
+        var maximumAuthorizationAttempts: Int { 2 }
         var challenges: Int { state.withLock { $0.challengeCount } }
         /// When the first sign-in started, if one has.
         var firstSignInStart: ContinuousClock.Instant? { state.withLock { $0.firstChallenge } }

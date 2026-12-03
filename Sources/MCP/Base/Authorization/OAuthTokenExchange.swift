@@ -10,7 +10,7 @@ import Foundation
 /// identity provider: the client exchanges the user's ID token for an
 /// identity assertion (ID-JAG), then presents the ID-JAG to the MCP
 /// authorization server with the ``OAuthConfiguration/GrantType/jwtBearer``
-/// grant. ``OAuthConfiguration/enterpriseManaged(authentication:authorizationServer:identityProvider:idToken:retryPolicy:additionalTokenRequestParameters:allowsDiscoveredAuthorizationServer:)``
+/// grant. ``OAuthConfiguration/enterpriseManaged(authentication:authorizationServer:identityProvider:idTokenProvider:retryPolicy:additionalTokenRequestParameters:allowsDiscoveredAuthorizationServer:)``
 /// combines both steps.
 public enum OAuthTokenExchange {
     /// Token type identifiers (RFC 8693 section 3, SEP-990).
@@ -198,8 +198,8 @@ public enum OAuthTokenExchange {
     ///   endpoint; and, for the token endpoint, the errors `issuer` is refused with, or
     ///   ``OAuthAuthorizationError/privateIPAddressBlocked(context:url:)`` when its host is a
     ///   loopback host while `issuer` is not.
-    public static func tokenEndpoint(
-        issuer: URL,
+    public static func discoverTokenEndpoint(
+        forIssuer issuer: URL,
         session: URLSession = .shared,
         urlValidator: OAuthURLValidator = OAuthURLValidator()
     ) async throws -> URL {
@@ -258,7 +258,7 @@ extension OAuthConfiguration {
     /// A configuration for enterprise-managed authorization (SEP-990).
     ///
     /// For each token request the authorizer:
-    /// 1. asks `idToken` for the user's ID token;
+    /// 1. asks `idTokenProvider` for the user's ID token;
     /// 2. exchanges it at the identity provider for an ID-JAG (RFC 8693), with
     ///    the authorization server's issuer as `audience`, the MCP server as
     ///    `resource` and the requested scopes;
@@ -276,7 +276,7 @@ extension OAuthConfiguration {
     ///     server named in the protected resource metadata, and needs
     ///     `allowsDiscoveredAuthorizationServer`.
     ///   - identityProvider: The identity provider and the client's credentials there.
-    ///   - idToken: Returns the user's ID token.
+    ///   - idTokenProvider: Returns the user's ID token.
     ///   - retryPolicy: Controls retries for authorization challenges.
     ///   - additionalTokenRequestParameters: Extra form fields for the jwt-bearer request.
     ///   - allowsDiscoveredAuthorizationServer: With `authorizationServer: nil`, lets the
@@ -285,7 +285,7 @@ extension OAuthConfiguration {
         authentication: TokenEndpointAuthentication,
         authorizationServer: URL?,
         identityProvider: EnterpriseIdentityProvider,
-        idToken: @escaping IDTokenProvider,
+        idTokenProvider: @escaping IDTokenProvider,
         retryPolicy: RetryPolicy = .default,
         additionalTokenRequestParameters: [String: String] = [:],
         allowsDiscoveredAuthorizationServer: Bool = false
@@ -298,10 +298,10 @@ extension OAuthConfiguration {
             grantType: .jwtBearer,
             authentication: authentication,
             retryPolicy: retryPolicy,
-            endpointOverrides: EndpointOverrides(authorizationServerURL: authorizationServer),
+            endpointOverrides: EndpointOverrides(authorizationServer: authorizationServer),
             additionalTokenRequestParameters: additionalTokenRequestParameters,
             assertionProvider: { context, session in
-                let subject = try await idToken(session)
+                let subject = try await idTokenProvider(session)
                 let tokenEndpoint: URL
                 switch identityProvider.endpoint {
                 case .tokenEndpoint(let url):
@@ -310,8 +310,8 @@ extension OAuthConfiguration {
                     if let cached = resolved.url {
                         tokenEndpoint = cached
                     } else {
-                        tokenEndpoint = try await OAuthTokenExchange.tokenEndpoint(
-                            issuer: issuer, session: session, urlValidator: validator)
+                        tokenEndpoint = try await OAuthTokenExchange.discoverTokenEndpoint(
+                            forIssuer: issuer, session: session, urlValidator: validator)
                         resolved.url = tokenEndpoint
                     }
                 }

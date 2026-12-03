@@ -31,7 +31,7 @@ fallback endpoints.
 
 ```swift
 public protocol HTTPClientAuthorizer: Sendable {
-    var maxAuthorizationAttempts: Int { get }
+    var maximumAuthorizationAttempts: Int { get }
     func prepare(for endpoint: URL, session: URLSession) async throws  // default: nothing
     func authorizationHeaders(for url: URL, method: String) async throws -> [String: String]
     func handleChallenge(_ challenge: HTTPAuthorizationChallenge, session: URLSession) async throws
@@ -40,11 +40,11 @@ public protocol HTTPClientAuthorizer: Sendable {
 }
 ```
 
-A class, a struct or an actor can conform; an actor declares `maxAuthorizationAttempts`
+A class, a struct or an actor can conform; an actor declares `maximumAuthorizationAttempts`
 `nonisolated`. For each POST and each GET of an SSE stream (the standalone stream and the
 resumption of a POST's stream), `HTTPClientTransport(endpoint:authorizer:)` first requires its
 endpoint to be `https`, or `http` on a loopback host, without a fragment, and fails the request
-with `MCPError.transportError(insecureOAuthEndpoint)` (`invalidResourceURI` for a fragment)
+with `MCPError.transportError(insecureEndpoint)` (`invalidResourceURI` for a fragment)
 before it calls the authorizer: the transport runs the check itself, so an authorizer that
 implements `prepare` can't skip it. Then it calls `prepare` (the default does nothing), builds
 the request, runs the `requestModifier` (`@Sendable (inout URLRequest) async throws -> Void`),
@@ -60,7 +60,7 @@ request. The transport passes the headers of every response, with the request UR
 `didReceiveResponse`. On 401 or 403 it calls `handleChallenge` with an
 `HTTPAuthorizationChallenge` (status, headers, endpoint, JSON-RPC method, the `Authorization`
 header the request carried; its description names no header value) and retries while the
-result's `shouldRetry` is `true` and fewer than `maxAuthorizationAttempts` attempts were made; a
+result's `shouldRetry` is `true` and fewer than `maximumAuthorizationAttempts` attempts were made; a
 retry the result marks `isDPoPNonceRetry` (`.retryWithDPoPNonce`, a `use_dpop_nonce` challenge)
 does not count, and a second one fails the request. The authorizer classifies the challenge, not
 the transport. An error from `prepare`, the `requestModifier`, `authorizationHeaders` or
@@ -78,14 +78,14 @@ does.
 | `grantType` | `.clientCredentials`; or `.authorizationCode`, `.jwtBearer` |
 | `authentication` | required: `.clientSecretBasic`, `.clientSecretPost`, `.none(clientID:)`, `.privateKeyJWT` |
 | `retryPolicy` | 3 authorization attempts, 2 scope step-ups |
-| `endpointOverrides` | none; PRM URL, AS issuer, token endpoint, resource |
+| `endpointOverrides` | `.discovered`; PRM URL, AS issuer, token endpoint, resource |
 | `authorizationRedirectURI` | random loopback `http://127.0.0.1:<port>/callback` |
 | `clientName`, `applicationType` | `"mcp-swift-sdk"`, inferred |
 | `accessTokenProvider` | none; supplies an external token after discovery |
 | `assertionProvider` | none; the JWT of the `.jwtBearer` grant |
-| `dpop` | none (Bearer); `DPoP(privateKey:)` or `DPoP(key:)` (any `DPoPSigningKey`, e.g. Secure Enclave) binds tokens to a P-256 key |
+| `dpop` | none (Bearer); `DPoP.ephemeral()`, `DPoP(privateKey:)` or `DPoP(key:)` (any `DPoPSigningKey`, e.g. Secure Enclave) binds tokens to a P-256 key |
 | `authorizationDelegate` | none; presents the authorization URL |
-| `proactiveRefreshWindowSeconds` | 60 |
+| `proactiveRefreshWindow` | `.seconds(60)` |
 
 ### Components
 
@@ -149,7 +149,7 @@ request after a relaunch. The 401 path reads the PRM, recomputes the key, and wh
 loads the token under the new key. It retries with that token, before any refresh or grant, when
 the token is valid, isn't the one the request sent, is bound to the configured DPoP key (or to
 none), and was issued by an AS the current PRM lists in `authorization_servers` (or by the
-configured `endpointOverrides.authorizationServerURL`), and not by another AS than the selected
+configured `endpointOverrides.authorizationServer`), and not by another AS than the selected
 one. A token that records no AS is not used. Without a usable token under the new key, the
 refresh of step 3 uses that key's token, or, when it has no refresh token, the token found
 under the old key, refreshed for the new key and saved under it. In each of these outcomes, and
@@ -221,7 +221,7 @@ an AS only when an AS or token endpoint override is configured.
 403 is handled only with `error="insufficient_scope"`. When another challenge stored an unexpired
 token with the required scopes while this one waited, the request retries with it. Otherwise the
 requested scopes are the union of the token's scopes and the challenge's. Attempts are counted
-per resource, operation (the JSON-RPC method) and scope set, up to `maxScopeUpgradeAttempts`.
+per resource, operation (the JSON-RPC method) and scope set, up to `maximumScopeUpgradeAttempts`.
 A 403 can run the first discovery and change the storage key too: as on the 401 path, a token
 under the new key counts only when an AS the PRM lists issued it, the old key's token gives its
 scopes to the union, and it is cleared (best effort) once the step-up obtains a token (so a failed
@@ -229,7 +229,7 @@ or cancelled elevation keeps the narrower token, and a retry recovers it via `pe
 
 `OAuthAuthorizer.prepare` checks the endpoint again with its URL validator (its error fails the
 request), then refreshes a token that
-expires within `proactiveRefreshWindowSeconds`, when a refresh token and AS metadata are known.
+expires within `proactiveRefreshWindow`, when a refresh token and AS metadata are known.
 It checks the expiry again once it holds the gate, so concurrent requests refresh once. A failed
 renewal is ignored, except a cancelled one, which is tried again by the next request.
 
@@ -256,7 +256,7 @@ host and port equal, the endpoint path equal to or under the resource path), so 
 MCP practice that lets a server publish one PRM at its origin. A new challenge URL drops the
 cached PRM, AS selection and AS metadata.
 
-AS candidates: `endpointOverrides.authorizationServerURL`, else the selected AS, else the PRM's
+AS candidates: `endpointOverrides.authorizationServer`, else the selected AS, else the PRM's
 `authorization_servers` in order. Candidates that fail validation or are private IPs are skipped
 without a request, and so are loopback candidates unless the endpoint is on loopback or the
 candidate is the override. When every candidate is skipped, discovery throws the first refusal
@@ -292,7 +292,7 @@ Registration runs only when `authentication` is `.none(clientID:)`, once per AS:
 | AS supports CIMD and `clientID` is a URL but not `https` with a path | `invalidClientIDMetadataURL` |
 | `clientID` is an `https` URL with a path and the AS supports CIMD | no registration; the URL is the client id |
 | `clientID` is not empty and not a URL | no registration; a pre-registered public client |
-| no `registration_endpoint`, `clientID` is a CIMD URL | `cimdNotSupported` |
+| no `registration_endpoint`, `clientID` is a CIMD URL | `clientIDMetadataDocumentNotSupported` |
 | no `registration_endpoint`, `clientID` is empty | `registrationInformationRequired` |
 | no `registration_endpoint` otherwise | no registration |
 | `registration_endpoint` present | DCR |
@@ -301,7 +301,7 @@ The DCR body has `client_name`, `application_type`, `grant_types`, `token_endpoi
 and for the authorization code grant `response_types: ["code"]` and `redirect_uris`. The returned
 `client_id` replaces the configured one. A `client_secret_expires_at` in the past triggers a new
 registration with an empty client ID. A registration that throws resets the attempt, so the next flow
-registers again. That includes `cimdNotSupported` and `registrationInformationRequired`, which are
+registers again. That includes `clientIDMetadataDocumentNotSupported` and `registrationInformationRequired`, which are
 thrown without a request: the next flow checks the metadata again. A server without a registration
 endpoint whose client needs none is not asked again.
 
@@ -340,7 +340,7 @@ sequenceDiagram
 `OAuthConfiguration.enterpriseManaged` builds a `.jwtBearer` configuration whose assertion
 provider asks the application for the ID token and runs `OAuthTokenExchange.exchange` with
 `audience` = AS issuer and `resource` = the MCP server. `authorizationServer` sets
-`endpointOverrides.authorizationServerURL`, so the PRM cannot choose the AS; its metadata must
+`endpointOverrides.authorizationServer`, so the PRM cannot choose the AS; its metadata must
 name it as `issuer`. `nil` follows the PRM, which the conformance harness needs: it names the AS
 only there.
 
@@ -349,7 +349,7 @@ only there.
 `requested_token_type`, optional `audience`, `resource`, `scope`, and the client authentication.
 `https` (or allowed loopback) and no private IP literal; no redirects. The response must carry
 `issued_token_type` equal to the requested type (`issuedTokenTypeMismatch`); `token_type` is
-not checked (`N_A` for an ID-JAG). `OAuthTokenExchange.tokenEndpoint(issuer:)` reads the token
+not checked (`N_A` for an ID-JAG). `OAuthTokenExchange.discoverTokenEndpoint(forIssuer:)` reads the token
 endpoint from the issuer's metadata, with the same issuer check as AS discovery, and checks it as
 `exchange` does; it also refuses a loopback host while the issuer is not on loopback.
 
@@ -414,7 +414,7 @@ Comparison: the Python and Go SDKs declare the DPoP metadata fields only.
   refreshed token is rejected again. After that re-read, a refreshed token is refreshed again when
   the PRM still lists its AS.
 - If the selected AS is no longer listed, the selection and AS metadata are reset and the stored
-  token is cleared, unless `endpointOverrides.authorizationServerURL` configures the AS: the
+  token is cleared, unless `endpointOverrides.authorizationServer` configures the AS: the
   override decides the AS whatever the PRM lists.
 - `authorizationHeaders` clears a stored token whose AS differs from the selected one, with the
   compare-then-clear of [Token storage](#token-storage).
@@ -444,7 +444,7 @@ token and registration endpoints follow the selected AS. This is the rule `OAuth
 applies to redirect hops (RFC 9728 §7.7). URLs in `endpointOverrides` are not checked for
 loopback, but the servers a configured `protectedResourceMetadataURL` lists still follow the MCP
 endpoint. The token endpoint an identity provider's metadata names
-(`OAuthTokenExchange.tokenEndpoint(issuer:)`, used by `enterpriseManaged` with `.issuer`) follows
+(`OAuthTokenExchange.discoverTokenEndpoint(forIssuer:)`, used by `enterpriseManaged` with `.issuer`) follows
 the provider's issuer. `AccessTokenProviderContext` passes the AS-named endpoints to the
 application unchecked. Host names are not resolved, so DNS rebinding is not covered. The redirect
 URI is validated before the flow starts.

@@ -234,7 +234,7 @@ public actor HTTPClientTransport: Transport {
     ///     With one, the transport requires `endpoint` to be `https`, or `http` on a
     ///     loopback host, without a fragment, and fails each request to another one with
     ///     ``MCPError/transportError(_:)`` wrapping
-    ///     ``OAuthAuthorizationError/insecureOAuthEndpoint(context:url:)`` (or
+    ///     ``OAuthAuthorizationError/insecureEndpoint(context:url:)`` (or
     ///     ``OAuthAuthorizationError/invalidResourceURI(_:)`` for a fragment) before it
     ///     calls the authorizer. It checks the URL of each request again after the
     ///     `requestModifier`, before it asks the authorizer for headers. It asks again
@@ -830,7 +830,7 @@ public actor HTTPClientTransport: Transport {
                     attempts += 1
                 }
 
-                if attempts < authorizer.maxAuthorizationAttempts {
+                if attempts < authorizer.maximumAuthorizationAttempts {
                     continue
                 }
 
@@ -1047,7 +1047,7 @@ public actor HTTPClientTransport: Transport {
     /// nor a modifier can send a token in the clear.
     ///
     /// - Throws: ``MCPError/transportError(_:)`` with
-    ///   ``OAuthAuthorizationError/insecureOAuthEndpoint(context:url:)``, or with
+    ///   ``OAuthAuthorizationError/insecureEndpoint(context:url:)``, or with
     ///   ``OAuthAuthorizationError/invalidResourceURI(_:)`` for a fragment.
     private static func requireAuthorizableEndpoint(_ endpoint: URL) throws {
         do {
@@ -1571,7 +1571,7 @@ public actor HTTPClientTransport: Transport {
             } else {
                 attempts += 1
             }
-            guard attempts < authorizer.maxAuthorizationAttempts else {
+            guard attempts < authorizer.maximumAuthorizationAttempts else {
                 throw failure
             }
         }

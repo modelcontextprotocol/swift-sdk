@@ -857,7 +857,7 @@ struct OAuthAuthorizationTests {
 
     // MARK: - Proactive Token Refresh
 
-    @Test("prepare does nothing when proactiveRefreshWindowSeconds is zero")
+    @Test("prepare does nothing when proactiveRefreshWindow is zero")
     func testPrepareAuthorizationSkipsWhenWindowIsZero() async throws {
         let endpoint = URL(string: "https://example.com/mcp")!
         let storage = InMemoryOAuthTokenStorage()
@@ -873,7 +873,7 @@ struct OAuthAuthorizationTests {
             ), for: endpoint)
         let config = OAuthConfiguration(
             authentication: .none(clientID: "client"),
-            proactiveRefreshWindowSeconds: 0
+            proactiveRefreshWindow: .zero
         )
         let authorizer = OAuthAuthorizer(configuration: config, tokenStorage: storage)
 
@@ -899,7 +899,7 @@ struct OAuthAuthorizationTests {
             ), for: endpoint)
         let config = OAuthConfiguration(
             authentication: .none(clientID: "client"),
-            proactiveRefreshWindowSeconds: 400
+            proactiveRefreshWindow: .seconds(400)
         )
         // No handleChallenge call → authorizationServerMetadata remains nil.
         let authorizer = OAuthAuthorizer(configuration: config, tokenStorage: storage)
@@ -945,14 +945,48 @@ struct OAuthAuthorizationTests {
         #expect(description.contains(url))
     }
 
-    @Test("cimdNotSupported is thrown when CIMD URL provided but server does not support it")
+    @Test("clientIDMetadataDocumentNotSupported is thrown when CIMD URL provided but server does not support it")
     func testCIMDNotSupportedError() {
         // Verify the error case exists and its description is meaningful.
-        let error = OAuthAuthorizationError.cimdNotSupported(
+        let error = OAuthAuthorizationError.clientIDMetadataDocumentNotSupported(
             clientID: "https://client.example.com/client-metadata.json")
         let description = error.errorDescription ?? ""
         #expect(description.contains("Client ID Metadata Document"))
         #expect(description.contains("client.example.com"))
+    }
+
+    // MARK: - Token Expiry and Configuration Models
+
+    @Test("OAuthAccessToken.isExpired(at:skew:) checks exact boundary with Duration skew")
+    func testAccessTokenIsExpiredAtBoundaryWithDurationSkew() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let token = OAuthAccessToken(
+            value: "token",
+            tokenType: "Bearer",
+            expiresAt: now.addingTimeInterval(30),
+            scopes: [],
+            authorizationServer: nil,
+            refreshToken: nil
+        )
+        #expect(token.isExpired(at: now, skew: .seconds(30)))
+        #expect(!token.isExpired(at: now, skew: .seconds(29)))
+        #expect(!token.isExpired(at: now, skew: .zero))
+    }
+
+    @Test("RetryPolicy clamps non-positive maximumAuthorizationAttempts to 1")
+    func testRetryPolicyClampsMaximumAuthorizationAttempts() {
+        let policy = OAuthConfiguration.RetryPolicy(maximumAuthorizationAttempts: 0)
+        #expect(policy.maximumAuthorizationAttempts == 1)
+    }
+
+    @Test("EndpointOverrides.discovered matches EndpointOverrides()")
+    func testEndpointOverridesDiscoveredEqualsDefault() {
+        let discovered = OAuthConfiguration.EndpointOverrides.discovered
+        let defaultOverrides = OAuthConfiguration.EndpointOverrides()
+        #expect(discovered.protectedResourceMetadataURL == defaultOverrides.protectedResourceMetadataURL)
+        #expect(discovered.authorizationServer == defaultOverrides.authorizationServer)
+        #expect(discovered.tokenEndpoint == defaultOverrides.tokenEndpoint)
+        #expect(discovered.resource == defaultOverrides.resource)
     }
 
     // MARK: - BearerTokenValidator Audience and Expiry Tests

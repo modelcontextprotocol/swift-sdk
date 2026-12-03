@@ -278,7 +278,7 @@ struct OAuthAuthorizerStateTests {
     func makeAuthorizer(
         discovery: MockDiscoveryClient, tokens: RecordingTokenClient,
         storage: any OAuthTokenStorage = InMemoryOAuthTokenStorage(),
-        overrides: OAuthConfiguration.EndpointOverrides = .none,
+        overrides: OAuthConfiguration.EndpointOverrides = .discovered,
         grantType: OAuthConfiguration.GrantType = .clientCredentials,
         authentication: OAuthConfiguration.TokenEndpointAuthentication = .clientSecretBasic(
             clientID: "client", clientSecret: "secret"),
@@ -609,7 +609,7 @@ struct OAuthAuthorizerStateTests {
         let discovery = discovery(listing: serverA)
         let tokens = RecordingTokenClient()
         let authorizer = makeAuthorizer(
-            discovery: discovery, tokens: tokens, storage: storage, overrides: .init(authorizationServerURL: serverA))
+            discovery: discovery, tokens: tokens, storage: storage, overrides: .init(authorizationServer: serverA))
         #expect(try await challenge(authorizer, sent: nil))
         #expect(try await challenge(authorizer, sent: "Bearer token-1"))  // refresh
 
@@ -630,7 +630,7 @@ struct OAuthAuthorizerStateTests {
         let discovery = discovery(listing: serverA)
         let tokens = RecordingTokenClient()
         let authorizer = makeAuthorizer(
-            discovery: discovery, tokens: tokens, storage: storage, overrides: .init(authorizationServerURL: serverA))
+            discovery: discovery, tokens: tokens, storage: storage, overrides: .init(authorizationServer: serverA))
         #expect(try await challenge(authorizer, sent: nil, headers: ["WWW-Authenticate": #"Bearer scope="read""#]))
 
         discovery.protectedResourceMetadataResult = OAuthProtectedResourceMetadata(
@@ -689,7 +689,7 @@ struct OAuthAuthorizerStateTests {
         // With a configured server, the token belongs to it.
         let configured = makeAuthorizer(
             discovery: discovery, tokens: tokens, storage: storage,
-            overrides: .init(authorizationServerURL: serverA))
+            overrides: .init(authorizationServer: serverA))
         #expect(try await challenge(configured))
         storage.save(
             OAuthAccessToken(
@@ -829,11 +829,11 @@ struct OAuthAuthorizerStateTests {
         #expect(storage.load(for: endpoint)?.value == "token-1")
 
         // An endpoint the validator refuses fails before any renewal.
-        validator.shouldThrow = OAuthAuthorizationError.insecureOAuthEndpoint(
+        validator.shouldThrow = OAuthAuthorizationError.insecureEndpoint(
             context: "MCP endpoint", url: endpoint.absoluteString)
         await #expect {
             try await authorizer.prepare(for: endpoint, session: .shared)
-        } throws: { ($0 as? OAuthAuthorizationError)?.code == .insecureOAuthEndpoint }
+        } throws: { ($0 as? OAuthAuthorizationError)?.code == .insecureEndpoint }
         #expect(tokens.calls.count == 2)
     }
 
@@ -1105,7 +1105,7 @@ struct OAuthAuthorizerStateTests {
     /// stored under the endpoint.
     func keyChange(
         old: OAuthAccessToken, storage: any OAuthTokenStorage, tokens: RecordingTokenClient,
-        discovery: MockDiscoveryClient? = nil, overrides: OAuthConfiguration.EndpointOverrides = .none
+        discovery: MockDiscoveryClient? = nil, overrides: OAuthConfiguration.EndpointOverrides = .discovered
     ) async throws -> OAuthAuthorizer {
         try await storage.save(old, for: endpoint)
         return makeAuthorizer(
@@ -1253,7 +1253,7 @@ struct OAuthAuthorizerStateTests {
         let tokens = RecordingTokenClient()
         let authorizer = makeAuthorizer(
             discovery: discovery(listing: serverA, resource: metadataResource), tokens: tokens, storage: storage,
-            overrides: .init(authorizationServerURL: serverB))
+            overrides: .init(authorizationServer: serverB))
 
         #expect(try await challenge(authorizer, sent: nil))
         if issuer == "configured server" {
@@ -1420,14 +1420,14 @@ struct OAuthAuthorizerStateTests {
         #expect(storage.load(for: metadataResource) == nil)
     }
 
-    @Test("A foreign-issuer token is rejected against endpointOverrides.authorizationServerURL before first discovery")
+    @Test("A foreign-issuer token is rejected against endpointOverrides.authorizationServer before first discovery")
     func foreignIssuerTokenRejectedByConfiguredServerBeforeDiscovery() async throws {
         let storage = InMemoryOAuthTokenStorage()
         storage.save(storedToken("foreign", server: serverB), for: endpoint)
         let tokens = RecordingTokenClient()
         let authorizer = makeAuthorizer(
             discovery: discovery(listing: serverA), tokens: tokens, storage: storage,
-            overrides: .init(authorizationServerURL: serverA))
+            overrides: .init(authorizationServer: serverA))
 
         let headers = try await authorizer.authorizationHeaders(for: endpoint, method: "POST")
         #expect(headers.isEmpty)
@@ -1489,7 +1489,7 @@ struct OAuthAuthorizerStateTests {
                 configuration: OAuthConfiguration(
                     grantType: .clientCredentials,
                     authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"),
-                    dpop: .init()),
+                    dpop: .ephemeral()),
                 tokenStorage: storage,
                 urlValidator: MockURLValidator(),
                 discoveryClient: discovery,
@@ -1570,7 +1570,7 @@ struct OAuthAuthorizerStateTests {
             configuration: OAuthConfiguration(
                 grantType: .clientCredentials,
                 authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"),
-                proactiveRefreshWindowSeconds: 60),
+                proactiveRefreshWindow: .seconds(60)),
             tokenStorage: storage,
             urlValidator: MockURLValidator(),
             discoveryClient: discovery,
@@ -1622,7 +1622,7 @@ struct OAuthAuthorizerStateTests {
             configuration: OAuthConfiguration(
                 grantType: .clientCredentials,
                 authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"),
-                proactiveRefreshWindowSeconds: 60),
+                proactiveRefreshWindow: .seconds(60)),
             tokenStorage: storage,
             urlValidator: MockURLValidator(),
             discoveryClient: discovery(listing: serverA),
@@ -1842,8 +1842,8 @@ struct OAuthAuthorizerStateTests {
 
     @Test("Foreign-issuer and wrong-DPoP-key superseded tokens are neither refreshed on 401 nor merged on 403")
     func ineligibleSupersededTokensAreNotRefreshedOrMerged() async throws {
-        let dpop = OAuthConfiguration.DPoP()
-        let otherDPoP = OAuthConfiguration.DPoP()
+        let dpop = OAuthConfiguration.DPoP.ephemeral()
+        let otherDPoP = OAuthConfiguration.DPoP.ephemeral()
 
         // 401: foreign-issuer superseded token is not refreshed.
         do {
@@ -1928,7 +1928,7 @@ struct OAuthAuthorizerStateTests {
 
     @Test("DPoP nonce fast path is skipped when the stored token is from another authorization server")
     func dpopNonceFastPathSkipsForeignAuthorizationServerToken() async throws {
-        let dpop = OAuthConfiguration.DPoP()
+        let dpop = OAuthConfiguration.DPoP.ephemeral()
         let storage = InMemoryOAuthTokenStorage()
         let foreignDPoP = OAuthAccessToken(
             value: "foreign-dpop", tokenType: "DPoP", expiresAt: Date().addingTimeInterval(3600), scopes: [],
@@ -1940,7 +1940,7 @@ struct OAuthAuthorizerStateTests {
             configuration: OAuthConfiguration(
                 grantType: .clientCredentials,
                 authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"),
-                endpointOverrides: .init(authorizationServerURL: serverA),
+                endpointOverrides: .init(authorizationServer: serverA),
                 dpop: dpop),
             tokenStorage: storage,
             urlValidator: MockURLValidator(),
@@ -1992,7 +1992,7 @@ struct OAuthAuthorizerStateTests {
         let authorizer = makeAuthorizer(
             discovery: discovery(listing: serverA, resource: source == "metadata resource" ? resource : nil),
             tokens: tokens, storage: storage,
-            overrides: source == "configured resource" ? .init(resource: resource) : .none)
+            overrides: source == "configured resource" ? .init(resource: resource) : .discovered)
         #expect(try await challenge(authorizer))
 
         let expected = source == "endpoint" ? endpoint : resource

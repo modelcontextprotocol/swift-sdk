@@ -171,7 +171,7 @@ struct OAuthTokenErrorResponse: Decodable {
 /// An OAuth 2.1 access token and its associated metadata.
 ///
 /// Stored by ``OAuthTokenStorage`` and produced by ``OAuthAuthorizer`` after a successful
-/// token request. Use ``isExpired(now:skewSeconds:)`` to check validity before use.
+/// token request. Use ``isExpired(at:skew:)`` to check validity before use.
 public struct OAuthAccessToken: Sendable, Codable {
     /// The raw bearer token string for use in the `Authorization` header.
     public let value: String
@@ -235,14 +235,19 @@ public struct OAuthAccessToken: Sendable, Codable {
     /// Returns `true` if the token has expired or will expire within the skew window.
     ///
     /// - Parameters:
-    ///   - now: The reference time to compare against. Defaults to `Date()`.
-    ///   - skewSeconds: Clock skew buffer in seconds. Defaults to ``OAuthTokenExpirySkew/defaultSeconds`` (30 s).
-    ///     Tokens are considered expired when `now + skewSeconds >= expiresAt`.
+    ///   - date: The reference time to compare against. Defaults to `Date()`.
+    ///   - skew: Clock skew buffer. Defaults to 30 seconds.
+    ///     Tokens are considered expired when `date + skew >= expiresAt`.
     /// - Returns: `false` if `expiresAt` is `nil` (no expiry).
-    public func isExpired(now: Date = Date(), skewSeconds: TimeInterval = OAuthTokenExpirySkew.defaultSeconds) -> Bool {
+    public func isExpired(at date: Date = Date(), skew: Duration = .seconds(30)) -> Bool {
         guard let expiresAt else { return false }
-        return now.addingTimeInterval(skewSeconds) >= expiresAt
+        let skewSeconds = Double(skew.components.seconds) + Double(skew.components.attoseconds) * 1e-18
+        return date.addingTimeInterval(max(0, skewSeconds)) >= expiresAt
     }
+
+    /// Replaced by ``isExpired(at:skew:)``.
+    @available(*, unavailable, message: "Use isExpired(at:skew:); skew is a Duration")
+    public func isExpired(now: Date = Date(), skewSeconds: TimeInterval = 30) -> Bool { fatalError() }
 }
 
 /// Token introspection result passed from the caller's token verifier to ``BearerTokenValidator``.

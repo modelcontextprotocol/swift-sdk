@@ -60,7 +60,7 @@ func dpopConfiguration(open: @escaping @Sendable (URL) async throws -> URL) -> O
         // usable after a relaunch, persist the key with them and pass the
         // restored key to `DPoP(privateKey:)`, or use `DPoP(key:)` with a
         // `SecureEnclave.P256.Signing.PrivateKey`.
-        dpop: .init(),
+        dpop: .ephemeral(),
         authorizationDelegate: BrowserAuthorization(open: open))
     // endsnippet
     return configuration
@@ -78,7 +78,7 @@ func enterpriseConfiguration(signIn: @escaping @Sendable () async throws -> Stri
             endpoint: .issuer(URL(string: "https://login.example.com")!),
             authentication: .clientSecretPost(clientID: "chat-app-idp", clientSecret: "idp-secret")),
         // The user's ID token, from the app's sign-in at the identity provider.
-        idToken: { _ in try await signIn() })
+        idTokenProvider: { _ in try await signIn() })
     // endsnippet
     return configuration
 }
@@ -90,7 +90,7 @@ func workloadConfiguration(readToken: @escaping @Sendable () throws -> String) -
         grantType: .jwtBearer,
         authentication: .none(clientID: ""),
         // Pinned: the workload's JWT goes only to this authorization server.
-        endpointOverrides: .init(authorizationServerURL: URL(string: "https://auth.example.com")!),
+        endpointOverrides: .init(authorizationServer: URL(string: "https://auth.example.com")!),
         assertionProvider: { context, _ in
             // A JWT for `context.audience`, issued by the workload's platform,
             // for example read from a projected service account token file.

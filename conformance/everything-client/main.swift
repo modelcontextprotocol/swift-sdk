@@ -188,7 +188,7 @@ private func makeOAuthConfiguration(
             authentication: .clientSecretBasic(clientID: clientID, clientSecret: clientSecret),
             authorizationServer: nil,
             identityProvider: identityProvider,
-            idToken: { _ in idToken },
+            idTokenProvider: { _ in idToken },
             allowsDiscoveredAuthorizationServer: true)
 
     case "auth/wif-jwt-bearer":
@@ -206,7 +206,7 @@ private func makeOAuthConfiguration(
         configuration = .init(
             grantType: .authorizationCode,
             authentication: .none(clientID: ""),
-            dpop: .init())
+            dpop: .ephemeral())
 
     // An empty client ID registers dynamically; a supplied one is pre-registered.
     case let s where s.hasPrefix("auth/client-credentials"):
