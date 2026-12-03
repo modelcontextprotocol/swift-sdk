@@ -94,7 +94,7 @@ read from a new session, and 2026-07-28 has no sessions.
 await server.withTasks(manager)
 server.withMethodHandler(CallTool.self) { params in
     try await Server.runAsTask { task in        // TaskContext
-        let answer = try await task.elicit(message: "Continue?")
+        let answer = try await task.requestElicitation(message: "Continue?")
         return CallTool.Result(content: [.text(text: "done")])
     }
 }

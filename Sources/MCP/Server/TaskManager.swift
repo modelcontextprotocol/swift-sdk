@@ -372,6 +372,8 @@ public actor TaskManager {
     private var active: [ExactString: TaskRecord] = [:]
     /// The work of each running task.
     private var work: [ExactString: Task<Void, Never>] = [:]
+    /// Lifetime state for each active task, finished once the task reaches a terminal status.
+    private var lifetimes: [ExactString: RequestLifetime] = [:]
     /// Outstanding `requestInput` calls by task, then by token.
     private var exchanges: [ExactString: [Int: Exchange]] = [:]
     /// The input keys each task has sent, so a key is never reused.
@@ -427,6 +429,7 @@ public actor TaskManager {
         guard var record = try await current(id) else { return nil }
         guard !record.status.isTerminal else { return record }
         let key = ExactString(record.id)
+        lifetimes.removeValue(forKey: key)?.finish()
         record.status = .cancelled
         record.statusMessage = record.statusMessage ?? "The task was cancelled"
         record.inputRequests = [:]
@@ -487,15 +490,27 @@ public actor TaskManager {
         // Reserved before the first suspension, so the limits hold.
         let key = ExactString(record.id)
         active[key] = record
+        lifetimes[key] = RequestLifetime()
         do {
             try await store.insert(record)
         } catch {
             active[key] = nil
+            lifetimes[key] = nil
             throw error
         }
         creations += 1
         if creations % 64 == 0 { await sweep() }
         return record
+    }
+
+    /// Returns the lifetime of an active task, or an already-finished one if it already terminated.
+    func lifetime(for id: String) -> RequestLifetime {
+        if let lifetime = lifetimes[ExactString(id)] {
+            return lifetime
+        }
+        let finished = RequestLifetime()
+        finished.finish()
+        return finished
     }
 
     private func hasCapacity(for owner: String?) -> Bool {
@@ -547,6 +562,7 @@ public actor TaskManager {
         let key = ExactString(id)
         work[key] = nil
         guard var record = try? await current(id), !record.status.isTerminal else { return }
+        lifetimes.removeValue(forKey: key)?.finish()
         switch outcome {
         case .result(let value):
             record.status = .completed
@@ -911,6 +927,7 @@ public actor TaskManager {
     private func expire(_ ids: [String]) async {
         for id in ids {
             let key = ExactString(id)
+            lifetimes.removeValue(forKey: key)?.finish()
             work.removeValue(forKey: key)?.cancel()
             let pending = exchanges.removeValue(forKey: key) ?? [:]
             for exchange in pending.values { exchange.slot.resolve(.failure(CancellationError())) }
@@ -969,9 +986,9 @@ public struct TaskContext: Sendable {
     public var isTask: Bool { taskID != nil }
 
     /// Reports progress for the request's progress token, if the client
-    /// sent one. At 2025-11-25 the token stays valid for the task's
-    /// lifetime; tasks at 2026-07-28 report no progress, so this does
-    /// nothing in them.
+    /// sent one. At 2025-11-25 the token stays valid until the task reaches a
+    /// terminal status, after which this throws ``MCPError/requestFinished``;
+    /// tasks at 2026-07-28 report no progress, so this does nothing in them.
     public func reportProgress(_ progress: Double, total: Double? = nil, message: String? = nil) async throws {
         try await self.progress?(progress, total, message)
     }
@@ -989,7 +1006,9 @@ public struct TaskContext: Sendable {
     ///   rules for tools; `CancellationError` when the task is cancelled.
     public func requestInput(_ requests: [String: InputRequest]) async throws -> [String: InputResponse] {
         try Server.checkInputRequests(
-            requests, method: handlerContext.method ?? CallTool.name, declared: handlerContext.clientCapabilities)
+            requests,
+            method: handlerContext.method.isEmpty ? CallTool.name : handlerContext.method,
+            declared: handlerContext.clientCapabilities)
         if let taskID, let manager {
             return try await manager.requestInput(taskID, requests)
         }
@@ -1002,11 +1021,41 @@ public struct TaskContext: Sendable {
     }
 
     /// Asks the user for input with a form elicitation.
-    public func elicit(
-        message: String, requestedSchema: Elicitation.RequestedSchema = .init()
+    public func requestElicitation(
+        message: String,
+        requestedSchema: Elicitation.RequestedSchema = .init(),
+        meta: Metadata? = nil
     ) async throws -> CreateElicitation.Result {
         let key = "elicitation"
-        let responses = try await requestInput([key: .elicitation(message: message, requestedSchema: requestedSchema)])
+        let responses = try await requestInput([
+            key: .elicitation(.form(.init(message: message, requestedSchema: requestedSchema, meta: meta)))
+        ])
+        guard let result = responses[key]?.elicitation else {
+            throw MCPError.internalError("The client returned no elicitation result")
+        }
+        return result
+    }
+
+    /// Directs the user to `url` with a URL-mode elicitation.
+    public func requestElicitation(
+        message: String,
+        url: URL,
+        elicitationID: String,
+        meta: Metadata? = nil
+    ) async throws -> CreateElicitation.Result {
+        let key = "elicitation"
+        let responses = try await requestInput([
+            key: .elicitation(
+                .url(
+                    .init(
+                        message: message,
+                        url: url.absoluteString,
+                        elicitationID: elicitationID,
+                        meta: meta
+                    )
+                )
+            )
+        ])
         guard let result = responses[key]?.elicitation else {
             throw MCPError.internalError("The client returned no elicitation result")
         }
@@ -1081,28 +1130,61 @@ extension Server.HandlerContext {
         var plain = self
         plain.taskRuntime = nil
         plain.inputBridge = nil
-        plain.progressReporter = nil
+        let inlineContext = plain
+        let inlineProgress: ProgressReporter? =
+            server != nil
+            ? { @Sendable progress, total, message in
+                try await inlineContext.reportProgress(progress, total: total, message: message)
+            }
+            : nil
         guard let runtime = taskRuntime, runtime.accepted, let protocolVersion else {
             return try await body(
                 TaskContext(
-                    taskID: nil, handlerContext: plain, manager: nil, bridge: inputBridge, progress: progressReporter))
+                    taskID: nil, handlerContext: inlineContext, manager: nil, bridge: inputBridge,
+                    progress: inlineProgress))
         }
         guard
             let record = try await runtime.manager.create(
-                context: self, method: method ?? CallTool.name, protocolVersion: protocolVersion,
-                requestedTTL: runtime.requestedTTL, ttl: timeToLive, pollInterval: pollInterval)
+                context: self,
+                method: method.isEmpty ? CallTool.name : method,
+                protocolVersion: protocolVersion,
+                requestedTTL: runtime.requestedTTL,
+                ttl: timeToLive,
+                pollInterval: pollInterval)
         else {
             if runtime.support == .required || runtime.generation == .v1 {
                 throw MCPError.internalError("Too many tasks are running; try again later")
             }
             return try await body(
                 TaskContext(
-                    taskID: nil, handlerContext: plain, manager: nil, bridge: inputBridge, progress: progressReporter))
+                    taskID: nil, handlerContext: inlineContext, manager: nil, bridge: inputBridge,
+                    progress: inlineProgress))
         }
+        let taskLifetime = await runtime.manager.lifetime(for: record.id)
         await runtime.created?(record)
+        let taskProgress: ProgressReporter?
+        if runtime.generation == .v1 {
+            let token = meta?.progressToken
+            let serverRef = self.server
+            taskProgress = { [weak serverRef] progress, total, message in
+                try taskLifetime.check()
+                try Task.checkCancellation()
+                guard let token else { return }
+                guard let serverRef else { throw MCPError.notConnected }
+                try await serverRef.sendTaskProgress(
+                    token: token,
+                    progress: progress,
+                    total: total,
+                    message: message,
+                    lifetime: taskLifetime
+                )
+            }
+        } else {
+            taskProgress = nil
+        }
         let context = TaskContext(
-            taskID: record.id, handlerContext: plain, manager: runtime.manager, bridge: nil,
-            progress: runtime.generation == .v1 ? progressReporter : nil)
+            taskID: record.id, handlerContext: inlineContext, manager: runtime.manager, bridge: nil,
+            progress: taskProgress)
         await runtime.manager.start(record.id, body, context: context)
         return CallTool.Result.creating(record.snapshot(detailed: false))
     }

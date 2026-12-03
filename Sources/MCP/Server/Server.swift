@@ -4,6 +4,7 @@ import struct Foundation.Data
 import struct Foundation.Date
 import class Foundation.JSONDecoder
 import class Foundation.JSONEncoder
+import struct Foundation.URL
 
 /// Model Context Protocol server
 public actor Server {
@@ -422,6 +423,12 @@ public actor Server {
     private var registeredCancellationHandler = false
     /// Pending request tasks (for cancellation support)
     private var pendingRequestTasks: [ID: Task<Response<AnyMethod>, Error>] = [:]
+    /// Lifetime state for each pending request, cancelled alongside its handler task.
+    private var pendingRequestLifetimes: [ID: RequestLifetime] = [:]
+    /// In-flight notification sends started from a request's `HandlerContext`, by request ID.
+    private var activeContextSends: [ID: Int] = [:]
+    /// Waiters draining `activeContextSends` before writing the request's response.
+    private var contextSendWaiters: [ID: [CheckedContinuation<Void, Never>]] = [:]
     /// Requests received whose handler task is not registered yet, and
     /// whether `notifications/cancelled` arrived for them meanwhile.
     private var startingRequests: [ID: Bool] = [:]
@@ -926,6 +933,9 @@ public actor Server {
         connectionGeneration += 1
         let handlerTasks = pendingRequestTasks
         pendingRequestTasks = [:]
+        let handlerLifetimes = pendingRequestLifetimes
+        pendingRequestLifetimes = [:]
+        for lifetime in handlerLifetimes.values { lifetime.cancel() }
         for handler in handlerTasks.values { handler.cancel() }
         startingRequests = [:]
 
@@ -1023,85 +1033,6 @@ public actor Server {
     var stopWaiterCount: Int { stopWaiters.count }
 
     // MARK: - Request Context
-
-    /// Per-dispatch context the SDK attaches to the currently executing handler.
-    ///
-    /// Exposed via the ``Server/currentHandlerContext`` task-local so method
-    /// handlers can observe the originating HTTP request (headers, auth, path,
-    /// body) without changing the `withMethodHandler` signature.
-    public struct HandlerContext: Sendable {
-        /// The JSON-RPC request id of the in-flight request. SDK-internal use
-        /// (e.g. transports closing an SSE stream mid-call per SEP-1699).
-        package let id: ID
-
-        /// The originating HTTP request, from the transport's
-        /// ``Transport/httpRequest(for:)``. `nil` for transports that don't
-        /// carry HTTP context (stdio, in-memory) or for handlers reached off the
-        /// dispatch path.
-        public let httpContext: HTTPRequest?
-
-        /// The protocol version of the request: from its `_meta` for stateless
-        /// requests, otherwise the version negotiated by `initialize`.
-        public let protocolVersion: String?
-
-        /// The capabilities the client declared for this request, or at
-        /// `initialize` for handshake connections.
-        public let clientCapabilities: Client.Capabilities?
-
-        /// The client implementation, if it identified itself.
-        public let clientInfo: Client.Info?
-
-        /// The lowest log level the client wants for this request. Stateless
-        /// requests that omit it receive no log notifications.
-        public let logLevel: LogLevel?
-
-        /// Whether the request is a self-contained 2026-07-28 request.
-        public let isStateless: Bool
-
-        /// The method of the request; `nil` for a context made by the application.
-        var method: String?
-
-        /// How the request may run as a task; set for `tools/call` on a
-        /// server with ``Server/withTasks(_:)``.
-        var taskRuntime: TaskRuntime?
-
-        /// Sends input requests to the client during the request; set on
-        /// connections that allow server requests.
-        var inputBridge: InputBridge?
-
-        /// Sends progress for the request's progress token; set when it has one.
-        var progressReporter: ProgressReporter?
-
-        /// The feature profile of ``protocolVersion``.
-        public var profile: ProtocolProfile? { protocolVersion.map(Version.profile(for:)) }
-
-        /// Creates a context, for example to test a handler that reads
-        /// ``Server/currentHandlerContext`` without a connection:
-        ///
-        /// ```swift
-        /// let context = Server.HandlerContext(id: 1, httpContext: nil, isStateless: true)
-        /// let result = try await Server.$currentHandlerContext.withValue(context) {
-        ///     try await handler(params)
-        /// }
-        /// ```
-        public init(
-            id: ID,
-            httpContext: HTTPRequest?,
-            protocolVersion: String? = nil,
-            clientCapabilities: Client.Capabilities? = nil,
-            clientInfo: Client.Info? = nil,
-            logLevel: LogLevel? = nil,
-            isStateless: Bool = false
-        ) {
-            self.id = id
-            self.httpContext = httpContext
-            self.protocolVersion = protocolVersion
-            self.clientCapabilities = clientCapabilities
-            self.clientInfo = clientInfo
-            self.logLevel = logLevel
-            self.isStateless = isStateless
-        }
-    }
 
     /// The handler context for the currently executing method handler.
     ///
@@ -1685,12 +1616,14 @@ public actor Server {
     /// Sends input requests to a client before 2026-07-28, concurrently.
     /// Cancelling the calling task cancels the requests still outstanding.
     /// `relatedTask` adds related-task metadata to each request.
-    private func fulfill(_ requests: [String: InputRequest], relatedTask: String? = nil) async throws
-        -> [String: InputResponse]
-    {
+    private func fulfill(
+        _ requests: [String: InputRequest],
+        relatedTask: String? = nil,
+        context: HandlerContext? = nil
+    ) async throws -> [String: InputResponse] {
         try await withThrowingTaskGroup(of: (String, InputResponse).self) { group in
             for (key, request) in requests {
-                group.addTask { (key, try await self.fulfill(request, relatedTask: relatedTask)) }
+                group.addTask { (key, try await self.fulfill(request, relatedTask: relatedTask, context: context)) }
             }
             var responses: [String: InputResponse] = [:]
             for try await (key, response) in group {
@@ -1700,7 +1633,11 @@ public actor Server {
         }
     }
 
-    private func fulfill(_ request: InputRequest, relatedTask: String?) async throws -> InputResponse {
+    private func fulfill(
+        _ request: InputRequest,
+        relatedTask: String?,
+        context: HandlerContext?
+    ) async throws -> InputResponse {
         var meta: Metadata?
         if let relatedTask {
             meta = Metadata()
@@ -1708,14 +1645,16 @@ public actor Server {
         }
         switch request {
         case .elicitation(let params):
-            return .elicitation(try await ask(CreateElicitation.request(params, meta: meta)))
+            return .elicitation(try await ask(CreateElicitation.request(params, meta: meta), context: context))
         case .sampling(let params):
-            return .sampling(try await ask(CreateSamplingMessage.request(params, meta: meta)))
+            return .sampling(try await ask(CreateSamplingMessage.request(params, meta: meta), context: context))
         case .listRoots:
-            return .roots(try await ask(ListRoots.request(meta: meta)))
+            return .roots(try await ask(ListRoots.request(meta: meta), context: context))
         case .unknown(let method, let params):
             return .unknown(
-                try await ask(Request<UnknownInputRequest>(method: method, params: params, meta: meta)))
+                try await ask(
+                    Request<UnknownInputRequest>(method: method, params: params, meta: meta),
+                    context: context))
         }
     }
 
@@ -1730,10 +1669,11 @@ public actor Server {
     /// Sends one bridged request to the client. A client error fails the
     /// carrier with -32603; a failure of the connection is thrown as it is;
     /// cancellation withdraws the request.
-    private func ask<M: Method>(_ request: Request<M>) async throws -> M.Result {
+    private func ask<M: Method>(_ request: Request<M>, context: HandlerContext? = nil) async throws -> M.Result {
         try Task.checkCancellation()
-        let relatedRequestID = Server.currentHandlerContext?.id
-        let task = try send(request)
+        try context?.lifetime.check()
+        let relatedRequestID = context?.requestID ?? Server.currentHandlerContext?.id
+        let task = try send(request, context: context)
         do {
             return try await result(
                 of: task, withdrawing: request.id, relatedTo: relatedRequestID,
@@ -1745,11 +1685,17 @@ public actor Server {
 
     /// Sends a request to the client and waits for its result. Cancelling the
     /// caller withdraws the request: the client gets `notifications/cancelled`.
-    private func sendAndAwait<M: Method>(_ request: Request<M>, cancellationReason: String) async throws -> M.Result {
+    private func sendAndAwait<M: Method>(
+        _ request: Request<M>,
+        context: HandlerContext? = nil,
+        cancellationReason: String
+    ) async throws -> M.Result {
         try Task.checkCancellation()
-        let relatedRequestID = Server.currentHandlerContext?.id
+        try context?.lifetime.check()
+        let relatedRequestID = context?.requestID ?? Server.currentHandlerContext?.id
         return try await result(
-            of: send(request), withdrawing: request.id, relatedTo: relatedRequestID, reason: cancellationReason)
+            of: send(request, context: context), withdrawing: request.id, relatedTo: relatedRequestID,
+            reason: cancellationReason)
     }
 
     /// Waits for the result of the request `id` names; cancelling the caller
@@ -1785,10 +1731,10 @@ public actor Server {
         beforeRegisteringOutgoingRequest = hook
     }
 
-    /// Whether `error` is the transport's, not the client's answer.
+    /// Whether `error` is local or the transport's, not the client's answer.
     private static func isConnectionFailure(_ error: MCPError) -> Bool {
         switch error {
-        case .connectionClosed, .transportError: return true
+        case .connectionClosed, .transportError, .notConnected, .requestFinished: return true
         default: return false
         }
     }
@@ -1918,6 +1864,243 @@ public actor Server {
         }
         try await connection.send(
             notificationData, options: TransportSendOptions(relatedRequestID: Server.currentHandlerContext?.id))
+    }
+
+    // MARK: - Context Operations
+
+    private func beginContextSend(for id: ID) {
+        activeContextSends[id, default: 0] += 1
+    }
+
+    private func endContextSend(for id: ID) {
+        let remaining = (activeContextSends[id] ?? 1) - 1
+        if remaining <= 0 {
+            activeContextSends.removeValue(forKey: id)
+            if let waiters = contextSendWaiters.removeValue(forKey: id) {
+                for waiter in waiters {
+                    waiter.resume()
+                }
+            }
+        } else {
+            activeContextSends[id] = remaining
+        }
+    }
+
+    private func drainContextSends(for id: ID) async {
+        while (activeContextSends[id] ?? 0) > 0 {
+            await withCheckedContinuation { continuation in
+                contextSendWaiters[id, default: []].append(continuation)
+            }
+        }
+    }
+
+    func checkContextActive(_ context: HandlerContext) throws {
+        try Task.checkCancellation()
+        try context.lifetime.check()
+        guard connection != nil else {
+            throw MCPError.notConnected
+        }
+    }
+
+    func notifyFromContext<N: Notification>(
+        _ notification: Message<N>,
+        context: HandlerContext
+    ) async throws {
+        try Task.checkCancellation()
+        try context.lifetime.check()
+        guard let connection else {
+            throw MCPError.notConnected
+        }
+
+        let notificationData = try encoder.encode(notification)
+        if let event = SubscriptionEvent(notification) {
+            publish(event, to: nil)
+            let sessionlessHandshake = isSessionless && !context.isStateless
+            guard isInitialized || sessionlessHandshake else { return }
+        }
+        beginContextSend(for: context.requestID)
+        defer { endContextSend(for: context.requestID) }
+        try await connection.send(
+            notificationData,
+            options: TransportSendOptions(relatedRequestID: context.requestID)
+        )
+    }
+
+    func sendTaskProgress(
+        token: ProgressToken,
+        progress: Double,
+        total: Double?,
+        message: String?,
+        lifetime: RequestLifetime
+    ) async throws {
+        try lifetime.check()
+        try Task.checkCancellation()
+        guard let connection else {
+            throw MCPError.notConnected
+        }
+        let notification = ProgressNotification.message(
+            .init(progressToken: token, progress: progress, total: total, message: message)
+        )
+        let data = try encoder.encode(notification)
+        try await connection.send(data, options: TransportSendOptions(relatedRequestID: nil))
+    }
+
+    func logFromContext(
+        level: LogLevel,
+        logger: String?,
+        data: Value,
+        context: HandlerContext
+    ) async throws {
+        try Task.checkCancellation()
+        try context.lifetime.check()
+        guard connection != nil else {
+            throw MCPError.notConnected
+        }
+        if context.isStateless {
+            guard let minimum = context.logLevel, level >= minimum else { return }
+        } else if let minimum = clientLogLevel, level < minimum {
+            return
+        }
+        let notification = LogMessageNotification.message(
+            .init(level: level, logger: logger, data: data)
+        )
+        try await notifyFromContext(notification, context: context)
+    }
+
+    func requestInputFromContext(
+        _ requests: [String: InputRequest],
+        context: HandlerContext
+    ) async throws -> [String: InputResponse] {
+        try Task.checkCancellation()
+        try context.lifetime.check()
+        guard connection != nil else {
+            throw MCPError.notConnected
+        }
+        if context.profile?.allowsServerRequests == false {
+            let method = requests.sorted(by: { $0.key < $1.key }).first?.value.method ?? "input"
+            throw MCPError.invalidRequest(
+                "\(method) cannot be sent at protocol version \(context.protocolVersion ?? ""): return an input-required result"
+            )
+        }
+        guard !requests.isEmpty else { return [:] }
+        try Self.checkInputRequests(
+            requests,
+            method: context.method.isEmpty ? CallTool.name : context.method,
+            declared: context.clientCapabilities,
+            checkingCapabilities: context.clientCapabilities != nil || !isSessionless
+        )
+        return try await fulfill(requests, context: context)
+    }
+
+    func requestFormElicitationFromContext(
+        message: String,
+        requestedSchema: Elicitation.RequestedSchema,
+        meta: Metadata?,
+        context: HandlerContext
+    ) async throws -> CreateElicitation.Result {
+        try Task.checkCancellation()
+        try context.lifetime.check()
+        guard connection != nil else {
+            throw MCPError.notConnected
+        }
+        if let refusal = serverRequestRefusal(CreateElicitation.name, context: context) {
+            throw MCPError.invalidRequest(refusal)
+        }
+        try validateClientCapability("Form elicitation", context: context) { capabilities in
+            guard let elicitation = capabilities.elicitation else { return false }
+            return elicitation.form != nil || elicitation.url == nil
+        }
+        let request = CreateElicitation.request(
+            .form(.init(message: message, requestedSchema: requestedSchema, meta: meta))
+        )
+        return try await sendAndAwait(
+            request, context: context, cancellationReason: Self.stoppedWaitingReason)
+    }
+
+    func requestURLElicitationFromContext(
+        message: String,
+        url: URL,
+        elicitationID: String,
+        meta: Metadata?,
+        context: HandlerContext
+    ) async throws -> CreateElicitation.Result {
+        try Task.checkCancellation()
+        try context.lifetime.check()
+        guard connection != nil else {
+            throw MCPError.notConnected
+        }
+        if let refusal = serverRequestRefusal(CreateElicitation.name, context: context) {
+            throw MCPError.invalidRequest(refusal)
+        }
+        try validateClientCapability("URL elicitation", context: context) {
+            $0.elicitation?.url != nil
+        }
+        let request = CreateElicitation.request(
+            .url(
+                .init(
+                    message: message,
+                    url: url.absoluteString,
+                    elicitationID: elicitationID,
+                    meta: meta
+                )
+            )
+        )
+        return try await sendAndAwait(
+            request, context: context, cancellationReason: Self.stoppedWaitingReason)
+    }
+
+    func requestSamplingFromContext(
+        messages: [Sampling.Message],
+        modelPreferences: Sampling.ModelPreferences?,
+        systemPrompt: String?,
+        includeContext: Sampling.ContextInclusion?,
+        temperature: Double?,
+        maxTokens: Int,
+        stopSequences: [String]?,
+        tools: [Tool]?,
+        toolChoice: CreateSamplingMessage.ToolChoice?,
+        meta: Metadata?,
+        context: HandlerContext
+    ) async throws -> CreateSamplingMessage.Result {
+        try Task.checkCancellation()
+        try context.lifetime.check()
+        guard connection != nil else {
+            throw MCPError.notConnected
+        }
+        if let refusal = serverRequestRefusal(CreateSamplingMessage.name, context: context) {
+            throw MCPError.invalidRequest(refusal)
+        }
+        let params = CreateSamplingMessage.Parameters(
+            messages: messages,
+            modelPreferences: modelPreferences,
+            systemPrompt: systemPrompt,
+            includeContext: includeContext,
+            temperature: temperature,
+            maxTokens: maxTokens,
+            stopSequences: stopSequences,
+            meta: meta,
+            tools: tools,
+            toolChoice: toolChoice
+        )
+        try validateClientCapability(\.sampling, "Sampling", context: context)
+        if params.usesTools {
+            try validateClientCapability("Sampling with tools", evenIfNotStrict: true, context: context) {
+                $0.sampling?.tools != nil
+            }
+        }
+        if params.usesContext {
+            try validateClientCapability("Sampling with context", context: context) {
+                $0.sampling?.context != nil
+            }
+        }
+        if let problem = params.toolMessageProblem() {
+            throw MCPError.invalidParams(problem)
+        }
+        return try await sendAndAwait(
+            CreateSamplingMessage.request(params),
+            context: context,
+            cancellationReason: Self.stoppedWaitingReason
+        )
     }
 
     // MARK: - Subscriptions (2026-07-28)
@@ -2108,19 +2291,20 @@ public actor Server {
     }
 
     /// Send a request to the client and return a Task for the response
-    func send<M: Method>(_ request: Request<M>) throws -> Task<M.Result, Error> {
+    func send<M: Method>(_ request: Request<M>, context: HandlerContext? = nil) throws -> Task<M.Result, Error> {
+        try context?.lifetime.check()
         guard let connection = connection else {
             throw MCPError.notConnected
         }
 
-        if let refusal = serverRequestRefusal(M.name) {
+        if let refusal = serverRequestRefusal(M.name, context: context) {
             throw MCPError.invalidRequest(refusal)
         }
 
         let requestData = try encoder.encode(request)
-        let relatedRequestID = Server.currentHandlerContext?.id
+        let relatedRequestID = context?.requestID ?? Server.currentHandlerContext?.id
         let generation = connectionGeneration
-        let warning = unassociatedRequestWarning(M.name)
+        let warning = unassociatedRequestWarning(M.name, relatedTo: relatedRequestID)
 
         outgoingRequestPhases[request.id] = .unsent
         inFlightSendCount += 1
@@ -2146,6 +2330,14 @@ public actor Server {
                         // Withdrawn before it was registered.
                         continuation.resume(throwing: CancellationError())
                         return
+                    }
+                    if let context {
+                        do {
+                            try context.lifetime.check()
+                        } catch {
+                            continuation.resume(throwing: error)
+                            return
+                        }
                     }
                     // Add pending response before sending
                     self.addPendingResponse(
@@ -2199,7 +2391,12 @@ public actor Server {
     /// handshake revision, is at 2026-07-28, which has no server-to-client
     /// requests (SEP-2260); and a sessionless transport has no stream outside a
     /// request, so the request would wait for an answer that never comes.
-    private func serverRequestRefusal(_ method: String) -> String? {
+    private func serverRequestRefusal(_ method: String, context: HandlerContext? = nil) -> String? {
+        if let context {
+            guard context.profile?.allowsServerRequests == false else { return nil }
+            return
+                "\(method) cannot be sent at protocol version \(context.protocolVersion ?? ""): return an input-required result"
+        }
         if let context = Server.currentHandlerContext {
             guard context.profile?.allowsServerRequests == false else { return nil }
             return "\(method) cannot be sent at protocol version \(context.protocolVersion ?? "")"
@@ -2228,9 +2425,9 @@ public actor Server {
     /// the request is sent anyway. `ping` and `roots/list` are not checked: at
     /// 2025-11-25 a server can ask for roots after
     /// `notifications/roots/list_changed`.
-    private func unassociatedRequestWarning(_ method: String) -> String? {
+    private func unassociatedRequestWarning(_ method: String, relatedTo relatedRequestID: ID?) -> String? {
         guard method == CreateSamplingMessage.name || method == CreateElicitation.name else { return nil }
-        if let id = Server.currentHandlerContext?.id, pendingRequestTasks[id] != nil { return nil }
+        if let id = relatedRequestID, pendingRequestTasks[id] != nil { return nil }
         guard unassociatedRequestMethods.insert(method).inserted else { return nil }
         return "\(method) was sent while the server handled no client request. SEP-2260 requires "
             + "this request to belong to a client request: send it from the handler of the request "
@@ -2847,6 +3044,7 @@ public actor Server {
             untrackStarting()
             return nil
         }
+        let lifetime = RequestLifetime()
         var dispatchContext: HandlerContext
         switch era {
         case .handshake where isSessionless:
@@ -2854,19 +3052,38 @@ public actor Server {
             // `MCP-Protocol-Version` header says which revision it uses.
             let header = httpContext?.value(forHeader: HTTPHeaderName.protocolVersion)
             dispatchContext = HandlerContext(
-                id: request.id, httpContext: httpContext,
+                server: self,
+                lifetime: lifetime,
+                requestID: request.id,
+                method: request.method,
+                meta: request.meta,
+                httpRequest: httpContext,
                 protocolVersion: header.flatMap { Version.handshake.contains($0) ? $0 : nil },
                 clientCapabilities: nil,
-                clientInfo: nil)
+                clientInfo: nil,
+                logLevel: nil,
+                isStateless: false)
         case .handshake:
             dispatchContext = HandlerContext(
-                id: request.id, httpContext: httpContext,
+                server: self,
+                lifetime: lifetime,
+                requestID: request.id,
+                method: request.method,
+                meta: request.meta,
+                httpRequest: httpContext,
                 protocolVersion: protocolVersion,
                 clientCapabilities: clientCapabilities,
-                clientInfo: clientInfo)
+                clientInfo: clientInfo,
+                logLevel: nil,
+                isStateless: false)
         case .stateless(let info):
             dispatchContext = HandlerContext(
-                id: request.id, httpContext: httpContext,
+                server: self,
+                lifetime: lifetime,
+                requestID: request.id,
+                method: request.method,
+                meta: request.meta,
+                httpRequest: httpContext,
                 protocolVersion: info.protocolVersion,
                 clientCapabilities: info.clientCapabilities,
                 clientInfo: info.clientInfo,
@@ -2874,18 +3091,11 @@ public actor Server {
                 isStateless: true)
             servedStatelessRequest = true
         }
-        dispatchContext.method = request.method
-        if let token = request.meta?.progressToken {
-            dispatchContext.progressReporter = { [weak self] progress, total, message in
-                try await self?.notify(
-                    ProgressNotification.message(
-                        .init(progressToken: token, progress: progress, total: total, message: message)))
-            }
-        }
         if !dispatchContext.isStateless {
+            let bridgeContext = dispatchContext
             dispatchContext.inputBridge = { [weak self] requests in
-                guard let self else { throw MCPError.internalError("Server is gone") }
-                return try await self.fulfill(requests)
+                guard let self else { throw MCPError.notConnected }
+                return try await self.fulfill(requests, context: bridgeContext)
             }
         }
         let taskManager = request.method == CallTool.name ? taskManager : nil
@@ -2999,10 +3209,12 @@ public actor Server {
             }
         }
 
-        // Store the handler task for potential cancellation
+        // Store the handler task and lifetime for potential cancellation
         pendingRequestTasks[request.id] = handlerTask
+        pendingRequestLifetimes[request.id] = lifetime
         if startingRequests.removeValue(forKey: request.id) == true {
             // `notifications/cancelled` arrived before the task was registered.
+            lifetime.cancel()
             handlerTask.cancel()
         }
 
@@ -3016,12 +3228,17 @@ public actor Server {
             if isListenStream { listenRequests[request.id] = nil }
             if generation == connectionGeneration, pendingRequestTasks[request.id] == handlerTask {
                 pendingRequestTasks.removeValue(forKey: request.id)
+                pendingRequestLifetimes.removeValue(forKey: request.id)
             }
         }
-        defer { release() }
+        defer {
+            lifetime.finish()
+            release()
+        }
 
         do {
             let response = try await handlerTask.value
+            lifetime.finish()
             // Cancelled after it created a task: no one will learn the task's id.
             if handlerTask.isCancelled, let manager = taskManager,
                 case .success(let value) = response.result,
@@ -3036,6 +3253,10 @@ public actor Server {
             // The handler returned although it was cancelled: the receiver of
             // `notifications/cancelled` SHOULD NOT send a response for the
             // cancelled request (2025-11-25 basic/utilities/cancellation).
+            if handlerTask.isCancelled { return nil }
+
+            await drainContextSends(for: request.id)
+            guard generation == connectionGeneration else { return nil }
             if handlerTask.isCancelled { return nil }
 
             if sendResponse {
@@ -3056,13 +3277,18 @@ public actor Server {
 
             return response
         } catch is CancellationError {
+            lifetime.finish()
             // Request was cancelled, don't send a response per MCP spec
             return nil
         } catch {
+            lifetime.finish()
             guard generation == connectionGeneration else { return nil }
             // This should not happen as errors are caught in the task
             let mcpError = error as? MCPError ?? MCPError.internalError(error.localizedDescription)
             let response = AnyMethod.response(id: request.id, error: mcpError)
+
+            await drainContextSends(for: request.id)
+            guard generation == connectionGeneration else { return nil }
 
             if sendResponse {
                 release()
@@ -3313,21 +3539,23 @@ public actor Server {
     /// Throws an error if the server is configured to be strict and the capability is not supported.
     private func validateClientCapability<T>(
         _ keyPath: KeyPath<Client.Capabilities, T?>,
-        _ name: String
+        _ name: String,
+        context: HandlerContext? = nil
     )
         throws
     {
-        try validateClientCapability(name) { $0[keyPath: keyPath] != nil }
+        try validateClientCapability(name, context: context) { $0[keyPath: keyPath] != nil }
     }
 
     /// Throws -32601 when the client did not declare a capability. Checks only
     /// in strict mode, unless `evenIfNotStrict` is set.
     private func validateClientCapability(
-        _ name: String, evenIfNotStrict: Bool = false,
+        _ name: String, evenIfNotStrict: Bool = false, context: HandlerContext? = nil,
         _ isDeclared: (Client.Capabilities) -> Bool
     ) throws {
         guard configuration.isStrict || evenIfNotStrict else { return }
-        guard let capabilities = Server.currentHandlerContext?.clientCapabilities
+        guard let capabilities = context?.clientCapabilities
+            ?? Server.currentHandlerContext?.clientCapabilities
             ?? clientCapabilities
         else {
             // A sessionless handshake request carries no capabilities:
@@ -3482,6 +3710,7 @@ public actor Server {
     /// registers. Returns `false` for a request that is unknown or complete.
     private func cancelRequestHandler(id: ID) -> Bool {
         if let task = pendingRequestTasks.removeValue(forKey: id) {
+            pendingRequestLifetimes.removeValue(forKey: id)?.cancel()
             task.cancel()
             return true
         }

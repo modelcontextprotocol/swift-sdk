@@ -72,7 +72,7 @@ func callTaskTool(_ params: CallTool.Parameters) async throws -> CallTool.Result
     case "confirm_delete":
         let filename = arguments["filename"]?.stringValue ?? "the file"
         return try await Server.runAsTask { task in
-            let answer = try await task.elicit(message: "Delete \(filename)?", requestedSchema: confirmSchema)
+            let answer = try await task.requestElicitation(message: "Delete \(filename)?", requestedSchema: confirmSchema)
             let confirmed = answer.action == .accept && answer.content?["confirm"]?.boolValue == true
             return text(confirmed ? "Deleted \(filename)" : "Kept \(filename)")
         }

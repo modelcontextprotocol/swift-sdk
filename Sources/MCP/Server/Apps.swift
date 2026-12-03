@@ -151,17 +151,3 @@ extension Server {
         return self
     }
 }
-
-extension Server.HandlerContext {
-    /// The MCP Apps settings that the client declares; `nil` when it does not
-    /// declare the extension.
-    ///
-    /// A server can give its views only to clients that render them. At
-    /// 2026-07-28 a list that varies with the declared capabilities should not
-    /// be shared between clients: give it the ``CacheScope/private`` cache
-    /// scope. It is simpler to give tools their ``Tool/ui`` for every client,
-    /// with meaningful `content` for clients without views.
-    public var clientUISettings: UIExtensionSettings? {
-        UIExtensionSettings(extensions: clientCapabilities?.extensions)
-    }
-}

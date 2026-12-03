@@ -431,7 +431,7 @@ private func makeTaskServer(
             return .init(content: [.text(text: "sync")])
         case "ask":
             return try await Server.runAsTask { task in
-                let answer = try await task.elicit(message: "Name?")
+                let answer = try await task.requestElicitation(message: "Name?")
                 return .init(content: [.text(text: answer.content?["name"]?.stringValue ?? "?")])
             }
         case "askTwice":

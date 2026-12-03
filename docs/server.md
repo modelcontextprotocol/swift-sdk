@@ -891,7 +891,7 @@ func makeReportServer(tasks: TaskManager = TaskManager()) async -> Server {
         guard params.name == "report" else { throw MCPError.invalidParams("Unknown tool: \(params.name)") }
         return try await Server.runAsTask { task in
             await task.setStatusMessage("Collecting data")
-            let answer = try await task.elicit(
+            let answer = try await task.requestElicitation(
                 message: "Include drafts?",
                 requestedSchema: .init(properties: ["drafts": ["type": "boolean"]], requiredProperties: ["drafts"]))
             try await task.reportProgress(1, total: 1)
