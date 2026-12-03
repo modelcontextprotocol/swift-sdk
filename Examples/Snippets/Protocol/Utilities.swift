@@ -60,7 +60,7 @@ func reportProgress() async throws -> [String] {
     let server = Server(name: "example", version: "1.0.0", capabilities: .init(tools: .init()))
     // snippet: progress-server
     await server.withMethodHandler(CallTool.self) { params in
-        if let token = params._meta?.progressToken {
+        if let token = params.meta?.progressToken {
             for step in 1...3 {
                 try await server.notify(
                     ProgressNotification.message(

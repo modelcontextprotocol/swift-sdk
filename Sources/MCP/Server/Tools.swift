@@ -22,7 +22,15 @@ public struct Tool: Hashable, Codable, Sendable {
     /// The tool output schema, defining expected output structure
     public let outputSchema: Value?
     /// Metadata fields for the tool (see spec for _meta usage)
-    public var _meta: Metadata?
+    public var meta: Metadata?
+
+    /// Renamed to ``meta``.
+    @available(*, unavailable, renamed: "meta")
+    public var _meta: Metadata? {
+        get { fatalError() }
+        set { fatalError() }
+    }
+
     /// How the tool runs: whether it may run as a task. Sent to clients at
     /// protocol 2025-11-25 only; the server reads it at every revision.
     public var execution: Execution?
@@ -114,7 +122,7 @@ public struct Tool: Hashable, Codable, Sendable {
         annotations: Annotations = nil,
         outputSchema: Value? = nil,
         icons: [Icon]? = nil,
-        _meta: Metadata? = nil,
+        meta: Metadata? = nil,
         execution: Execution? = nil
     ) {
         self.name = name
@@ -123,7 +131,7 @@ public struct Tool: Hashable, Codable, Sendable {
         self.inputSchema = inputSchema
         self.outputSchema = outputSchema
         self.annotations = annotations
-        self._meta = _meta
+        self.meta = meta
         self.icons = icons
         self.execution = execution
     }
@@ -139,13 +147,13 @@ public struct Tool: Hashable, Codable, Sendable {
     /// the containing result.
     public enum Content: Hashable, Codable, Sendable {
         /// Text content
-        case text(text: String, annotations: Resource.Annotations? = nil, _meta: Metadata? = nil)
+        case text(text: String, annotations: Resource.Annotations? = nil, meta: Metadata? = nil)
         /// Image content: the image's bytes, sent base64-encoded in `data`, and its MIME type.
-        case image(_ data: Data, mimeType: String, annotations: Resource.Annotations? = nil, _meta: Metadata? = nil)
+        case image(_ data: Data, mimeType: String, annotations: Resource.Annotations? = nil, meta: Metadata? = nil)
         /// Audio content: the audio's bytes, sent base64-encoded in `data`, and its MIME type.
-        case audio(_ data: Data, mimeType: String, annotations: Resource.Annotations? = nil, _meta: Metadata? = nil)
+        case audio(_ data: Data, mimeType: String, annotations: Resource.Annotations? = nil, meta: Metadata? = nil)
         /// Embedded resource content (EmbeddedResource from spec)
-        case resource(resource: Resource.Content, annotations: Resource.Annotations? = nil, _meta: Metadata? = nil)
+        case resource(resource: Resource.Content, annotations: Resource.Annotations? = nil, meta: Metadata? = nil)
         /// Resource link
         case resourceLink(
             uri: String, name: String, title: String? = nil, description: String? = nil,
@@ -160,8 +168,8 @@ public struct Tool: Hashable, Codable, Sendable {
         /// and number formatting may change.
         case unknown(type: String, Value)
 
-        /// Replaced by ``image(_:mimeType:annotations:_meta:)``.
-        @available(*, unavailable, message: "Pass Data directly with .image(_:mimeType:annotations:_meta:) instead")
+        /// Replaced by ``image(_:mimeType:annotations:meta:)``.
+        @available(*, unavailable, message: "Pass Data directly with .image(_:mimeType:annotations:meta:) instead")
         public static func image(
             data: String,
             mimeType: String,
@@ -171,8 +179,8 @@ public struct Tool: Hashable, Codable, Sendable {
             fatalError()
         }
 
-        /// Replaced by ``audio(_:mimeType:annotations:_meta:)``.
-        @available(*, unavailable, message: "Pass Data directly with .audio(_:mimeType:annotations:_meta:) instead")
+        /// Replaced by ``audio(_:mimeType:annotations:meta:)``.
+        @available(*, unavailable, message: "Pass Data directly with .audio(_:mimeType:annotations:meta:) instead")
         public static func audio(
             data: String,
             mimeType: String,
@@ -196,7 +204,7 @@ public struct Tool: Hashable, Codable, Sendable {
             case annotations
             case mimeType
             case data
-            case _meta
+            case meta = "_meta"
         }
 
         public init(from decoder: Decoder) throws {
@@ -207,25 +215,25 @@ public struct Tool: Hashable, Codable, Sendable {
             case "text":
                 let text = try container.decode(String.self, forKey: .text)
                 let annotations = try container.decodeIfPresent(Resource.Annotations.self, forKey: .annotations)
-                let _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-                self = .text(text: text, annotations: annotations, _meta: _meta)
+                let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
+                self = .text(text: text, annotations: annotations, meta: meta)
             case "image":
                 let data = try container.decodeBase64(forKey: .data)
                 let mimeType = try container.decode(String.self, forKey: .mimeType)
                 let annotations = try container.decodeIfPresent(Resource.Annotations.self, forKey: .annotations)
-                let _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-                self = .image(data, mimeType: mimeType, annotations: annotations, _meta: _meta)
+                let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
+                self = .image(data, mimeType: mimeType, annotations: annotations, meta: meta)
             case "audio":
                 let data = try container.decodeBase64(forKey: .data)
                 let mimeType = try container.decode(String.self, forKey: .mimeType)
                 let annotations = try container.decodeIfPresent(Resource.Annotations.self, forKey: .annotations)
-                let _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-                self = .audio(data, mimeType: mimeType, annotations: annotations, _meta: _meta)
+                let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
+                self = .audio(data, mimeType: mimeType, annotations: annotations, meta: meta)
             case "resource":
                 let resourceContent = try container.decode(Resource.Content.self, forKey: .resource)
                 let annotations = try container.decodeIfPresent(Resource.Annotations.self, forKey: .annotations)
-                let _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-                self = .resource(resource: resourceContent, annotations: annotations, _meta: _meta)
+                let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
+                self = .resource(resource: resourceContent, annotations: annotations, meta: meta)
             case "resource_link":
                 let uri = try container.decode(String.self, forKey: .uri)
                 let name = try container.decode(String.self, forKey: .name)
@@ -250,28 +258,28 @@ public struct Tool: Hashable, Codable, Sendable {
             var container = encoder.container(keyedBy: CodingKeys.self)
 
             switch self {
-            case .text(let text, let annotations, let _meta):
+            case .text(let text, let annotations, let meta):
                 try container.encode("text", forKey: .type)
                 try container.encode(text, forKey: .text)
                 try container.encodeIfPresent(annotations, forKey: .annotations)
-                try container.encodeIfPresent(_meta, forKey: ._meta)
-            case .image(let data, let mimeType, let annotations, let _meta):
+                try container.encodeIfPresent(meta, forKey: .meta)
+            case .image(let data, let mimeType, let annotations, let meta):
                 try container.encode("image", forKey: .type)
                 try container.encodeBase64(data, forKey: .data)
                 try container.encode(mimeType, forKey: .mimeType)
                 try container.encodeIfPresent(annotations, forKey: .annotations)
-                try container.encodeIfPresent(_meta, forKey: ._meta)
-            case .audio(let data, let mimeType, let annotations, let _meta):
+                try container.encodeIfPresent(meta, forKey: .meta)
+            case .audio(let data, let mimeType, let annotations, let meta):
                 try container.encode("audio", forKey: .type)
                 try container.encodeBase64(data, forKey: .data)
                 try container.encode(mimeType, forKey: .mimeType)
                 try container.encodeIfPresent(annotations, forKey: .annotations)
-                try container.encodeIfPresent(_meta, forKey: ._meta)
-            case .resource(let resourceContent, let annotations, let _meta):
+                try container.encodeIfPresent(meta, forKey: .meta)
+            case .resource(let resourceContent, let annotations, let meta):
                 try container.encode("resource", forKey: .type)
                 try container.encode(resourceContent, forKey: .resource)
                 try container.encodeIfPresent(annotations, forKey: .annotations)
-                try container.encodeIfPresent(_meta, forKey: ._meta)
+                try container.encodeIfPresent(meta, forKey: .meta)
             case .resourceLink(
                 let uri, let name, let title, let description, let mimeType, let annotations):
                 try container.encode("resource_link", forKey: .type)
@@ -295,7 +303,7 @@ public struct Tool: Hashable, Codable, Sendable {
         case outputSchema
         case annotations
         case icons
-        case _meta
+        case meta = "_meta"
         case execution
     }
 
@@ -309,7 +317,7 @@ public struct Tool: Hashable, Codable, Sendable {
         annotations =
             try container.decodeIfPresent(Tool.Annotations.self, forKey: .annotations) ?? .init()
         icons = try container.decodeIfPresent([Icon].self, forKey: .icons)
-        _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+        meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
         execution = try? container.decodeIfPresent(Execution.self, forKey: .execution)
     }
 
@@ -324,7 +332,7 @@ public struct Tool: Hashable, Codable, Sendable {
             try container.encode(annotations, forKey: .annotations)
         }
         try container.encodeIfPresent(icons, forKey: .icons)
-        try container.encodeIfPresent(_meta, forKey: ._meta)
+        try container.encodeIfPresent(meta, forKey: .meta)
         try container.encodeIfPresent(execution, forKey: .execution)
     }
 
@@ -467,7 +475,15 @@ public enum ListTools: Method {
         /// The cursor of the next page, or `nil` on the last page.
         public let nextCursor: String?
         /// Optional metadata about this result
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
+
         /// How long the result may be reused, in milliseconds (SEP-2549).
         public var ttlMs: Int?
         /// Who may reuse the result (SEP-2549).
@@ -477,26 +493,28 @@ public enum ListTools: Method {
         public init(
             tools: [Tool],
             nextCursor: String? = nil,
-            _meta: Metadata? = nil,
+            meta: Metadata? = nil,
             ttlMs: Int? = nil,
             cacheScope: CacheScope? = nil
         ) {
             self.tools = tools
             self.nextCursor = nextCursor
-            self._meta = _meta
+            self.meta = meta
             self.ttlMs = ttlMs
             self.cacheScope = cacheScope
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
-            case tools, nextCursor, _meta, ttlMs, cacheScope
+            case tools, nextCursor
+            case meta = "_meta"
+            case ttlMs, cacheScope
         }
 
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(tools, forKey: .tools)
             try container.encodeIfPresent(nextCursor, forKey: .nextCursor)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
+            try container.encodeIfPresent(meta, forKey: .meta)
             try container.encodeIfPresent(ttlMs, forKey: .ttlMs)
             try container.encodeIfPresent(cacheScope, forKey: .cacheScope)
         }
@@ -505,7 +523,7 @@ public enum ListTools: Method {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             tools = try container.decode([Tool].self, forKey: .tools)
             nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor)
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
@@ -523,7 +541,11 @@ public enum CallTool: Method {
         ///
         /// If `progressToken` is specified, the caller is requesting out-of-band
         /// progress notifications for this request.
-        public let _meta: Metadata?
+        public let meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? { fatalError() }
 
         /// The name of the tool to call.
         public let name: String
@@ -551,7 +573,7 @@ public enum CallTool: Method {
             requestState: String? = nil,
             task: TaskMetadata? = nil
         ) {
-            self._meta = meta
+            self.meta = meta
             self.name = name
             self.arguments = arguments
             self.inputResponses = inputResponses
@@ -560,7 +582,7 @@ public enum CallTool: Method {
         }
 
         private enum CodingKeys: String, CodingKey {
-            case _meta
+            case meta = "_meta"
             case name
             case arguments
             case inputResponses
@@ -570,7 +592,7 @@ public enum CallTool: Method {
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             name = try container.decode(String.self, forKey: .name)
             arguments = try container.decodeIfPresent([String: Value].self, forKey: .arguments)
             inputResponses = try MRTR.decodeInputResponses(container, forKey: .inputResponses)
@@ -580,7 +602,7 @@ public enum CallTool: Method {
 
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
+            try container.encodeIfPresent(meta, forKey: .meta)
             try container.encode(name, forKey: .name)
             try container.encodeIfPresent(arguments, forKey: .arguments)
             try container.encodeIfPresent(inputResponses, forKey: .inputResponses)
@@ -590,7 +612,7 @@ public enum CallTool: Method {
     }
 
     /// The result of a tool call: its content; at 2026-07-28, a request for
-    /// more input (see `inputRequired(_:requestState:_meta:)`); or the task
+    /// more input (see `inputRequired(_:requestState:meta:)`); or the task
     /// that runs the call (see ``task``).
     public struct Result: Hashable, Codable, Sendable {
         /// The unstructured content of the result.
@@ -602,7 +624,14 @@ public enum CallTool: Method {
         /// An error the tool reports is a result, not a JSON-RPC error. `nil` means `false`.
         public let isError: Bool?
         /// Optional metadata about this result
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
 
         /// Requests the client must fulfill before the call can finish,
         /// keyed by names the server chooses (SEP-2322).
@@ -624,12 +653,12 @@ public enum CallTool: Method {
             content: [Tool.Content] = [],
             structuredContent: Value? = nil,
             isError: Bool? = nil,
-            _meta: Metadata? = nil
+            meta: Metadata? = nil
         ) {
             self.content = content
             self.structuredContent = structuredContent
             self.isError = isError
-            self._meta = _meta
+            self.meta = meta
         }
 
         /// Creates a result whose structured content is `structuredContent` encoded as JSON.
@@ -639,14 +668,14 @@ public enum CallTool: Method {
             content: [Tool.Content] = [],
             structuredContent: Output,
             isError: Bool? = nil,
-            _meta: Metadata? = nil
+            meta: Metadata? = nil
         ) throws {
             let encoded = try Value(structuredContent)
             self.init(
                 content: content,
                 structuredContent: Optional.some(encoded),
                 isError: isError,
-                _meta: _meta
+                meta: meta
             )
         }
 
@@ -658,9 +687,9 @@ public enum CallTool: Method {
         public static func inputRequired(
             _ requests: [String: InputRequest]? = nil,
             requestState: String? = nil,
-            _meta: Metadata? = nil
+            meta: Metadata? = nil
         ) -> Result {
-            var result = Result(_meta: _meta)
+            var result = Result(meta: meta)
             result.inputRequests = requests
             result.requestState = requestState
             result.declaredResultType = .inputRequired
@@ -671,7 +700,7 @@ public enum CallTool: Method {
         static func creating(_ task: TaskSnapshot) -> Result {
             var result = Result()
             result.task = task.withoutOutcome
-            if task.generation == .v2 { result.task?._meta = nil }
+            if task.generation == .v2 { result.task?.meta = nil }
             result.declaredResultType = task.generation == .v2 ? .task : nil
             return result
         }
@@ -685,7 +714,8 @@ public enum CallTool: Method {
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
-            case content, structuredContent, isError, _meta
+            case content, structuredContent, isError
+            case meta = "_meta"
             case resultType, inputRequests, requestState, task
         }
 
@@ -695,15 +725,15 @@ public enum CallTool: Method {
                 case .v2:
                     // Flat: the task's members beside `resultType`.
                     var flat = task
-                    flat._meta = nil
+                    flat.meta = nil
                     try flat.encode(to: encoder)
                     var container = encoder.container(keyedBy: CodingKeys.self)
                     try container.encode(ResultType.task, forKey: .resultType)
-                    try container.encodeIfPresent(_meta, forKey: ._meta)
+                    try container.encodeIfPresent(meta, forKey: .meta)
                 case .v1:
                     var container = encoder.container(keyedBy: CodingKeys.self)
                     try container.encode(task, forKey: .task)
-                    try container.encodeIfPresent(_meta, forKey: ._meta)
+                    try container.encodeIfPresent(meta, forKey: .meta)
                 }
                 return
             }
@@ -712,20 +742,20 @@ public enum CallTool: Method {
                 try container.encode(resultType, forKey: .resultType)
                 try container.encodeIfPresent(inputRequests, forKey: .inputRequests)
                 try container.encodeIfPresent(requestState, forKey: .requestState)
-                try container.encodeIfPresent(_meta, forKey: ._meta)
+                try container.encodeIfPresent(meta, forKey: .meta)
                 return
             }
             try container.encode(content, forKey: .content)
             try container.encodeIfPresent(structuredContent, forKey: .structuredContent)
             try container.encodeIfPresent(isError, forKey: .isError)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
+            try container.encodeIfPresent(meta, forKey: .meta)
         }
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             declaredResultType = MRTR.declared(
                 try container.decodeIfPresent(ResultType.self, forKey: .resultType))
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             if declaredResultType == .task || (declaredResultType == nil && container.contains(.task)
                 && !container.contains(.content))
             {
@@ -735,7 +765,7 @@ public enum CallTool: Method {
                     declaredResultType == .task
                     ? try TaskSnapshot(from: decoder).withoutOutcome
                     : try container.decode(TaskSnapshot.self, forKey: .task)
-                if declaredResultType == .task { task?._meta = nil }
+                if declaredResultType == .task { task?.meta = nil }
                 content = []
                 structuredContent = nil
                 isError = nil

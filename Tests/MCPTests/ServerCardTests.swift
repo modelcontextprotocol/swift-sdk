@@ -200,7 +200,7 @@ struct ServerCardFormatTests {
     func mismatches() {
         var meta = Metadata()
         meta.serverInfo = .init(name: "com.example/weather", version: "1.3.0", title: "Weather")
-        let live = ServerDiscover.Result(supportedVersions: ["2026-07-28"], capabilities: .init(), _meta: meta)
+        let live = ServerDiscover.Result(supportedVersions: ["2026-07-28"], capabilities: .init(), meta: meta)
         let found = validCard.mismatches(with: live)
         #expect(found.map(\.field) == [.version, .protocolVersion])
         #expect(found.first?.card == "1.2.0" && found.first?.server == "1.3.0")
@@ -274,7 +274,7 @@ struct ServerCardValidatorTests {
         var card = validCard
         var meta = Metadata()
         meta.fields["ratio"] = .double(.infinity)
-        card._meta = meta
+        card.meta = meta
         #expect { _ = try ServerCardValidator(card: card) } throws: {
             ($0 as? ServerCardError)?.reason == .invalidCard
         }

@@ -29,7 +29,7 @@ struct MetaFieldsTests {
             title: "Kanban Board",
             description: "Display kanban widget",
             inputSchema: try Value(["type": "object"]),
-            _meta: meta
+            meta: meta
         )
 
         let data = try JSONEncoder().encode(tool)
@@ -42,7 +42,7 @@ struct MetaFieldsTests {
 
         let decoded = try JSONDecoder().decode(Tool.self, from: data)
         #expect(
-            decoded._meta?["vendor.example/outputTemplate"]
+            decoded.meta?["vendor.example/outputTemplate"]
                 == .string("ui://widget/kanban-board.html")
         )
     }
@@ -57,7 +57,7 @@ struct MetaFieldsTests {
             name: "invoke",
             description: "Invoke tool",
             inputSchema: [:],
-            _meta: meta
+            meta: meta
         )
 
         let data = try JSONEncoder().encode(tool)
@@ -66,7 +66,7 @@ struct MetaFieldsTests {
         #expect(metaObject?["vendor.example/toolInvocation/invoking"] as? Bool == true)
 
         let decoded = try JSONDecoder().decode(Tool.self, from: data)
-        #expect(decoded._meta?["vendor.example/toolInvocation/invoking"] == .bool(true))
+        #expect(decoded.meta?["vendor.example/toolInvocation/invoking"] == .bool(true))
     }
 
     @Test("Resource content encodes meta")
@@ -79,7 +79,7 @@ struct MetaFieldsTests {
             "<div>Widget</div>",
             uri: "ui://widget/kanban-board.html",
             mimeType: "text/html",
-            _meta: meta
+            meta: meta
         )
 
         let data = try JSONEncoder().encode(content)
@@ -89,7 +89,7 @@ struct MetaFieldsTests {
         #expect(metaObject?["vendor.example/widgetPrefersBorder"] as? Bool == true)
 
         let decoded = try JSONDecoder().decode(Resource.Content.self, from: data)
-        #expect(decoded._meta?["vendor.example/widgetPrefersBorder"] == .bool(true))
+        #expect(decoded.meta?["vendor.example/widgetPrefersBorder"] == .bool(true))
     }
 
     @Test("Initialize.Result encoding with meta")
@@ -101,7 +101,7 @@ struct MetaFieldsTests {
             capabilities: Server.Capabilities(),
             serverInfo: Server.Info(name: "test", version: "1.0"),
             instructions: "Test server",
-            _meta: meta
+            meta: meta
         )
 
         let data = try JSONEncoder().encode(result)
@@ -111,7 +111,7 @@ struct MetaFieldsTests {
         #expect(metaObject?["vendor.example/build"] as? String == "v1.0.0")
 
         let decoded = try JSONDecoder().decode(Initialize.Result.self, from: data)
-        #expect(decoded._meta?["vendor.example/build"] == .string("v1.0.0"))
+        #expect(decoded.meta?["vendor.example/build"] == .string("v1.0.0"))
     }
 
     @Test("ListTools.Result encoding with meta")
@@ -127,7 +127,7 @@ struct MetaFieldsTests {
         let result = ListTools.Result(
             tools: [tool],
             nextCursor: "page2",
-            _meta: meta
+            meta: meta
         )
 
         let data = try JSONEncoder().encode(result)
@@ -137,7 +137,7 @@ struct MetaFieldsTests {
         #expect(metaObject?["vendor.example/page"] as? Int == 1)
 
         let decoded = try JSONDecoder().decode(ListTools.Result.self, from: data)
-        #expect(decoded._meta?["vendor.example/page"] == .int(1))
+        #expect(decoded.meta?["vendor.example/page"] == .int(1))
     }
 
     @Test("CallTool.Result encoding with meta")
@@ -147,7 +147,7 @@ struct MetaFieldsTests {
         let result = CallTool.Result(
             content: [.text(text: "Result data")],
             isError: false,
-            _meta: meta
+            meta: meta
         )
 
         let data = try JSONEncoder().encode(result)
@@ -157,7 +157,7 @@ struct MetaFieldsTests {
         #expect(metaObject?["vendor.example/executionTime"] as? Int == 150)
 
         let decoded = try JSONDecoder().decode(CallTool.Result.self, from: data)
-        #expect(decoded._meta?["vendor.example/executionTime"] == .int(150))
+        #expect(decoded.meta?["vendor.example/executionTime"] == .int(150))
     }
 
     @Test("ListResources.Result encoding with meta")
@@ -174,7 +174,7 @@ struct MetaFieldsTests {
         let result = ListResources.Result(
             resources: [resource],
             nextCursor: nil,
-            _meta: meta
+            meta: meta
         )
 
         let data = try JSONEncoder().encode(result)
@@ -184,7 +184,7 @@ struct MetaFieldsTests {
         #expect(metaObject["vendor.example/cacheControl"] as? String == "max-age=3600")
 
         let decoded = try JSONDecoder().decode(ListResources.Result.self, from: data)
-        #expect(decoded._meta?["vendor.example/cacheControl"] == Value.string("max-age=3600"))
+        #expect(decoded.meta?["vendor.example/cacheControl"] == Value.string("max-age=3600"))
     }
 
     @Test("ReadResource.Result encoding with meta")
@@ -193,7 +193,7 @@ struct MetaFieldsTests {
 
         let result = ReadResource.Result(
             contents: [.text("file contents", uri: "file://test.txt")],
-            _meta: meta
+            meta: meta
         )
 
         let data = try JSONEncoder().encode(result)
@@ -203,7 +203,7 @@ struct MetaFieldsTests {
         #expect(metaObject?["vendor.example/encoding"] as? String == "utf-8")
 
         let decoded = try JSONDecoder().decode(ReadResource.Result.self, from: data)
-        #expect(decoded._meta?["vendor.example/encoding"] == .string("utf-8"))
+        #expect(decoded.meta?["vendor.example/encoding"] == .string("utf-8"))
     }
 
     @Test("ListPrompts.Result encoding with meta")
@@ -218,7 +218,7 @@ struct MetaFieldsTests {
         let result = ListPrompts.Result(
             prompts: [prompt],
             nextCursor: nil,
-            _meta: meta
+            meta: meta
         )
 
         let data = try JSONEncoder().encode(result)
@@ -228,7 +228,7 @@ struct MetaFieldsTests {
         #expect(metaObject?["vendor.example/category"] as? String == "system")
 
         let decoded = try JSONDecoder().decode(ListPrompts.Result.self, from: data)
-        #expect(decoded._meta?["vendor.example/category"] == .string("system"))
+        #expect(decoded.meta?["vendor.example/category"] == .string("system"))
     }
 
     @Test("GetPrompt.Result encoding with meta")
@@ -240,7 +240,7 @@ struct MetaFieldsTests {
         let result = GetPrompt.Result(
             description: "A test prompt",
             messages: [message],
-            _meta: meta
+            meta: meta
         )
 
         let data = try JSONEncoder().encode(result)
@@ -250,7 +250,7 @@ struct MetaFieldsTests {
         #expect(metaObject["vendor.example/version"] as? Int == 2)
 
         let decoded = try JSONDecoder().decode(GetPrompt.Result.self, from: data)
-        #expect(decoded._meta?["vendor.example/version"] == Value.int(2))
+        #expect(decoded.meta?["vendor.example/version"] == Value.int(2))
     }
 
     @Test("CreateSamplingMessage.Result encoding with meta")
@@ -262,7 +262,7 @@ struct MetaFieldsTests {
             stopReason: .endTurn,
             role: .assistant,
             content: .text("Hello!"),
-            _meta: meta
+            meta: meta
         )
 
         let data = try JSONEncoder().encode(result)
@@ -272,7 +272,7 @@ struct MetaFieldsTests {
         #expect(metaObject?["vendor.example/model-version"] as? String == "gpt-4-0613")
 
         let decoded = try JSONDecoder().decode(CreateSamplingMessage.Result.self, from: data)
-        #expect(decoded._meta?["vendor.example/model-version"] == .string("gpt-4-0613"))
+        #expect(decoded.meta?["vendor.example/model-version"] == .string("gpt-4-0613"))
     }
 
     @Test("CreateElicitation.Result encoding with meta")
@@ -282,7 +282,7 @@ struct MetaFieldsTests {
         let result = CreateElicitation.Result(
             action: .accept,
             content: ["response": .string("user input")],
-            _meta: meta
+            meta: meta
         )
 
         let data = try JSONEncoder().encode(result)
@@ -292,6 +292,196 @@ struct MetaFieldsTests {
         #expect(metaObject?["vendor.example/timestamp"] as? Int == 1_640_000_000)
 
         let decoded = try JSONDecoder().decode(CreateElicitation.Result.self, from: data)
-        #expect(decoded._meta?["vendor.example/timestamp"] == .int(1_640_000_000))
+        #expect(decoded.meta?["vendor.example/timestamp"] == .int(1_640_000_000))
+    }
+
+    struct MetaWireCase: Sendable, CustomTestStringConvertible {
+        let testDescription: String
+        let isEnvelope: Bool
+        let encodeAndVerifyRoundTrip: @Sendable () throws -> Value
+
+        init<T: Codable & Equatable & Sendable>(
+            _ name: String,
+            isEnvelope: Bool = false,
+            make: @escaping @Sendable (Metadata) -> T
+        ) {
+            self.testDescription = name
+            self.isEnvelope = isEnvelope
+            self.encodeAndVerifyRoundTrip = {
+                let meta = Metadata(additionalFields: ["k": .string("v")])
+                let original = make(meta)
+                let data = try JSONEncoder().encode(original)
+                let decoded = try JSONDecoder().decode(T.self, from: data)
+                #expect(decoded == original, "Round-trip equality failed for \(name)")
+                return try JSONDecoder().decode(Value.self, from: data)
+            }
+        }
+    }
+
+    static let metaWireCases: [MetaWireCase] = [
+        MetaWireCase("ServerDiscover.Result") {
+            ServerDiscover.Result(
+                supportedVersions: [Version.v2026_07_28],
+                capabilities: .init(),
+                meta: $0
+            )
+        },
+        MetaWireCase("Initialize.Result") {
+            Initialize.Result(
+                protocolVersion: Version.v2025_11_25,
+                capabilities: .init(),
+                serverInfo: .init(name: "s", version: "1"),
+                meta: $0
+            )
+        },
+        MetaWireCase("Request<Ping>", isEnvelope: true) {
+            Ping.request(id: .number(1), meta: $0)
+        },
+        MetaWireCase("Message<InitializedNotification>", isEnvelope: true) {
+            Message<InitializedNotification>(
+                method: InitializedNotification.name,
+                params: Empty(),
+                meta: $0
+            )
+        },
+        MetaWireCase("ServerCard") {
+            ServerCard(name: "com.example/s", version: "1.0.0", description: "Server", meta: $0)
+        },
+        MetaWireCase("Skill") {
+            Skill(uri: "skill://s/SKILL.md", frontmatter: ["name": "s"], resources: .dynamic, meta: $0)
+        },
+        MetaWireCase("ListSkills.Result") {
+            ListSkills.Result(skills: [], meta: $0)
+        },
+        MetaWireCase("GetSkill.Result") {
+            GetSkill.Result(
+                skill: Skill(uri: "skill://s/SKILL.md", frontmatter: ["name": "s"], resources: .dynamic),
+                meta: $0
+            )
+        },
+        MetaWireCase("ReadResourceDirectory.Result") {
+            ReadResourceDirectory.Result(resources: [], meta: $0)
+        },
+        MetaWireCase("SubscriptionsListen.Result") {
+            SubscriptionsListen.Result(meta: $0)
+        },
+        MetaWireCase("TaskSnapshot") {
+            TaskSnapshot(
+                taskId: "t1",
+                status: .working,
+                createdAt: "2026-01-01T00:00:00Z",
+                lastUpdatedAt: "2026-01-01T00:00:00Z",
+                meta: $0
+            )
+        },
+        MetaWireCase("GetTask.Parameters") {
+            GetTask.Parameters(taskId: "t1", meta: $0)
+        },
+        MetaWireCase("UpdateTask.Parameters") {
+            UpdateTask.Parameters(taskId: "t1", inputResponses: [:], meta: $0)
+        },
+        MetaWireCase("CancelTask.Parameters") {
+            CancelTask.Parameters(taskId: "t1", meta: $0)
+        },
+        MetaWireCase("GetTaskPayload.Parameters") {
+            GetTaskPayload.Parameters(taskId: "t1", meta: $0)
+        },
+        MetaWireCase("ListTasks.Result") {
+            ListTasks.Result(tasks: [], meta: $0)
+        },
+        MetaWireCase("CreateElicitation.Parameters.FormParameters") {
+            CreateElicitation.Parameters.FormParameters(message: "Enter", meta: $0)
+        },
+        MetaWireCase("CreateElicitation.Parameters.URLParameters") {
+            CreateElicitation.Parameters.URLParameters(
+                message: "Auth",
+                url: "https://example.com",
+                elicitationId: "e1",
+                meta: $0
+            )
+        },
+        MetaWireCase("CreateElicitation.Result") {
+            CreateElicitation.Result(action: .accept, meta: $0)
+        },
+        MetaWireCase("Root") {
+            Root(uri: "file:///tmp", meta: $0)
+        },
+        MetaWireCase("ListRoots.Result") {
+            ListRoots.Result(roots: [], meta: $0)
+        },
+        MetaWireCase("Sampling.Message") {
+            Sampling.Message.user(.text("hi"), meta: $0)
+        },
+        MetaWireCase("Sampling.ToolUseContent") {
+            Sampling.ToolUseContent(id: "u1", name: "t", input: [:], meta: $0)
+        },
+        MetaWireCase("Sampling.ToolResultContent") {
+            Sampling.ToolResultContent(toolUseId: "u1", content: [.text("ok")], meta: $0)
+        },
+        MetaWireCase("CreateSamplingMessage.Parameters") {
+            CreateSamplingMessage.Parameters(messages: [.user(.text("hi"))], maxTokens: 10, meta: $0)
+        },
+        MetaWireCase("CreateSamplingMessage.Result") {
+            CreateSamplingMessage.Result(model: "m", role: .assistant, content: .text("hi"), meta: $0)
+        },
+        MetaWireCase("Complete.Result") {
+            Complete.Result(completion: .init(values: ["a"]), meta: $0)
+        },
+        MetaWireCase("Prompt") {
+            Prompt(name: "p", meta: $0)
+        },
+        MetaWireCase("ListPrompts.Result") {
+            ListPrompts.Result(prompts: [], meta: $0)
+        },
+        MetaWireCase("GetPrompt.Result") {
+            GetPrompt.Result(messages: [], meta: $0)
+        },
+        MetaWireCase("Resource") {
+            Resource(name: "r", uri: "file:///r", meta: $0)
+        },
+        MetaWireCase("Resource.Content") {
+            Resource.Content.text("hi", uri: "file:///r", meta: $0)
+        },
+        MetaWireCase("Resource.Template") {
+            Resource.Template(uriTemplate: "file:///{id}", name: "t", meta: $0)
+        },
+        MetaWireCase("ListResources.Result") {
+            ListResources.Result(resources: [], meta: $0)
+        },
+        MetaWireCase("ReadResource.Result") {
+            ReadResource.Result(contents: [], meta: $0)
+        },
+        MetaWireCase("ListResourceTemplates.Result") {
+            ListResourceTemplates.Result(templates: [], meta: $0)
+        },
+        MetaWireCase("Tool") {
+            Tool(name: "t", description: "d", inputSchema: ["type": "object"], meta: $0)
+        },
+        MetaWireCase("ListTools.Result") {
+            ListTools.Result(tools: [], meta: $0)
+        },
+        MetaWireCase("CallTool.Parameters") {
+            CallTool.Parameters(name: "t", meta: $0)
+        },
+        MetaWireCase("CallTool.Result") {
+            CallTool.Result(content: [.text(text: "ok")], meta: $0)
+        },
+    ]
+
+    @Test(
+        "Every public type with meta encodes as wire _meta and round-trips",
+        arguments: MetaFieldsTests.metaWireCases
+    )
+    func testAllMetaTypesEncodeAsWireMeta(_ testCase: MetaWireCase) throws {
+        let encoded = try testCase.encodeAndVerifyRoundTrip()
+        if testCase.isEnvelope {
+            expectWire(encoded, matches: ["params": ["_meta": ["k": "v"]]])
+            expectWireLacks(encoded, "meta")
+            let params = try #require(encoded.objectValue?["params"])
+            expectWireLacks(params, "meta")
+        } else {
+            expectWire(encoded, matches: ["_meta": ["k": "v"]])
+            expectWireLacks(encoded, "meta")
+        }
     }
 }

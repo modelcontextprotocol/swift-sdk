@@ -65,7 +65,7 @@ struct WireGoldenTests {
         let server = await makeServer()
         let seen = MetaRecorder()
         await server.withMethodHandler(CallTool.self) { params in
-            await seen.record(params._meta)
+            await seen.record(params.meta)
             return .init(content: [])
         }
         let wire = WireExchange(server: server)

@@ -171,7 +171,7 @@ replaced after the successor's ack and reopened with backoff when it fails.
 
 Other 2026-07-28 foundations: `MCPError` has `data` plus `resourceNotFound(uri:)`
 (-32602), `headerMismatch` (-32020), `missingRequiredClientCapabilities` (-32021),
-`unsupportedProtocolVersion` (-32022); `Request._meta` / `Message._meta` merge into
+`unsupportedProtocolVersion` (-32022); `Request.meta` / `Message.meta` merge into
 `params._meta` (`MetaKey` + typed `Metadata` accessors in `MetaKeys.swift`);
 `extensions`/`experimental` on both capability structs; `ResultType`, `CacheScope`,
 `CacheableResult` (`Results.swift`). Golden wire tests use `Tests/MCPTests/Helpers/WireExchange.swift`.

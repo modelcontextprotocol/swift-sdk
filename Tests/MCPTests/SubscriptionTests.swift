@@ -113,13 +113,13 @@ struct SubscriptionTests {
 
         let inbox = Inbox()
         await client.onNotification(ToolListChangedNotification.self) { message in
-            await inbox.add(ToolListChangedNotification.name, message._meta?.subscriptionID)
+            await inbox.add(ToolListChangedNotification.name, message.meta?.subscriptionID)
         }
         await client.onNotification(PromptListChangedNotification.self) { message in
-            await inbox.add(PromptListChangedNotification.name, message._meta?.subscriptionID)
+            await inbox.add(PromptListChangedNotification.name, message.meta?.subscriptionID)
         }
         await client.onNotification(ResourceUpdatedNotification.self) { message in
-            await inbox.add(message.params.uri, message._meta?.subscriptionID)
+            await inbox.add(message.params.uri, message.meta?.subscriptionID)
         }
 
         let subscription = try await client.listen(
@@ -300,7 +300,7 @@ struct SubscriptionTests {
             let client = try await connect(server, mode: mode)
             let inbox = Inbox()
             await client.onNotification(ToolListChangedNotification.self) { message in
-                await inbox.add(ToolListChangedNotification.name, message._meta?.subscriptionID)
+                await inbox.add(ToolListChangedNotification.name, message.meta?.subscriptionID)
             }
             try await server.notify(ToolListChangedNotification.message())
             // A later request flushes any notification sent before it.
@@ -321,7 +321,7 @@ struct SubscriptionTests {
         meta.subscriptionID = .number(7)
         let ack = Message<SubscriptionsAcknowledgedNotification>(
             method: SubscriptionsAcknowledgedNotification.name, params: .init(notifications: filter),
-            _meta: meta)
+            meta: meta)
         expectWire(
             try Value(ack),
             matches: try wireJSON(
@@ -370,7 +370,7 @@ struct SubscriptionTests {
 
         let inbox = Inbox()
         await client.onNotification(ResourceUpdatedNotification.self) { message in
-            await inbox.add(message.params.uri, message._meta?.subscriptionID)
+            await inbox.add(message.params.uri, message.meta?.subscriptionID)
         }
         try await client.connect(transport: clientTransport)
 
@@ -402,7 +402,7 @@ struct SubscriptionTests {
 
         let inbox = Inbox()
         await client.onNotification(ResourceUpdatedNotification.self) { message in
-            await inbox.add(message.params.uri, message._meta?.subscriptionID)
+            await inbox.add(message.params.uri, message.meta?.subscriptionID)
         }
         try await client.connect(transport: clientTransport)
 
@@ -464,7 +464,7 @@ struct SubscriptionTests {
 
         let inbox = Inbox()
         await client.onNotification(ToolListChangedNotification.self) { message in
-            await inbox.add(ToolListChangedNotification.name, message._meta?.subscriptionID)
+            await inbox.add(ToolListChangedNotification.name, message.meta?.subscriptionID)
         }
         try await client.connect(transport: clientTransport)
         #expect(await eventually { await server.openSubscriptionCount == 1 })
@@ -474,7 +474,7 @@ struct SubscriptionTests {
 
         // A new handler widens the stream; the old one is closed.
         await client.onNotification(PromptListChangedNotification.self) { message in
-            await inbox.add(PromptListChangedNotification.name, message._meta?.subscriptionID)
+            await inbox.add(PromptListChangedNotification.name, message.meta?.subscriptionID)
         }
         #expect(
             await eventually {
@@ -506,7 +506,7 @@ struct SubscriptionTests {
 
         let inbox = Inbox()
         await client.onNotification(ResourceUpdatedNotification.self) { message in
-            await inbox.add(message.params.uri, message._meta?.subscriptionID)
+            await inbox.add(message.params.uri, message.meta?.subscriptionID)
         }
         try await client.subscribeToResource(uri: "test://a")
         try await client.subscribeToResource(uri: "test://a")
@@ -630,7 +630,7 @@ struct SubscriptionTests {
 
         let inbox = Inbox()
         await client.onNotification(ToolListChangedNotification.self) { message in
-            await inbox.add(message.method, message._meta?.subscriptionID)
+            await inbox.add(message.method, message.meta?.subscriptionID)
         }
         #expect(await eventually { await server.openSubscriptionCount == 1 })
         await client.onNotification(PromptListChangedNotification.self) { _ in }
@@ -858,7 +858,7 @@ struct SubscriptionTests {
 
         let inbox = Inbox()
         await client.onNotification(ResourceUpdatedNotification.self) { message in
-            await inbox.add(message.params.uri, message._meta?.subscriptionID)
+            await inbox.add(message.params.uri, message.meta?.subscriptionID)
         }
         let subscribingA = Task { try await client.subscribeToResource(uri: "test://a") }
         let first = try await transport.message(2)
@@ -967,7 +967,7 @@ struct SubscriptionTests {
 
         let inbox = Inbox()
         await first.onNotification(ResourceUpdatedNotification.self) { message in
-            await inbox.add(message.params.uri, message._meta?.subscriptionID)
+            await inbox.add(message.params.uri, message.meta?.subscriptionID)
         }
         let subscription = try await first.listen(.init(resourceSubscriptions: ["test://a"]))
         try await server.notify(ResourceUpdatedNotification.message(.init(uri: "test://a")), to: { _ in false })

@@ -93,7 +93,7 @@ struct AppWireTests {
         #expect(visibilityOnly.ui == ToolUIMeta(resourceUri: "ui://old", visibility: [.app]))
 
         tool.ui = ToolUIMeta(resourceUri: "ui://new")
-        #expect(tool._meta?.fields == ["ui": ["resourceUri": "ui://new"], "x": 1])
+        #expect(tool.meta?.fields == ["ui": ["resourceUri": "ui://new"], "x": 1])
     }
 
     @Test("Setters keep unknown keys of _meta and of _meta.ui; nil removes _meta.ui")
@@ -103,15 +103,15 @@ struct AppWireTests {
             #"{"name": "t", "inputSchema": {"type": "object"}, "_meta": {"other": true, "ui": {"future": 1, "visibility": ["app"]}}}"#
         )
         tool.ui = ToolUIMeta(resourceUri: "ui://v")
-        #expect(tool._meta?.fields == ["other": true, "ui": ["future": 1, "resourceUri": "ui://v"]])
+        #expect(tool.meta?.fields == ["other": true, "ui": ["future": 1, "resourceUri": "ui://v"]])
         tool.ui = nil
-        #expect(tool._meta?.fields == ["other": true])
+        #expect(tool.meta?.fields == ["other": true])
 
         var resource = Resource(name: "r", uri: "ui://v")
         resource.ui = UIResourceMeta(prefersBorder: false)
-        #expect(resource._meta?.fields == ["ui": ["prefersBorder": false]])
+        #expect(resource.meta?.fields == ["ui": ["prefersBorder": false]])
         resource.ui = nil
-        #expect(resource._meta == nil)
+        #expect(resource.meta == nil)
     }
 
     @Test("Resource metadata on the listing and on the content item (Metadata Location example)")
@@ -265,7 +265,7 @@ struct AppServerTests {
     {
         try UIResource(
             uri: uri, name: "weather_dashboard", description: "Interactive weather dashboard view", html: html,
-            meta: weatherMeta)
+            ui: weatherMeta)
     }
 
     private func server(
@@ -536,17 +536,17 @@ struct AppClientTests {
     @Test("The HTML and the content item's meta, as text and as a blob")
     func read() async throws {
         let (client, server) = try await connect(views: [
-            try UIResource(uri: "ui://t", name: "t", html: "<html>t</html>", meta: weatherMeta),
+            try UIResource(uri: "ui://t", name: "t", html: "<html>t</html>", ui: weatherMeta),
             try UIResource(uri: "ui://b", name: "b", body: .blob(Data("<html>é</html>".utf8))),
         ])
         defer { Task { await client.disconnect(); await server.stop() } }
         let text = try await client.readAppResource(uri: "ui://t")
         #expect(text.html == "<html>t</html>")
-        #expect(text.meta == weatherMeta)
+        #expect(text.ui == weatherMeta)
         #expect(text.contentSecurityPolicy == weatherMeta.csp?.policy())
         let blob = try await client.readAppResource(uri: "ui://b")
         #expect(blob.html == "<html>é</html>")
-        #expect(blob.meta == nil)
+        #expect(blob.ui == nil)
         #expect(blob.contentSecurityPolicy == UIResourceMeta.CSP.restrictiveDefault)
     }
 
@@ -573,8 +573,8 @@ struct AppClientTests {
         defer { Task { await client.disconnect(); await server.stop() } }
         var entry = Resource(name: "v", uri: "ui://v")
         entry.ui = weatherMeta
-        #expect(try await client.readAppResource(uri: "ui://v", listing: entry).meta == content)
-        #expect(try await client.readAppResource(uri: "ui://v").meta == content)
+        #expect(try await client.readAppResource(uri: "ui://v", listing: entry).ui == content)
+        #expect(try await client.readAppResource(uri: "ui://v").ui == content)
     }
 
     @Test("Without meta on the content item: the given listing entry, else the server's listing")
@@ -583,10 +583,10 @@ struct AppClientTests {
         defer { Task { await client.disconnect(); await server.stop() } }
         var entry = Resource(name: "v", uri: "ui://v")
         entry.ui = UIResourceMeta(domain: "given.example")
-        #expect(try await client.readAppResource(uri: "ui://v", listing: entry).meta?.domain == "given.example")
-        #expect(try await client.readAppResource(uri: "ui://v").meta == weatherMeta)
-        let otherEntry = Resource(name: "o", uri: "ui://other", _meta: entry._meta)
-        #expect(try await client.readAppResource(uri: "ui://v", listing: otherEntry).meta == weatherMeta)
+        #expect(try await client.readAppResource(uri: "ui://v", listing: entry).ui?.domain == "given.example")
+        #expect(try await client.readAppResource(uri: "ui://v").ui == weatherMeta)
+        let otherEntry = Resource(name: "o", uri: "ui://other", meta: entry.meta)
+        #expect(try await client.readAppResource(uri: "ui://v", listing: otherEntry).ui == weatherMeta)
     }
 
     @Test("A listing that fails gives the view no meta instead of failing the read")
@@ -598,7 +598,7 @@ struct AppClientTests {
         defer { Task { await client.disconnect(); await server.stop() } }
         let view = try await client.readAppResource(uri: "ui://v")
         #expect(view.html == "<html></html>")
-        #expect(view.meta == nil)
+        #expect(view.ui == nil)
         #expect(view.contentSecurityPolicy == UIResourceMeta.CSP.restrictiveDefault)
     }
 
@@ -609,7 +609,7 @@ struct AppClientTests {
                 await listingOnlyServer(server, listed: weatherMeta)
                 await server.withMethodHandler(ReadResource.self) { params in
                     var item = Resource.Content.text("<html></html>", uri: params.uri, mimeType: UIResource.mimeType)
-                    item._meta = Metadata(additionalFields: ["ui": ui])
+                    item.meta = Metadata(additionalFields: ["ui": ui])
                     return .init(contents: [item])
                 }
             }
@@ -617,9 +617,9 @@ struct AppClientTests {
             var entry = Resource(name: "v", uri: "ui://v")
             entry.ui = weatherMeta
             let given = try await client.readAppResource(uri: "ui://v", listing: entry)
-            #expect(given.meta == expected, "\(ui)")
+            #expect(given.ui == expected, "\(ui)")
             let found = try await client.readAppResource(uri: "ui://v")
-            #expect(found.meta == expected, "\(ui)")
+            #expect(found.ui == expected, "\(ui)")
             #expect(found.contentSecurityPolicy == (expected ?? .init()).contentSecurityPolicy)
         }
     }

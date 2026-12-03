@@ -20,7 +20,14 @@ public struct Prompt: Hashable, Codable, Sendable {
     /// Optional set of sized icons that the client can display in a user interface
     public var icons: [Icon]?
     /// Optional metadata about this prompt
-    public var _meta: Metadata?
+    public var meta: Metadata?
+
+    /// Renamed to ``meta``.
+    @available(*, unavailable, renamed: "meta")
+    public var _meta: Metadata? {
+        get { fatalError() }
+        set { fatalError() }
+    }
 
     /// Creates a prompt.
     public init(
@@ -36,11 +43,12 @@ public struct Prompt: Hashable, Codable, Sendable {
         self.description = description
         self.arguments = arguments
         self.icons = icons
-        self._meta = meta
+        self.meta = meta
     }
 
     private enum CodingKeys: String, CodingKey {
-        case name, title, description, arguments, icons, _meta
+        case name, title, description, arguments, icons
+        case meta = "_meta"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -50,7 +58,7 @@ public struct Prompt: Hashable, Codable, Sendable {
         try container.encodeIfPresent(description, forKey: .description)
         try container.encodeIfPresent(arguments, forKey: .arguments)
         try container.encodeIfPresent(icons, forKey: .icons)
-        try container.encodeIfPresent(_meta, forKey: ._meta)
+        try container.encodeIfPresent(meta, forKey: .meta)
     }
 
     public init(from decoder: Decoder) throws {
@@ -60,7 +68,7 @@ public struct Prompt: Hashable, Codable, Sendable {
         description = try container.decodeIfPresent(String.self, forKey: .description)
         arguments = try container.decodeIfPresent([Argument].self, forKey: .arguments)
         icons = try container.decodeIfPresent([Icon].self, forKey: .icons)
-        _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+        meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
     }
 
     /// An argument for a prompt
@@ -147,7 +155,7 @@ public struct Prompt: Hashable, Codable, Sendable {
             /// Audio content: the audio's bytes, sent base64-encoded in `data`, and its MIME type.
             case audio(_ data: Data, mimeType: String)
             /// Embedded resource content (EmbeddedResource from spec)
-            case resource(resource: Resource.Content, annotations: Resource.Annotations? = nil, _meta: Metadata? = nil)
+            case resource(resource: Resource.Content, annotations: Resource.Annotations? = nil, meta: Metadata? = nil)
             /// Resource link
             case resourceLink(uri: String, name: String, title: String? = nil, description: String? = nil, mimeType: String? = nil, annotations: Resource.Annotations? = nil)
             /// A block of a type the SDK does not know, from a later revision: its
@@ -209,7 +217,8 @@ public struct Prompt: Hashable, Codable, Sendable {
 
 extension Prompt.Message.Content: Codable {
     private enum CodingKeys: String, CodingKey {
-        case type, text, data, mimeType, resource, annotations, _meta
+        case type, text, data, mimeType, resource, annotations
+        case meta = "_meta"
         case uri, name, title, description
     }
 
@@ -232,11 +241,11 @@ extension Prompt.Message.Content: Codable {
             try container.encode("audio", forKey: .type)
             try container.encodeBase64(data, forKey: .data)
             try container.encode(mimeType, forKey: .mimeType)
-        case .resource(let resourceContent, let annotations, let _meta):
+        case .resource(let resourceContent, let annotations, let meta):
             try container.encode("resource", forKey: .type)
             try container.encode(resourceContent, forKey: .resource)
             try container.encodeIfPresent(annotations, forKey: .annotations)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
+            try container.encodeIfPresent(meta, forKey: .meta)
         case .resourceLink(let uri, let name, let title, let description, let mimeType, let annotations):
             try container.encode("resource_link", forKey: .type)
             try container.encode(uri, forKey: .uri)
@@ -269,8 +278,8 @@ extension Prompt.Message.Content: Codable {
         case "resource":
             let resourceContent = try container.decode(Resource.Content.self, forKey: .resource)
             let annotations = try container.decodeIfPresent(Resource.Annotations.self, forKey: .annotations)
-            let _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-            self = .resource(resource: resourceContent, annotations: annotations, _meta: _meta)
+            let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
+            self = .resource(resource: resourceContent, annotations: annotations, meta: meta)
         case "resource_link":
             let uri = try container.decode(String.self, forKey: .uri)
             let name = try container.decode(String.self, forKey: .name)
@@ -331,7 +340,15 @@ public enum ListPrompts: Method {
         /// The cursor of the next page, or `nil` on the last page.
         public let nextCursor: String?
         /// Optional metadata about this result
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
+
         /// How long the result may be reused, in milliseconds (SEP-2549).
         public var ttlMs: Int?
         /// Who may reuse the result (SEP-2549).
@@ -341,26 +358,28 @@ public enum ListPrompts: Method {
         public init(
             prompts: [Prompt],
             nextCursor: String? = nil,
-            _meta: Metadata? = nil,
+            meta: Metadata? = nil,
             ttlMs: Int? = nil,
             cacheScope: CacheScope? = nil
         ) {
             self.prompts = prompts
             self.nextCursor = nextCursor
-            self._meta = _meta
+            self.meta = meta
             self.ttlMs = ttlMs
             self.cacheScope = cacheScope
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
-            case prompts, nextCursor, _meta, ttlMs, cacheScope
+            case prompts, nextCursor
+            case meta = "_meta"
+            case ttlMs, cacheScope
         }
 
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(prompts, forKey: .prompts)
             try container.encodeIfPresent(nextCursor, forKey: .nextCursor)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
+            try container.encodeIfPresent(meta, forKey: .meta)
             try container.encodeIfPresent(ttlMs, forKey: .ttlMs)
             try container.encodeIfPresent(cacheScope, forKey: .cacheScope)
         }
@@ -369,7 +388,7 @@ public enum ListPrompts: Method {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             prompts = try container.decode([Prompt].self, forKey: .prompts)
             nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor)
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
@@ -431,14 +450,21 @@ public enum GetPrompt: Method {
     }
 
     /// The prompt, or, at 2026-07-28, a request for more input (see
-    /// `inputRequired(_:requestState:_meta:)`).
+    /// `inputRequired(_:requestState:meta:)`).
     public struct Result: Hashable, Codable, Sendable {
         /// A description of the prompt.
         public let description: String?
         /// The messages of the prompt, empty when the result asks for input.
         public let messages: [Prompt.Message]
         /// Optional metadata about this result
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
 
         /// Requests the client must fulfill before the prompt can be
         /// returned, keyed by names the server chooses (SEP-2322).
@@ -454,11 +480,11 @@ public enum GetPrompt: Method {
         public init(
             description: String? = nil,
             messages: [Prompt.Message],
-            _meta: Metadata? = nil
+            meta: Metadata? = nil
         ) {
             self.description = description
             self.messages = messages
-            self._meta = _meta
+            self.meta = meta
         }
 
         /// A result that asks the client for input and a retry (SEP-2322).
@@ -469,9 +495,9 @@ public enum GetPrompt: Method {
         public static func inputRequired(
             _ requests: [String: InputRequest]? = nil,
             requestState: String? = nil,
-            _meta: Metadata? = nil
+            meta: Metadata? = nil
         ) -> Result {
-            var result = Result(messages: [], _meta: _meta)
+            var result = Result(messages: [], meta: meta)
             result.inputRequests = requests
             result.requestState = requestState
             result.declaredResultType = .inputRequired
@@ -485,7 +511,8 @@ public enum GetPrompt: Method {
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
-            case description, messages, _meta
+            case description, messages
+            case meta = "_meta"
             case resultType, inputRequests, requestState
         }
 
@@ -495,19 +522,19 @@ public enum GetPrompt: Method {
                 try container.encode(resultType, forKey: .resultType)
                 try container.encodeIfPresent(inputRequests, forKey: .inputRequests)
                 try container.encodeIfPresent(requestState, forKey: .requestState)
-                try container.encodeIfPresent(_meta, forKey: ._meta)
+                try container.encodeIfPresent(meta, forKey: .meta)
                 return
             }
             try container.encodeIfPresent(description, forKey: .description)
             try container.encode(messages, forKey: .messages)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
+            try container.encodeIfPresent(meta, forKey: .meta)
         }
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             declaredResultType = MRTR.declared(
                 try container.decodeIfPresent(ResultType.self, forKey: .resultType))
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             if declaredResultType == .inputRequired {
                 inputRequests = try container.decodeIfPresent(
                     [String: InputRequest].self, forKey: .inputRequests)

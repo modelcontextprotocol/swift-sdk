@@ -93,15 +93,15 @@ struct PromptTests {
             uri: "file://test.txt",
             mimeType: "text/plain"
         )
-        let resourceContent = Prompt.Message.Content.resource(resource: textResourceContent, annotations: nil, _meta: nil)
+        let resourceContent = Prompt.Message.Content.resource(resource: textResourceContent, annotations: nil, meta: nil)
         let resourceData = try encoder.encode(resourceContent)
         let decodedResource = try decoder.decode(Prompt.Message.Content.self, from: resourceData)
-        if case .resource(let resourceData, let annotations, let _meta) = decodedResource {
+        if case .resource(let resourceData, let annotations, let meta) = decodedResource {
             #expect(resourceData.uri == "file://test.txt")
             #expect(resourceData.mimeType == "text/plain")
             #expect(resourceData.body == .text("Sample text"))
             #expect(annotations == nil)
-            #expect(_meta == nil)
+            #expect(meta == nil)
         } else {
             #expect(Bool(false), "Expected resource content")
         }
@@ -271,14 +271,14 @@ struct PromptTests {
             uri: "file://test.txt",
             mimeType: "text/plain"
         )
-        let resourceMessage: Prompt.Message = .user(.resource(resource: resourceContent, annotations: nil, _meta: nil))
+        let resourceMessage: Prompt.Message = .user(.resource(resource: resourceContent, annotations: nil, meta: nil))
         #expect(resourceMessage.role == .user)
-        if case .resource(let resource, let annotations, let _meta) = resourceMessage.content {
+        if case .resource(let resource, let annotations, let meta) = resourceMessage.content {
             #expect(resource.uri == "file://test.txt")
             #expect(resource.mimeType == "text/plain")
             #expect(resource.body == .text("Sample text"))
             #expect(annotations == nil)
-            #expect(_meta == nil)
+            #expect(meta == nil)
         } else {
             #expect(Bool(false), "Expected resource content")
         }
@@ -736,7 +736,7 @@ struct PromptIntegrationTests {
 
         let expectedMessages: [Prompt.Message] = [
             .user("Review this code:"),
-            .user(.resource(resource: resourceContent, annotations: nil, _meta: nil)),
+            .user(.resource(resource: resourceContent, annotations: nil, meta: nil)),
             .assistant("I'll review the code for you."),
         ]
 

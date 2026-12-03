@@ -64,7 +64,7 @@ decode as that kind (a result of a later kind may reuse the key), is `.unknown`.
 | Type | Added members |
 |---|---|
 | `Parameters` | `var inputResponses: [String: InputResponse]?`, `var requestState: String?` |
-| `Result` | `var inputRequests: [String: InputRequest]?`, `var requestState: String?`, `var resultType: ResultType { get }`, `static func inputRequired(_:requestState:_meta:)` |
+| `Result` | `var inputRequests: [String: InputRequest]?`, `var requestState: String?`, `var resultType: ResultType { get }`, `static func inputRequired(_:requestState:meta:)` |
 
 - `resultType` is computed. A private `declaredResultType` stores the discriminator that
   `inputRequired` sets. Without it, a result is `input_required` when `inputRequests` or
@@ -82,7 +82,7 @@ A handler asks for input like this:
 ```swift
 await server.withMethodHandler(CallTool.self) { params in
     if let answer = params.inputResponses?["confirm"]?.elicitation, answer.action == .accept {
-        return CallTool.Result(content: [.text(text: "Deployed \(params.requestState ?? "")", annotations: nil, _meta: nil)])
+        return CallTool.Result(content: [.text(text: "Deployed \(params.requestState ?? "")", annotations: nil, meta: nil)])
     }
     return .inputRequired(["confirm": .elicitation(message: "Deploy?")], requestState: "build-1234")
 }
@@ -241,7 +241,7 @@ Why sealing is on by default:
 
 Swift's choice is the Go proposal's main design: public fields on the existing result types, a
 private discriminator, a runtime check, a server bridge and an opt-out client loop. The
-discriminator is set by a static factory, `inputRequired(_:requestState:_meta:)`, because Swift
+discriminator is set by a static factory, `inputRequired(_:requestState:meta:)`, because Swift
 results are structs with `let` content.
 
 - **A separate result type (`CallTool.Result | InputRequiredResult`)**, as in the Python SDK.

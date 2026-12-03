@@ -74,7 +74,7 @@ sends the frontmatter it parsed byte for byte.
 
 ### Wire types (`Base/SkillTypes.swift`)
 
-`Skill` (`uri`, `frontmatter: [String: Value]`, `resources`, `_meta`), `SkillResource` (`uri`,
+`Skill` (`uri`, `frontmatter: [String: Value]`, `resources`, `meta`), `SkillResource` (`uri`,
 `digest`, `size`), `SkillsSettings` (`directoryRead`), `ListSkills`, `GetSkill` (both
 `CacheableResult`) and `ReadResourceDirectory`. `Skill.Resources` is `.manifest`, `.dynamic`, or
 `.unrecognized(Value)`: an entry with a bad `resources` decodes, so one bad entry does not fail a

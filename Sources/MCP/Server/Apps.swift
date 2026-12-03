@@ -6,8 +6,8 @@ import Foundation
 /// A view that a server serves: an HTML document at a `ui://` URI, with its
 /// metadata.
 ///
-/// The server lists it with ``meta`` on the `resources/list` entry, and
-/// reads it with ``meta`` on the content item, so that a host can review the
+/// The server lists it with ``ui`` on the `resources/list` entry, and
+/// reads it with ``ui`` on the content item, so that a host can review the
 /// metadata before it reads the view.
 public struct UIResource: Hashable, Sendable {
     /// The content type of a view: an HTML5 document.
@@ -24,7 +24,7 @@ public struct UIResource: Hashable, Sendable {
     /// The HTML document.
     public var body: Body
     /// The security and rendering configuration of the view.
-    public var meta: UIResourceMeta?
+    public var ui: UIResourceMeta?
 
     /// The HTML document of a view: text, or bytes sent base64-encoded.
     ///
@@ -47,7 +47,7 @@ public struct UIResource: Hashable, Sendable {
     ///   (lowercase) or has nothing after it.
     public init(
         uri: String, name: String, title: String? = nil, description: String? = nil, body: Body,
-        meta: UIResourceMeta? = nil
+        ui: UIResourceMeta? = nil
     ) throws {
         let scheme = "ui://"
         // Lowercase, as the extension writes it: views are looked up by the
@@ -60,7 +60,7 @@ public struct UIResource: Hashable, Sendable {
         self.title = title
         self.description = description
         self.body = body
-        self.meta = meta
+        self.ui = ui
     }
 
     /// Creates a view from an HTML document as text.
@@ -69,23 +69,23 @@ public struct UIResource: Hashable, Sendable {
     ///   (lowercase) or has nothing after it.
     public init(
         uri: String, name: String, title: String? = nil, description: String? = nil, html: String,
-        meta: UIResourceMeta? = nil
+        ui: UIResourceMeta? = nil
     ) throws {
-        try self.init(uri: uri, name: name, title: title, description: description, body: .text(html), meta: meta)
+        try self.init(uri: uri, name: name, title: title, description: description, body: .text(html), ui: ui)
     }
 
     /// The `resources/list` entry of the view.
     public var listing: Resource {
         var resource = Resource(
             name: name, uri: uri, title: title, description: description, mimeType: Self.mimeType)
-        resource.ui = meta
+        resource.ui = ui
         return resource
     }
 
     /// The `resources/read` content item of the view.
     public var contents: Resource.Content {
         var content = Resource.Content(uri: uri, mimeType: Self.mimeType, body: body)
-        content.ui = meta
+        content.ui = ui
         return content
     }
 }

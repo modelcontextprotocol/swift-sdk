@@ -38,7 +38,7 @@ private func makeServer(configuration: Server.Configuration = .default) async ->
             try await server.log(level: .info, data: "hello")
             return .init(content: [.text(text: "logged")])
         case "progress":
-            if let token = params._meta?.progressToken {
+            if let token = params.meta?.progressToken {
                 try await server.notify(ProgressNotification.message(.init(progressToken: token, progress: 1)))
             }
             return .init(content: [.text(text: "done")])
@@ -210,7 +210,7 @@ struct RequestLifecycleTests {
     func progressTokensMatchExactly() async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         await server.withMethodHandler(CallTool.self) { [weak server] params in
-            if params.name == "b", let token = params._meta?.progressToken {
+            if params.name == "b", let token = params.meta?.progressToken {
                 try await server?.notify(ProgressNotification.message(.init(progressToken: token, progress: 1)))
             }
             return .init(content: [.text(text: params.name)])

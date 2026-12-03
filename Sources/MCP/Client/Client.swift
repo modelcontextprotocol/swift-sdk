@@ -1301,7 +1301,7 @@ public actor Client {
             try Task.checkCancellation()
             if cancelledRoundTrips.contains(request.id) { throw CancellationError() }
             params = current.retrying(inputResponses: responses, requestState: asking.requestState) as! M.Parameters
-            let retry = Request<M>(method: M.name, params: params, _meta: request._meta)
+            let retry = Request<M>(method: M.name, params: params, meta: request.meta)
             roundTrips[request.id] = retry.id
             result = try await Self.result(of: dispatch(retry))
         }
@@ -1371,7 +1371,7 @@ public actor Client {
         var request = request
         var headers: [String: String] = [:]
         if isStateless, let version = negotiatedProtocolVersion {
-            request._meta = requestMeta(version: version, merging: request._meta)
+            request.meta = requestMeta(version: version, merging: request.meta)
             if let call = request.params as? CallTool.Parameters,
                 let parameters = toolHeaderParameters[call.name]
             {
@@ -1909,7 +1909,7 @@ public actor Client {
     private func handleBuiltIn(_ message: Message<AnyNotification>) async {
         switch message.method {
         case SubscriptionsAcknowledgedNotification.name:
-            guard let id = message._meta?.subscriptionID,
+            guard let id = message.meta?.subscriptionID,
                 let params = Self.decode(message.params, as: SubscriptionsAcknowledgedNotification.Parameters.self)
             else { return }
             acknowledge(id, params.notifications)
@@ -2254,7 +2254,7 @@ public actor Client {
         }
         guard valid.count != result.tools.count else { return result }
         return ListTools.Result(
-            tools: valid, nextCursor: result.nextCursor, _meta: result._meta,
+            tools: valid, nextCursor: result.nextCursor, meta: result.meta,
             ttlMs: result.ttlMs, cacheScope: result.cacheScope)
     }
 
@@ -2303,7 +2303,7 @@ public actor Client {
         while true {
             try ensureCurrent()
             let request = ServerDiscover.request(
-                .init(), _meta: requestMeta(version: version, merging: nil))
+                .init(), meta: requestMeta(version: version, merging: nil))
             // Only discovery runs inside the do: an error from the
             // `initialize` fallback must not be handled as a discovery error.
             let result: ServerDiscover.Result
@@ -2626,7 +2626,7 @@ public actor Client {
     ///   - meta: Optional request metadata including progress token. If `progressToken` is specified,
     ///           the caller is requesting out-of-band progress notifications for this request.
     ///           Use `onNotification(ProgressNotification.self)` to receive progress updates.
-    /// - Returns: The result: `content`, `structuredContent`, `isError` and `_meta`. `isError`
+    /// - Returns: The result: `content`, `structuredContent`, `isError` and `meta`. `isError`
     ///   means the tool ran and failed; a protocol failure is thrown.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools/#calling-tools
     public func callTool(
@@ -2903,7 +2903,7 @@ public actor Client {
             metadata: ["method": "\(message.method)"])
 
         // A replaced background stream may carry what its successor does not.
-        if let stream = message._meta?.subscriptionID, retiredNotificationStreams.contains(stream),
+        if let stream = message.meta?.subscriptionID, retiredNotificationStreams.contains(stream),
             !wantsNotification(message)
         {
             return

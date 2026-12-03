@@ -1061,7 +1061,7 @@ public actor Server {
     ///
     /// Handlers for `tools/call`, `prompts/get` and `resources/read` may
     /// return an input-required result (SEP-2322), made with
-    /// `inputRequired(_:requestState:_meta:)`. At 2026-07-28 it goes to the
+    /// `inputRequired(_:requestState:meta:)`. At 2026-07-28 it goes to the
     /// client, which retries with the responses. For earlier clients the
     /// server sends the input requests itself and calls the handler again
     /// with the responses, calling it at most 10 times, so one handler serves both.
@@ -1646,14 +1646,14 @@ public actor Server {
         }
         switch request {
         case .elicitation(let params):
-            return .elicitation(try await ask(CreateElicitation.request(params, _meta: meta)))
+            return .elicitation(try await ask(CreateElicitation.request(params, meta: meta)))
         case .sampling(let params):
-            return .sampling(try await ask(CreateSamplingMessage.request(params, _meta: meta)))
+            return .sampling(try await ask(CreateSamplingMessage.request(params, meta: meta)))
         case .listRoots:
-            return .roots(try await ask(ListRoots.request(_meta: meta)))
+            return .roots(try await ask(ListRoots.request(meta: meta)))
         case .unknown(let method, let params):
             return .unknown(
-                try await ask(Request<UnknownInputRequest>(method: method, params: params, _meta: meta)))
+                try await ask(Request<UnknownInputRequest>(method: method, params: params, meta: meta)))
         }
     }
 
@@ -2011,7 +2011,7 @@ public actor Server {
 
         let ack = Message<SubscriptionsAcknowledgedNotification>(
             method: SubscriptionsAcknowledgedNotification.name,
-            params: .init(notifications: filter), _meta: meta)
+            params: .init(notifications: filter), meta: meta)
         try await connection.send(encoder.encode(ack), options: TransportSendOptions(relatedRequestID: context.id))
 
         for await event in events {
@@ -2020,7 +2020,7 @@ public actor Server {
                 options: TransportSendOptions(relatedRequestID: context.id))
         }
         try Task.checkCancellation()
-        return SubscriptionsListen.Result(_meta: meta)
+        return SubscriptionsListen.Result(meta: meta)
     }
 
     /// After the result that closes a `subscriptions/listen` stream the
@@ -2242,7 +2242,7 @@ public actor Server {
     ///   - tools: Tools the model can use during this request. They do not
     ///     need to be tools of the server.
     ///   - toolChoice: Whether the model can, must, or must not use the tools.
-    ///   - _meta: Optional request metadata
+    ///   - meta: Optional request metadata
     /// - Returns: The sampling result containing the model used, stop reason, role, and content
     /// - Throws: ``MCPError/methodNotFound(_:)`` when the request has `tools`
     ///   or `toolChoice` and the client did not declare `sampling.tools`. In
@@ -2264,7 +2264,7 @@ public actor Server {
         stopSequences: [String]? = nil,
         tools: [Tool]? = nil,
         toolChoice: CreateSamplingMessage.ToolChoice? = nil,
-        _meta: Metadata? = nil
+        meta: Metadata? = nil
     ) async throws -> CreateSamplingMessage.Result {
         guard connection != nil else {
             throw MCPError.internalError("Server connection not initialized")
@@ -2278,7 +2278,7 @@ public actor Server {
             temperature: temperature,
             maxTokens: maxTokens,
             stopSequences: stopSequences,
-            _meta: _meta,
+            meta: meta,
             tools: tools,
             toolChoice: toolChoice
         )
@@ -2334,7 +2334,7 @@ public actor Server {
     ///   - message: The message to display to the user
     ///   - mode: The elicitation mode (form or url)
     ///   - requestedSchema: Optional JSON schema describing the expected response
-    ///   - _meta: Optional request metadata
+    ///   - meta: Optional request metadata
     /// - Returns: The elicitation result containing the action and optional content
     /// - Throws: MCPError if the request fails; `CancellationError` when the
     ///   task that awaits this method is cancelled before the client answers.
@@ -2343,7 +2343,7 @@ public actor Server {
         message: String,
         requestedSchema: Elicitation.RequestSchema,
         mode: Elicitation.Mode? = nil,
-        _meta: Metadata? = nil
+        meta: Metadata? = nil
     ) async throws -> CreateElicitation.Result {
         guard connection != nil else {
             throw MCPError.internalError("Server connection not initialized")
@@ -2357,7 +2357,7 @@ public actor Server {
                     message: message,
                     mode: mode,
                     requestedSchema: requestedSchema,
-                    _meta: _meta
+                    meta: meta
                 )
             )
         )
@@ -2389,7 +2389,7 @@ public actor Server {
     ///   - message: The message to display to the user
     ///   - url: The URL to direct the user to
     ///   - elicitationId: Unique identifier for this elicitation
-    ///   - _meta: Optional request metadata
+    ///   - meta: Optional request metadata
     /// - Returns: The elicitation result containing the action and optional content
     /// - Throws: MCPError if the request fails; `CancellationError` when the
     ///   task that awaits this method is cancelled before the client answers.
@@ -2398,7 +2398,7 @@ public actor Server {
         message: String,
         url: String,
         elicitationId: String,
-        _meta: Metadata? = nil
+        meta: Metadata? = nil
     ) async throws -> CreateElicitation.Result {
         guard connection != nil else {
             throw MCPError.internalError("Server connection not initialized")
@@ -2412,7 +2412,7 @@ public actor Server {
                     message: message,
                     url: url,
                     elicitationId: elicitationId,
-                    _meta: _meta
+                    meta: meta
                 )
             )
         )
@@ -2681,8 +2681,8 @@ public actor Server {
         let era: RequestEra
         do {
             era = try StatelessRequests.classify(
-                request._meta, served: configuration.protocolVersions)
-            try StatelessRequests.checkProgressToken(request._meta)
+                request.meta, served: configuration.protocolVersions)
+            try StatelessRequests.checkProgressToken(request.meta)
         } catch let error as MCPError {
             return try await reject(error)
         } catch {
@@ -2696,7 +2696,7 @@ public actor Server {
             // that name their version: one that names none is missing a
             // required `_meta` field (-32602), not at an unsupported version.
             if handshakeVersions.isEmpty, request.method != Initialize.name,
-                request._meta?[MetaKey.protocolVersion] == nil
+                request.meta?[MetaKey.protocolVersion] == nil
             {
                 return try await reject(
                     StatelessRequests.missingProtocolVersion(served: configuration.protocolVersions))
@@ -2710,7 +2710,7 @@ public actor Server {
                 let requested =
                     request.method == Initialize.name
                     ? request.params.objectValue?["protocolVersion"]?.stringValue
-                    : request._meta?.protocolVersion
+                    : request.meta?.protocolVersion
                 return try await reject(
                     .unsupportedProtocolVersion(
                         supported: configuration.protocolVersions, requested: requested))
@@ -2802,7 +2802,7 @@ public actor Server {
             servedStatelessRequest = true
         }
         dispatchContext.method = request.method
-        if let token = request._meta?.progressToken {
+        if let token = request.meta?.progressToken {
             dispatchContext.progressReporter = { [weak self] progress, total, message in
                 try await self?.notify(
                     ProgressNotification.message(
@@ -3094,7 +3094,7 @@ public actor Server {
             var params: [String: Value] = [:]
             if let cursor { params["cursor"] = .string(cursor) }
             let list = Request<AnyMethod>(
-                id: request.id, method: ListTools.name, params: .object(params), _meta: request._meta)
+                id: request.id, method: ListTools.name, params: .object(params), meta: request.meta)
             let response = try? await Server.$currentHandlerContext.withValue(context) {
                 try await handler(list)
             }

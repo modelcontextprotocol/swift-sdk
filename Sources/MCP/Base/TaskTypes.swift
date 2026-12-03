@@ -187,7 +187,7 @@ public struct TaskSnapshot: Hashable, Sendable {
     /// The error the request failed with (2026-07-28, once the task failed).
     public var error: MCPError?
     /// Metadata.
-    public var _meta: Metadata?
+    public var meta: Metadata?
 
     /// The form the task is encoded in. Not part of equality: it doesn't
     /// change what the task is.
@@ -205,7 +205,7 @@ public struct TaskSnapshot: Hashable, Sendable {
         inputRequests: [String: InputRequest]? = nil,
         result: Value? = nil,
         error: MCPError? = nil,
-        _meta: Metadata? = nil
+        meta: Metadata? = nil
     ) {
         self.taskId = taskId
         self.status = status
@@ -217,7 +217,7 @@ public struct TaskSnapshot: Hashable, Sendable {
         self.inputRequests = inputRequests
         self.result = result
         self.error = error
-        self._meta = _meta
+        self.meta = meta
         self.generation = .v2
     }
 
@@ -265,7 +265,8 @@ extension TaskSnapshot: Codable {
     private enum CodingKeys: String, CodingKey {
         case taskId, status, statusMessage, createdAt, lastUpdatedAt
         case ttl, ttlMs, pollInterval, pollIntervalMs
-        case inputRequests, result, error, _meta
+        case inputRequests, result, error
+        case meta = "_meta"
     }
 
     public init(from decoder: Decoder) throws {
@@ -284,7 +285,7 @@ extension TaskSnapshot: Codable {
         inputRequests = try container.decodeIfPresent([String: InputRequest].self, forKey: .inputRequests)
         result = try container.decodeIfPresent(Value.self, forKey: .result)
         error = try container.decodeIfPresent(MCPError.self, forKey: .error)
-        _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+        meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -306,7 +307,7 @@ extension TaskSnapshot: Codable {
             try container.encodeIfPresent(result, forKey: .result)
             try container.encodeIfPresent(error, forKey: .error)
         }
-        try container.encodeIfPresent(_meta, forKey: ._meta)
+        try container.encodeIfPresent(meta, forKey: .meta)
     }
 }
 
@@ -324,12 +325,17 @@ public enum GetTask: Method {
         /// The task to read.
         public let taskId: String
         /// Request metadata.
-        public var _meta: Metadata?
+        public var meta: Metadata?
 
         /// Creates the parameters of a `tasks/get` request.
-        public init(taskId: String, _meta: Metadata? = nil) {
+        public init(taskId: String, meta: Metadata? = nil) {
             self.taskId = taskId
-            self._meta = _meta
+            self.meta = meta
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case taskId
+            case meta = "_meta"
         }
     }
 
@@ -351,24 +357,25 @@ public enum UpdateTask: Method {
         /// subset of the outstanding requests may be answered.
         public let inputResponses: [String: InputResponse]
         /// Request metadata.
-        public var _meta: Metadata?
+        public var meta: Metadata?
 
         /// Creates the parameters of a `tasks/update` request.
-        public init(taskId: String, inputResponses: [String: InputResponse], _meta: Metadata? = nil) {
+        public init(taskId: String, inputResponses: [String: InputResponse], meta: Metadata? = nil) {
             self.taskId = taskId
             self.inputResponses = inputResponses
-            self._meta = _meta
+            self.meta = meta
         }
 
         private enum CodingKeys: String, CodingKey {
-            case taskId, inputResponses, _meta
+            case taskId, inputResponses
+            case meta = "_meta"
         }
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             taskId = try container.decode(String.self, forKey: .taskId)
             inputResponses = try MRTR.decodeInputResponses(container, forKey: .inputResponses) ?? [:]
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
         }
     }
 }
@@ -387,12 +394,17 @@ public enum CancelTask: Method {
         /// The task to cancel.
         public let taskId: String
         /// Request metadata.
-        public var _meta: Metadata?
+        public var meta: Metadata?
 
         /// Creates the parameters of a `tasks/cancel` request.
-        public init(taskId: String, _meta: Metadata? = nil) {
+        public init(taskId: String, meta: Metadata? = nil) {
             self.taskId = taskId
-            self._meta = _meta
+            self.meta = meta
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case taskId
+            case meta = "_meta"
         }
     }
 
@@ -440,12 +452,17 @@ public enum GetTaskPayload: Method {
         /// The task whose result to return.
         public let taskId: String
         /// Request metadata.
-        public var _meta: Metadata?
+        public var meta: Metadata?
 
         /// Creates the parameters of a `tasks/result` request.
-        public init(taskId: String, _meta: Metadata? = nil) {
+        public init(taskId: String, meta: Metadata? = nil) {
             self.taskId = taskId
-            self._meta = _meta
+            self.meta = meta
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case taskId
+            case meta = "_meta"
         }
     }
 
@@ -479,13 +496,18 @@ public enum ListTasks: Method {
         /// The cursor of the next page, or `nil` on the last page.
         public let nextCursor: String?
         /// Result metadata.
-        public var _meta: Metadata?
+        public var meta: Metadata?
 
         /// Creates the result of a `tasks/list` request.
-        public init(tasks: [TaskSnapshot], nextCursor: String? = nil, _meta: Metadata? = nil) {
+        public init(tasks: [TaskSnapshot], nextCursor: String? = nil, meta: Metadata? = nil) {
             self.tasks = tasks
             self.nextCursor = nextCursor
-            self._meta = _meta
+            self.meta = meta
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case tasks, nextCursor
+            case meta = "_meta"
         }
     }
 }

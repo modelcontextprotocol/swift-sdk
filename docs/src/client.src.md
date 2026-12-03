@@ -126,7 +126,7 @@ A connected client must be disconnected. Its receive loop and inbound queue keep
 
 %include Examples/Snippets/Client/Tools.swift list-tools
 
-`callTool(name:arguments:meta:)` returns the `CallTool.Result`: `content`, `structuredContent`, `isError` and `_meta`. `startToolCall(name:arguments:meta:)` returns at once with a `RequestContext`, for cancellation; see [Cancellation and progress](#cancellation-and-progress).
+`callTool(name:arguments:meta:)` returns the `CallTool.Result`: `content`, `structuredContent`, `isError` and `meta`. `startToolCall(name:arguments:meta:)` returns at once with a `RequestContext`, for cancellation; see [Cancellation and progress](#cancellation-and-progress).
 
 %include Examples/Snippets/Client/Tools.swift call-tool
 
@@ -448,7 +448,7 @@ At 2026-07-28 the client keeps one background listen stream for the list kinds t
 %include Examples/Snippets/Client/Notifications.swift listen
 
 - `Subscription.notifications` is the filter the server honored. An SDK server honors list kinds whose `listChanged` it declared, and resource URIs when it declared `resources.subscribe`.
-- Notifications on the stream go to the `onNotification` handlers. Each carries the stream's id in `_meta["io.modelcontextprotocol/subscriptionId"]` (`message._meta?.subscriptionID`), which equals `Subscription.id`.
+- Notifications on the stream go to the `onNotification` handlers. Each carries the stream's id in `_meta["io.modelcontextprotocol/subscriptionId"]` (`message.meta?.subscriptionID`), which equals `Subscription.id`.
 - `cancel()` closes the stream: over `HTTPClientTransport` it closes the HTTP response stream; on other transports it sends `notifications/cancelled`.
 - `finished()` returns when the server ends the stream and throws when it fails or is cancelled.
 - At 2025-11-25 `listen` throws `invalidRequest` (-32600).

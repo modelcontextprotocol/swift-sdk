@@ -25,7 +25,14 @@ public struct Resource: Hashable, Codable, Sendable {
     /// Optional set of sized icons that the client can display in a user interface
     public var icons: [Icon]?
     /// Metadata fields for the resource (see spec for _meta usage)
-    public var _meta: Metadata?
+    public var meta: Metadata?
+
+    /// Renamed to ``meta``.
+    @available(*, unavailable, renamed: "meta")
+    public var _meta: Metadata? {
+        get { fatalError() }
+        set { fatalError() }
+    }
 
     /// Creates a resource.
     public init(
@@ -37,7 +44,7 @@ public struct Resource: Hashable, Codable, Sendable {
         size: Int? = nil,
         annotations: Resource.Annotations? = nil,
         icons: [Icon]? = nil,
-        _meta: Metadata? = nil
+        meta: Metadata? = nil
     ) {
         self.name = name
         self.title = title
@@ -47,7 +54,7 @@ public struct Resource: Hashable, Codable, Sendable {
         self.size = size
         self.annotations = annotations
         self.icons = icons
-        self._meta = _meta
+        self.meta = meta
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -59,7 +66,7 @@ public struct Resource: Hashable, Codable, Sendable {
         case size
         case annotations
         case icons
-        case _meta
+        case meta = "_meta"
     }
 
     public init(from decoder: Decoder) throws {
@@ -72,7 +79,7 @@ public struct Resource: Hashable, Codable, Sendable {
         size = try container.decodeIfPresent(Int.self, forKey: .size)
         annotations = try container.decodeIfPresent(Resource.Annotations.self, forKey: .annotations)
         icons = try container.decodeIfPresent([Icon].self, forKey: .icons)
-        _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+        meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -85,7 +92,7 @@ public struct Resource: Hashable, Codable, Sendable {
         try container.encodeIfPresent(size, forKey: .size)
         try container.encodeIfPresent(annotations, forKey: .annotations)
         try container.encodeIfPresent(icons, forKey: .icons)
-        try container.encodeIfPresent(_meta, forKey: ._meta)
+        try container.encodeIfPresent(meta, forKey: .meta)
     }
 
     /// The contents of a resource: its text or its bytes, with the URI it was read from.
@@ -107,7 +114,14 @@ public struct Resource: Hashable, Codable, Sendable {
         /// The text or the bytes of the resource.
         public let body: Body
         /// Metadata (`_meta`).
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
 
         /// Replaced by ``body`` (``Body/text(_:)``).
         @available(*, unavailable, message: "Switch on body (.text(String) or .blob(Data)) instead")
@@ -129,11 +143,11 @@ public struct Resource: Hashable, Codable, Sendable {
         }
 
         /// Creates the contents of the resource at `uri`.
-        public init(uri: String, mimeType: String? = nil, body: Body, _meta: Metadata? = nil) {
+        public init(uri: String, mimeType: String? = nil, body: Body, meta: Metadata? = nil) {
             self.uri = uri
             self.mimeType = mimeType
             self.body = body
-            self._meta = _meta
+            self.meta = meta
         }
 
         /// Creates the text contents of the resource at `uri`.
@@ -141,9 +155,9 @@ public struct Resource: Hashable, Codable, Sendable {
             _ content: String,
             uri: String,
             mimeType: String? = nil,
-            _meta: Metadata? = nil
+            meta: Metadata? = nil
         ) -> Self {
-            .init(uri: uri, mimeType: mimeType, body: .text(content), _meta: _meta)
+            .init(uri: uri, mimeType: mimeType, body: .text(content), meta: meta)
         }
 
         /// Creates the binary contents of the resource at `uri`, sent base64-encoded in `blob`.
@@ -151,9 +165,9 @@ public struct Resource: Hashable, Codable, Sendable {
             _ data: Data,
             uri: String,
             mimeType: String? = nil,
-            _meta: Metadata? = nil
+            meta: Metadata? = nil
         ) -> Self {
-            .init(uri: uri, mimeType: mimeType, body: .blob(data), _meta: _meta)
+            .init(uri: uri, mimeType: mimeType, body: .blob(data), meta: meta)
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -161,14 +175,14 @@ public struct Resource: Hashable, Codable, Sendable {
             case mimeType
             case text
             case blob
-            case _meta
+            case meta = "_meta"
         }
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             uri = try container.decode(String.self, forKey: .uri)
             mimeType = try container.decodeIfPresent(String.self, forKey: .mimeType)
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             let text = try container.decodeIfPresent(String.self, forKey: .text)
             let blob = try container.decodeBase64IfPresent(forKey: .blob)
             switch (text, blob) {
@@ -197,7 +211,7 @@ public struct Resource: Hashable, Codable, Sendable {
             case .blob(let data):
                 try container.encodeBase64(data, forKey: .blob)
             }
-            try container.encodeIfPresent(_meta, forKey: ._meta)
+            try container.encodeIfPresent(meta, forKey: .meta)
         }
     }
 
@@ -218,7 +232,14 @@ public struct Resource: Hashable, Codable, Sendable {
         /// Optional set of sized icons that the client can display in a user interface
         public var icons: [Icon]?
         /// Metadata fields for the template (see spec for _meta usage)
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
 
         /// Creates a resource template.
         public init(
@@ -229,7 +250,7 @@ public struct Resource: Hashable, Codable, Sendable {
             mimeType: String? = nil,
             annotations: Resource.Annotations? = nil,
             icons: [Icon]? = nil,
-            _meta: Metadata? = nil
+            meta: Metadata? = nil
         ) {
             self.uriTemplate = uriTemplate
             self.name = name
@@ -238,7 +259,18 @@ public struct Resource: Hashable, Codable, Sendable {
             self.mimeType = mimeType
             self.annotations = annotations
             self.icons = icons
-            self._meta = _meta
+            self.meta = meta
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case uriTemplate
+            case name
+            case title
+            case description
+            case mimeType
+            case annotations
+            case icons
+            case meta = "_meta"
         }
     }
 
@@ -305,7 +337,15 @@ public enum ListResources: Method {
         /// The cursor of the next page, or `nil` on the last page.
         public let nextCursor: String?
         /// Optional metadata about this result
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
+
         /// How long the result may be reused, in milliseconds (SEP-2549).
         public var ttlMs: Int?
         /// Who may reuse the result (SEP-2549).
@@ -315,26 +355,28 @@ public enum ListResources: Method {
         public init(
             resources: [Resource],
             nextCursor: String? = nil,
-            _meta: Metadata? = nil,
+            meta: Metadata? = nil,
             ttlMs: Int? = nil,
             cacheScope: CacheScope? = nil
         ) {
             self.resources = resources
             self.nextCursor = nextCursor
-            self._meta = _meta
+            self.meta = meta
             self.ttlMs = ttlMs
             self.cacheScope = cacheScope
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
-            case resources, nextCursor, _meta, ttlMs, cacheScope
+            case resources, nextCursor
+            case meta = "_meta"
+            case ttlMs, cacheScope
         }
 
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(resources, forKey: .resources)
             try container.encodeIfPresent(nextCursor, forKey: .nextCursor)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
+            try container.encodeIfPresent(meta, forKey: .meta)
             try container.encodeIfPresent(ttlMs, forKey: .ttlMs)
             try container.encodeIfPresent(cacheScope, forKey: .cacheScope)
         }
@@ -343,7 +385,7 @@ public enum ListResources: Method {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             resources = try container.decode([Resource].self, forKey: .resources)
             nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor)
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
@@ -398,12 +440,20 @@ public enum ReadResource: Method {
     }
 
     /// The resource contents, or, at 2026-07-28, a request for more input
-    /// (see `inputRequired(_:requestState:_meta:)`).
+    /// (see `inputRequired(_:requestState:meta:)`).
     public struct Result: Hashable, Codable, Sendable, CacheableResult {
         /// The contents of the resource, empty when the result asks for input.
         public let contents: [Resource.Content]
         /// Optional metadata about this result
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
+
         /// How long the result may be reused, in milliseconds (SEP-2549).
         public var ttlMs: Int?
         /// Who may reuse the result (SEP-2549).
@@ -422,12 +472,12 @@ public enum ReadResource: Method {
         /// Creates a result with the resource contents.
         public init(
             contents: [Resource.Content],
-            _meta: Metadata? = nil,
+            meta: Metadata? = nil,
             ttlMs: Int? = nil,
             cacheScope: CacheScope? = nil
         ) {
             self.contents = contents
-            self._meta = _meta
+            self.meta = meta
             self.ttlMs = ttlMs
             self.cacheScope = cacheScope
         }
@@ -440,9 +490,9 @@ public enum ReadResource: Method {
         public static func inputRequired(
             _ requests: [String: InputRequest]? = nil,
             requestState: String? = nil,
-            _meta: Metadata? = nil
+            meta: Metadata? = nil
         ) -> Result {
-            var result = Result(contents: [], _meta: _meta)
+            var result = Result(contents: [], meta: meta)
             result.inputRequests = requests
             result.requestState = requestState
             result.declaredResultType = .inputRequired
@@ -456,7 +506,9 @@ public enum ReadResource: Method {
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
-            case contents, _meta, ttlMs, cacheScope
+            case contents
+            case meta = "_meta"
+            case ttlMs, cacheScope
             case resultType, inputRequests, requestState
         }
 
@@ -466,11 +518,11 @@ public enum ReadResource: Method {
                 try container.encode(resultType, forKey: .resultType)
                 try container.encodeIfPresent(inputRequests, forKey: .inputRequests)
                 try container.encodeIfPresent(requestState, forKey: .requestState)
-                try container.encodeIfPresent(_meta, forKey: ._meta)
+                try container.encodeIfPresent(meta, forKey: .meta)
                 return
             }
             try container.encode(contents, forKey: .contents)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
+            try container.encodeIfPresent(meta, forKey: .meta)
             try container.encodeIfPresent(ttlMs, forKey: .ttlMs)
             try container.encodeIfPresent(cacheScope, forKey: .cacheScope)
         }
@@ -479,7 +531,7 @@ public enum ReadResource: Method {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             declaredResultType = MRTR.declared(
                 try container.decodeIfPresent(ResultType.self, forKey: .resultType))
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             if declaredResultType == .inputRequired {
                 inputRequests = try container.decodeIfPresent(
                     [String: InputRequest].self, forKey: .inputRequests)
@@ -539,7 +591,15 @@ public enum ListResourceTemplates: Method {
         /// The cursor of the next page, or `nil` on the last page.
         public let nextCursor: String?
         /// Optional metadata about this result
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
+
         /// How long the result may be reused, in milliseconds (SEP-2549).
         public var ttlMs: Int?
         /// Who may reuse the result (SEP-2549).
@@ -549,13 +609,13 @@ public enum ListResourceTemplates: Method {
         public init(
             templates: [Resource.Template],
             nextCursor: String? = nil,
-            _meta: Metadata? = nil,
+            meta: Metadata? = nil,
             ttlMs: Int? = nil,
             cacheScope: CacheScope? = nil
         ) {
             self.templates = templates
             self.nextCursor = nextCursor
-            self._meta = _meta
+            self.meta = meta
             self.ttlMs = ttlMs
             self.cacheScope = cacheScope
         }
@@ -563,14 +623,15 @@ public enum ListResourceTemplates: Method {
         private enum CodingKeys: String, CodingKey, CaseIterable {
             case templates = "resourceTemplates"
             case nextCursor
-            case _meta, ttlMs, cacheScope
+            case meta = "_meta"
+            case ttlMs, cacheScope
         }
 
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(templates, forKey: .templates)
             try container.encodeIfPresent(nextCursor, forKey: .nextCursor)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
+            try container.encodeIfPresent(meta, forKey: .meta)
             try container.encodeIfPresent(ttlMs, forKey: .ttlMs)
             try container.encodeIfPresent(cacheScope, forKey: .cacheScope)
         }
@@ -579,7 +640,7 @@ public enum ListResourceTemplates: Method {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             templates = try container.decode([Resource.Template].self, forKey: .templates)
             nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor)
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }

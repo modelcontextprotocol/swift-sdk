@@ -177,7 +177,7 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             }
             return .init(content: [.text(text: "\(a + b)")], isError: false)
         case "test_tool_with_progress":
-            if let token = params._meta?.progressToken {
+            if let token = params.meta?.progressToken {
                 let notification1 = ProgressNotification.message(
                     .init(progressToken: token, progress: 0, total: 100)
                 )

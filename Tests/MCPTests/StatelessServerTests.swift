@@ -501,7 +501,7 @@ struct StatelessHTTPTests {
     func testSSEWhenNotifying() async throws {
         let server = await makeServer()
         await server.withMethodHandler(CallTool.self) { [weak server] params in
-            if let token = params._meta?.progressToken {
+            if let token = params.meta?.progressToken {
                 try await server?.notify(
                     ProgressNotification.message(.init(progressToken: token, progress: 1, total: 2)))
             }
@@ -534,7 +534,7 @@ struct StatelessHTTPTests {
         let server = await makeServer()
         await server.withMethodHandler(CallTool.self) { [weak server] _ in
             try await server?.notify(ToolListChangedNotification.message())
-            return .init(content: [.text(text: "done", annotations: nil, _meta: nil)])
+            return .init(content: [.text(text: "done", annotations: nil, meta: nil)])
         }
         let transport = try await start(server)
         defer { Task { await server.stop() } }
@@ -568,7 +568,7 @@ struct StatelessHTTPTests {
             try await server?.notify(ToolListChangedNotification.message()) {
                 $0.httpContext?.header("X-Tenant") == "a"
             }
-            return .init(content: [.text(text: "done", annotations: nil, _meta: nil)])
+            return .init(content: [.text(text: "done", annotations: nil, meta: nil)])
         }
         let transport = try await start(server)
         defer { Task { await server.stop() } }
@@ -765,7 +765,7 @@ struct StatelessHTTPTests {
     func testParameterHeadersWithoutToolList() async throws {
         let server = Server(name: "stateless", version: "2.0.0", capabilities: .init(tools: .init()))
         await server.withMethodHandler(CallTool.self) { params in
-            .init(content: [.text(text: params.name, annotations: nil, _meta: nil)])
+            .init(content: [.text(text: params.name, annotations: nil, meta: nil)])
         }
         let transport = try await start(server)
         defer { Task { await server.stop() } }

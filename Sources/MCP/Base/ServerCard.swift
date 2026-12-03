@@ -47,7 +47,7 @@ public struct ServerCard: Hashable, Codable, Sendable {
     /// The HTTP endpoints of the server.
     public var remotes: [Remote]?
     /// Vendor metadata, with reverse-DNS keys. Not for capabilities.
-    public var _meta: Metadata?
+    public var meta: Metadata?
 
     /// Creates a card.
     public init(
@@ -59,7 +59,7 @@ public struct ServerCard: Hashable, Codable, Sendable {
         repository: Repository? = nil,
         icons: [Icon]? = nil,
         remotes: [Remote]? = nil,
-        _meta: Metadata? = nil
+        meta: Metadata? = nil
     ) {
         self.schema = Self.schemaURL
         self.name = name
@@ -70,7 +70,7 @@ public struct ServerCard: Hashable, Codable, Sendable {
         self.repository = repository
         self.icons = icons
         self.remotes = remotes
-        self._meta = _meta
+        self.meta = meta
     }
 
     /// Creates the card of a server from its implementation information.
@@ -100,7 +100,8 @@ public struct ServerCard: Hashable, Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case schema = "$schema"
-        case name, version, description, title, websiteUrl, repository, icons, remotes, _meta
+        case name, version, description, title, websiteUrl, repository, icons, remotes
+        case meta = "_meta"
     }
 }
 
@@ -682,7 +683,7 @@ extension ServerCard {
     /// send, are not compared.
     public func mismatches(with discovery: ServerDiscover.Result) -> [Mismatch] {
         var result: [Mismatch] = []
-        if let info = discovery._meta?.serverInfo {
+        if let info = discovery.meta?.serverInfo {
             if info.name != name { result.append(Mismatch(field: .name, card: name, server: info.name)) }
             if info.version != version {
                 result.append(Mismatch(field: .version, card: version, server: info.version))

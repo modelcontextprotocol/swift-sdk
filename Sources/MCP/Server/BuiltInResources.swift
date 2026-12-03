@@ -90,7 +90,7 @@ extension Server {
             forwarded["cursor"] = cursor.map(Value.string)
             let response = try await application(
                 Request<AnyMethod>(
-                    id: request.id, method: request.method, params: .object(forwarded), _meta: request._meta))
+                    id: request.id, method: request.method, params: .object(forwarded), meta: request.meta))
             guard case .success(let value) = response.result, let object = value.objectValue else { return response }
             resources += object["resources"]?.arrayValue ?? []
             meta = object["_meta"]

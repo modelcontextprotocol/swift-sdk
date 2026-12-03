@@ -67,11 +67,15 @@ public enum SubscriptionsListen: Method {
     /// The result of `subscriptions/listen`.
     public struct Result: Hashable, Codable, Sendable {
         /// Carries `io.modelcontextprotocol/subscriptionId`.
-        public var _meta: Metadata?
+        public var meta: Metadata?
 
         /// Creates a listen result.
-        public init(_meta: Metadata? = nil) {
-            self._meta = _meta
+        public init(meta: Metadata? = nil) {
+            self.meta = meta
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case meta = "_meta"
         }
     }
 }
@@ -183,15 +187,15 @@ enum SubscriptionEvent: Hashable, Sendable {
         meta.subscriptionID = subscriptionID
         switch self {
         case .toolsListChanged:
-            return Message(method: ToolListChangedNotification.name, params: [:], _meta: meta)
+            return Message(method: ToolListChangedNotification.name, params: [:], meta: meta)
         case .promptsListChanged:
-            return Message(method: PromptListChangedNotification.name, params: [:], _meta: meta)
+            return Message(method: PromptListChangedNotification.name, params: [:], meta: meta)
         case .resourcesListChanged:
-            return Message(method: ResourceListChangedNotification.name, params: [:], _meta: meta)
+            return Message(method: ResourceListChangedNotification.name, params: [:], meta: meta)
         case .resourceUpdated(let uri):
-            return Message(method: ResourceUpdatedNotification.name, params: ["uri": .string(uri)], _meta: meta)
+            return Message(method: ResourceUpdatedNotification.name, params: ["uri": .string(uri)], meta: meta)
         case .task(_, let snapshot):
-            return Message(method: TaskUpdatedNotification.name, params: snapshot, _meta: meta)
+            return Message(method: TaskUpdatedNotification.name, params: snapshot, meta: meta)
         }
     }
 }

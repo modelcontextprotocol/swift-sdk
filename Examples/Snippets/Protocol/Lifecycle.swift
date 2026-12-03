@@ -79,9 +79,9 @@ func statelessEnvelope() -> Request<ServerDiscover> {
     meta.clientCapabilities = Client.Capabilities()
     meta.clientInfo = Client.Info(name: "raw-client", version: "1.0.0")
     meta.logLevel = .info
-    let request = ServerDiscover.request(.init(), _meta: meta)
+    let request = ServerDiscover.request(.init(), meta: meta)
 
-    print(request._meta?[MetaKey.protocolVersion] ?? "")  // "2026-07-28"
+    print(request.meta?[MetaKey.protocolVersion] ?? "")  // "2026-07-28"
     // endsnippet
     return request
 }

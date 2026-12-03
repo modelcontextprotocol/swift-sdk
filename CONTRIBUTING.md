@@ -245,7 +245,7 @@ more rules and examples for message definitions, concurrency, platform gates, an
   rejected input.
 - Code that differs per protocol revision reads `ProtocolProfile` flags
   (`Version.profile(for:)`). Do not compare version strings.
-- A new protocol method is a new `Method` type. Keep wire names (`_meta`, `ttlMs`).
+- A new protocol method is a new `Method` type. Swift names follow the API Design Guidelines; wire names (`_meta`, `ttlMs`) stay in `CodingKeys`.
 - New public types are `Sendable`. The `MCP` target builds with strict concurrency.
 - Wire changes get a golden test (`expectWire`).
 

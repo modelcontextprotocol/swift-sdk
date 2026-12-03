@@ -57,9 +57,9 @@ extension Method where Parameters == Empty {
     /// Create a request for a method that takes no parameters.
     public static func request(
         id: ID = .random,
-        _meta: Metadata? = nil
+        meta: Metadata? = nil
     ) -> Request<Self> {
-        Request(id: id, method: name, params: Empty(), _meta: _meta)
+        Request(id: id, method: name, params: Empty(), meta: meta)
     }
 }
 
@@ -75,9 +75,9 @@ extension Method {
     public static func request(
         id: ID = .random,
         _ parameters: Self.Parameters,
-        _meta: Metadata? = nil
+        meta: Metadata? = nil
     ) -> Request<Self> {
-        Request(id: id, method: name, params: parameters, _meta: _meta)
+        Request(id: id, method: name, params: parameters, meta: meta)
     }
 
     /// Create a response with the given result.
@@ -112,23 +112,23 @@ public struct Request<M: Method>: Hashable, Identifiable, Codable, Sendable {
     /// Merged with any `_meta` the parameters encode themselves; on a key
     /// conflict the parameters win. Decoding fills it from `params._meta`,
     /// so a decoded request whose parameters model `_meta` holds the same
-    /// keys twice: equality with a request built without `_meta` fails, and
+    /// keys twice: equality with a request built without `meta` fails, and
     /// a key is removed from the wire only by clearing it in both.
     ///
     /// When it is set, the parameters are re-encoded through ``Value``, so
     /// an integer beyond `Int` or a decimal beyond `Double` loses precision.
-    public var _meta: Metadata?
+    public var meta: Metadata?
 
     init(
         id: ID = .random,
         method: String,
         params: M.Parameters,
-        _meta: Metadata? = nil
+        meta: Metadata? = nil
     ) {
         self.id = id
         self.method = method
         self.params = params
-        self._meta = _meta
+        self.meta = meta
     }
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
@@ -140,7 +140,7 @@ public struct Request<M: Method>: Hashable, Identifiable, Codable, Sendable {
         try container.encode(jsonrpc, forKey: .jsonrpc)
         try container.encode(id, forKey: .id)
         try container.encode(method, forKey: .method)
-        if let meta = _meta, !meta.fields.isEmpty {
+        if let meta, !meta.fields.isEmpty {
             try container.encode(try mergingMeta(meta, into: params), forKey: .params)
         } else {
             try container.encode(params, forKey: .params)
@@ -150,7 +150,11 @@ public struct Request<M: Method>: Hashable, Identifiable, Codable, Sendable {
 
 /// Decodes only `_meta` from a parameters object.
 private struct MetaProbe: Decodable {
-    let _meta: Metadata?
+    let meta: Metadata?
+
+    private enum CodingKeys: String, CodingKey {
+        case meta = "_meta"
+    }
 }
 
 /// Encodes `params` as a JSON object with `meta` merged into its `_meta`;
@@ -190,7 +194,7 @@ extension Request {
         }
         id = try container.decode(ID.self, forKey: .id)
         method = try container.decode(String.self, forKey: .method)
-        _meta = (try? container.decodeIfPresent(MetaProbe.self, forKey: .params))??._meta
+        meta = (try? container.decodeIfPresent(MetaProbe.self, forKey: .params))??.meta
 
         if M.Parameters.self is NotRequired.Type {
             // For NotRequired parameters, use decodeIfPresent or init()
@@ -432,18 +436,18 @@ public struct Message<N: Notification>: Hashable, Codable, Sendable {
     /// Merged with any `_meta` the parameters encode themselves; on a key
     /// conflict the parameters win. Decoding fills it from `params._meta`,
     /// so a decoded notification whose parameters model `_meta` holds the
-    /// same keys twice: equality with a message built without `_meta` fails,
+    /// same keys twice: equality with a message built without `meta` fails,
     /// and a key is removed from the wire only by clearing it in both.
     ///
     /// When it is set, the parameters are re-encoded through ``Value``, so
     /// an integer beyond `Int` or a decimal beyond `Double` loses precision.
-    public var _meta: Metadata?
+    public var meta: Metadata?
 
     /// Creates a notification message.
-    public init(method: String, params: N.Parameters, _meta: Metadata? = nil) {
+    public init(method: String, params: N.Parameters, meta: Metadata? = nil) {
         self.method = method
         self.params = params
-        self._meta = _meta
+        self.meta = meta
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -459,7 +463,7 @@ public struct Message<N: Notification>: Hashable, Codable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(jsonrpc, forKey: .jsonrpc)
         try container.encode(method, forKey: .method)
-        if let meta = _meta, !meta.fields.isEmpty {
+        if let meta, !meta.fields.isEmpty {
             try container.encode(try mergingMeta(meta, into: params), forKey: .params)
         } else if N.Parameters.self != Empty.self {
             try container.encode(params, forKey: .params)
@@ -481,7 +485,7 @@ public struct Message<N: Notification>: Hashable, Codable, Sendable {
                 forKey: .id, in: requestKeys, debugDescription: "A notification must not have an id")
         }
         method = try container.decode(String.self, forKey: .method)
-        _meta = (try? container.decodeIfPresent(MetaProbe.self, forKey: .params))??._meta
+        meta = (try? container.decodeIfPresent(MetaProbe.self, forKey: .params))??.meta
 
         if N.Parameters.self is NotRequired.Type {
             // For NotRequired parameters, use decodeIfPresent or init()

@@ -145,28 +145,36 @@ public enum Complete: Method {
         /// The completion result
         public let completion: Completion
         /// Optional metadata about this result
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
 
         /// Creates the result of a `completion/complete` request.
-        public init(completion: Completion, _meta: Metadata? = nil) {
+        public init(completion: Completion, meta: Metadata? = nil) {
             self.completion = completion
-            self._meta = _meta
+            self.meta = meta
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
-            case completion, _meta
+            case completion
+            case meta = "_meta"
         }
 
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(completion, forKey: .completion)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
+            try container.encodeIfPresent(meta, forKey: .meta)
         }
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             completion = try container.decode(Completion.self, forKey: .completion)
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
         }
 
         /// Completion result containing suggested values

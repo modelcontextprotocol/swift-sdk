@@ -35,7 +35,7 @@ public struct SubscriptionFilter: Hashable, Codable, Sendable {
     public var resourcesListChanged: Bool?
     public var resourceSubscriptions: [String]?
 }
-public enum SubscriptionsListen: Method { /* Parameters(notifications:), Result(_meta:) */ }
+public enum SubscriptionsListen: Method { /* Parameters(notifications:), Result(meta:) */ }
 public struct SubscriptionsAcknowledgedNotification: Notification { /* Parameters(notifications:) */ }
 ```
 

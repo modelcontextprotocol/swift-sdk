@@ -2938,7 +2938,7 @@ struct ServerHandlerContextTests {
         let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
         await server.withMethodHandler(CallTool.self) { [weak server] _ in
             _ = try await server?.listRoots()
-            return CallTool.Result(content: [.text(text: "ok", annotations: nil, _meta: nil)])
+            return CallTool.Result(content: [.text(text: "ok", annotations: nil, meta: nil)])
         }
         try await server.start(transport: transport)
 

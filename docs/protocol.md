@@ -108,7 +108,7 @@ At 2026-07-28 every request carries its context in `params._meta`. The keys are 
 | `serverInfo` | `io.modelcontextprotocol/serverInfo` | `serverInfo: Server.Info?` | server, every stateless result | no |
 | `subscriptionID` | `io.modelcontextprotocol/subscriptionId` | `subscriptionID: ID?` | server, on listen streams | yes, on those messages |
 
-The client adds the envelope itself when `isStateless` is `true`. Keys that a request already has in `_meta`, such as a `progressToken`, are kept; on a conflict the caller's value wins. To build a request by hand, set the keys on `Metadata` and pass it as `_meta:` to any `Method.request(...)` factory. `Request._meta` is merged into `params._meta` when encoded.
+The client adds the envelope itself when `isStateless` is `true`. Keys that a request already has in `_meta`, such as a `progressToken`, are kept; on a conflict the caller's value wins. To build a request by hand, set the keys on `Metadata` and pass it as `meta:` to any `Method.request(...)` factory. `Request.meta` is merged into `params._meta` when encoded.
 
 ```swift
 var meta = Metadata()
@@ -116,9 +116,9 @@ meta.protocolVersion = Version.v2026_07_28
 meta.clientCapabilities = Client.Capabilities()
 meta.clientInfo = Client.Info(name: "raw-client", version: "1.0.0")
 meta.logLevel = .info
-let request = ServerDiscover.request(.init(), _meta: meta)
+let request = ServerDiscover.request(.init(), meta: meta)
 
-print(request._meta?[MetaKey.protocolVersion] ?? "")  // "2026-07-28"
+print(request.meta?[MetaKey.protocolVersion] ?? "")  // "2026-07-28"
 ```
 
 The request encodes as:
@@ -398,7 +398,7 @@ A 2026-07-28 request over HTTP needs these headers and `_meta` keys:
 var meta = Metadata()
 meta.protocolVersion = Version.v2026_07_28
 meta.clientCapabilities = Client.Capabilities()
-let body = try JSONEncoder().encode(ListTools.request(.init(), _meta: meta))
+let body = try JSONEncoder().encode(ListTools.request(.init(), meta: meta))
 
 let request = HTTPRequest(
     method: "POST",
@@ -1111,7 +1111,7 @@ A requester asks for progress by putting a `progressToken` in the request's `_me
 
 ```swift
 await server.withMethodHandler(CallTool.self) { params in
-    if let token = params._meta?.progressToken {
+    if let token = params.meta?.progressToken {
         for step in 1...3 {
             try await server.notify(
                 ProgressNotification.message(

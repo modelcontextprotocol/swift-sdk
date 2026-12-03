@@ -44,7 +44,8 @@ Defaults:
 - **Swift concurrency first.** Clients, servers and transports are actors. Handlers are `async`
   closures. Cancellation uses task cancellation.
 - **Spec-shaped types.** Each JSON-RPC method is a Swift type whose parameters and result mirror
-  the schema. Wire names stay visible (`_meta`, `ttlMs`, `inputRequests`).
+  the schema. Swift names follow the API Design Guidelines; wire names (`_meta`, `ttlMs`) stay in
+  `CodingKeys`.
 - **Framework-agnostic HTTP.** Server transports take and return plain `HTTPRequest` and
   `HTTPResponse` values. No HTTP server framework is a dependency of the library.
 - **Small dependency set.** See [DEPENDENCY_POLICY.md](../DEPENDENCY_POLICY.md).
@@ -305,7 +306,7 @@ public struct Request<M: Method>: Hashable, Identifiable, Codable, Sendable {
     public let id: ID
     public let method: String
     public let params: M.Parameters
-    public var _meta: Metadata?
+    public var meta: Metadata?
 }
 
 public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
@@ -315,7 +316,7 @@ public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
 ```
 
 - A new MCP method is a new `Method` type. The envelope types do not change.
-- `M.request(_:_meta:)` and `M.response(id:result:)` build envelopes. Parameters that conform to
+- `M.request(_:meta:)` and `M.response(id:result:)` build envelopes. Parameters that conform to
   `NotRequired` decode from a missing `params`.
 - Notifications are `Notification` types sent as `Message<N>`, with the same `_meta` support.
 - `ID` is a string or an integer. `ID.random` is the default for new requests.
@@ -358,7 +359,7 @@ large or very precise number can change value through `Value`.
 
 `progressToken` has its own accessor. Invalid or absent values read as `nil`.
 
-Merging rule: `Request._meta` and `Message._meta` are envelope-level. On encode they are merged
+Merging rule: `Request.meta` and `Message.meta` are envelope-level. On encode they are merged
 into `params._meta`. When the parameters encode their own `_meta` (for example
 `CallTool.Parameters(meta:)`), keys from the parameters win. On decode, `_meta` is read back from
 `params._meta`. Parameters with `_meta` must encode as a JSON object; otherwise encoding throws.
@@ -534,7 +535,7 @@ Each change and the reason for it. [docs/migration.md](../docs/migration.md) has
 | `Transport.send(_:options:)` replaces `send(_:)` as the requirement; `send(_:)` is a convenience | Per-request streams and HTTP headers in one call. A 0.12 conformer fails to compile until it implements it. |
 | `Transport` hooks with no-op defaults; `TransportWrapper` | `Client` and `Server` stop downcasting to the SDK's transports; wrappers keep the wrapped behavior. |
 | `Transport.logger` is `nonisolated`; `receive()` is `async` | No `await` to log; a wrapper can await the wrapped stream. |
-| `Request._meta`, `Message._meta`; `Message.init(method:params:_meta:)` | The stateless envelope on any request. |
+| `Request.meta`, `Message.meta`; `Message.init(method:params:meta:)` | The stateless envelope on any request. |
 | `Client.Configuration` gains `protocolMode`, `logLevel`, `multiRoundTrip` | 2026-07-28 client. All defaulted. |
 | List-changed and resource-updated notifications are not sent on a connection without `initialize` | At 2026-07-28 they go only to listen streams. |
 | The stateful HTTP transport answers 2026-07-28 requests with 400 -32022 | Lets `.automatic` clients fall back. |
@@ -542,10 +543,10 @@ Each change and the reason for it. [docs/migration.md](../docs/migration.md) has
 | `OAuthAuthorizationError`, `GrantType`, `TokenEndpointAuthentication`, `PrivateKeyJWTSigningAlgorithm`, `BearerTokenValidationResult`, `Elicitation.Mode`, `ToolChoice.Mode` become structs | Their sets grew during 0.x or have registries; as structs, 1.x minors can add values. Static members keep construction and catch patterns compiling. The policy is in `VERSIONING.md` (Enums and open types). |
 | Content blocks, `InputRequest`, `InputResponse`, `CreateElicitation.Parameters` gain `.unknown`; `MCPError.Code` | A peer on a later revision sent a block or request the SDK could not decode, and the whole result failed. Users match these with associated values, so they stay enums, frozen apart from the catch-all. |
 | `HTTPClientTransport` throws `transportError(HTTPStatusError)` and `transportError(OAuthAuthorizationError)` | Callers matched message strings to tell a session expiry from a rate limit, and could not read the OAuth error at all. |
-| `Client` convenience methods return result types; `startToolCall` replaces the `RequestContext` overload of `callTool`; `Client.initialize()` is removed | Tuples dropped `structuredContent`, `_meta` and the cache hints, and two `callTool` overloads differed only in return type. |
+| `Client` convenience methods return result types; `startToolCall` replaces the `RequestContext` overload of `callTool`; `Client.initialize()` is removed | Tuples dropped `structuredContent`, `meta` and the cache hints, and two `callTool` overloads differed only in return type. |
 | `Client.connect(transport:)` returns `Client.ConnectionInfo`, with an optional `serverInfo` | At 2026-07-28 `serverInfo` is optional; the client used to invent an empty one. |
 | `Version.latest` is renamed `Version.latestHandshake` | It is the newest revision `initialize` requests, not the newest supported one. |
-| `Tool.Content` cases have defaults for `annotations` and `_meta`; the deprecated short forms are removed | One spelling per block. |
+| `Tool.Content` cases have defaults for `annotations` and `meta`; the deprecated short forms are removed | One spelling per block. |
 | `Server.start(transport:)` keeps handlers registered before it; built-in `logging/setLevel` | `start` replaced the application's handlers, and a server with `logging` answered -32601. |
 | Swift 6.1 tools; `Package@swift-6.0.swift` is removed | No CI job used Swift 6.0, and the 2026-07-28 work no longer compiled with it. |
 

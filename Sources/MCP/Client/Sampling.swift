@@ -27,33 +27,40 @@ public enum Sampling {
         /// The message content
         public let content: Content
         /// Optional metadata
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
 
         /// Creates a message with the specified role and content
         @available(
             *, deprecated, message: "Use static factory methods .user(_:) or .assistant(_:) instead"
         )
-        public init(role: Role, content: Content, _meta: Metadata? = nil) {
+        public init(role: Role, content: Content, meta: Metadata? = nil) {
             self.role = role
             self.content = content
-            self._meta = _meta
+            self.meta = meta
         }
 
         /// Private initializer for convenience methods to avoid deprecation warnings
-        private init(_role role: Role, _content content: Content, _meta: Metadata? = nil) {
+        private init(_role role: Role, _content content: Content, meta: Metadata? = nil) {
             self.role = role
             self.content = content
-            self._meta = _meta
+            self.meta = meta
         }
 
         /// Creates a user message with the specified content
-        public static func user(_ content: Content, _meta: Metadata? = nil) -> Message {
-            return Message(_role: .user, _content: content, _meta: _meta)
+        public static func user(_ content: Content, meta: Metadata? = nil) -> Message {
+            return Message(_role: .user, _content: content, meta: meta)
         }
 
         /// Creates an assistant message with the specified content
-        public static func assistant(_ content: Content, _meta: Metadata? = nil) -> Message {
-            return Message(_role: .assistant, _content: content, _meta: _meta)
+        public static func assistant(_ content: Content, meta: Metadata? = nil) -> Message {
+            return Message(_role: .assistant, _content: content, meta: meta)
         }
 
         /// Content types for sampling messages
@@ -253,14 +260,26 @@ public enum Sampling {
         /// Input parameters for the tool
         public let input: [String: Value]
         /// Optional metadata
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
 
         /// Creates tool use content.
-        public init(id: String, name: String, input: [String: Value], _meta: Metadata? = nil) {
+        public init(id: String, name: String, input: [String: Value], meta: Metadata? = nil) {
             self.id = id
             self.name = name
             self.input = input
-            self._meta = _meta
+            self.meta = meta
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case id, name, input
+            case meta = "_meta"
         }
     }
 
@@ -275,7 +294,14 @@ public enum Sampling {
         /// Whether the tool execution resulted in an error
         public let isError: Bool?
         /// Optional metadata
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
 
         /// Individual content blocks in tool results.
         ///
@@ -294,7 +320,7 @@ public enum Sampling {
             /// Audio content: the audio's bytes, sent base64-encoded in `data`, and its MIME type.
             case audio(_ data: Data, mimeType: String)
             /// Embedded resource content
-            case resource(resource: Resource.Content, annotations: Resource.Annotations?, _meta: Metadata?)
+            case resource(resource: Resource.Content, annotations: Resource.Annotations?, meta: Metadata?)
             /// Resource link
             case resourceLink(uri: String, name: String, title: String?, description: String?, mimeType: String?, annotations: Resource.Annotations?)
             /// A block of a type the SDK does not know, from a later revision: its
@@ -324,13 +350,18 @@ public enum Sampling {
             content: [ContentBlock],
             structuredContent: [String: Value]? = nil,
             isError: Bool? = nil,
-            _meta: Metadata? = nil
+            meta: Metadata? = nil
         ) {
             self.toolUseId = toolUseId
             self.content = content
             self.structuredContent = structuredContent
             self.isError = isError
-            self._meta = _meta
+            self.meta = meta
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case toolUseId, content, structuredContent, isError
+            case meta = "_meta"
         }
     }
 }
@@ -339,29 +370,31 @@ public enum Sampling {
 
 extension Sampling.Message: Codable {
     private enum CodingKeys: String, CodingKey {
-        case role, content, _meta
+        case role, content
+        case meta = "_meta"
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         role = try container.decode(Role.self, forKey: .role)
         content = try container.decode(Content.self, forKey: .content)
-        _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+        meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(role, forKey: .role)
         try container.encode(content, forKey: .content)
-        try container.encodeIfPresent(_meta, forKey: ._meta)
+        try container.encodeIfPresent(meta, forKey: .meta)
     }
 }
 
 extension Sampling.Message.Content.ContentBlock: Codable {
     private enum CodingKeys: String, CodingKey {
         case type, text, data, mimeType
-        case id, name, input, _meta
+        case id, name, input
         case toolUseId, content, structuredContent, isError
+        case meta = "_meta"
     }
 
     public init(from decoder: Decoder) throws {
@@ -384,20 +417,20 @@ extension Sampling.Message.Content.ContentBlock: Codable {
             let id = try container.decode(String.self, forKey: .id)
             let name = try container.decode(String.self, forKey: .name)
             let input = try container.decode([String: Value].self, forKey: .input)
-            let _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-            self = .toolUse(Sampling.ToolUseContent(id: id, name: name, input: input, _meta: _meta))
+            let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
+            self = .toolUse(Sampling.ToolUseContent(id: id, name: name, input: input, meta: meta))
         case "tool_result":
             let toolUseId = try container.decode(String.self, forKey: .toolUseId)
             let content = try container.decode([Sampling.ToolResultContent.ContentBlock].self, forKey: .content)
             let structuredContent = try container.decodeIfPresent([String: Value].self, forKey: .structuredContent)
             let isError = try container.decodeIfPresent(Bool.self, forKey: .isError)
-            let _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             self = .toolResult(Sampling.ToolResultContent(
                 toolUseId: toolUseId,
                 content: content,
                 structuredContent: structuredContent,
                 isError: isError,
-                _meta: _meta))
+                meta: meta))
         default:
             self = .unknown(type: type, try UnknownBlock.decode(from: decoder))
         }
@@ -427,14 +460,14 @@ extension Sampling.Message.Content.ContentBlock: Codable {
             try container.encode(toolUse.id, forKey: .id)
             try container.encode(toolUse.name, forKey: .name)
             try container.encode(toolUse.input, forKey: .input)
-            try container.encodeIfPresent(toolUse._meta, forKey: ._meta)
+            try container.encodeIfPresent(toolUse.meta, forKey: .meta)
         case .toolResult(let toolResult):
             try container.encode("tool_result", forKey: .type)
             try container.encode(toolResult.toolUseId, forKey: .toolUseId)
             try container.encode(toolResult.content, forKey: .content)
             try container.encodeIfPresent(toolResult.structuredContent, forKey: .structuredContent)
             try container.encodeIfPresent(toolResult.isError, forKey: .isError)
-            try container.encodeIfPresent(toolResult._meta, forKey: ._meta)
+            try container.encodeIfPresent(toolResult.meta, forKey: .meta)
         case .unknown:
             return
         }
@@ -488,8 +521,9 @@ extension Sampling.Message.Content: ExpressibleByStringInterpolation {
 
 extension Sampling.ToolResultContent.ContentBlock: Codable {
     private enum CodingKeys: String, CodingKey {
-        case type, text, data, mimeType, resource, annotations, _meta
+        case type, text, data, mimeType, resource, annotations
         case uri, name, title, description
+        case meta = "_meta"
     }
 
     public init(from decoder: Decoder) throws {
@@ -511,8 +545,8 @@ extension Sampling.ToolResultContent.ContentBlock: Codable {
         case "resource":
             let resourceContent = try container.decode(Resource.Content.self, forKey: .resource)
             let annotations = try container.decodeIfPresent(Resource.Annotations.self, forKey: .annotations)
-            let _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-            self = .resource(resource: resourceContent, annotations: annotations, _meta: _meta)
+            let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
+            self = .resource(resource: resourceContent, annotations: annotations, meta: meta)
         case "resource_link":
             let uri = try container.decode(String.self, forKey: .uri)
             let name = try container.decode(String.self, forKey: .name)
@@ -547,11 +581,11 @@ extension Sampling.ToolResultContent.ContentBlock: Codable {
             try container.encode("audio", forKey: .type)
             try container.encodeBase64(data, forKey: .data)
             try container.encode(mimeType, forKey: .mimeType)
-        case .resource(let resourceContent, let annotations, let _meta):
+        case .resource(let resourceContent, let annotations, let meta):
             try container.encode("resource", forKey: .type)
             try container.encode(resourceContent, forKey: .resource)
             try container.encodeIfPresent(annotations, forKey: .annotations)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
+            try container.encodeIfPresent(meta, forKey: .meta)
         case .resourceLink(let uri, let name, let title, let description, let mimeType, let annotations):
             try container.encode("resource_link", forKey: .type)
             try container.encode(uri, forKey: .uri)
@@ -658,7 +692,15 @@ public enum CreateSamplingMessage: Method {
         /// Array of sequences that stop generation
         public let stopSequences: [String]?
         /// Optional request metadata
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
+
         /// Tools available for the model to use
         public let tools: [Tool]?
         /// Tool choice configuration
@@ -675,7 +717,7 @@ public enum CreateSamplingMessage: Method {
             temperature: Double? = nil,
             maxTokens: Int,
             stopSequences: [String]? = nil,
-            _meta: Metadata? = nil,
+            meta: Metadata? = nil,
             tools: [Tool]? = nil,
             toolChoice: ToolChoice? = nil,
             metadata: [String: Value]? = nil
@@ -687,10 +729,16 @@ public enum CreateSamplingMessage: Method {
             self.temperature = temperature
             self.maxTokens = maxTokens
             self.stopSequences = stopSequences
-            self._meta = _meta
+            self.meta = meta
             self.tools = tools
             self.toolChoice = toolChoice
             self.metadata = metadata
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case messages, modelPreferences, systemPrompt, includeContext, temperature
+            case maxTokens, stopSequences, tools, toolChoice, metadata
+            case meta = "_meta"
         }
     }
 
@@ -709,7 +757,14 @@ public enum CreateSamplingMessage: Method {
         /// The completion content
         public let content: Sampling.Message.Content
         /// Optional metadata about this result
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
 
         /// Creates a `sampling/createMessage` result.
         public init(
@@ -717,17 +772,18 @@ public enum CreateSamplingMessage: Method {
             stopReason: Sampling.StopReason? = nil,
             role: Sampling.Message.Role,
             content: Sampling.Message.Content,
-            _meta: Metadata? = nil
+            meta: Metadata? = nil
         ) {
             self.model = model
             self.stopReason = stopReason
             self.role = role
             self.content = content
-            self._meta = _meta
+            self.meta = meta
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
-            case model, stopReason, role, content, _meta
+            case model, stopReason, role, content
+            case meta = "_meta"
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -736,7 +792,7 @@ public enum CreateSamplingMessage: Method {
             try container.encodeIfPresent(stopReason, forKey: .stopReason)
             try container.encode(role, forKey: .role)
             try container.encode(content, forKey: .content)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
+            try container.encodeIfPresent(meta, forKey: .meta)
         }
 
         public init(from decoder: Decoder) throws {
@@ -746,7 +802,7 @@ public enum CreateSamplingMessage: Method {
                 Sampling.StopReason.self, forKey: .stopReason)
             role = try container.decode(Sampling.Message.Role.self, forKey: .role)
             content = try container.decode(Sampling.Message.Content.self, forKey: .content)
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
         }
     }
 }
@@ -778,7 +834,7 @@ extension CreateSamplingMessage.Parameters {
             temperature: temperature,
             maxTokens: maxTokens,
             stopSequences: stopSequences,
-            _meta: _meta,
+            meta: meta,
             tools: tools,
             toolChoice: toolChoice,
             metadata: metadata

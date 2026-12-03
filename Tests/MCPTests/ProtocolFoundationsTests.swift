@@ -299,7 +299,7 @@ struct EnvelopeMetaTests {
     func testRequestMetaEncoded() throws {
         var meta = Metadata()
         meta.protocolVersion = Version.v2026_07_28
-        let request = ListTools.request(.init(), _meta: meta)
+        let request = ListTools.request(.init(), meta: meta)
 
         let params = try #require(try json(request)["params"] as? [String: Any])
         let encodedMeta = try #require(params["_meta"] as? [String: Any])
@@ -308,7 +308,7 @@ struct EnvelopeMetaTests {
 
     @Test("Empty parameters with _meta encode as an object")
     func testEmptyParamsWithMeta() throws {
-        let request = Ping.request(_meta: Metadata(additionalFields: ["k": "v"]))
+        let request = Ping.request(meta: Metadata(additionalFields: ["k": "v"]))
         let params = try #require(try json(request)["params"] as? [String: Any])
         #expect((params["_meta"] as? [String: Any])?["k"] as? String == "v")
     }
@@ -318,7 +318,7 @@ struct EnvelopeMetaTests {
         let params = CallTool.Parameters(
             name: "t", meta: Metadata(additionalFields: ["shared": "params", "own": 1]))
         let request = CallTool.request(
-            params, _meta: Metadata(additionalFields: ["shared": "request", "extra": true]))
+            params, meta: Metadata(additionalFields: ["shared": "request", "extra": true]))
 
         let encoded = try #require(try json(request)["params"] as? [String: Any])
         let meta = try #require(encoded["_meta"] as? [String: Any])
@@ -335,30 +335,30 @@ struct EnvelopeMetaTests {
                 "jsonrpc": "2.0", "id": 1, "method": "tools/list",
                 "params": ["_meta": [MetaKey.logLevel: "warning"]],
             ])
-        #expect(decoded._meta?.logLevel == .warning)
+        #expect(decoded.meta?.logLevel == .warning)
 
         let bare = try decode(
             Request<ListTools>.self, ["jsonrpc": "2.0", "id": 2, "method": "tools/list"])
-        #expect(bare._meta == nil)
+        #expect(bare.meta == nil)
     }
 
     @Test("Notification _meta round-trips")
     func testNotificationMeta() throws {
         var message = ToolListChangedNotification.message()
-        message._meta = Metadata(additionalFields: [MetaKey.subscriptionID: 7])
+        message.meta = Metadata(additionalFields: [MetaKey.subscriptionID: 7])
         let params = try #require(try json(message)["params"] as? [String: Any])
         #expect((params["_meta"] as? [String: Any])?[MetaKey.subscriptionID] as? Int == 7)
 
         let decoded = try JSONDecoder().decode(
             Message<ToolListChangedNotification>.self, from: JSONEncoder().encode(message))
-        #expect(decoded._meta?[MetaKey.subscriptionID] == 7)
+        #expect(decoded.meta?[MetaKey.subscriptionID] == 7)
     }
 
     @Test("Strings that look like data URLs are sent as given when _meta is merged")
     func testDataURLStringsSurviveMetaMerge() throws {
         let uri = "data:text/plain,hello%20world"
         let request = ReadResource.request(
-            .init(uri: uri), _meta: Metadata(additionalFields: [MetaKey.protocolVersion: "2026-07-28"]))
+            .init(uri: uri), meta: Metadata(additionalFields: [MetaKey.protocolVersion: "2026-07-28"]))
         let params = try #require(try json(request)["params"] as? [String: Any])
         #expect(params["uri"] as? String == uri)
         #expect((params["_meta"] as? [String: Any])?[MetaKey.protocolVersion] as? String == "2026-07-28")
@@ -366,7 +366,7 @@ struct EnvelopeMetaTests {
         let base64 = "data:image/png;base64,iVBORw0KGgo="
         let call = CallTool.request(
             .init(name: "t", arguments: ["image": .string(base64)]),
-            _meta: Metadata(additionalFields: ["k": "v"]))
+            meta: Metadata(additionalFields: ["k": "v"]))
         let callParams = try #require(try json(call)["params"] as? [String: Any])
         #expect((callParams["arguments"] as? [String: Any])?["image"] as? String == base64)
     }

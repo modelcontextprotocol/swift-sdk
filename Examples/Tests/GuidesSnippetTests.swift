@@ -605,7 +605,7 @@ struct GuidesSnippetTests {
         let result = try await client.listTools()
         #expect((result.ttlMs == 0) == filled)
         #expect((result.cacheScope == .private) == filled)
-        #expect((result._meta?.serverInfo?.name == "calculator") == filled)
+        #expect((result.meta?.serverInfo?.name == "calculator") == filled)
         await client.disconnect()
         await server.stop()
     }

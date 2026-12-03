@@ -36,7 +36,7 @@ import Foundation
             arguments: Arguments.Type,
             annotations: Annotations = nil,
             icons: [Icon]? = nil,
-            _meta: Metadata? = nil,
+            meta: Metadata? = nil,
             execution: Execution? = nil
         ) throws {
             self.init(
@@ -46,7 +46,7 @@ import Foundation
                 inputSchema: try Self.objectSchema(Arguments.generationSchema, of: "arguments"),
                 annotations: annotations,
                 icons: icons,
-                _meta: _meta,
+                meta: meta,
                 execution: execution)
         }
 
@@ -54,7 +54,7 @@ import Foundation
         /// schemas of `Generable` types.
         ///
         /// Return the output of a call with
-        /// ``CallTool/Result/init(_:isError:_meta:)``, which fills
+        /// ``CallTool/Result/init(_:isError:meta:)``, which fills
         /// `structuredContent`.
         ///
         /// - Throws: ``FoundationModels/GenerationSchema/JSONSchemaError``
@@ -69,7 +69,7 @@ import Foundation
             output: Output.Type,
             annotations: Annotations = nil,
             icons: [Icon]? = nil,
-            _meta: Metadata? = nil,
+            meta: Metadata? = nil,
             execution: Execution? = nil
         ) throws {
             self.init(
@@ -80,7 +80,7 @@ import Foundation
                 annotations: annotations,
                 outputSchema: try Self.objectSchema(Output.generationSchema, of: "output"),
                 icons: icons,
-                _meta: _meta,
+                meta: meta,
                 execution: execution)
         }
 
@@ -99,7 +99,7 @@ import Foundation
             title: String? = nil,
             annotations: Annotations = nil,
             icons: [Icon]? = nil,
-            _meta: Metadata? = nil,
+            meta: Metadata? = nil,
             execution: Execution? = nil
         ) throws {
             var outputSchema: Value?
@@ -117,7 +117,7 @@ import Foundation
                 annotations: annotations,
                 outputSchema: outputSchema,
                 icons: icons,
-                _meta: _meta,
+                meta: meta,
                 execution: execution)
         }
 
@@ -219,7 +219,7 @@ import Foundation
         public init(
             _ output: some ConvertibleToGeneratedContent,
             isError: Bool? = nil,
-            _meta: Metadata? = nil
+            meta: Metadata? = nil
         ) throws {
             let content = output.generatedContent
             switch content.kind {
@@ -230,12 +230,12 @@ import Foundation
                     content: [.text(text: text)],
                     structuredContent: Optional.some(structured),
                     isError: isError,
-                    _meta: _meta)
+                    meta: meta)
             case .string(let text):
-                self.init(content: [.text(text: text)], isError: isError, _meta: _meta)
+                self.init(content: [.text(text: text)], isError: isError, meta: meta)
             default:
                 let encoded = try Self.encodeJSONText(Self.droppingNullProperties(Value(content)))
-                self.init(content: [.text(text: encoded)], isError: isError, _meta: _meta)
+                self.init(content: [.text(text: encoded)], isError: isError, meta: meta)
             }
         }
 
@@ -269,7 +269,7 @@ import Foundation
         /// Serves a `tools/call` request with this tool.
         ///
         /// Decodes the arguments, calls `call(arguments:)` and returns its
-        /// output with `CallTool.Result(_:isError:_meta:)`.
+        /// output with `CallTool.Result(_:isError:meta:)`.
         ///
         /// An error the tool throws becomes a result with `isError` set, so that
         /// the model can read it and correct the call. The text is the error's

@@ -166,10 +166,10 @@ func registerToolCall(on server: Server) async {
 
 | Case | Wire `type` | Use |
 | --- | --- | --- |
-| `.text(text:annotations:_meta:)` | `text` | Text for the model |
-| `.image(_:mimeType:annotations:_meta:)` | `image` | Image bytes, sent base64 |
-| `.audio(_:mimeType:annotations:_meta:)` | `audio` | Audio bytes, sent base64 |
-| `.resource(resource:annotations:_meta:)` | `resource` | An embedded resource, with its text or bytes |
+| `.text(text:annotations:meta:)` | `text` | Text for the model |
+| `.image(_:mimeType:annotations:meta:)` | `image` | Image bytes, sent base64 |
+| `.audio(_:mimeType:annotations:meta:)` | `audio` | Audio bytes, sent base64 |
+| `.resource(resource:annotations:meta:)` | `resource` | An embedded resource, with its text or bytes |
 | `.resourceLink(uri:name:title:description:mimeType:annotations:)` | `resource_link` | A link the client may read with `resources/read` |
 
 ```swift
@@ -190,7 +190,7 @@ The factories with a `metadata:` label, such as `.text(_:metadata:)`, are deprec
 
 ### Structured content
 
-A tool with an `outputSchema` returns its data in `structuredContent`. `CallTool.Result(content:structuredContent:isError:_meta:)` takes any `Codable` value and throws if it cannot be encoded. It converts the value with `Value(_:)`, which sends strings as written. A `Value` that you pass is kept as is. Send the same data as text too, for clients that read only `content`.
+A tool with an `outputSchema` returns its data in `structuredContent`. `CallTool.Result(content:structuredContent:isError:meta:)` takes any `Codable` value and throws if it cannot be encoded. It converts the value with `Value(_:)`, which sends strings as written. A `Value` that you pass is kept as is. Send the same data as text too, for clients that read only `content`.
 
 ```swift
 struct Forecast: Codable, Sendable {
@@ -342,13 +342,13 @@ func registerGenerableTool(on server: Server) async throws {
 
 | API | What it does |
 | --- | --- |
-| `MCP.Tool(name:title:description:arguments:annotations:icons:_meta:execution:)` | `inputSchema` is the generation schema of `arguments`, as JSON Schema. With `output:`, `outputSchema` too. Throws `GenerationSchema.JSONSchemaError` when a schema is not an object, as MCP requires: a `@Generable` enum or a `String` cannot be the arguments. |
+| `MCP.Tool(name:title:description:arguments:annotations:icons:meta:execution:)` | `inputSchema` is the generation schema of `arguments`, as JSON Schema. With `output:`, `outputSchema` too. Throws `GenerationSchema.JSONSchemaError` when a schema is not an object, as MCP requires: a `@Generable` enum or a `String` cannot be the arguments. |
 | `params.arguments(as:)` | Decodes the call's arguments into a `@Generable` type. Arguments that do not match, integers outside IEEE-754 exact `Double` precision (`±2^53`), and non-finite numbers throw `MCPError.invalidParams`, so the client gets -32602. An integer literal too large for `Int` (above `2^31` on 32-bit watchOS) is already a rounded `Double` when it arrives. |
-| `try CallTool.Result(_:isError:_meta:)` | A structure becomes `structuredContent` (omitting null-valued object properties so it matches `outputSchema`), with its JSON as text; a string becomes text. Throws `EncodingError` on non-finite numbers (`NaN` or `Infinity`). |
+| `try CallTool.Result(_:isError:meta:)` | A structure becomes `structuredContent` (omitting null-valued object properties so it matches `outputSchema`), with its JSON as text; a string becomes text. Throws `EncodingError` on non-finite numbers (`NaN` or `Infinity`). |
 
 The schema is the one Foundation Models generates: `@Guide` descriptions and bounds become `description`, `minimum`, `maximum`, `enum`, `pattern`, `minItems` and `maxItems`; nested types are under `$defs`; properties are in declaration order in `x-order`. As for any tool, the SDK does not validate remote arguments against `@Guide` constraints: decoding checks the structure and property types, so check ranges, counts and patterns in the handler.
 
-An existing `FoundationModels.Tool` can be served unchanged. `MCP.Tool(_:title:annotations:icons:_meta:execution:)` takes its name, description and parameters, and an output schema when its `Output` is a `Generable` object. `call(_:)` serves a `tools/call` with it:
+An existing `FoundationModels.Tool` can be served unchanged. `MCP.Tool(_:title:annotations:icons:meta:execution:)` takes its name, description and parameters, and an output schema when its `Output` is a `Generable` object. `call(_:)` serves a `tools/call` with it:
 
 ```swift
 @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
@@ -439,7 +439,7 @@ A message is `.user(_:)` or `.assistant(_:)` with one `Prompt.Message.Content`. 
 | `.text(text:)` | `text` |
 | `.image(_:mimeType:)` | `image` (bytes, sent base64) |
 | `.audio(_:mimeType:)` | `audio` (bytes, sent base64) |
-| `.resource(resource:annotations:_meta:)` | `resource` |
+| `.resource(resource:annotations:meta:)` | `resource` |
 | `.resourceLink(uri:name:title:description:mimeType:annotations:)` | `resource_link` |
 
 ```swift
@@ -493,13 +493,13 @@ func registerResources(on server: Server) async {
 }
 ```
 
-- `Resource` has `name`, `uri`, and optional `title`, `description`, `mimeType`, `size`, `annotations`, `icons` and `_meta`.
+- `Resource` has `name`, `uri`, and optional `title`, `description`, `mimeType`, `size`, `annotations`, `icons` and `meta`.
 - Throw `MCPError.resourceNotFound(uri:)` for an unknown URI. It is -32602 with `data.uri` (SEP-2164).
 - At 2026-07-28 these methods without the `resources` capability fail with -32601.
 
 ### Binary resources
 
-`Resource.Content.text(_:uri:mimeType:_meta:)` sends `text`. `Resource.Content.binary(_:uri:mimeType:_meta:)` takes `Data` and sends it base64-encoded in `blob`. Clients get the bytes from `body`.
+`Resource.Content.text(_:uri:mimeType:meta:)` sends `text`. `Resource.Content.binary(_:uri:mimeType:meta:)` takes `Data` and sends it base64-encoded in `blob`. Clients get the bytes from `body`.
 
 ### Resource templates
 
@@ -615,7 +615,7 @@ At handshake, `subscriptions/listen` fails with -32601 "requires protocol versio
 
 A `tools/call`, `prompts/get` or `resources/read` handler sometimes needs input from the client: a user confirmation, a model completion or the client's roots. At 2026-07-28 a server cannot send requests to the client. Instead, the handler returns an input-required result (SEP-2322):
 
-1. The handler returns `.inputRequired(_:requestState:_meta:)` with input requests keyed by names it chooses, and optional `requestState`.
+1. The handler returns `.inputRequired(_:requestState:meta:)` with input requests keyed by names it chooses, and optional `requestState`.
 2. The client fulfills each request and sends the same request again, with `inputResponses` under the same keys and `requestState` echoed.
 3. The SDK calls the handler again. The handler finds the answers in `params.inputResponses` and the state in `params.requestState`.
 
@@ -1137,7 +1137,7 @@ func makeWeatherAppServer() async throws -> Server {
     let dashboard = try UIResource(
         uri: "ui://weather/dashboard.html", name: "dashboard", title: "Weather dashboard",
         html: "<!DOCTYPE html><html><body><div id=\"weather\"></div></body></html>",
-        meta: UIResourceMeta(csp: .init(connectDomains: ["https://api.weather.example"]), prefersBorder: true))
+        ui: UIResourceMeta(csp: .init(connectDomains: ["https://api.weather.example"]), prefersBorder: true))
     await server.withAppResources([dashboard])
 
     var weather = Tool(
@@ -1167,7 +1167,7 @@ The server then:
 - answers `resources/read` of a view before your `resources/read` handler, with the HTML as `text` (or base64 `blob` for `.blob`) and `_meta.ui` on the content item. Other URIs, also other `ui://` URIs, go to your handler, so you can serve views that change;
 - adds the views to `resources/list` with `_meta.ui` on the entry, so a host can review the metadata before it reads a view. The first page is your handler's first page and the views' first page, as for [skills](#skills). At 2026-07-28 a merged page has the shortest `ttlMs` of its pages and is `.private` when any of them is; a page without hints, such as the views', counts with the [cache hint](#cacheable-results) of `resources/list`. Pass `listInResources: false` to leave them out; hosts then find them through the tools.
 
-`UIResource(uri:name:title:description:html:meta:)` throws `UIResource.ValidationError` for a URI that does not start with `ui://` in lowercase. A later view with the URI of an earlier one replaces it. Call `withAppResources` again to replace the views, then send a `ResourceListChangedNotification`, and declare `resources: .init(listChanged: true)` when you create the server: `withAppResources` declares `resources` without it, and listen streams carry the notification only when it is declared.
+`UIResource(uri:name:title:description:html:ui:)` throws `UIResource.ValidationError` for a URI that does not start with `ui://` in lowercase. A later view with the URI of an earlier one replaces it. Call `withAppResources` again to replace the views, then send a `ResourceListChangedNotification`, and declare `resources: .init(listChanged: true)` when you create the server: `withAppResources` declares `resources` without it, and listen streams carry the notification only when it is declared.
 
 `UIResourceMeta` is the view's configuration:
 
@@ -1192,9 +1192,9 @@ Handshake clients accept requests from the server. `Server` has methods for them
 
 | Method | Request | Client capability |
 | --- | --- | --- |
-| `requestSampling(messages:modelPreferences:systemPrompt:includeContext:temperature:maxTokens:stopSequences:tools:toolChoice:_meta:)` | `sampling/createMessage` | `sampling`; `sampling.tools` for `tools` or `toolChoice` |
-| `requestElicitation(message:requestedSchema:mode:_meta:)` | `elicitation/create` (form) | `elicitation` |
-| `requestElicitation(message:url:elicitationId:_meta:)` | `elicitation/create` (URL) | `elicitation` |
+| `requestSampling(messages:modelPreferences:systemPrompt:includeContext:temperature:maxTokens:stopSequences:tools:toolChoice:meta:)` | `sampling/createMessage` | `sampling`; `sampling.tools` for `tools` or `toolChoice` |
+| `requestElicitation(message:requestedSchema:mode:meta:)` | `elicitation/create` (form) | `elicitation` |
+| `requestElicitation(message:url:elicitationId:meta:)` | `elicitation/create` (URL) | `elicitation` |
 | `listRoots()` | `roots/list` | `roots` |
 
 ```swift

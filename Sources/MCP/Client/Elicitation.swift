@@ -94,7 +94,14 @@ public enum CreateElicitation: Method {
             /// Schema describing the expected response content (required per spec)
             public var requestedSchema: Elicitation.RequestSchema
             /// Optional metadata
-            public var _meta: Metadata?
+            public var meta: Metadata?
+
+            /// Renamed to ``meta``.
+            @available(*, unavailable, renamed: "meta")
+            public var _meta: Metadata? {
+                get { fatalError() }
+                set { fatalError() }
+            }
 
             /// Creates form elicitation parameters.
             ///
@@ -103,12 +110,17 @@ public enum CreateElicitation: Method {
                 message: String,
                 mode: Elicitation.Mode? = nil,
                 requestedSchema: Elicitation.RequestSchema = .init(),
-                _meta: Metadata? = nil
+                meta: Metadata? = nil
             ) {
                 self.message = message
                 self.mode = mode
                 self.requestedSchema = requestedSchema
-                self._meta = _meta
+                self.meta = meta
+            }
+
+            private enum CodingKeys: String, CodingKey {
+                case message, mode, requestedSchema
+                case meta = "_meta"
             }
         }
 
@@ -123,20 +135,32 @@ public enum CreateElicitation: Method {
             /// Unique identifier for this elicitation
             public var elicitationId: String
             /// Optional metadata
-            public var _meta: Metadata?
+            public var meta: Metadata?
+
+            /// Renamed to ``meta``.
+            @available(*, unavailable, renamed: "meta")
+            public var _meta: Metadata? {
+                get { fatalError() }
+                set { fatalError() }
+            }
 
             /// Creates URL elicitation parameters, with `mode` set to `url`.
             public init(
                 message: String,
                 url: String,
                 elicitationId: String,
-                _meta: Metadata? = nil
+                meta: Metadata? = nil
             ) {
                 self.message = message
                 self.mode = .url
                 self.url = url
                 self.elicitationId = elicitationId
-                self._meta = _meta
+                self.meta = meta
+            }
+
+            private enum CodingKeys: String, CodingKey {
+                case message, mode, url, elicitationId
+                case meta = "_meta"
             }
         }
     }
@@ -160,35 +184,43 @@ public enum CreateElicitation: Method {
         /// Submitted content when action is `.accept`.
         public var content: [String: Value]?
         /// Optional metadata about this result
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
 
         /// Creates an elicitation result.
         public init(
             action: Action,
             content: [String: Value]? = nil,
-            _meta: Metadata? = nil
+            meta: Metadata? = nil
         ) {
             self.action = action
             self.content = content
-            self._meta = _meta
+            self.meta = meta
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
-            case action, content, _meta
+            case action, content
+            case meta = "_meta"
         }
 
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(action, forKey: .action)
             try container.encodeIfPresent(content, forKey: .content)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
+            try container.encodeIfPresent(meta, forKey: .meta)
         }
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             action = try container.decode(Action.self, forKey: .action)
             content = try container.decodeIfPresent([String: Value].self, forKey: .content)
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
         }
     }
 }
@@ -198,7 +230,7 @@ public enum CreateElicitation: Method {
 extension CreateElicitation.Parameters: Codable {
     private enum CodingKeys: String, CodingKey {
         case mode, message, requestedSchema, url, elicitationId
-        case _meta
+        case meta = "_meta"
     }
 
     public init(from decoder: Decoder) throws {
@@ -215,23 +247,23 @@ extension CreateElicitation.Parameters: Codable {
             let message = try container.decode(String.self, forKey: .message)
             let url = try container.decode(String.self, forKey: .url)
             let elicitationId = try container.decode(String.self, forKey: .elicitationId)
-            let _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             self = .url(URLParameters(
                 message: message,
                 url: url,
                 elicitationId: elicitationId,
-                _meta: _meta))
+                meta: meta))
         } else {
             // Form mode (default for backward compatibility)
             let message = try container.decode(String.self, forKey: .message)
             let requestedSchema = try container.decode(
                 Elicitation.RequestSchema.self, forKey: .requestedSchema)
-            let _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             self = .form(FormParameters(
                 message: message,
                 mode: mode,
                 requestedSchema: requestedSchema,
-                _meta: _meta))
+                meta: meta))
         }
     }
 
@@ -247,13 +279,13 @@ extension CreateElicitation.Parameters: Codable {
             try container.encode(params.message, forKey: .message)
             try container.encodeIfPresent(params.mode, forKey: .mode)
             try container.encodeIfPresent(params.requestedSchema, forKey: .requestedSchema)
-            try container.encodeIfPresent(params._meta, forKey: ._meta)
+            try container.encodeIfPresent(params.meta, forKey: .meta)
         case .url(let params):
             try container.encode(params.message, forKey: .message)
             try container.encode(params.mode, forKey: .mode)
             try container.encode(params.url, forKey: .url)
             try container.encode(params.elicitationId, forKey: .elicitationId)
-            try container.encodeIfPresent(params._meta, forKey: ._meta)
+            try container.encodeIfPresent(params.meta, forKey: .meta)
         case .unknown:
             return
         }

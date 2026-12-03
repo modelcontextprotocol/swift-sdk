@@ -203,7 +203,7 @@ public static var latest: String { latestHandshake }
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools/#listing-tools
 ```
 
-- Use spec field names as wire keys, including `_meta`. Decode leniently: use `decodeIfPresent` with
+- Use spec field names as wire keys, including `_meta` as the `CodingKeys` raw value. Decode leniently: use `decodeIfPresent` with
   sensible defaults for optional fields, so messages from other implementations still parse.
 - Gate capability-dependent behavior through the existing `validateServerCapability` /
   `validateClientCapability` helpers. Don't add ad-hoc checks.
@@ -243,9 +243,14 @@ public enum ListWidgets: MCP.Method {
     public struct Result: Hashable, Codable, Sendable {
         public let widgets: [Widget]
         public let nextCursor: String?
-        public var _meta: Metadata?
+        public var meta: Metadata?
 
-        public init(widgets: [Widget], nextCursor: String? = nil, _meta: Metadata? = nil) { ... }
+        public init(widgets: [Widget], nextCursor: String? = nil, meta: Metadata? = nil) { ... }
+
+        private enum CodingKeys: String, CodingKey {
+            case widgets, nextCursor
+            case meta = "_meta"
+        }
     }
 }
 
@@ -260,8 +265,8 @@ Outside `Sources/MCP`, in files that import Foundation, qualify `MCP.Method` and
 
 - Use `Empty` (the default) or `public typealias Parameters = Empty` for methods without
   parameters. Conform `Parameters` to `NotRequired` when clients may omit `params` entirely.
-- Expose `_meta` as `public var _meta: Metadata?`, with a `_meta: Metadata? = nil` initializer
-  parameter.
+- Expose `_meta` as `public var meta: Metadata?` with the wire key `_meta` in `CodingKeys`, and a
+  `meta: Metadata? = nil` initializer parameter.
 - Group related types in a namespace `enum` when a feature has many types (see `Sampling`,
   `Elicitation`).
 - Add a typed convenience method to `Client` or `Server` that callers use instead of building
@@ -327,7 +332,7 @@ struct ToolTests {
     @Test("ListTools result round-trips with _meta")
     func testListToolsResultRoundTrip() throws {
         let meta = Metadata(additionalFields: ["vendor.example/key": .string("value")])
-        let result = ListTools.Result(tools: [], _meta: meta)
+        let result = ListTools.Result(tools: [], meta: meta)
         let data = try JSONEncoder().encode(result)
         let decoded = try JSONDecoder().decode(ListTools.Result.self, from: data)
         #expect(decoded == result)

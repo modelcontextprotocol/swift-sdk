@@ -243,12 +243,12 @@ struct ResourceContentsBodyTests {
     @Test("The body initializer and the factories make the same item")
     func bodyInitializer() throws {
         let meta = Metadata(additionalFields: ["vendor.example/k": "v"])
-        let text = Resource.Content(uri: "u", mimeType: "text/plain", body: .text("hi"), _meta: meta)
-        #expect(text == .text("hi", uri: "u", mimeType: "text/plain", _meta: meta))
+        let text = Resource.Content(uri: "u", mimeType: "text/plain", body: .text("hi"), meta: meta)
+        #expect(text == .text("hi", uri: "u", mimeType: "text/plain", meta: meta))
         let blob = Resource.Content(uri: "u", body: .blob(Data([1])))
         #expect(blob == .binary(Data([1]), uri: "u"))
         #expect(blob.mimeType == nil)
-        #expect(blob._meta == nil)
+        #expect(blob.meta == nil)
         #expect(try wireString(text) == #"{"_meta":{"vendor.example/k":"v"},"mimeType":"text/plain","text":"hi","uri":"u"}"#)
     }
 

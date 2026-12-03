@@ -93,7 +93,7 @@ struct ElicitationTests {
             .init(
                 message: "Please share your GitHub username",
                 requestedSchema: schema,
-                _meta: Metadata(additionalFields: ["flow": "onboarding"])
+                meta: Metadata(additionalFields: ["flow": "onboarding"])
             )
         )
 
@@ -264,7 +264,7 @@ struct ElicitationIntegrationTests {
             if case .form(let formParams) = parameters {
                 #expect(formParams.message == "Please enter your details")
                 #expect(formParams.requestedSchema.properties["email"] != nil)
-                #expect(formParams._meta?["flow"]?.stringValue == "onboarding")
+                #expect(formParams.meta?["flow"]?.stringValue == "onboarding")
 
                 // Return accepted response
                 return CreateElicitation.Result(
@@ -296,7 +296,7 @@ struct ElicitationIntegrationTests {
         let result = try await server.requestElicitation(
             message: "Please enter your details",
             requestedSchema: schema,
-            _meta: Metadata(additionalFields: ["flow": "onboarding"])
+            meta: Metadata(additionalFields: ["flow": "onboarding"])
         )
 
         // Verify the response
@@ -330,7 +330,7 @@ struct ElicitationIntegrationTests {
                 #expect(urlParams.message == "Please authenticate")
                 #expect(urlParams.url == "https://example.com/auth")
                 #expect(urlParams.elicitationId.isEmpty == false)
-                #expect(urlParams._meta?["provider"]?.stringValue == "oauth")
+                #expect(urlParams.meta?["provider"]?.stringValue == "oauth")
 
                 // Return accepted response
                 return CreateElicitation.Result(
@@ -351,7 +351,7 @@ struct ElicitationIntegrationTests {
             message: "Please authenticate",
             url: "https://example.com/auth",
             elicitationId: "elicit-test-123",
-            _meta: Metadata(additionalFields: ["provider": "oauth"])
+            meta: Metadata(additionalFields: ["provider": "oauth"])
         )
 
         // Verify the response

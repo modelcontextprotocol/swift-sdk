@@ -116,7 +116,7 @@ func describeServer(_ client: Client, transport: any Transport) async throws -> 
 // endsnippet
 
 // snippet: migration-content
-/// `annotations` and `_meta` default to `nil`.
+/// `annotations` and `meta` default to `nil`.
 let greeting: [Tool.Content] = [
     .text(text: "Hello"),
     .image(Data([0x89, 0x50, 0x4E, 0x47]), mimeType: "image/png"),

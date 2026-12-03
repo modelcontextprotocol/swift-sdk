@@ -400,7 +400,7 @@ import Testing
         func resultFromStructure() throws {
             let meta = Metadata(additionalFields: ["trace": "1"])
             let result = try CallTool.Result(
-                FMForecast(city: "Zürich", high: 21.5), isError: false, _meta: meta)
+                FMForecast(city: "Zürich", high: 21.5), isError: false, meta: meta)
             #expect(result.structuredContent == ["city": "Zürich", "high": 21.5])
             guard case .text(let text, _, _) = try #require(result.content.first) else {
                 Issue.record("Expected text content")
@@ -408,7 +408,7 @@ import Testing
             }
             #expect(try wireJSON(text) == ["city": "Zürich", "high": 21.5])
             #expect(result.isError == false)
-            #expect(result._meta == meta)
+            #expect(result.meta == meta)
 
             // Non-finite numbers throw EncodingError instead of trapping inside FoundationModels.
             #expect(throws: EncodingError.self) {
@@ -454,17 +454,17 @@ import Testing
         @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
         func resultFromScalars() throws {
             let meta = Metadata(additionalFields: ["k": "v"])
-            let text = try CallTool.Result("Sunny", isError: true, _meta: meta)
+            let text = try CallTool.Result("Sunny", isError: true, meta: meta)
             #expect(text.content == [.text(text: "Sunny")])
             #expect(text.structuredContent == nil)
             #expect(text.isError == true)
-            #expect(text._meta == meta)
+            #expect(text.meta == meta)
 
-            let number = try CallTool.Result(42, isError: false, _meta: meta)
+            let number = try CallTool.Result(42, isError: false, meta: meta)
             #expect(number.content == [.text(text: "42")])
             #expect(number.structuredContent == nil)
             #expect(number.isError == false)
-            #expect(number._meta == meta)
+            #expect(number.meta == meta)
 
             let list = try CallTool.Result(["a", "b"])
             #expect(list.content == [.text(text: #"["a","b"]"#)])

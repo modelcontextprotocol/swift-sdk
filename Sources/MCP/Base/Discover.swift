@@ -16,7 +16,7 @@ public enum ServerDiscover: Method {
         /// How to use the server, for inclusion in a model prompt.
         public let instructions: String?
         /// Result metadata; carries `io.modelcontextprotocol/serverInfo`.
-        public var _meta: Metadata?
+        public var meta: Metadata?
         /// How long the result may be reused, in milliseconds (SEP-2549).
         public var ttlMs: Int?
         /// Who may reuse the result (SEP-2549).
@@ -27,20 +27,21 @@ public enum ServerDiscover: Method {
             supportedVersions: [String],
             capabilities: Server.Capabilities,
             instructions: String? = nil,
-            _meta: Metadata? = nil,
+            meta: Metadata? = nil,
             ttlMs: Int? = nil,
             cacheScope: CacheScope? = nil
         ) {
             self.supportedVersions = supportedVersions
             self.capabilities = capabilities
             self.instructions = instructions
-            self._meta = _meta
+            self.meta = meta
             self.ttlMs = ttlMs
             self.cacheScope = cacheScope
         }
 
         private enum CodingKeys: String, CodingKey {
-            case supportedVersions, capabilities, instructions, _meta, ttlMs, cacheScope
+            case supportedVersions, capabilities, instructions, ttlMs, cacheScope
+            case meta = "_meta"
         }
 
         public init(from decoder: Decoder) throws {
@@ -48,12 +49,12 @@ public enum ServerDiscover: Method {
             supportedVersions = try container.decode([String].self, forKey: .supportedVersions)
             capabilities = try container.decode(Server.Capabilities.self, forKey: .capabilities)
             instructions = try container.decodeIfPresent(String.self, forKey: .instructions)
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
 
         /// The server that produced the result, from `_meta`.
-        public var serverInfo: Server.Info? { _meta?.serverInfo }
+        public var serverInfo: Server.Info? { meta?.serverInfo }
     }
 }

@@ -129,7 +129,7 @@ private func makeDemoServer(
             try await Task.sleep(for: .seconds(30))
             return .init(content: [text("done")])
         case "index":
-            if let token = params._meta?.progressToken {
+            if let token = params.meta?.progressToken {
                 for step in 1...2 {
                     try await server.notify(
                         ProgressNotification.message(.init(progressToken: token, progress: Double(step), total: 2)))
@@ -577,7 +577,7 @@ struct ClientAppSnippetTests {
         let server = Server(name: "weather", version: "1", capabilities: .init(tools: .init()))
         let view = try UIResource(
             uri: "ui://weather/view", name: "view", html: "<html>view</html>",
-            meta: UIResourceMeta(prefersBorder: true))
+            ui: UIResourceMeta(prefersBorder: true))
         await server.withAppResources([view])
         var shown = Tool(name: "show", description: "Shows", inputSchema: ["type": "object"])
         shown.ui = ToolUIMeta(resourceUri: view.uri)
@@ -597,7 +597,7 @@ struct ClientAppSnippetTests {
         #expect(model.map(\.name) == ["show", "plain"])
         #expect(views.keys.sorted() == ["hidden", "show"])
         #expect(views["show"]?.html == "<html>view</html>")
-        #expect(views["show"]?.meta?.prefersBorder == true)
+        #expect(views["show"]?.ui?.prefersBorder == true)
         await client.disconnect()
         await server.stop()
     }

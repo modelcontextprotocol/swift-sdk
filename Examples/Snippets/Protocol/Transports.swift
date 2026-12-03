@@ -139,7 +139,7 @@ func statelessListToolsRequest() throws -> HTTPRequest {
     var meta = Metadata()
     meta.protocolVersion = Version.v2026_07_28
     meta.clientCapabilities = Client.Capabilities()
-    let body = try JSONEncoder().encode(ListTools.request(.init(), _meta: meta))
+    let body = try JSONEncoder().encode(ListTools.request(.init(), meta: meta))
 
     let request = HTTPRequest(
         method: "POST",

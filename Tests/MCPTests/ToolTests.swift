@@ -270,7 +270,7 @@ struct ToolTests {
             Data("image bytes".utf8),
             mimeType: "image/png",
             annotations: nil,
-            _meta: nil
+            meta: nil
         )
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
@@ -293,19 +293,19 @@ struct ToolTests {
             uri: "file://test.txt",
             mimeType: "text/plain"
         )
-        let content = Tool.Content.resource(resource: resourceContent, annotations: nil, _meta: nil)
+        let content = Tool.Content.resource(resource: resourceContent, annotations: nil, meta: nil)
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
 
         let data = try encoder.encode(content)
         let decoded = try decoder.decode(Tool.Content.self, from: data)
 
-        if case .resource(let resource, let annotations, let _meta) = decoded {
+        if case .resource(let resource, let annotations, let meta) = decoded {
             #expect(resource.uri == "file://test.txt")
             #expect(resource.mimeType == "text/plain")
             #expect(resource.body == .text("Sample text"))
             #expect(annotations == nil)
-            #expect(_meta == nil)
+            #expect(meta == nil)
         } else {
             #expect(Bool(false), "Expected resource content")
         }
@@ -348,7 +348,7 @@ struct ToolTests {
             Data("audio bytes".utf8),
             mimeType: "audio/wav",
             annotations: nil,
-            _meta: nil
+            meta: nil
         )
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
@@ -377,7 +377,7 @@ struct ToolTests {
         let expected = Tool.Content.text(
             text: "Hello with metadata",
             annotations: annotations,
-            _meta: meta
+            meta: meta
         )
 
         let data = try JSONEncoder().encode(expected)
@@ -399,7 +399,7 @@ struct ToolTests {
             Data([0xFF, 0xD8, 0xFF]),
             mimeType: "image/jpeg",
             annotations: annotations,
-            _meta: meta
+            meta: meta
         )
 
         let data = try JSONEncoder().encode(expected)
@@ -421,7 +421,7 @@ struct ToolTests {
             Data([0x49, 0x44, 0x33]),
             mimeType: "audio/mp3",
             annotations: annotations,
-            _meta: meta
+            meta: meta
         )
 
         let data = try JSONEncoder().encode(expected)

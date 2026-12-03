@@ -127,7 +127,7 @@ struct SamplingTests {
             temperature: 0.7,
             maxTokens: 150,
             stopSequences: ["END", "STOP"],
-            _meta: Metadata(additionalFields: ["provider": "test"])
+            meta: Metadata(additionalFields: ["provider": "test"])
         )
 
         let data = try encoder.encode(parameters)
@@ -142,7 +142,7 @@ struct SamplingTests {
         #expect(decoded.stopSequences?.count == 2)
         #expect(decoded.stopSequences?[0] == "END")
         #expect(decoded.stopSequences?[1] == "STOP")
-        #expect(decoded._meta?["provider"]?.stringValue == "test")
+        #expect(decoded.meta?["provider"]?.stringValue == "test")
     }
 
     @Test("CreateMessage result")
@@ -564,7 +564,7 @@ struct SamplingIntegrationTests {
             #expect(parameters.temperature == 0.7)
             #expect(parameters.maxTokens == 500)
             #expect(parameters.stopSequences?.count == 2)
-            #expect(parameters._meta?["requestId"]?.stringValue == "test-123")
+            #expect(parameters.meta?["requestId"]?.stringValue == "test-123")
 
             // Return mock LLM response
             return CreateSamplingMessage.Result(
@@ -604,7 +604,7 @@ struct SamplingIntegrationTests {
             temperature: 0.7,
             maxTokens: 500,
             stopSequences: ["END_ANALYSIS", "\n\n---"],
-            _meta: Metadata(additionalFields: [
+            meta: Metadata(additionalFields: [
                 "requestId": "test-123",
                 "priority": "high",
                 "department": "analytics",
@@ -906,7 +906,7 @@ struct SamplingIntegrationTests {
             temperature: 0.7,
             maxTokens: 500,
             stopSequences: ["STOP", "END"],
-            _meta: Metadata(additionalFields: [
+            meta: Metadata(additionalFields: [
                 "sessionId": "test-session-123",
                 "userId": "user-456",
             ])
@@ -919,7 +919,7 @@ struct SamplingIntegrationTests {
         #expect(comprehensiveParams.temperature == 0.7)
         #expect(comprehensiveParams.maxTokens == 500)
         #expect(comprehensiveParams.stopSequences?.count == 2)
-        #expect(comprehensiveParams._meta?.fields.count == 2)
+        #expect(comprehensiveParams.meta?.fields.count == 2)
 
         // Test encoding/decoding of comprehensive parameters
         let encoder = JSONEncoder()
@@ -960,7 +960,7 @@ struct SamplingIntegrationTests {
             temperature: 0.3,  // Lower temperature for analytical tasks
             maxTokens: 400,
             stopSequences: ["---END---"],
-            _meta: Metadata(additionalFields: ["analysisType": "customer-feedback"])
+            meta: Metadata(additionalFields: ["analysisType": "customer-feedback"])
         )
 
         // Scenario 2: Creative Content Generation
@@ -980,7 +980,7 @@ struct SamplingIntegrationTests {
             systemPrompt: "You are a creative marketing copywriter.",
             temperature: 0.8,  // Higher temperature for creativity
             maxTokens: 200,
-            _meta: Metadata(additionalFields: ["contentType": "marketing-copy"])
+            meta: Metadata(additionalFields: ["contentType": "marketing-copy"])
         )
 
         // Test parameter encoding for both scenarios
@@ -1213,7 +1213,7 @@ struct SamplingContextInclusionCapTests {
             temperature: 0.5,
             maxTokens: 10,
             stopSequences: ["END"],
-            _meta: Metadata(additionalFields: ["vendor.example/key": .string("value")]),
+            meta: Metadata(additionalFields: ["vendor.example/key": .string("value")]),
             metadata: ["k": .string("v")]
         )
         let capped = params.capping(includeContext: Sampling.ContextInclusion.none)
@@ -1223,7 +1223,7 @@ struct SamplingContextInclusionCapTests {
                 messages: params.messages, modelPreferences: params.modelPreferences,
                 systemPrompt: params.systemPrompt, includeContext: Sampling.ContextInclusion.none,
                 temperature: params.temperature, maxTokens: params.maxTokens,
-                stopSequences: params.stopSequences, _meta: params._meta, metadata: params.metadata) == capped)
+                stopSequences: params.stopSequences, meta: params.meta, metadata: params.metadata) == capped)
         #expect(params.capping(includeContext: allServers) == params)
     }
 }

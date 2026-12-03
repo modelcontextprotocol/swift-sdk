@@ -33,7 +33,7 @@ public enum ServerDiscover: Method {
         public let supportedVersions: [String]
         public let capabilities: Server.Capabilities
         public let instructions: String?
-        public var _meta: Metadata?          // serverInfo
+        public var meta: Metadata?           // serverInfo
         public var ttlMs: Int?
         public var cacheScope: CacheScope?
     }

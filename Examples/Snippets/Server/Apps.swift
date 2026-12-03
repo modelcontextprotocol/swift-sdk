@@ -11,7 +11,7 @@ func makeWeatherAppServer() async throws -> Server {
     let dashboard = try UIResource(
         uri: "ui://weather/dashboard.html", name: "dashboard", title: "Weather dashboard",
         html: "<!DOCTYPE html><html><body><div id=\"weather\"></div></body></html>",
-        meta: UIResourceMeta(csp: .init(connectDomains: ["https://api.weather.example"]), prefersBorder: true))
+        ui: UIResourceMeta(csp: .init(connectDomains: ["https://api.weather.example"]), prefersBorder: true))
     await server.withAppResources([dashboard])
 
     var weather = Tool(

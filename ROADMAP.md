@@ -27,7 +27,7 @@ lifecycle and [docs/migration.md](docs/migration.md) for upgrading.
 | `subscriptions/listen` | SEP-2575 | `Client.listen(_:)`, `Client.Subscription`, `Server.closeSubscriptions()` | [subscriptions.md](design/subscriptions.md) |
 | Stateless HTTP serving | SEP-2575 | `StatelessHTTPServerTransport`, `HTTPRequest.statelessProtocolVersion` | [stateless.md](design/stateless.md) |
 | `resultType` on results | SEP-2322 | `ResultType`, result annotation | [stateless.md](design/stateless.md) |
-| Multi round-trip requests | SEP-2322 | `InputRequest`, `InputResponse`, `.inputRequired(_:requestState:_meta:)`, `RequestStateProtection` | [mrtr.md](design/mrtr.md) |
+| Multi round-trip requests | SEP-2322 | `InputRequest`, `InputResponse`, `.inputRequired(_:requestState:meta:)`, `RequestStateProtection` | [mrtr.md](design/mrtr.md) |
 | Standard and custom request headers | SEP-2243 | `MCPRequestHeaders`, `Tool.headerParameters()` | [request_headers.md](design/request_headers.md) |
 | Cache hints | SEP-2549 | `CacheableResult`, `CacheHint`, `Server.Configuration.cacheHints` | [stateless.md](design/stateless.md) |
 | Resource not found as -32602 with `data.uri` | SEP-2164 | `MCPError.resourceNotFound(uri:message:)` | [design.md](design/design.md#error-model) |

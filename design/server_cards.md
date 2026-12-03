@@ -14,7 +14,7 @@ the serving rules. The tests use the repository's examples, copied by
 
 `ServerCard` (`Base/ServerCard.swift`) has the fields of `schema.ts`: `$schema` (only
 `ServerCard.schemaURL`), `name`, `version`, `description`, `title`, `websiteUrl`, `repository`,
-`icons` (the SDK's `Icon`), `remotes` and `_meta`. Decoding needs the four required fields and
+`icons` (the SDK's `Icon`), `remotes` and `meta`. Decoding needs the four required fields and
 ignores unknown ones. `Remote.TransportType` and `Input.Format` are open structs.
 
 `validate()` checks what decoding does not: the `$schema` value, the name pattern

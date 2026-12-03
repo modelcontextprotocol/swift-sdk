@@ -282,7 +282,7 @@ struct ProgressTests {
 
         #expect(decoded.name == "test_tool")
         #expect(decoded.arguments?["key"] == .string("value"))
-        #expect(decoded._meta == nil)
+        #expect(decoded.meta == nil)
 
         // Verify _meta is not included in JSON when nil
         let jsonString = String(data: data, encoding: .utf8)!
@@ -303,7 +303,7 @@ struct ProgressTests {
 
         #expect(decoded.name == "test_tool")
         #expect(decoded.arguments?["key"] == .string("value"))
-        #expect(decoded._meta?.progressToken == token)
+        #expect(decoded.meta?.progressToken == token)
 
         // Verify _meta is included in JSON
         let jsonString = String(data: data, encoding: .utf8)!
@@ -355,7 +355,7 @@ struct ProgressTests {
         #expect(request.method == "tools/call")
         #expect(request.params.name == "decoded_tool")
         #expect(request.params.arguments?["x"] == .int(10))
-        #expect(request.params._meta?.progressToken == .string("decoded-token"))
+        #expect(request.params.meta?.progressToken == .string("decoded-token"))
     }
 
     @Test("CallTool request decoding without _meta")
@@ -378,7 +378,7 @@ struct ProgressTests {
 
         #expect(request.params.name == "tool_without_meta")
         #expect(request.params.arguments?["y"] == .int(20))
-        #expect(request.params._meta == nil)
+        #expect(request.params.meta == nil)
     }
 
     @Test("Client notification updates should fire when server sends them")
@@ -399,7 +399,7 @@ struct ProgressTests {
         let server = Server(name: "testServer", version: "1")
         let expectedToolCallResult = CallTool.Result(content: [.text(text: "success")])
         await server.withMethodHandler(CallTool.self) { params in
-            if let token = params._meta?.progressToken {
+            if let token = params.meta?.progressToken {
                 for i in 1...5 {
                     let notification = ProgressNotification.message(
                         .init(progressToken: token, progress: Double(i * 20))

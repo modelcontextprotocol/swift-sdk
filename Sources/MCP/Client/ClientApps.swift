@@ -48,21 +48,21 @@ public struct AppResourceContents: Hashable, Sendable {
     public var html: String
     /// The effective metadata: the content item's `_meta.ui`, or the
     /// `resources/list` entry's when the content item has none.
-    public var meta: UIResourceMeta?
+    public var ui: UIResourceMeta?
     /// The content item as the server sent it.
     public var content: Resource.Content
 
     /// Creates the contents of a view.
-    public init(uri: String, html: String, meta: UIResourceMeta? = nil, content: Resource.Content) {
+    public init(uri: String, html: String, ui: UIResourceMeta? = nil, content: Resource.Content) {
         self.uri = uri
         self.html = html
-        self.meta = meta
+        self.ui = ui
         self.content = content
     }
 
-    /// The Content Security Policy for the view, from ``meta``.
+    /// The Content Security Policy for the view, from ``ui``.
     public var contentSecurityPolicy: String {
-        meta?.contentSecurityPolicy ?? UIResourceMeta.CSP.restrictiveDefault
+        ui?.contentSecurityPolicy ?? UIResourceMeta.CSP.restrictiveDefault
     }
 }
 
@@ -114,8 +114,8 @@ extension Client {
         }
         // The listing's only when `_meta.ui` is absent or null, as the
         // specification's `??`.
-        var meta = content.ui
-        if (content._meta?["ui"] ?? .null) == .null {
+        var ui = content.ui
+        if (content.meta?["ui"] ?? .null) == .null {
             let entry: Resource?
             if let listing, listing.uri == uri {
                 entry = listing
@@ -130,9 +130,9 @@ extension Client {
                     entry = nil
                 }
             }
-            meta = entry?.ui
+            ui = entry?.ui
         }
-        return AppResourceContents(uri: uri, html: html, meta: meta, content: content)
+        return AppResourceContents(uri: uri, html: html, ui: ui, content: content)
     }
 
     /// The `resources/list` entry for `uri`, from at most

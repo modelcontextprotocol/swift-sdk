@@ -67,7 +67,14 @@ public enum Initialize: Method {
         /// How to use the server, for inclusion in a model prompt.
         public let instructions: String?
         /// Result metadata.
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
 
         /// Creates an `initialize` result.
         public init(
@@ -75,17 +82,18 @@ public enum Initialize: Method {
             capabilities: Server.Capabilities,
             serverInfo: Server.Info,
             instructions: String? = nil,
-            _meta: Metadata? = nil
+            meta: Metadata? = nil
         ) {
             self.protocolVersion = protocolVersion
             self.capabilities = capabilities
             self.serverInfo = serverInfo
             self.instructions = instructions
-            self._meta = _meta
+            self.meta = meta
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
-            case protocolVersion, capabilities, serverInfo, instructions, _meta
+            case protocolVersion, capabilities, serverInfo, instructions
+            case meta = "_meta"
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -94,7 +102,7 @@ public enum Initialize: Method {
             try container.encode(capabilities, forKey: .capabilities)
             try container.encode(serverInfo, forKey: .serverInfo)
             try container.encodeIfPresent(instructions, forKey: .instructions)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
+            try container.encodeIfPresent(meta, forKey: .meta)
         }
 
         public init(from decoder: Decoder) throws {
@@ -103,7 +111,7 @@ public enum Initialize: Method {
             capabilities = try container.decode(Server.Capabilities.self, forKey: .capabilities)
             serverInfo = try container.decode(Server.Info.self, forKey: .serverInfo)
             instructions = try container.decodeIfPresent(String.self, forKey: .instructions)
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
         }
     }
 }

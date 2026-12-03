@@ -196,7 +196,7 @@ actor EndableTransport: Transport {
             let ack = Message<SubscriptionsAcknowledgedNotification>(
                 method: SubscriptionsAcknowledgedNotification.name,
                 params: .init(notifications: .init(toolsListChanged: true)),
-                _meta: meta)
+                meta: meta)
             deliver(try encoder.encode(ack))
         }
     }

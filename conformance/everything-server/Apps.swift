@@ -11,7 +11,7 @@ let conformanceApps: [UIResource] = [
     try! UIResource(
         uri: viewURI, name: "weather-view", description: "The weather view",
         html: "<!DOCTYPE html><html><body>interop weather view</body></html>",
-        meta: UIResourceMeta(csp: .init(connectDomains: ["https://api.example.com"]), prefersBorder: true))
+        ui: UIResourceMeta(csp: .init(connectDomains: ["https://api.example.com"]), prefersBorder: true))
 ]
 
 let appTools: [Tool] = {

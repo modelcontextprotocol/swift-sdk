@@ -435,7 +435,7 @@ struct MultiRoundTripTests {
                 await answerEverything($0)
             }
             let content = try await client.callTool(name: "confirm").content
-            #expect(content == [.text(text: "accept pending:confirm", annotations: nil, _meta: nil)], "\(elicitation)")
+            #expect(content == [.text(text: "accept pending:confirm", annotations: nil, meta: nil)], "\(elicitation)")
             await client.disconnect()
             await server.stop()
         }
@@ -446,7 +446,7 @@ struct MultiRoundTripTests {
         let server = Server(name: "mrtr", version: "1.0", capabilities: .init(tools: .init()))
         await server.withMethodHandler(CallTool.self) { params in
             if params.inputResponses?["voice"] != nil {
-                return .init(content: [.text(text: "answered", annotations: nil, _meta: nil)])
+                return .init(content: [.text(text: "answered", annotations: nil, meta: nil)])
             }
             return .inputRequired(
                 ["voice": .elicitation(.unknown(mode: .init(rawValue: "voice"), ["message": "Say it"]))],
@@ -489,7 +489,7 @@ struct MultiRoundTripTests {
             await $0.withElicitationHandler { _ in .init(action: .decline) }
         }
         let content = try await client.callTool(name: "speak").content
-        #expect(content == [.text(text: "answered", annotations: nil, _meta: nil)])
+        #expect(content == [.text(text: "answered", annotations: nil, meta: nil)])
         await client.disconnect()
         await server.stop()
     }
@@ -506,7 +506,7 @@ struct MultiRoundTripTests {
                 return .inputRequired(["approve": .unknown(method: Approve.name, params: request)])
             }
             // The result reaches the tool as the client's handler returned it.
-            return .init(content: [.text(text: answer == .unknown(response) ? "kept" : "\(answer)", annotations: nil, _meta: nil)])
+            return .init(content: [.text(text: answer == .unknown(response) ? "kept" : "\(answer)", annotations: nil, meta: nil)])
         }
         let received = Recorder<Approve.Parameters>()
         let client = try await connect(server, mode: mode, capabilities: .init()) { client in
@@ -516,7 +516,7 @@ struct MultiRoundTripTests {
             }
         }
         let content = try await client.callTool(name: "approve").content
-        #expect(content == [.text(text: "kept", annotations: nil, _meta: nil)])
+        #expect(content == [.text(text: "kept", annotations: nil, meta: nil)])
         #expect(await received.values == [.init(taskId: "t1", src: "data:,hi")])
         await client.disconnect()
         await server.stop()
@@ -533,7 +533,7 @@ struct MultiRoundTripTests {
                 return .inputRequired(["model": .sampling(.init(messages: [.user(.text("data:,hello"))], maxTokens: 10))])
             }
             guard case .single(.text(let text)) = sampled.content else { throw MCPError.internalError("Not text") }
-            return .init(content: [.text(text: text, annotations: nil, _meta: nil)])
+            return .init(content: [.text(text: text, annotations: nil, meta: nil)])
         }
         let prompts = Recorder<Sampling.Message.Content>()
         let client = try await connect(server, mode: mode) { client in
@@ -543,7 +543,7 @@ struct MultiRoundTripTests {
             }
         }
         let content = try await client.callTool(name: "sample").content
-        #expect(content == [.text(text: "data:,hi", annotations: nil, _meta: nil)])
+        #expect(content == [.text(text: "data:,hi", annotations: nil, meta: nil)])
         #expect(await prompts.values == [.text("data:,hello")])
         await client.disconnect()
         await server.stop()
@@ -995,7 +995,7 @@ private func makeLateAskingServer() async -> (Server, AskProgress) {
     let server = Server(name: "late", version: "1.0", capabilities: .init(tools: .init()))
     await server.withMethodHandler(CallTool.self) { params in
         if params.inputResponses != nil {
-            return .init(content: [.text(text: "answered", annotations: nil, _meta: nil)])
+            return .init(content: [.text(text: "answered", annotations: nil, meta: nil)])
         }
         await progress.start()
         let round = await progress.started

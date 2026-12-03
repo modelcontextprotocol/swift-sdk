@@ -369,15 +369,15 @@ extension Tool {
     /// flat key. Setting `nil` removes `_meta.ui`.
     public var ui: ToolUIMeta? {
         get {
-            var ui: ToolUIMeta? = UIMetaField.read(_meta)
-            if ui?.resourceUri == nil, let legacy = _meta?[ToolUIMeta.legacyResourceUriKey]?.stringValue {
+            var ui: ToolUIMeta? = UIMetaField.read(meta)
+            if ui?.resourceUri == nil, let legacy = meta?[ToolUIMeta.legacyResourceUriKey]?.stringValue {
                 ui = ToolUIMeta(resourceUri: legacy, visibility: ui?.visibility)
             }
             return ui
         }
         set {
-            UIMetaField.write(newValue, keys: ToolUIMeta.keys, into: &_meta)
-            UIMetaField.remove(ToolUIMeta.legacyResourceUriKey, from: &_meta)
+            UIMetaField.write(newValue, keys: ToolUIMeta.keys, into: &meta)
+            UIMetaField.remove(ToolUIMeta.legacyResourceUriKey, from: &meta)
         }
     }
 
@@ -407,8 +407,8 @@ extension Resource {
     /// top-level keys; `csp` and `permissions` are written as the SDK models
     /// them. Setting `nil` removes `_meta.ui`.
     public var ui: UIResourceMeta? {
-        get { UIMetaField.read(_meta) }
-        set { UIMetaField.write(newValue, keys: UIResourceMeta.keys, into: &_meta) }
+        get { UIMetaField.read(meta) }
+        set { UIMetaField.write(newValue, keys: UIResourceMeta.keys, into: &meta) }
     }
 }
 
@@ -421,8 +421,8 @@ extension Resource.Content {
     /// top-level keys; `csp` and `permissions` are written as the SDK models
     /// them. Setting `nil` removes `_meta.ui`.
     public var ui: UIResourceMeta? {
-        get { UIMetaField.read(_meta) }
-        set { UIMetaField.write(newValue, keys: UIResourceMeta.keys, into: &_meta) }
+        get { UIMetaField.read(meta) }
+        set { UIMetaField.write(newValue, keys: UIResourceMeta.keys, into: &meta) }
     }
 }
 

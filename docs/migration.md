@@ -429,7 +429,7 @@ invalid base64 throws `DecodingError.dataCorrupted` and fails decoding of the
 containing message or result.
 
 ```swift
-/// `annotations` and `_meta` default to `nil`.
+/// `annotations` and `meta` default to `nil`.
 let greeting: [Tool.Content] = [
     .text(text: "Hello"),
     .image(Data([0x89, 0x50, 0x4E, 0x47]), mimeType: "image/png"),

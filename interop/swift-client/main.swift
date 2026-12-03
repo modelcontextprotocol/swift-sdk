@@ -760,7 +760,7 @@ extension Battery {
             try require(show.isVisibleToModel && show.isCallableFromApp, "show_weather visibility \(String(describing: show.ui?.visibility))")
             try require(refresh.ui?.resourceUri == AppsFixture.viewURI, "refresh_weather ui \(String(describing: refresh.ui))")
             try require(!refresh.isVisibleToModel && refresh.isCallableFromApp, "refresh_weather visibility \(String(describing: refresh.ui?.visibility))")
-            let flat = show._meta?["ui/resourceUri"] != nil
+            let flat = show.meta?["ui/resourceUri"] != nil
             return "show_weather -> \(AppsFixture.viewURI), refresh_weather app-only" + (flat ? ", flat key too" : "")
         }
         await check("apps-list") {
