@@ -117,7 +117,8 @@ await subscription.cancel()
 - Notifications on the stream go to the handlers registered with `onNotification`, like any
   other notification.
 - `Subscription.cancel()` calls `Client.cancelRequest(id)`. On a stateless HTTP connection that
-  aborts the POST (`HTTPClientTransport.cancelRequest`) and sends no `notifications/cancelled`.
+  aborts the POST (`Transport.abandonRequest(_:)`, which returns `true` there) and sends no
+  `notifications/cancelled`.
   On other transports it sends `notifications/cancelled`.
 - `Subscription.finished()` waits for the request: it returns on a graceful end and throws on
   failure or cancellation.
@@ -166,7 +167,7 @@ nothing on handshake connections.
 |---|---|---|
 | `subscribeToResource(uri:)` | `resources/subscribe` | adds the URI to the background stream; returns after an acknowledgement that names it; no-op if already served; -32600 if the URI is not honored |
 | `unsubscribeFromResource(uri:)` | `resources/unsubscribe` | replaces the stream with one without the URI; no-op if not subscribed |
-| `subscribedResourceURIs` | empty | subscribed URIs the open stream serves |
+| `subscribedResourceURIs` | URIs whose `resources/subscribe` succeeded and were not unsubscribed on this connection | subscribed URIs the open stream serves |
 
 `disconnect()` cancels the background stream and fails waiting subscribe calls before closing the
 transport, and again afterwards for a call made while it was closing. After `disconnect()`,

@@ -74,6 +74,14 @@ struct ServerSentEventParserTests {
         }
     }
 
+    @Test("A retry of more digits than Int holds reads as Int.max")
+    func retryPastIntRange() throws {
+        // Int64.max is past a 32-bit Int; the others are past a 64-bit one.
+        for retry in ["9223372036854775807", "9223372036854775808", "99999999999999999999999"] {
+            #expect(try events("retry: \(retry)\n\n") == [ServerSentEvent(data: "", retry: .max)])
+        }
+    }
+
     @Test("A byte order mark is skipped at the start of the stream only")
     func byteOrderMark() throws {
         let bom: [UInt8] = [0xEF, 0xBB, 0xBF]

@@ -157,7 +157,7 @@ A transport moves JSON-RPC messages between a client and a server. In the SDK a 
 | `StatefulHTTPServerTransport` | server | handshake | One instance per `Mcp-Session-Id`. |
 | `StatelessHTTPServerTransport` | server | 2026-07-28 (and sessionless handshake use) | One instance for all requests. |
 | `InMemoryTransport` | both | both | Same process; tests and embedding. |
-| `NetworkTransport` | both | both | Network.framework `NWConnection`; Apple platforms only. |
+| `NetworkTransport` | both | both | Network.framework `NWConnection`; Apple platforms only. A peer on the local network needs Local Network access (`NSLocalNetworkUsageDescription`); on watchOS, use `HTTPClientTransport`. |
 
 The HTTP server transports do not open sockets. They take a framework-neutral `HTTPRequest` and return an `HTTPResponse`; an adapter for your HTTP framework converts between the two. [`Examples/http-server/main.swift`](../Examples/http-server/main.swift) is a complete adapter for SwiftNIO that serves both eras.
 
@@ -169,13 +169,13 @@ A server started by its client reads requests from stdin and writes responses to
 
 %include Examples/Snippets/Protocol/Transports.swift transport-stdio-server
 
-`waitUntilCompleted()` returns when the message loop ends, which happens when stdin closes.
+`waitUntilCompleted()` returns when the message loop ends, which happens when stdin closes, and throws `MCPError.transportError` with the error when a read from stdin fails.
 
 The SDK has no process-launching transport. A client starts the server itself and passes the pipe file descriptors to `StdioTransport(input:output:logger:)`:
 
 %include Examples/Snippets/Protocol/Transports.swift transport-stdio-client
 
-`send` fails with `MCPError.transportError` (ENOTCONN) before `connect()` or after `disconnect()`. `connect()` makes the descriptors non-blocking; `disconnect()` waits for the read loop and the sends in progress, then makes blocking again each descriptor that was blocking and still refers to the same file. The protocol era is independent of stdio: with `.automatic` the client sends `server/discover` over the pipe like any other request.
+`send` fails with `MCPError.connectionClosed` after `disconnect()`, and with `MCPError.transportError` (ENOTCONN) before `connect()`. The transport never changes the descriptors' flags, and works with blocking and non-blocking descriptors alike. On a pipe, a socket or a terminal it waits until the descriptor is ready before each read and write; the wait blocks no thread, and an idle transport never wakes up. A regular file or a device such as `/dev/null` is read and written directly. The read or write itself runs on the transport's actor, so on a blocking descriptor that another process reads or writes too, or on a terminal that reports room for less than `PIPE_BUF` bytes, one call can block and hold up the transport until it returns. `disconnect()` ends a read or a send that is waiting, waits for the read loop and the sends in progress, and leaves the descriptors open. The end of the input finishes the receive stream normally; a read that fails, for example with `EIO`, finishes it by throwing `MCPError.transportError` with the error, and the client fails its pending requests with that error instead of `MCPError.connectionClosed`. Sends still work after either, until `disconnect()`. The protocol era is independent of stdio: with `.automatic` the client sends `server/discover` over the pipe like any other request.
 
 ### HTTP client
 
@@ -188,12 +188,12 @@ What the transport sends depends on the era of each message:
 | | Handshake connection | 2026-07-28 connection |
 |---|---|---|
 | `MCP-Protocol-Version` | negotiated version, after `initialize` | from the message's `_meta` |
-| `Mcp-Session-Id` | the ID the server returned on `initialize` | never; `useStatelessProtocol(_:)` drops it |
+| `Mcp-Session-Id` | the ID the server returned on `initialize` | never; `didNegotiate(protocolVersion:)` drops it |
 | `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*` | not sent | sent (see [request headers](#request-headers-sep-2243)) |
 | GET stream | opened when `streaming` is `true` | closed and never opened |
 | `Last-Event-ID` resumption | on the GET stream and on POST response streams | not used: a response stream that ends early fails its request |
 
-The client switches the transport when the connection opens: `Client` calls `updateNegotiatedProtocolVersion(_:)` after `initialize` and `useStatelessProtocol(_:)` after `server/discover`.
+The client switches the transport when the connection opens: `Client` calls the transport's `didNegotiate(protocolVersion:)` after `initialize` and after `server/discover`. At 2026-07-28 the transport then drops the session ID and the GET stream.
 
 On handshake connections with `streaming: true`, the transport waits up to `sseInitializationTimeout` (10 s) for a session ID, then opens the GET stream for server-initiated messages. When the stream ends it reconnects after the server's SSE `retry:` interval (3000 ms by default) and sends `Last-Event-ID` with the last event ID it saw. A 405 on GET stops the stream, and so does a 404 on a GET that carried the session ID: the stream is not reopened, and the session ID is kept. The next request carries it, receives the server's 404, drops the session and reports `isSessionExpired`. A line, or the data of one event, over 16 MiB ends the stream, and the next GET opens a fresh stream without `Last-Event-ID`, since a replay would repeat the event; that event is lost.
 
@@ -213,7 +213,7 @@ Without a JSON-RPC error for the request, the transport throws `MCPError.transpo
 | 404 | To a POST that carried the session ID: `isSessionExpired` is `true` (for each such POST in flight), the session ID is dropped and the GET stream stops. To the GET stream: the stream stops, and the session ID is kept for the next request |
 | 405 | On the GET stream, the stream stops; a 405 to a POST does not stop it |
 
-To add headers to every request (an API key, a user agent), pass `requestModifier`. For OAuth, pass an `authorizer` (see [Authorization](#authorization)).
+To add headers to every request (an API key, a user agent), pass `requestModifier`. It changes each request in place, and it may suspend and throw: an error fails the request with `MCPError.transportError(_:)`. It runs after the transport's headers and before the authorizer's, which it can't replace. It sees the current `Mcp-Session-Id`, but the transport sets that header again after the modifier and the authorizer, since another request may have replaced or dropped the session meanwhile. Like the authorizer's, its time doesn't count against `discoveryTimeout`, so it can wait for the user, for example to unlock a Keychain item. For OAuth, pass an `authorizer` (see [Authorization](#authorization)).
 
 ### Stateful HTTP server
 
@@ -229,7 +229,7 @@ To add headers to every request (an API key, a user agent), pass `requestModifie
 
 Requests whose `MCP-Protocol-Version` is a stateless revision get 400 with -32022 and `data.supported` set to the handshake revisions, so a client in `.automatic` mode falls back to `initialize`.
 
-The default validation pipeline is `OriginValidator.localhost()`, `AcceptHeaderValidator(mode: .sseRequired)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`, `SessionValidator()`. Pass `validationPipeline:` to replace it, for example to add authentication or allow other hosts. `sessionIDGenerator:` replaces the UUID generator; IDs must be visible ASCII (0x21-0x7E) or the transport answers 500. `retryInterval:` sets the SSE `retry:` field of the priming event; priming events are sent at 2025-03-26 through 2025-11-25.
+The default validators, `StatefulHTTPServerTransport.defaultValidators`, are `OriginValidator.localhost()`, `AcceptHeaderValidator(mode: .sseRequired)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`, `SessionValidator()`. Pass `validators:` to replace them, for example to add authentication or allow other hosts. The transport runs them in order, and the first that returns a response ends the request. A validator may suspend (`validate` is `async`), but the built-in ones other than `BearerTokenValidator` run without suspending, so with them each request is handled without other requests in between. While a validator suspends, the transport handles other requests: it validates a request again when its session is created, or dropped by a refused `initialize`, meanwhile, and answers a request whose session ended meanwhile as one on a terminated session. A `notifications/cancelled` whose validators finish before those of the request it cancels is ignored. `sessionIDGenerator:` replaces the UUID generator; IDs must be visible ASCII (0x21-0x7E) or the transport answers 500. `retryInterval:` sets the SSE `retry:` field of the priming event; priming events are sent at 2025-03-26 through 2025-11-25.
 
 Your HTTP layer keeps one transport and one `Server` per session and routes by `Mcp-Session-Id`. The snippet leaves out what a deployed router needs: create a session only for a POST `initialize`, cap the number of sessions, and close idle ones, as [`Examples/http-server/main.swift`](../Examples/http-server/main.swift) does:
 
@@ -242,10 +242,11 @@ Validation errors:
 | Status | Cause |
 |---|---|
 | 400 | Empty or invalid JSON-RPC body; missing `Mcp-Session-Id`, including after termination; request before `initialize`; second `initialize`; unsupported `MCP-Protocol-Version` (-32022); a stateless request (-32022). |
-| 404 | Unknown or expired session ID, including any ID sent after the session ended. A transport stopped before a session existed answers 400, as before `initialize`. |
+| 404 | Unknown or expired session ID, including any ID sent after the session ended, and a request whose session ended while its validators ran. A transport stopped before a session existed answers 400, as before `initialize`. |
 | 403, 421 | `Origin` or `Host` not allowed by `OriginValidator`. |
 | 406 | POST `Accept` lacks `application/json` or `text/event-stream`; GET `Accept` lacks `text/event-stream`. |
 | 415 | `Content-Type` is not `application/json`. |
+| 503 | A POST, GET or DELETE whose session was created, or dropped by a refused `initialize`, during each of three runs of its validators. |
 
 ### Stateless HTTP server
 
@@ -260,9 +261,9 @@ Validation errors:
 - A POSTed `notifications/cancelled` is honored only when it carries the same `Authorization` header as exactly one request in flight with that id (compared by value: `1` and `"1"` differ). The cancelled request's HTTP response then ends without a JSON-RPC response: 202 Accepted when no reply was sent yet, or the end of its SSE stream.
 - An open SSE reply carries a `: keep-alive` comment every `keepAliveInterval` (15 seconds; `nil` turns it off), so that idle listen streams survive client and proxy timeouts.
 - At 2026-07-28 JSON-RPC errors get an HTTP status: 404 for -32601; 400 for -32600, -32602, -32020, -32021 and -32022; 200 otherwise.
-- After `disconnect()` every request gets 404; a request in flight at that moment gets 503.
+- After `disconnect()` every request gets 404, also one whose validators were still running; a request in flight at that moment gets 503.
 
-The default pipeline is `OriginValidator.localhost()`, `AcceptHeaderValidator(mode: .jsonOnly)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`. The transport accepts the versions in `Version.stateless + Version.handshake`; the `Server` then applies its own `protocolVersions`.
+The default validators, `StatelessHTTPServerTransport.defaultValidators`, are `OriginValidator.localhost()`, `AcceptHeaderValidator(mode: .jsonOnly)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`; pass `validators:` to replace them. The transport accepts the versions in `Version.stateless + Version.handshake`; the `Server` then applies its own `protocolVersions`.
 
 A 2026-07-28 request over HTTP needs these headers and `_meta` keys:
 
@@ -301,7 +302,7 @@ At 2026-07-28 the HTTP transports mirror parts of the body in headers so that pr
 | `Mcp-Name` | `params.name` (`tools/call`, `prompts/get`) or `params.uri` (`resources/read`) | those methods |
 | `Mcp-Param-<Name>` | a `tools/call` argument whose input schema property has `"x-mcp-header": "<Name>"` | `tools/call` |
 
-The client adds `Mcp-Method` and `Mcp-Name` in `HTTPClientTransport` when `Version.profile(for:).usesStandardHeaders` is `true`. It adds `Mcp-Param-*` from the schemas it saw in `tools/list` results, and passes them to the transport's `send(_:additionalHeaders:)` (see [custom transports](#custom-transports)); call `listTools()` before `callTool` to get them. Values that are empty, contain characters outside printable ASCII, have a leading or trailing space, or look like an encoded value are sent as `=?base64?<base64 of UTF-8>?=`. Annotated properties must be `string`, `integer` or `boolean`, reached only through `properties`, with header names made of token characters and unique without regard to case. At 2026-07-28 a tool with an invalid annotation is dropped from `tools/list` results, by the server before it sends them and by the client when it receives them, with a logged warning.
+The client adds `Mcp-Method` and `Mcp-Name` in `HTTPClientTransport` when `Version.profile(for:).usesStandardHeaders` is `true`. It adds `Mcp-Param-*` from the schemas it saw in `tools/list` results, and passes them to the transport in `send(_:options:)`'s `options.headers` (see [custom transports](#custom-transports)); call `listTools()` before `callTool` to get them. Values that are empty, contain characters outside printable ASCII, have a leading or trailing space, or look like an encoded value are sent as `=?base64?<base64 of UTF-8>?=`. Annotated properties must be `string`, `integer` or `boolean`, reached only through `properties`, with header names made of token characters and unique without regard to case. At 2026-07-28 a tool with an invalid annotation is dropped from `tools/list` results, by the server before it sends them and by the client when it receives them, with a logged warning.
 
 `MCPRequestHeaders` exposes the codec for custom transports and gateways:
 
@@ -317,13 +318,35 @@ On the server, `StatelessHTTPServerTransport` checks `Mcp-Method` and `Mcp-Name`
 
 ### Custom transports
 
-A transport is an actor with a `logger`, `connect()`, `disconnect()`, `send(_:)` and `receive()`. Each `Data` value is one complete JSON-RPC message or batch. `receive()` returns the same stream every time; finish it when the connection ends so the client or server loop exits.
+A transport is an actor with a `nonisolated` `logger`, `connect()`, `disconnect()`, `send(_:options:)` and `receive()`. Each `Data` value is one complete JSON-RPC message or batch, without framing. `Client` and `Server` rely on this contract:
+
+- `connect()` throws when the transport is already connected, and after `disconnect()`: a transport serves one connection.
+- `disconnect()` can be called any number of times, also before `connect()`, and finishes the stream `receive()` returns.
+- `send(_:options:)` throws `MCPError.connectionClosed` after `disconnect()`, and once the transport knows the peer can no longer read.
+- `receive()` returns the same stream on every call. Iterate it from one task only: two concurrent iterators of an `AsyncThrowingStream` trap. The client and server iterate it themselves; a wrapper that taps it iterates the wrapped transport's stream and returns its own.
+- The end of the stream, normally or with an error, means the peer sends nothing more: the client stops reading and disconnects, and the server stops reading. A transport may still send, as `StdioTransport` does after the end of its input.
 
 %include Examples/Snippets/Protocol/Transports.swift transport-custom
 
-`send(_:relatedRequestID:)` has a default implementation that calls `send(_:)`. The server passes the id of the request whose handler produced a notification or a server-to-client request. Override it when your transport has a stream per request, as the HTTP server transports do. To expose HTTP details to handlers, also conform to `HTTPContextProviding` and return the `HTTPRequest` for a request id.
+`send(_:options:)` gets what the transport needs besides the bytes, in `TransportSendOptions`:
 
-`send(_:additionalHeaders:)` also has a default implementation, which ignores the headers and calls `send(_:)`. At 2026-07-28 the client passes the `Mcp-Param-*` headers of a `tools/call` to it (see [request headers](#request-headers-sep-2243)), and only when there are headers to send. A Streamable HTTP transport sends them on the request's POST, as `HTTPClientTransport` does; a transport that wraps another one forwards them. A server that serves 2026-07-28 answers a call without its headers with -32020.
+- `relatedRequestID`: the server passes the id of the request whose handler produced a notification or a server-to-client request. A transport with a stream per request, as the HTTP server transports have, delivers the message on that request's stream.
+- `headers`: at 2026-07-28 the client passes the `Mcp-Param-*` headers of a `tools/call` (see [request headers](#request-headers-sep-2243)). A Streamable HTTP transport sends them on the request's POST, as `HTTPClientTransport` does. A server that serves 2026-07-28 answers a call without its headers with -32020.
+
+A transport that is not HTTP ignores both. `send(_:)`, without options, is a convenience that calls `send(_:options:)`.
+
+The client and server also call hooks on every transport. Each has a default implementation that does nothing; implement the ones that apply:
+
+| Hook | Called by | For |
+|---|---|---|
+| `didNegotiate(protocolVersion:)` | client, after `initialize` and `server/discover` | the version header; dropping the session at 2026-07-28 |
+| `abandonRequest(_:)` | client, when a 2026-07-28 request is cancelled or `server/discover` times out | closing the request's exchange; return `true` when that tells the server, so the client sends no `notifications/cancelled` |
+| `authorizationEnd(of:)` | client, while `server/discover` waits | not counting a sign-in against `discoveryTimeout` |
+| `prepare(servingProtocolVersions:)` | server, in `start(transport:)` before `connect()` | the versions -32022 lists |
+| `isSessionless` | server | serving each handshake request on its own, without `initialize` |
+| `httpRequest(for:)` | server, before each handler | `HandlerContext.httpContext` |
+
+A transport that wraps another one, to log or count messages, adopts `TransportWrapper`: it forwards every requirement and hook to `wrapped`, so the wrapped transport keeps its behavior. Implement only what the wrapper changes, with the exact signature from `Transport`: a method whose signature only nearly matches a requirement compiles and is never called. [Troubleshooting](troubleshooting.md#recording-the-messages) has an example.
 
 ### Concurrency
 
@@ -396,7 +419,7 @@ By default any caller may listen to any list change and resource URI. To restric
 Most clients do not call `listen` directly:
 
 - At 2026-07-28 the client keeps one background stream for the list kinds that have a registered handler and that the server declares, and for the subscribed resources. When the filter changes, the client opens the new stream and cancels the old one after the new one is acknowledged; if the new one fails, the old one stays. Until the old stream ends, its notifications that the client still wants are delivered, so one sent during the replacement may arrive twice. A stream that ends is reopened with a backoff from 1 to 60 seconds that keeps growing while streams end within a minute, even after being acknowledged; a failed reopen keeps the subscribed resources. That includes a stream the server ends with its result, for example when it stops for a restart.
-- `subscribeToResource(uri:)` adds the URI to that stream at 2026-07-28 and waits for an acknowledgement that names it; on handshake connections it sends `resources/subscribe`. `unsubscribeFromResource(uri:)` replaces the stream with one without the URI, or sends `resources/unsubscribe`. `subscribedResourceURIs` lists the URIs the open stream serves.
+- `subscribeToResource(uri:)` adds the URI to that stream at 2026-07-28 and waits for an acknowledgement that names it; on handshake connections it sends `resources/subscribe`. `unsubscribeFromResource(uri:)` replaces the stream with one without the URI, or sends `resources/unsubscribe`. `subscribedResourceURIs` lists the URIs the open stream serves, or on handshake connections the URIs whose `resources/subscribe` succeeded and that were not unsubscribed.
 - `disconnect()` cancels the stream.
 
 ### Closing a stream
@@ -427,9 +450,9 @@ Pass an `HTTPClientAuthorizer` to `HTTPClientTransport(endpoint:authorizer:)`. T
 
 What happens on a request:
 
-1. Before the first request, `validateEndpointSecurity` requires the MCP endpoint to be `https`, or `http` on a loopback host.
-2. Before every request, the authorizer refreshes a token that expires within `proactiveRefreshWindowSeconds` (60 s). A token issued for less than the window is refreshed halfway through the time it is sent (until 30 s before it expires), so it is not refreshed on every request. Each token is tried once; when that fails, the next 401 recovers. The transport then sets the authorizer's headers, after `requestModifier`: `Authorization: Bearer <token>`, or for a [DPoP](#dpop) token `Authorization: DPoP <token>` and a proof.
-3. On 401 or 403 the transport calls `handleChallenge`. The authorizer parses `WWW-Authenticate`, discovers metadata and gets a token, and the transport retries. It sends one request at most `RetryPolicy.maxAuthorizationAttempts` (3) times. A 403 with `error="insufficient_scope"` requests the union of the current and the challenged scopes, up to `maxScopeUpgradeAttempts` (2) times per resource, method and scope set.
+1. Before every request, and before each GET of an SSE stream, the transport requires the MCP endpoint to be `https`, or `http` on a loopback host, and fails the request with `insecureOAuthEndpoint` otherwise; it runs this check itself, whatever the authorizer is. Then it calls the authorizer's `prepare(for:session:)`, whose error fails the request too. `OAuthAuthorizer` refreshes a token that expires within `proactiveRefreshWindowSeconds` (60 s). A token issued for less than the window is refreshed halfway through the time it is sent (until 30 s before it expires), so it is not refreshed on every request. Each token is tried once; a failed refresh is ignored, and the next 401 recovers.
+2. The transport builds the request, runs `requestModifier`, checks the final URL as in step 1 (a modifier that points a request at cleartext `http` gets no token, and the request fails unsent), then sets the headers of `authorizationHeaders(for:method:)` for the final URL and method: `Authorization: Bearer <token>`, or for a [DPoP](#dpop) token `Authorization: DPoP <token>` and a proof. `OAuthAuthorizer` attaches a token only to a URL its resource covers; once it has read the protected resource metadata, a URL outside the resource fails with `protectedResourceMismatch`. When neither `endpointOverrides.resource` nor the metadata names a resource, the resource is the MCP endpoint: a URL on its origin (for example one `requestModifier` gives another path) uses the endpoint's token, and a URL on another origin fails with `protectedResourceMismatch`.
+3. On 401 or 403 the transport calls `handleChallenge(_:session:)` with an `HTTPAuthorizationChallenge`: the status, the response headers, the endpoint, the JSON-RPC method and the `Authorization` header the request carried. The authorizer parses `WWW-Authenticate`, discovers metadata and gets a token, and the transport retries while the `HTTPChallengeResult` says so (`.retry`, `.retryWithDPoPNonce`; `.unhandled` fails the request). It sends one request at most `RetryPolicy.maxAuthorizationAttempts` (3) times. A 403 with `error="insufficient_scope"` requests the union of the current and the challenged scopes, up to `maxScopeUpgradeAttempts` (2) times per resource, method and scope set.
 
 Discovery follows the MCP authorization spec: protected resource metadata (RFC 9728) from the challenge's `resource_metadata` or the well-known URLs, then authorization server metadata (RFC 8414, then OpenID Connect discovery). Tokens are bound to the resource with the RFC 8707 `resource` parameter. `EndpointOverrides` skips parts of discovery.
 
@@ -456,13 +479,15 @@ How the client identifies itself, with `.none(clientID:)`:
 - **Dynamic client registration (RFC 7591).** Otherwise, with an empty client ID or a CIMD URL the server does not accept, when the server has a `registration_endpoint`, the authorizer registers with `client_name` (`clientName`, default `"mcp-swift-sdk"`), the redirect URI, the grant and response types, and `application_type` (SEP-837). `applicationType: nil` sends `web` for the authorization code grant with an `https` redirect URI on a non-loopback host, else `native`. The registered credentials replace `authentication` for this authorizer. A registration that fails with an error is tried again in the next flow. Without a `registration_endpoint`, an empty client ID fails with `registrationInformationRequired` before any token request, and the next flow checks the metadata again.
 - **Pre-registration.** Pass `.clientSecretBasic`, `.clientSecretPost` or `.privateKeyJWT`; no registration happens.
 
-Tokens are kept in a `TokenStorage`. The default `InMemoryTokenStorage` loses them when the process exits. Implement the protocol to persist them, for example in the Keychain. Its methods may be called from several tasks at once:
+Tokens are kept in an `OAuthTokenStorage`, one per protected resource: the authorizer stores each token under the canonical URI it sent as the RFC 8707 `resource` (`endpointOverrides.resource`, else the `resource` of the protected resource metadata, else the MCP endpoint), so one storage can serve authorizers for several servers. The canonical URI has a lowercase scheme and host, and no user information, default port, query, dot segments or trailing slash: `https://MCP.example.com:443/mcp/` becomes `https://mcp.example.com/mcp`. This also holds for `endpointOverrides.resource`. For a server whose trailing slash is significant, pass `OAuthAuthorizer(configuration:metadataDiscovery:)` an `OAuthMetadataDiscovering` that wraps `DefaultOAuthMetadataDiscovery` and returns its `canonicalResourceURI(from:)` with the slash; matching ignores trailing slashes, so only the `resource` sent and the storage key change. The default `InMemoryOAuthTokenStorage` loses them when the process exits. Implement the protocol to persist them, in the Keychain rather than `UserDefaults` or a file, since a token carries its refresh token. Its methods are `async throws`: an error fails the request that needed the token, and `MCPError.transportError(_:)` carries it. The authorizer calls them from several tasks at once, and writes one token at a time:
 
 %include Examples/Snippets/Protocol/Authorization.swift auth-token-storage
 
 %include Examples/Snippets/Protocol/Authorization.swift auth-authorizer-storage
 
-Use one `OAuthAuthorizer` per transport. Requests of a transport run concurrently: the authorizer handles one challenge or proactive refresh at a time, and a request whose 401, or 403 for the same scopes, arrives while another is handled retries with the token that one obtained, so concurrent challenges cause one refresh or sign-in. The authorizer compares a challenge with the token the challenged request carried, so a late 401 for a token another request already replaced retries with the new one instead of starting over. When the challenge being handled fails and leaves no usable token other than the one the waiting requests carried (the user cancelled the authorization, the grant was refused), the requests that waited for it fail with its error instead of each starting the flow again; a later request starts a new flow. A request cancelled while it waits stops waiting.
+Until the authorizer has read the protected resource metadata, the key is the MCP endpoint (or `endpointOverrides.resource`); after it, the metadata's `resource`, for example `https://mcp.example.com` for the endpoint `https://mcp.example.com/mcp`. So after a relaunch the first request goes out without a stored token; its 401 reads the metadata and finds the token under the resource, without a new sign-in. To send the token on the first request, set `endpointOverrides.resource` to the server's resource. Finish a `save` even when the calling task is cancelled: the authorization server may have rotated the refresh token, and a token that is not saved can cost the user another sign-in.
+
+Use one `OAuthAuthorizer` per MCP server, and the same one for every transport to that server: two authorizers for one server don't coordinate their sign-ins, even with one storage. Requests run concurrently: the authorizer handles one challenge or proactive refresh at a time, and a request whose 401, or 403 for the same scopes, arrives while another is handled retries with the token that one obtained, so concurrent challenges cause one refresh or sign-in. The authorizer compares a challenge with the token the challenged request carried, so a late 401 for a token another request already replaced retries with the new one instead of starting over. When the challenge being handled fails and leaves no usable token other than the one the waiting requests carried (the user cancelled the authorization, the grant was refused), the requests that waited for it fail with its error instead of each starting the flow again; a later request starts a new flow. A request cancelled while it waits stops waiting.
 
 `accessTokenProvider` lets the app supply a token it got elsewhere. The SDK calls it after discovery with an `AccessTokenProviderContext` (resource, endpoints, scopes); return `nil` to run the configured grant. The provider and the `authorizationDelegate` run while the authorizer handles a challenge, and the transport's other challenges wait for them: they must not send requests through the transport they authorize.
 
@@ -474,7 +499,7 @@ Issuer checks and authorization server changes:
 - A refresh token is sent only to the server that issued it. A token without a recorded server is refreshed only at a configured `authorizationServerURL` or `tokenEndpoint`.
 - For 2025-03-26 servers that publish no metadata at all, the authorizer falls back to `/authorize`, `/token` and `/register` at the server origin, with S256. It does so only on first discovery, and only when every metadata URL answers 404 or 410; a network error, a cancelled request or another status fails the request instead.
 
-Errors reach the caller as `MCPError.transportError(_:)` with the `OAuthAuthorizationError` (or the error a custom authorizer threw; a `CancellationError` is thrown as is), or with an `HTTPStatusError` of 401 or 403 when retries run out.
+Errors reach the caller as `MCPError.transportError(_:)` with the `OAuthAuthorizationError` (or the error of the token storage, of the `requestModifier`, or of a custom authorizer; a `CancellationError` is thrown as is), or with an `HTTPStatusError` of 401 or 403 when retries run out.
 
 #### Enterprise-managed authorization
 
@@ -514,8 +539,8 @@ With `dpop` set, tokens are sender-constrained (RFC 9449, SEP-1932): the authori
 
 - Every token request (authorization code, refresh, client credentials, jwt-bearer) carries a `DPoP` proof: an ES256 JWS with `typ` `dpop+jwt`, the public key as `jwk`, and the claims `jti`, `htm`, `htu` (the URL without user information, query and fragment) and `iat`.
 - A `token_type` of `DPoP` is presented as `Authorization: DPoP <token>` with a new proof per request, which also carries `ath`, the hash of the token. A `Bearer` answer means the server does not bind tokens: the token is used as a Bearer token, unless the protected resource sets `dpop_bound_access_tokens_required`, which fails with `dpopRequired`.
-- A `use_dpop_nonce` error, from the token endpoint (400) or from the MCP server (401 with a `DPoP` challenge), is retried once with the `DPoP-Nonce` the server sent; this retry does not count against `maxAuthorizationAttempts`. A 401 `use_dpop_nonce` without a `DPoP-Nonce` header is an ordinary challenge and counts, and so does one that arrives without a valid DPoP token, which `OAuthAuthorizer` answers with a new token. The authorizer, not the transport, decides that a challenge is a nonce retry: `OAuthAuthorizer` reads it with its `challengeParser` and reports it as `HTTPChallengeResult.isDPoPNonceRetry`; a custom `HTTPClientAuthorizer` that implements only the Bool `handleChallenge` gets the reading of `DefaultOAuthWWWAuthenticateParser`. A `DPoP-Nonce` in any MCP server response is kept for the origin the request went to; the MCP server's token is kept.
-- The stored token records the key's thumbprint (`OAuthAccessToken.keyThumbprint`). A token bound to another key is discarded. Persist the key with the tokens (`P256.Signing.PrivateKey.rawRepresentation`) to use them after a relaunch, or keep it in the Secure Enclave: `DPoP(key:)` takes any `DPoPSigningKey`, which `SecureEnclave.P256.Signing.PrivateKey` is on Apple platforms. The key signs synchronously for every request, and the transport waits for it, so a key behind a network call (a remote HSM, a key service) slows every request.
+- A `use_dpop_nonce` error, from the token endpoint (400) or from the MCP server (401 with a `DPoP` challenge), is retried once with the `DPoP-Nonce` the server sent; this retry does not count against `maxAuthorizationAttempts`. A 401 `use_dpop_nonce` without a `DPoP-Nonce` header is an ordinary challenge and counts, and so does one that arrives without a valid DPoP token, which `OAuthAuthorizer` answers with a new token. The authorizer, not the transport, decides that a challenge is a nonce retry: `OAuthAuthorizer` reads it with its `challengeParser` and reports it as `HTTPChallengeResult.isDPoPNonceRetry`; a custom `HTTPClientAuthorizer` returns `.retryWithDPoPNonce` for such a challenge. A `DPoP-Nonce` in any MCP server response is kept for the origin the request went to; the MCP server's token is kept.
+- The stored token records the key's thumbprint (`OAuthAccessToken.keyThumbprint`). A token bound to another key is discarded. Persist the key with the tokens (`P256.Signing.PrivateKey.rawRepresentation`) to use them after a relaunch, or keep it in the Secure Enclave: `DPoP(key:)` takes any `DPoPSigningKey`, which `SecureEnclave.P256.Signing.PrivateKey` is on Apple platforms. The key signs once for every request, and the request waits for the signature, which may be `async`; a signing error fails the request. A key behind a network call (a remote HSM, a key service) slows every request.
 - With `dpop`, an authorization server whose `dpop_signing_alg_values_supported` lacks ES256 fails with `dpopAlgorithmUnsupported`, and a `Bearer` token for a resource with `dpop_bound_access_tokens_required` fails with `dpopRequired`. Without `dpop`, such a resource fails with `dpopRequired` before the grant.
 - Tokens from `accessTokenProvider` are always Bearer tokens.
 - When the MCP server sends both a `Bearer` and a `DPoP` challenge, `OAuthAuthorizer` reads the `error` and `scope` of the one for the scheme the request used (RFC 9449 §7.2), so a 403 `insufficient_scope` in the `DPoP` challenge steps up a DPoP token.
@@ -523,14 +548,14 @@ With `dpop` set, tokens are sender-constrained (RFC 9449, SEP-1932): the authori
 
 ### Server
 
-A protected server puts two validators in front of its transport's pipeline:
+A protected server puts two validators in front of its transport's other validators:
 
 - `ProtectedResourceMetadataValidator` answers GET `/.well-known/oauth-protected-resource` (and paths below it) with an `OAuthProtectedResourceServerMetadata` document. Put it first, so discovery needs no token.
-- `BearerTokenValidator` requires `Authorization: Bearer`. Your `tokenValidator` closure verifies the token (signature, introspection) and returns a `BearerTokenValidationResult`. With `.valid(BearerTokenInfo)` the validator also rejects an `expiresAt` in the past and an `audience` that does not match `resourceIdentifier`; set both fields. Pass `requiresAuthentication:` to exempt requests.
+- `BearerTokenValidator` requires `Authorization: Bearer`. Your `tokenValidator` closure verifies the token (signature, introspection) and returns a `BearerTokenValidationResult`. The closure is `async`: it can call an introspection endpoint (RFC 7662) or fetch signing keys without blocking a thread, and the transport handles other requests while it waits. It does not throw: map a failed call to a result, usually `.invalidToken`. With `.valid(BearerTokenInfo)` the validator also rejects an `expiresAt` in the past and an `audience` that does not match `resourceIdentifier`; set both fields. Pass `requiresAuthentication:` to exempt requests.
 
 %include Examples/Snippets/Protocol/Authorization.swift auth-server-pipeline
 
-Pass the pipeline to the transport. The stateless transport takes the same validators; use `AcceptHeaderValidator(mode: .jsonOnly)` and leave out `SessionValidator`.
+Pass the validators to the transport. The stateless transport takes the same validators; use `AcceptHeaderValidator(mode: .jsonOnly)` and leave out `SessionValidator`. To reuse a group of validators as one, wrap them in `StandardValidationPipeline(validators:)`, itself a validator.
 
 %include Examples/Snippets/Protocol/Authorization.swift auth-server-transport
 
@@ -572,7 +597,7 @@ A malicious server can point OAuth discovery at internal addresses. `OAuthAuthor
 - **HTTPS.** The MCP endpoint, resource metadata URLs and authorization server endpoints must be `https`; `http` is accepted only for loopback hosts (`localhost`, `127.0.0.1`, `::1`), and for authorization server endpoints not at all by default. URLs with fragments are rejected.
 - **Private addresses.** `OAuthURLValidator.isPrivateIPHost` parses literal IP hosts with `inet_pton` and rejects `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `169.254.0.0/16` (cloud metadata), `172.16.0.0/12`, `192.0.0.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `224.0.0.0/4`, `240.0.0.0/4`, `::`, `fc00::/7`, `fe80::/10`, `fec0::/10` and `ff00::/8`, in any spelling: bracketed, zoned (`%en0`), and IPv4 addresses embedded as IPv4-mapped, IPv4-compatible or NAT64 IPv6. Numeric hosts that are not a canonical dotted quad (`167772161`, `10.1`, `0x0a.0.0.1`, `012.0.0.1`) are rejected too. It never rejects host names or loopback addresses. It is applied to the challenge's `resource_metadata` URL, authorization server candidates (skipped; when every candidate is refused, discovery throws the first refusal, `privateIPAddressBlocked` or `insecureAuthorizationServerEndpoint`), the authorization, token and registration endpoints, and the token endpoint an identity provider's metadata names (`privateIPAddressBlocked`).
 - **Loopback hosts.** A URL a server names may be on a loopback host (`localhost`, a name under `.localhost`, `127.0.0.0/8`, `::1`) only when that server is on one too: the challenge's `resource_metadata` URL and the resource's authorization servers when the MCP endpoint is, and the authorization, token and registration endpoints when the selected authorization server is. Otherwise they are refused like private addresses, before any request. URLs set in `endpointOverrides` may be on loopback; the servers a configured `protectedResourceMetadataURL` lists still follow the MCP endpoint, so set `authorizationServerURL` for a local authorization server. The token endpoint that an identity provider's metadata names (`OAuthTokenExchange.tokenEndpoint(issuer:)`, which `enterpriseManaged` uses with `.issuer`) follows that provider's issuer. Redirects follow the same rule.
-- **Redirects.** Metadata discovery follows a redirect only to an `https` URL, or from loopback `http` to loopback `http`, whose host is not a private address, and to a loopback host (`localhost`, a name under `.localhost`, `127.0.0.0/8`, `::1`) only from a loopback host. Each hop is checked against the one before it. Token and registration requests, which carry credentials, follow no redirects.
+- **Redirects.** Metadata discovery follows a redirect only to an `https` URL, or from loopback `http` to loopback `http`, whose host is not a private address, and to a loopback host (`localhost`, a name under `.localhost`, `127.0.0.0/8`, `::1`) only from a loopback host. Each hop is checked against the one before it. Token and registration requests, which carry credentials, follow no redirects. `HTTPClientTransport` follows the redirects of MCP requests to `http` and `https` URLs, except to a loopback host from a remote host, from `https` to `http`, or from a loopback host to `http` on a host that is not a loopback host; `Authorization`, `Proxy-Authorization`, `Cookie` and `Mcp-Session-Id` (of the request, the `requestModifier` or the configuration's `httpAdditionalHeaders`) go to the same origin (scheme, host and port) only (with an authorizer, a same-origin hop has the authorizer's `Authorization` for the new URL or none, not one the `requestModifier` or the configuration set), `DPoP` goes on no redirect, and a hop through another origin removes them for the rest of the chain. A 401 or 403 that such a hop leads to fails the request with `protectedResourceMismatch` instead of reaching the authorizer. OAuth discovery and server card fetches apply the same rule to their session's headers.
 
 What the SDK does not do: it checks literal IP addresses only, so a host name that resolves to a private address passes, and DNS rebinding is not prevented. On Linux (swift-corelibs-foundation), which has no per-task delegates, each OAuth request runs in a session with the caller session's configuration and the redirect check as its delegate. Run clients that connect to untrusted servers behind an egress proxy or firewall that blocks internal ranges.
 
@@ -583,7 +608,7 @@ On the server side, `OriginValidator` protects local servers against DNS rebindi
 An attacker who learns a session ID could send requests in another user's session.
 
 - `StatefulHTTPServerTransport` generates session IDs with `UUID()` (`UUIDSessionIDGenerator`) and rejects IDs outside visible ASCII. A custom `SessionIDGenerator` must produce unguessable IDs.
-- The SDK does not bind a session to a user. Put `BearerTokenValidator` in every session's pipeline so each request is authenticated, and in your session router record the token subject when the session is created and reject later requests whose subject differs.
+- The SDK does not bind a session to a user. Put `BearerTokenValidator` in every session's validators so each request is authenticated, and in your session router record the token subject when the session is created and reject later requests whose subject differs.
 - At 2026-07-28 there are no sessions: every request is authenticated on its own.
 
 ### Issuer mix-up
@@ -634,7 +659,7 @@ Details:
 
 - In a multi round-trip exchange, `cancelRequest` with the first request id cancels the current round.
 - Over stateless HTTP the transport cancels a handler only after its reply has become an SSE stream, which happens when the handler sends a notification for the request and the client accepts SSE. A reply still pending as a JSON body is not cancelled when the client goes away; the handler runs to completion and the response is discarded.
-- The server can cancel its own requests to the client (sampling, elicitation, roots) with `Server.cancelRequest(_:reason:)`, which sends `notifications/cancelled`. These requests exist only on handshake connections.
+- The server withdraws its own requests to the client (sampling, elicitation, roots) when the task that awaits them is cancelled: it sends `notifications/cancelled` on the route of the request. After the client cancelled the request whose handler awaits them, the HTTP server transports have closed that route: `StatefulHTTPServerTransport` sends the notification on the session's GET stream, or stores it for replay when none is open, and `StatelessHTTPServerTransport` doesn't send it. These requests exist only on handshake connections.
 - `RequestContext.value` throws `CancellationError` after a cancellation; `MCPError` is not used.
 
 ### Ping
@@ -645,7 +670,7 @@ Details:
 
 %include Examples/Snippets/Protocol/Utilities.swift ping
 
-The server answers `ping` with an empty result. `Server` has no method to ping the client, and the SDK has no keep-alive timer. `NetworkTransport` has its own heartbeat (`HeartbeatConfiguration`), which is not an MCP message.
+The server answers `ping` with an empty result. `Server` has no method to ping the client, and the SDK has no keep-alive timer. `NetworkTransport` sends no heartbeat either; it skips the heartbeat frames a 0.12 `NetworkTransport` sends, so call `Client.ping()` periodically to check a connection.
 
 ### Progress
 

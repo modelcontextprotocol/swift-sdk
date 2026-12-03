@@ -159,6 +159,90 @@ struct TaskWireTests {
         #expect(v2.lastUpdatedAt == "x")
     }
 
+    @Test("A task decoded from the 2025-11-25 form equals the same task built in code")
+    func equalityIgnoresGeneration() throws {
+        let decodedV1 = try decoded(
+            TaskSnapshot.self,
+            #"{"taskId":"t","status":"working","createdAt":"2026-09-21T14:13:20Z","ttl":1000}"#)
+        let built = TaskSnapshot(
+            taskId: "t", status: .working, createdAt: "2026-09-21T14:13:20Z",
+            lastUpdatedAt: "2026-09-21T14:13:20Z", ttlMs: 1000)
+        #expect(decodedV1.generation == .v1)
+        #expect(built.generation == .v2)
+        #expect(decodedV1 == built)
+        #expect(decodedV1.hashValue == built.hashValue)
+        #expect(Set([decodedV1, built, built.shaped(as: .v1)]).count == 1)
+        // The form still selects the encoding.
+        #expect(try encoded(decodedV1).objectValue?["ttl"] == 1000)
+        #expect(try encoded(built).objectValue?["ttlMs"] == 1000)
+    }
+
+    @Test("Task timing fields decode leniently in both generations", arguments: millisecondCases)
+    func lenientTimings(literal: String, expected: Int?) throws {
+        let v2 = try decoded(
+            TaskSnapshot.self,
+            #"{"taskId":"a","status":"working","createdAt":"x","ttlMs":\#(literal),"pollIntervalMs":\#(literal)}"#)
+        #expect(v2.generation == .v2)
+        #expect(v2.ttlMs == expected)
+        #expect(v2.pollIntervalMs == expected)
+        let v1 = try decoded(
+            TaskSnapshot.self,
+            #"{"taskId":"a","status":"working","createdAt":"x","ttl":\#(literal),"pollInterval":\#(literal)}"#)
+        #expect(v1.generation == .v1)
+        #expect(v1.ttlMs == expected)
+        #expect(v1.pollIntervalMs == expected)
+        #expect(try decoded(TaskMetadata.self, #"{"ttl":\#(literal)}"#).ttl == expected)
+        #expect(try decoded(TaskMetadata.self, "{}").ttl == nil)
+    }
+
+    @Test("Task payloads from other SDKs decode")
+    func otherSDKPayloads() throws {
+        // The result that creates a task at 2025-11-25, as the TypeScript SDK sends it.
+        let created = try decoded(
+            CallTool.Result.self,
+            #"{"task":{"taskId":"t","status":"working","createdAt":"2026-01-01T00:00:00Z","lastUpdatedAt":"2026-01-01T00:00:00Z","ttl":60000,"pollInterval":100}}"#
+        )
+        let task = try #require(created.task)
+        #expect(task.generation == .v1)
+        #expect(task.ttlMs == 60_000)
+        #expect(task.pollIntervalMs == 100)
+        // Floats from a dynamically typed peer, and null.
+        let float = try decoded(
+            TaskSnapshot.self,
+            #"{"taskId":"t","status":"working","createdAt":"x","ttlMs":300000.0,"pollIntervalMs":null}"#)
+        #expect(float.ttlMs == 300_000)
+        #expect(float.pollIntervalMs == nil)
+        let unlimited = try decoded(
+            TaskSnapshot.self, #"{"taskId":"t","status":"working","createdAt":"x","ttl":null,"pollInterval":5000.0}"#)
+        #expect(unlimited.generation == .v1)
+        #expect(unlimited.ttlMs == nil)
+        #expect(unlimited.pollIntervalMs == 5000)
+    }
+
+    @Test("Task timing fields encode as integers")
+    func timingGoldens() throws {
+        #expect(try wireString(TaskMetadata(ttl: 60_000)) == #"{"ttl":60000}"#)
+        #expect(try wireString(TaskMetadata()) == "{}")
+        #expect(
+            try wireString(record(ttlMs: 60_000).snapshot(detailed: false))
+                == #"{"createdAt":"2026-09-21T14:13:20.250Z","lastUpdatedAt":"2026-09-21T14:13:20.250Z","pollIntervalMs":500,"status":"working","taskId":"t1","ttlMs":60000}"#
+        )
+        #expect(
+            try wireString(record(Version.v2025_11_25, ttlMs: nil).snapshot(detailed: false))
+                == #"{"createdAt":"2026-09-21T14:13:20.250Z","lastUpdatedAt":"2026-09-21T14:13:20.250Z","pollInterval":500,"status":"working","taskId":"t1","ttl":null}"#
+        )
+    }
+
+    @Test("A stored task record keeps its keys")
+    func storedRecordKeys() throws {
+        let stored = try wireString(record())
+        #expect(
+            stored
+                == #"{"createdAt":811692800.25,"id":"t1","inputRequests":{},"lastUpdatedAt":811692800.25,"method":"tools/call","pollIntervalMs":500,"protocolVersion":"2026-07-28","status":"working","ttlMs":60000}"#
+        )
+        #expect(try decoded(TaskRecord.self, stored) == record())
+    }
+
     @Test("The result that creates a task: flat at 2026-07-28, nested at 2025-11-25")
     func createTaskResult() throws {
         let v2 = CallTool.Result.creating(record().snapshot(detailed: false))
@@ -239,7 +323,7 @@ struct TaskWireTests {
         #expect(!Version.profile(for: Version.v2026_07_28).usesTaskAugmentation)
     }
 
-    @Test("Timestamps, identifiers and durations")
+    @Test("Timestamps and identifiers")
     func helpers() {
         #expect(TaskTimestamp.string(from: Date(timeIntervalSince1970: 0)) == "1970-01-01T00:00:00.000Z")
         #expect(TaskTimestamp.date(from: "2026-09-21T14:13:20.250Z") == created)
@@ -248,9 +332,43 @@ struct TaskWireTests {
         let ids = Set((0..<100).map { _ in TaskIdentifier.make() })
         #expect(ids.count == 100)
         #expect(ids.allSatisfy { $0.count == 22 && !$0.contains("+") && !$0.contains("/") && !$0.contains("=") })
-        #expect(Duration.milliseconds(1500).wholeMilliseconds == 1500)
-        #expect(Duration.microseconds(1).wholeMilliseconds == 1)
-        #expect(Duration.zero.wholeMilliseconds == 0)
+    }
+
+    // Seconds since 1970, not `Date`s: on Linux `Date.description` traps for some of these
+    // dates, and Swift Testing prints each argument.
+    @Test(
+        "A stored date outside 1970 to 9999 is written as the nearer bound, and reads back",
+        arguments: [
+            (1_790_000_000.25, "2026-09-21T14:13:20.250Z", 1_790_000_000.25), (0, "1970-01-01T00:00:00.000Z", 0),
+            (253_402_300_799, "9999-12-31T23:59:59.000Z", 253_402_300_799),
+            (-1, "1970-01-01T00:00:00.000Z", 0), (-1e12, "1970-01-01T00:00:00.000Z", 0),
+            (-.infinity, "1970-01-01T00:00:00.000Z", 0), (.nan, "1970-01-01T00:00:00.000Z", 0),
+            (253_402_300_800, "9999-12-31T23:59:59.000Z", 253_402_300_799),
+            (.infinity, "9999-12-31T23:59:59.000Z", 253_402_300_799),
+        ] as [(TimeInterval, String, TimeInterval)])
+    func outOfRangeTimestamps(seconds: TimeInterval, expected: String, readBack: TimeInterval) throws {
+        let date = Date(timeIntervalSince1970: seconds)
+        let string = TaskTimestamp.string(from: date)
+        #expect(string == expected)
+        let parsed = try #require(TaskTimestamp.date(from: string))
+        #expect(abs(parsed.timeIntervalSince1970 - readBack) < 0.001)
+        let record = TaskRecord(
+            id: "t", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name, createdAt: date,
+            ttlMs: nil, pollIntervalMs: nil)
+        let snapshot = record.snapshot(detailed: true)
+        #expect(snapshot.createdAt == expected)
+        #expect(snapshot.lastUpdatedAt == expected)
+    }
+
+    @Test(
+        "A date just before the 2001 reference epoch clamps milliseconds to 999 instead of emitting .1000Z",
+        arguments: [-1e-17, -Double.leastNormalMagnitude, -Double.leastNonzeroMagnitude])
+    func subFemtosecondNegativeReferenceDate(intervalSinceReferenceDate: TimeInterval) throws {
+        let date = Date(timeIntervalSinceReferenceDate: intervalSinceReferenceDate)
+        let string = TaskTimestamp.string(from: date)
+        #expect(string == "2000-12-31T23:59:59.999Z")
+        let parsed = try #require(TaskTimestamp.date(from: string))
+        #expect(abs(parsed.timeIntervalSinceReferenceDate - (-0.001)) < 0.0005)
     }
 
     @Test("Mcp-Name carries the task id of tasks/get, tasks/update and tasks/cancel")
@@ -311,6 +429,11 @@ private func makeTaskServer(
                 let second = try await task.requestInput(["q": .elicitation(message: "Two?")])
                 let names = [first["q"], second["q"]].map { $0?.elicitation?.content?["name"]?.stringValue ?? "?" }
                 return .init(content: [.text(text: names.joined(separator: ","))])
+            }
+        case "askKelvin":
+            return try await Server.runAsTask { task in
+                let answer = try await task.requestInput(["K": .elicitation(message: "Name?")])
+                return .init(content: [.text(text: answer["K"]?.elicitation?.content?["name"]?.stringValue ?? "?")])
             }
         case "toolError":
             return try await Server.runAsTask { _ in .init(content: [.text(text: "bad")], isError: true) }
@@ -381,6 +504,7 @@ private struct TaskServer {
         Tool(name: "must", description: nil, inputSchema: [:], execution: .init(taskSupport: .required)),
         Tool(name: "ask", description: nil, inputSchema: [:], execution: .init(taskSupport: .optional)),
         Tool(name: "askTwice", description: nil, inputSchema: [:], execution: .init(taskSupport: .optional)),
+        Tool(name: "askKelvin", description: nil, inputSchema: [:], execution: .init(taskSupport: .optional)),
         Tool(name: "toolError", description: nil, inputSchema: [:], execution: .init(taskSupport: .optional)),
         Tool(name: "protocolError", description: nil, inputSchema: [:], execution: .init(taskSupport: .optional)),
         Tool(name: "plainError", description: nil, inputSchema: [:], execution: .init(taskSupport: .optional)),
@@ -647,6 +771,130 @@ struct StatelessTaskServerTests {
         let done = try await server.wait(id)
         #expect(done["status"] == "completed")
         #expect(done["result"]?.objectValue?["content"] == [["type": "text", "text": "Ada"]])
+    }
+
+    @Test("Input: a response key answers only the request key with the same code points")
+    func inputKeysMatchExactly() async throws {
+        let server = try await TaskServer()
+        defer { Task { await server.stop() } }
+        let id = try #require(try await server.call("askKelvin")["taskId"]?.stringValue)
+        let waiting = try await server.wait(id, for: "input_required")
+        #expect(waiting["inputRequests"]?.objectValue?.keys.sorted() == ["K"])
+
+        // U+212A KELVIN SIGN: equal to "K" as a Swift string, another key.
+        let answer: Value = ["action": "accept", "content": ["name": "Ada"]]
+        let ignored = try await server.result(
+            UpdateTask.name, ["taskId": .string(id), "inputResponses": ["\u{212A}": answer]])
+        #expect(ignored["resultType"] == "complete")
+        let still = try await server.get(id)
+        #expect(still["status"] == "input_required")
+        #expect(still["inputRequests"]?.objectValue?.keys.sorted() == ["K"])
+
+        _ = try await server.result(UpdateTask.name, ["taskId": .string(id), "inputResponses": ["K": answer]])
+        let done = try await server.wait(id)
+        #expect(done["status"] == "completed")
+        #expect(done["result"]?.objectValue?["content"] == [["type": "text", "text": "Ada"]])
+    }
+
+    @Test("A task id names only the task with the same code points")
+    func taskIDsMatchExactly() async throws {
+        let manager = TaskManager()
+        try await manager.store.insert(
+            TaskRecord(
+                id: "task-K", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
+                status: .completed, createdAt: Date(), ttlMs: nil, pollIntervalMs: 10,
+                result: try Value(CallTool.Result(content: [.text(text: "stored")]))))
+        let server = try await TaskServer(manager: manager)
+        defer { Task { await server.stop() } }
+
+        #expect(try await server.get("task-K")["taskId"] == "task-K")
+        // U+212A KELVIN SIGN: equal to "K" as a Swift string, another id.
+        let sign = "task-\u{212A}"
+        #expect(try await server.errorCode(GetTask.name, ["taskId": .string(sign)]) == -32602)
+        #expect(try await server.errorCode(CancelTask.name, ["taskId": .string(sign)]) == -32602)
+        #expect(
+            try await server.errorCode(
+                UpdateTask.name, ["taskId": .string(sign), "inputResponses": ["k": ["action": "decline"]]]) == -32602)
+    }
+
+    @Test("InMemoryTaskStore and TaskManager match task IDs and owners by exact code points")
+    func storeAndManagerMatchIDsAndOwnersExactly() async throws {
+        // U+212A KELVIN SIGN equals "K" under Swift canonical equality.
+        let (kelvinID, signID) = ("task-K", "task-\u{212A}")
+        let (kelvinOwner, signOwner) = ("owner-K", "owner-\u{212A}")
+
+        // InMemoryTaskStore keeps canonically equivalent IDs and owners distinct.
+        let store = InMemoryTaskStore()
+        let first = TaskRecord(
+            id: kelvinID, owner: kelvinOwner, protocolVersion: Version.v2026_07_28, method: CallTool.name,
+            status: .completed, createdAt: Date(), ttlMs: nil, pollIntervalMs: 10)
+        let second = TaskRecord(
+            id: signID, owner: signOwner, protocolVersion: Version.v2026_07_28, method: CallTool.name,
+            status: .completed, createdAt: Date(), ttlMs: nil, pollIntervalMs: 10)
+        await store.insert(first)
+        await store.insert(second)
+        #expect(await store.record(id: kelvinID)?.id.isExactly(kelvinID) == true)
+        #expect(await store.record(id: signID)?.id.isExactly(signID) == true)
+        #expect(await store.records(owner: kelvinOwner).map(\.id).map(ExactString.init) == [ExactString(kelvinID)])
+        #expect(await store.records(owner: signOwner).map(\.id).map(ExactString.init) == [ExactString(signID)])
+        await store.remove(id: signID)
+        #expect(await store.record(id: kelvinID) != nil)
+        #expect(await store.record(id: signID) == nil)
+
+        // A canonical String-keyed custom store must not have an expired task removed
+        // when looked up under a mismatched spelling, and must remove by the record's own ID.
+        actor CanonicalStore: TaskStore {
+            var tasks: [String: TaskRecord] = [:]
+            private(set) var removedIDs: [String] = []
+            func insert(_ record: TaskRecord) { tasks[record.id] = record }
+            func record(id: String) -> TaskRecord? { tasks[id] }
+            func update(_ record: TaskRecord) { tasks[record.id] = record }
+            func remove(id: String) {
+                removedIDs.append(id)
+                tasks[id] = nil
+            }
+            func records(owner: String?) -> [TaskRecord] { tasks.values.filter { $0.owner == owner } }
+            func removeExpired(asOf date: Date) -> [String] { [] }
+        }
+        let customStore = CanonicalStore()
+        let expired = TaskRecord(
+            id: kelvinID, owner: kelvinOwner, protocolVersion: Version.v2026_07_28, method: CallTool.name,
+            status: .working, createdAt: Date().addingTimeInterval(-60), ttlMs: 1, pollIntervalMs: 10)
+        await customStore.insert(expired)
+        let customManager = TaskManager(store: customStore) { $0.clientInfo?.name }
+        let kelvinContext = Server.HandlerContext(
+            id: 1, httpContext: nil, clientInfo: .init(name: kelvinOwner, version: "1"))
+        let signContext = Server.HandlerContext(
+            id: 2, httpContext: nil, clientInfo: .init(name: signOwner, version: "1"))
+
+        // Mismatched spelling must return nil without expiring or removing the real task.
+        #expect(try await customManager.lookup(signID, context: kelvinContext, generation: .v2) == nil)
+        #expect(await customStore.removedIDs.isEmpty)
+        // Exact spelling expires and removes by the record's exact ID.
+        #expect(try await customManager.lookup(kelvinID, context: kelvinContext, generation: .v2) == nil)
+        #expect(await customStore.removedIDs.map(ExactString.init) == [ExactString(kelvinID)])
+
+        // Owner isolation in lookup, list, and per-principal capacity.
+        let ownerManager = TaskManager(
+            configuration: .init(maxActiveTasks: 10, maxActiveTasksPerPrincipal: 1)
+        ) { $0.clientInfo?.name }
+        let createdForKelvin = try #require(
+            try await ownerManager.create(
+                context: kelvinContext, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: nil, pollInterval: nil))
+        #expect(try await ownerManager.lookup(createdForKelvin.id, context: kelvinContext, generation: .v2) != nil)
+        #expect(try await ownerManager.lookup(createdForKelvin.id, context: signContext, generation: .v2) == nil)
+        #expect(try await ownerManager.list(context: signContext, generation: .v2).isEmpty)
+        // Per-principal limit of 1 for kelvinOwner does not block canonically equivalent signOwner.
+        let createdForSign = try await ownerManager.create(
+            context: signContext, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+            requestedTTL: nil, ttl: nil, pollInterval: nil)
+        #expect(createdForSign != nil)
+        // Second task for kelvinOwner is blocked by its own per-principal limit of 1.
+        let blockedForKelvin = try await ownerManager.create(
+            context: kelvinContext, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+            requestedTTL: nil, ttl: nil, pollInterval: nil)
+        #expect(blockedForKelvin == nil)
     }
 
     @Test("Input keys stay unique for the life of the task")
@@ -1124,6 +1372,49 @@ struct ClientTaskTests {
         #expect(await client.taskPollerCount() == 0)
     }
 
+    @Test("A task notification wakes only the poller of the task with the same code points")
+    func taskNotificationsMatchExactly() async throws {
+        let transport = MockTransport()
+        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let initialize = Task {
+            try await transport.waitForSentMessages()
+            let data = try #require(await transport.sentMessages.last?.data(using: .utf8))
+            let request = try JSONDecoder().decode(Request<Initialize>.self, from: data)
+            try await transport.queue(
+                response: Initialize.response(
+                    id: request.id,
+                    result: .init(
+                        protocolVersion: Version.latestHandshake, capabilities: .init(tools: .init()),
+                        serverInfo: .init(name: "s", version: "1"), instructions: nil)))
+        }
+        try await client.connect(transport: transport)
+        try await initialize.value
+        defer { Task { await client.disconnect() } }
+        func notify(_ escapedID: String) async {
+            await transport.queue(
+                data: Data(
+                    #"{"jsonrpc":"2.0","method":"notifications/tasks/status","params":{"taskId":"\#(escapedID)","status":"working","createdAt":"2026-01-01T00:00:00Z","lastUpdatedAt":"2026-01-01T00:00:00Z","ttlMs":null}}"#
+                        .utf8))
+        }
+
+        let exact = Task { try await client.waitForTask("task-K", timeout: .seconds(60)) }
+        #expect(await eventually { await client.taskPollerCount() == 1 })
+
+        // U+212A KELVIN SIGN: equal to "K" as a Swift string, another task.
+        // Its poller returns once the notification is handled.
+        await notify(#"task-\u212A"#)
+        let sign = await outcome(within: .seconds(10)) {
+            try await client.waitForTask("task-\u{212A}", timeout: .seconds(60))
+        }
+        #expect(!sign.didTimeOut, "the notification did not reach its own task")
+        #expect(await client.taskPollerCount() == 1, "the notification woke the poller of another task")
+
+        await notify("task-K")
+        let woken = await outcome(within: .seconds(10)) { try await exact.value }
+        #expect(!woken.didTimeOut)
+        #expect(await client.taskPollerCount() == 0)
+    }
+
     @Test("Poll intervals are kept within the configured bounds")
     func pollBounds() throws {
         let options = Client.Configuration.Tasks(
@@ -1133,6 +1424,8 @@ struct ClientTaskTests {
         #expect(options.pollInterval(suggested: 60_000) == .seconds(2))
         #expect(options.pollInterval(suggested: nil) == .milliseconds(700))
         #expect(options.pollInterval(suggested: 250) == .milliseconds(250))
+        #expect(options.pollInterval(suggested: Int.max) == options.maximumPollInterval)
+        #expect(options.pollInterval(suggested: 0) == options.minimumPollInterval)
 
         let configuration = Client.Configuration(tasks: options)
         let data = try JSONEncoder().encode(configuration)
@@ -1141,6 +1434,50 @@ struct ClientTaskTests {
         #expect(old.tasks == nil)
         let partial = try JSONDecoder().decode(Client.Configuration.Tasks.self, from: Data("{}".utf8))
         #expect(partial == .init())
+    }
+
+    @Test("Saved task options write durations in milliseconds")
+    func savedTaskOptions() throws {
+        #expect(
+            try wireString(Client.Configuration.Tasks())
+                == #"{"augmentation":"whenRequired","defaultPollIntervalMs":1000,"maximumPollIntervalMs":30000,"minimumPollIntervalMs":100}"#
+        )
+        let options = Client.Configuration.Tasks(
+            minimumPollInterval: .microseconds(2500), maximumPollInterval: .seconds(Int64.max),
+            defaultPollInterval: .seconds(-1), augmentation: .whenSupported, requestedTTL: .seconds(90))
+        let saved = try wireString(options)
+        #expect(
+            saved
+                == #"{"augmentation":"whenSupported","defaultPollIntervalMs":0,"maximumPollIntervalMs":\#(Int.max),"minimumPollIntervalMs":2,"requestedTimeToLiveMs":90000}"#
+        )
+        let loaded = try JSONDecoder().decode(Client.Configuration.Tasks.self, from: Data(saved.utf8))
+        #expect(loaded.minimumPollInterval == .milliseconds(2))
+        #expect(loaded.maximumPollInterval == .milliseconds(Int.max))
+        #expect(loaded.defaultPollInterval == .zero)
+        #expect(loaded.requestedTTL == .seconds(90))
+        let invalid = #"{"minimumPollIntervalMs":-5,"defaultPollIntervalMs":"soon","requestedTimeToLiveMs":null}"#
+        #expect(try JSONDecoder().decode(Client.Configuration.Tasks.self, from: Data(invalid.utf8)) == .init())
+    }
+
+    @Test("Task options saved with the old duration form still decode")
+    func oldTaskOptions() throws {
+        func old(_ duration: Duration) throws -> String {
+            String(decoding: try JSONEncoder().encode(duration), as: UTF8.self)
+        }
+        let saved = """
+            {"minimumPollInterval":\(try old(.milliseconds(5))),"maximumPollInterval":\(try old(.seconds(3))),\
+            "defaultPollInterval":\(try old(.milliseconds(1500))),"requestedTTL":\(try old(.seconds(60)))}
+            """
+        let options = try JSONDecoder().decode(Client.Configuration.Tasks.self, from: Data(saved.utf8))
+        #expect(
+            options
+                == .init(
+                    minimumPollInterval: .milliseconds(5), maximumPollInterval: .seconds(3),
+                    defaultPollInterval: .milliseconds(1500), requestedTTL: .seconds(60)))
+        // The millisecond key wins over the old one.
+        let both = Data(#"{"requestedTimeToLiveMs":1000,"requestedTTL":\#(try old(.seconds(60)))}"#.utf8)
+        #expect(try JSONDecoder().decode(Client.Configuration.Tasks.self, from: both).requestedTTL == .seconds(1))
+        #expect(!(try wireString(options).contains("requestedTTL")))
     }
 }
 
@@ -1424,6 +1761,21 @@ struct HandshakeTaskServerTests {
         #expect(try await server.errorCode(ListTasks.name, ["cursor": "bogus"]) == -32602)
     }
 
+    @Test("A tasks/list cursor names only the task with the same code points")
+    func listCursorMatchesExactly() async throws {
+        let manager = TaskManager { context in context.clientInfo?.name }
+        try await manager.store.insert(
+            TaskRecord(
+                id: "task-K", owner: "c", protocolVersion: Version.v2025_11_25, method: CallTool.name,
+                createdAt: Date(), ttlMs: nil, pollIntervalMs: 10))
+        let server = try await HandshakeTaskServer(manager: manager)
+        defer { Task { await server.stop() } }
+        let listed = try await server.result(ListTasks.name, ["cursor": "task-K"])
+        #expect(listed["tasks"]?.arrayValue?.compactMap { $0.objectValue?["taskId"] } == ["task-K"])
+        // U+212A KELVIN SIGN: equal to "K" as a Swift string, another id.
+        #expect(try await server.errorCode(ListTasks.name, ["cursor": "task-\u{212A}"]) == -32602)
+    }
+
     @Test("tasks/update does not exist at 2025-11-25; a v1 task is not visible at 2026-07-28")
     func generations() async throws {
         let server = try await HandshakeTaskServer()
@@ -1572,6 +1924,31 @@ struct HandshakeClientTaskTests {
         try await manager.cancel(task.taskId)
         await #expect(throws: TaskCancelledError.self) { try await drive.value }
         #expect(ContinuousClock.now - start < .seconds(5))
+    }
+
+    @Test(
+        "A client asks for a task lifetime in whole milliseconds",
+        arguments: [
+            (Duration.seconds(Int64.max), String(Int.max)), (.microseconds(1500), "1"), (.seconds(-1), "0"),
+        ])
+    func requestedLifetime(requested: Duration, ttl: String) async throws {
+        let server = await makeTaskServer(manager: TaskManager())
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        try await server.start(transport: serverTransport)
+        let transport = FlakyTransport(clientTransport)
+        let client = Client(
+            name: "c", version: "1",
+            configuration: .init(protocolMode: .handshake, tasks: .init(requestedTTL: requested)))
+        try await client.connect(transport: transport)
+        defer { Task { await client.disconnect(); await server.stop() } }
+        _ = try await client.listTools()
+
+        #expect(try await client.startToolCall(name: "must").value.task != nil)
+        let call = try #require(
+            await transport.sent.last {
+                (try? JSONDecoder().decode(Value.self, from: Data($0.utf8)))?.objectValue?["method"] == "tools/call"
+            })
+        #expect(call.contains(#""task":{"ttl":\#(ttl)}"#))
     }
 
     @Test("A tool the client has not listed is called without a task")
@@ -2189,6 +2566,134 @@ struct TaskLifecycleEdgeTests {
         #expect(await manager.changeWaiterCount(short.id) == 0)
     }
 
+    @Test("Waiting on a task with the longest lifetime a client can ask for ends at its timeout")
+    func longestLifetimeWait() async throws {
+        let manager = TaskManager(configuration: .init(maximumTTL: nil))
+        let record = try #require(
+            try await manager.create(
+                context: Server.HandlerContext(id: 1, httpContext: nil), method: CallTool.name,
+                protocolVersion: Version.v2025_11_25, requestedTTL: Int.max, ttl: nil, pollInterval: nil))
+        #expect(record.ttlMs == Int.max)
+        try await manager.waitForChange(record.id, from: record, timeout: .milliseconds(1))
+        #expect(await manager.changeWaiterCount(record.id) == 0)
+    }
+
+    // Creation dates a `TaskStore` may return, from a corrupt row or another epoch unit:
+    // not finite, or finite but past the range of `Duration`. They are seconds since the
+    // reference date, not `Date`s: Swift Testing prints each argument, and on Linux
+    // `Date.description` traps for some of these dates.
+    @Test(
+        "Waiting on a stored task with a creation date out of range ends instead of trapping",
+        .timeLimit(.minutes(2)),
+        arguments: [
+            Double.infinity, -.infinity, .nan, 1e300, -1e300, 1e21,
+            Date.distantFuture.timeIntervalSinceReferenceDate,
+        ])
+    func outOfRangeCreationDateWait(createdAt: TimeInterval) async throws {
+        let store = CountingTaskStore()
+        let record = TaskRecord(
+            id: "foreign", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
+            createdAt: Date(timeIntervalSinceReferenceDate: createdAt), ttlMs: 60_000, pollIntervalMs: 50)
+        try await store.insert(record)
+        let manager = TaskManager(store: store)
+        let start = ContinuousClock.now
+        try await manager.waitForChange(record.id, from: record, timeout: .milliseconds(100))
+        let elapsed = ContinuousClock.now - start
+        // Already-expired dates (`-.infinity`, `-1e300`) finish at once without polling; `NaN`
+        // and future dates keep the timeout and wait for the poll interval instead of busy-spinning.
+        if createdAt.isNaN || createdAt > 0 {
+            #expect(await store.reads == 1)
+            #expect(elapsed >= .milliseconds(40))
+        } else {
+            #expect(await store.reads == 0)
+        }
+    }
+
+    @Test(
+        "Waiting on a foreign task with a non-positive poll interval still sleeps",
+        .timeLimit(.minutes(2)),
+        arguments: [0, -5])
+    func foreignNonPositivePollIntervalSleeps(pollIntervalMs: Int) async throws {
+        let store = InMemoryTaskStore()
+        let record = TaskRecord(
+            id: "foreign", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
+            createdAt: Date(), ttlMs: 60_000, pollIntervalMs: pollIntervalMs)
+        await store.insert(record)
+        let manager = TaskManager(store: store, configuration: .init(pollInterval: .milliseconds(60)))
+        let start = ContinuousClock.now
+        try await manager.waitForChange(record.id, from: record, timeout: .milliseconds(200))
+        let elapsed = ContinuousClock.now - start
+        #expect(elapsed >= .milliseconds(45))
+    }
+
+    @Test(
+        "Waiting on a foreign task with no poll interval clamps a non-positive configured interval",
+        .timeLimit(.minutes(2)))
+    func foreignZeroConfiguredPollIntervalSleeps() async throws {
+        let store = InMemoryTaskStore()
+        let record = TaskRecord(
+            id: "foreign", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
+            createdAt: Date(), ttlMs: 60_000, pollIntervalMs: nil)
+        await store.insert(record)
+        let manager = TaskManager(store: store, configuration: .init(pollInterval: .zero))
+        let start = ContinuousClock.now
+        for _ in 0..<20 {
+            try await manager.waitForChange(record.id, from: record, timeout: .milliseconds(200))
+        }
+        let elapsed = ContinuousClock.now - start
+        #expect(elapsed >= .milliseconds(15))
+    }
+
+    @Test("TaskRecord change detection treats two NaN dates as unchanged")
+    func taskRecordIsUnchangedWithNaNDates() {
+        let nanDate = Date(timeIntervalSinceReferenceDate: .nan)
+        let base = TaskRecord(
+            id: "t", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
+            createdAt: nanDate, lastUpdatedAt: nanDate, ttlMs: 60_000, pollIntervalMs: 50)
+        #expect(base.isUnchanged(from: base))
+        var statusChanged = base
+        statusChanged.status = .completed
+        #expect(!statusChanged.isUnchanged(from: base))
+        var updatedDate = base
+        updatedDate.lastUpdatedAt = Date(timeIntervalSince1970: 0)
+        #expect(!updatedDate.isUnchanged(from: base))
+    }
+
+    // The clock starts before the task is created, so the task expires at least 200 ms
+    // after it, and a sleep never ends early: the lower bound holds under any load.
+    @Test(
+        "A wait on a task that runs here ends at its expiry, before a longer timeout",
+        .timeLimit(.minutes(2)))
+    func waitEndsAtExpiry() async throws {
+        let manager = TaskManager()
+        let start = ContinuousClock.now
+        let record = try #require(
+            try await manager.create(
+                context: Server.HandlerContext(id: 1, httpContext: nil), method: CallTool.name,
+                protocolVersion: Version.v2026_07_28, requestedTTL: nil, ttl: .milliseconds(200), pollInterval: nil))
+        try await manager.waitForChange(record.id, from: record, timeout: .seconds(120))
+        let elapsed = ContinuousClock.now - start
+        #expect(elapsed >= .milliseconds(150))
+        #expect(elapsed < .seconds(60))
+    }
+
+    @Test(
+        "A wait on a stored task that runs elsewhere ends at its expiry, before its poll interval",
+        .timeLimit(.minutes(2)))
+    func foreignWaitEndsAtExpiry() async throws {
+        let store = InMemoryTaskStore()
+        let start = ContinuousClock.now
+        let record = TaskRecord(
+            id: "foreign", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
+            createdAt: Date(), ttlMs: 200, pollIntervalMs: 120_000)
+        await store.insert(record)
+        let manager = TaskManager(store: store)
+        try await manager.waitForChange(record.id, from: record, timeout: .seconds(120))
+        let elapsed = ContinuousClock.now - start
+        #expect(elapsed >= .milliseconds(150))
+        #expect(elapsed < .seconds(60))
+    }
+
     @Test("tasks/result polls a task that runs in another process at its poll interval")
     func foreignTaskIsPolled() async throws {
         let store = CountingTaskStore()
@@ -2295,37 +2800,23 @@ struct TaskLifecycleEdgeTests {
 }
 
 /// Fails the next send of a method once armed, as a dropped connection does.
-private actor FlakyTransport: Transport {
-    nonisolated let logger = Logger(label: "test.flaky")
-    private let base: any Transport
+private actor FlakyTransport: TransportWrapper {
+    nonisolated let wrapped: any Transport
     private var failing: String?
+    /// Every message sent, as JSON text.
+    private(set) var sent: [String] = []
 
-    init(_ base: any Transport) { self.base = base }
+    init(_ wrapped: any Transport) { self.wrapped = wrapped }
 
     func failNext(_ method: String) { failing = method }
 
-    func connect() async throws { try await base.connect() }
-    func disconnect() async { await base.disconnect() }
-    func send(_ data: Data) async throws {
+    func send(_ data: Data, options: TransportSendOptions) async throws {
+        sent.append(String(decoding: data, as: UTF8.self))
         if let failing, (try? JSONDecoder().decode(Value.self, from: data))?.objectValue?["method"] == .string(failing) {
             self.failing = nil
             throw MCPError.transportError(POSIXError(.ECONNRESET))
         }
-        try await base.send(data)
-    }
-    func receive() -> AsyncThrowingStream<Data, Swift.Error> {
-        let base = self.base
-        return AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    for try await data in await base.receive() { continuation.yield(data) }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
+        try await wrapped.send(data, options: options)
     }
 }
 

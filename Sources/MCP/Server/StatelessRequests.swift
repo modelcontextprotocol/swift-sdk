@@ -128,7 +128,7 @@ enum StatelessRequests {
             object[ResultKeys.resultType] = .string(ResultType.complete.rawValue)
         }
         var meta = object["_meta"]?.objectValue ?? [:]
-        if meta[MetaKey.serverInfo] == nil, let info = try? Value.preservingStrings(serverInfo) {
+        if meta[MetaKey.serverInfo] == nil, let info = try? Value(serverInfo) {
             meta[MetaKey.serverInfo] = info
             object["_meta"] = .object(meta)
         }
@@ -159,4 +159,10 @@ public struct CacheHint: Hashable, Codable, Sendable {
 
     /// Immediately stale and private to the client.
     public static let uncached = CacheHint(ttlMs: 0, scope: .private)
+
+    // The keys of `Server.Configuration`'s saved form: they do not change
+    // when a property is renamed.
+    private enum CodingKeys: String, CodingKey {
+        case ttlMs, scope
+    }
 }

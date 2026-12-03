@@ -46,7 +46,7 @@ scripts/ci-linux.sh fuzz
 - `Value.swift` is the dynamic JSON value type used wherever the spec allows arbitrary JSON
   (tool arguments, resource metadata, etc).
 - `Transport.swift` defines the `Transport` protocol — implementations must be `Actor`s and
-  expose `connect()`/`disconnect()`/`send(_:)`/`receive()` (an `AsyncThrowingStream<Data, Error>`).
+  expose `connect()`/`disconnect()`/`send(_:options:)`/`receive()` (an `AsyncThrowingStream<Data, Error>`).
 - `Transports/` holds the concrete transports: `StdioTransport`, `HTTPClientTransport`,
   `HTTPServer/{Stateless,Stateful}HTTPServerTransport` (with a request validation pipeline in
   `HTTPRequestValidation.swift`), `InMemoryTransport` (same-process, used heavily in tests), and
@@ -56,9 +56,25 @@ scripts/ci-linux.sh fuzz
   client registration (RFC 7591), PKCE, token endpoint calls, `private_key_jwt` assertions, the
   RFC 7523 jwt-bearer grant (`assertionProvider`, no DCR, no retry), RFC 8693 token exchange
   (`OAuthTokenExchange`), `OAuthConfiguration.enterpriseManaged(...)` (SEP-990) and DPoP
-  (`OAuthConfiguration.dpop`, `OAuthDPoP.swift`, any `DPoPSigningKey`). The transport sets
-  `authorizationHeaders(for:method:)` after `requestModifier` and passes every response to
-  `didReceiveResponse(headers:for:)` (DPoP nonces).
+  (`OAuthConfiguration.dpop`, `OAuthDPoP.swift`, any `DPoPSigningKey`). For each POST and GET the
+  transport checks the endpoint itself (`https` or loopback `http`), awaits
+  `prepare(for:session:)` (proactive renewal; an error fails the request), runs the async
+  `requestModifier`, checks the final URL the same way, awaits
+  `authorizationHeaders(for:method:)`, then
+  sets `Mcp-Session-Id` from its state after those awaits. It passes every response to
+  `didReceiveResponse(headers:for:)` (DPoP nonces), and a 401 or 403 to
+  `handleChallenge(_:session:)` as an `HTTPAuthorizationChallenge`. `OAuthAuthorizer` keeps its
+  state in a `Mutex`, runs challenges through `gate` and storage writes through
+  `TokenStore.writes` (`gate` may wait for `writes`, never the reverse), and keys
+  `OAuthTokenStorage` by the canonical RFC 8707 resource. Redirects
+  (`Transports/HTTPRedirects.swift`): credentials (`Authorization`, `Proxy-Authorization`,
+  `Cookie`, `Mcp-Session-Id`) follow a redirect only while the chain stays on the first origin,
+  `DPoP` never; with an authorizer a same-origin hop's `Authorization` is the authorizer's or none.
+  MCP requests follow only `http`/`https` targets, never remote to loopback, never `https` to
+  `http`, and never loopback to non-loopback `http`. On
+  Apple platforms each request gets an `HTTPRedirectTaskDelegate`, which the caller cancels; on
+  Linux `responseBody(for:streaming:)` follows redirects itself, since corelibs drops the body and
+  traps on a late delegate answer.
   This is opt-in — wired in via an `OAuthAuthorizer` passed to `HTTPClientTransport`.
 - `Utilities/` holds cross-cutting concerns used by both Client and Server: `Cancellation`,
   `Progress`, `Ping`, and `RequestContext` (the client's handle on a pending request: id and
@@ -115,8 +131,9 @@ Client: `Client.Configuration.protocolMode` (`.automatic` default, `.handshake`,
 other MCP errors; `.stateless(v)` never retries. Tests that exercise the handshake pin
 `.handshake` (`Tests/MCPTests/Helpers/HandshakeConfiguration.swift`). `send` stamps the `_meta` envelope when
 `isStateless`. Request lifecycle: `register` puts a `ResponseSlot` in `pendingRequests` before
-`send` returns and `transmit` sends from a task (`unsentRequests`); `withBatch` uses the same
-path. Handlers run off the receive loop: notification handlers run one at a time on the
+`send` returns and `transmit` sends from a task (`unsentRequests`); `withBatch(isolation:body:)`
+uses the same path, and its `Batch` registers only while the body runs (`openBatches`).
+Handlers run off the receive loop: notification handlers run one at a time on the
 inbound queue; responses are delivered at once, except that a response waits for queued
 progress notifications of its own request (`progressTokens`, `parkedResponses`; requests sent
 from a notification handler never wait, via the `isHandlingNotification` task-local). The
@@ -124,8 +141,10 @@ client handles `notifications/cancelled` and the listen acknowledgement itself i
 loop (`handleBuiltIn`). Server-to-client requests run in `incomingRequests` tasks, at most
 `maxConcurrentServerRequests` at once (64 more queued), refused at 2026-07-28 and for a
 duplicate id. Cancelling the task that awaits `RequestContext.value` cancels the request. `HTTPClientTransport` takes `MCP-Protocol-Version` from the message `_meta`,
-delivers JSON-RPC error bodies of non-2xx replies, and `useStatelessProtocol(_:)` drops the
-session and GET stream. A handshake POST stream that ends before its response is resumed
+delivers JSON-RPC error bodies of non-2xx replies, and `didNegotiate(protocolVersion:)` at
+2026-07-28 drops the session and GET stream. `Client` and `Server` reach transport features only
+through `Transport` hooks (`didNegotiate`, `abandonRequest`, `authorizationEnd`, `prepare`,
+`isSessionless`, `httpRequest`), never by downcasting; wrappers adopt `TransportWrapper`. A handshake POST stream that ends before its response is resumed
 with a GET carrying that stream's own `Last-Event-ID` (-32603 when it cannot be); at
 2026-07-28 it fails at once. `HTTPClientTransport.defaultConfiguration` allows 64
 connections per host: server-to-client replies need a connection while each call holds

@@ -52,7 +52,7 @@ public enum ServerDiscover: Method {
             capabilities = try container.decode(Server.Capabilities.self, forKey: .capabilities)
             instructions = try container.decodeIfPresent(String.self, forKey: .instructions)
             _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-            ttlMs = container.decodeTTL(forKey: .ttlMs)
+            ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
 

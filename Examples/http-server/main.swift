@@ -97,12 +97,12 @@ actor Router {
                 description: "Echoes its input, for clients of both protocol eras."),
             endpointPath: "/mcp")
         stateless = StatelessHTTPServerTransport(
-            validationPipeline: StandardValidationPipeline(validators: [
+            validators: [
                 OriginValidator.localhost(port: port),
                 AcceptHeaderValidator(mode: .jsonOnly),
                 ContentTypeValidator(),
                 ProtocolVersionValidator(),
-            ]))
+            ])
     }
 
     /// Starts the shared stateless server and the idle-session reaper.
@@ -140,13 +140,13 @@ actor Router {
         pendingSessions += 1
         defer { pendingSessions -= 1 }
         let transport = StatefulHTTPServerTransport(
-            validationPipeline: StandardValidationPipeline(validators: [
+            validators: [
                 OriginValidator.localhost(port: port),
                 AcceptHeaderValidator(mode: .sseRequired),
                 ContentTypeValidator(),
                 ProtocolVersionValidator(),
                 SessionValidator(),
-            ]))
+            ])
         let server = await makeServer()
         do {
             try await server.start(transport: transport)

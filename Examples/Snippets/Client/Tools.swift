@@ -118,14 +118,16 @@ func readNotes(_ client: Client) async throws -> String? {
 
     let contents = try await client.readResource(uri: "file:///notes.txt").contents
     for content in contents {
-        if let text = content.text {
+        switch content.body {
+        case .text(let text):
             print("\(content.uri): \(text)")
-        } else if let blob = content.blob, let data = Data(base64Encoded: blob) {
+        case .blob(let data):
             print("\(content.uri): \(data.count) bytes")
         }
     }
     // endsnippet
-    return contents.first?.text
+    guard case .text(let text) = contents.first?.body else { return nil }
+    return text
 }
 
 /// Asks for completions of a prompt argument.

@@ -274,7 +274,7 @@ On a stateless connection the client:
   `_meta` win. `logLevel` comes from `Client.logLevel`, which starts as
   `Configuration.logLevel`;
 - sends no `Mcp-Session-Id` and opens no GET stream over HTTP
-  (`HTTPClientTransport.useStatelessProtocol(_:)`), and adds the `Mcp-Method`,
+  (`HTTPClientTransport.didNegotiate(protocolVersion:)`), and adds the `Mcp-Method`,
   `Mcp-Name` and `Mcp-Param-*` headers;
 - sends `server/discover` for `ping()`;
 - stores the level of `setLoggingLevel(_:)` in `Client.logLevel` instead of

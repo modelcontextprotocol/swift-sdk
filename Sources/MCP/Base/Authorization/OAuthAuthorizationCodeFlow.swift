@@ -84,6 +84,8 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
     ///   - state: The CSRF state nonce.
     ///   - scopeSerializer: Serializes the scope set to a space-separated string.
     /// - Returns: The full authorization request URL with all query parameters.
+    /// - Throws: ``OAuthAuthorizationError/authorizationEndpointInvalid(url:)`` when
+    ///   `authorizationEndpoint` can't be made into a URL with these query parameters.
     public func buildURL(
         authorizationEndpoint: URL,
         resource: URL,
@@ -98,7 +100,8 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
             url: authorizationEndpoint,
             resolvingAgainstBaseURL: false
         ) else {
-            throw OAuthAuthorizationError.authorizationServerMetadataDiscoveryFailed
+            throw OAuthAuthorizationError.authorizationEndpointInvalid(
+                url: OAuthURLValidator.redacted(authorizationEndpoint))
         }
 
         var queryItems: [URLQueryItem] = [
@@ -118,7 +121,8 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
 
         components.queryItems = queryItems
         guard let url = components.url else {
-            throw OAuthAuthorizationError.authorizationServerMetadataDiscoveryFailed
+            throw OAuthAuthorizationError.authorizationEndpointInvalid(
+                url: OAuthURLValidator.redacted(authorizationEndpoint))
         }
         return url
     }
@@ -227,15 +231,15 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
                 url: expectedRedirectURI, resolvingAgainstBaseURL: false)
         else {
             throw OAuthAuthorizationError.authorizationResponseRedirectMismatch(
-                expected: expectedRedirectURI.absoluteString,
-                actual: redirectURL.absoluteString
+                expected: OAuthURLValidator.redacted(expectedRedirectURI),
+                actual: OAuthURLValidator.redacted(redirectURL)
             )
         }
 
         if normalizedRedirectBase(redirectComponents) != normalizedRedirectBase(expectedComponents) {
             throw OAuthAuthorizationError.authorizationResponseRedirectMismatch(
-                expected: expectedRedirectURI.absoluteString,
-                actual: redirectURL.absoluteString
+                expected: OAuthURLValidator.redacted(expectedRedirectURI),
+                actual: OAuthURLValidator.redacted(redirectURL)
             )
         }
 

@@ -1,5 +1,6 @@
 @preconcurrency import Foundation
 import Logging
+import Synchronization
 import Testing
 
 @testable import MCP
@@ -30,7 +31,7 @@ private actor ScriptedTransport: Transport {
     func disconnect() async { continuation.finish() }
     func receive() -> AsyncThrowingStream<Data, Swift.Error> { stream }
 
-    func send(_ data: Data) async throws {
+    func send(_ data: Data, options: TransportSendOptions) async throws {
         let message = try JSONDecoder().decode(Value.self, from: data).objectValue ?? [:]
         sent.append(message)
         if let method = message["method"]?.stringValue, let error = failures[method] { throw error }
@@ -254,6 +255,70 @@ struct ClientConfigurationCodingTests {
             #expect(try JSONDecoder().decode(Client.Configuration.self, from: data) == configuration)
         }
     }
+
+    @Test("A saved client configuration writes durations in milliseconds")
+    func savesMilliseconds() throws {
+        #expect(
+            try wireString(Client.Configuration())
+                == #"{"discoveryTimeoutMs":10000,"maxConcurrentServerRequests":4,"maxContextInclusion":"none","multiRoundTrip":{"isEnabled":true,"maxInputRequests":16,"maxRounds":10},"protocolMode":{"automatic":{}},"strict":false}"#
+        )
+        let withTasks = try wireString(Client.Configuration(tasks: .init()))
+        #expect(
+            withTasks.contains(
+                #""tasks":{"augmentation":"whenRequired","defaultPollIntervalMs":1000,"maximumPollIntervalMs":30000,"minimumPollIntervalMs":100}"#
+            ))
+        func saved(_ timeout: Duration?) throws -> String {
+            try wireString(Client.Configuration(discoveryTimeout: timeout))
+        }
+        #expect(try saved(.seconds(Int64.max)).contains(#""discoveryTimeoutMs":\#(Int.max)"#))
+        #expect(try saved(.seconds(-1)).contains(#""discoveryTimeoutMs":0"#))
+    }
+
+    @Test("discoveryTimeoutMs null means no timeout; absent means 10 seconds")
+    func discoveryTimeoutKey() throws {
+        func load(_ json: String) throws -> Duration? {
+            try JSONDecoder().decode(Client.Configuration.self, from: Data(json.utf8)).discoveryTimeout
+        }
+        #expect(try load(#"{"strict":false,"discoveryTimeoutMs":null}"#) == nil)
+        #expect(try load(#"{"strict":false}"#) == .seconds(10))
+        #expect(try load(#"{"strict":false,"discoveryTimeoutMs":2500}"#) == .milliseconds(2500))
+        #expect(try load(#"{"strict":false,"discoveryTimeoutMs":2500.9}"#) == .milliseconds(2500))
+        #expect(try load(#"{"strict":false,"discoveryTimeoutMs":0}"#) == .zero)
+        for invalid in ["-1", #""soon""#, "1e300", "{}"] {
+            #expect(try load(#"{"strict":false,"discoveryTimeoutMs":\#(invalid)}"#) == .seconds(10), "\(invalid)")
+        }
+        #expect(try wireString(Client.Configuration(discoveryTimeout: nil)).contains(#""discoveryTimeoutMs":null"#))
+    }
+
+    @Test("A configuration saved with the old duration form still decodes")
+    func decodesOldDurationForm() throws {
+        let old = String(decoding: try JSONEncoder().encode(Duration.seconds(2)), as: UTF8.self)
+        func load(_ json: String) throws -> Duration? {
+            try JSONDecoder().decode(Client.Configuration.self, from: Data(json.utf8)).discoveryTimeout
+        }
+        #expect(try load(#"{"strict":false,"discoveryTimeout":\#(old)}"#) == .seconds(2))
+        #expect(try load(#"{"strict":false,"discoveryTimeout":null}"#) == nil)
+        // The millisecond key wins over the old one, including explicit null.
+        #expect(
+            try load(#"{"strict":false,"discoveryTimeoutMs":500,"discoveryTimeout":\#(old)}"#) == .milliseconds(500))
+        #expect(try load(#"{"strict":false,"discoveryTimeoutMs":null,"discoveryTimeout":\#(old)}"#) == nil)
+        let alpha = Data(#"{"strict":false,"discoveryTimeout":\#(old)}"#.utf8)
+        let resaved = try wireString(JSONDecoder().decode(Client.Configuration.self, from: alpha))
+        #expect(resaved.contains(#""discoveryTimeoutMs":2000"#))
+        #expect(!resaved.contains(#""discoveryTimeout":"#))
+    }
+
+    @Test("A sub-millisecond duration is saved rounded down")
+    func roundsDown() throws {
+        let saved = try wireString(Client.Configuration(discoveryTimeout: .microseconds(2999)))
+        #expect(saved.contains(#""discoveryTimeoutMs":2,"#))
+        #expect(
+            try JSONDecoder().decode(Client.Configuration.self, from: Data(saved.utf8)).discoveryTimeout
+                == .milliseconds(2))
+        // A positive duration is never saved as zero.
+        let short = try wireString(Client.Configuration(discoveryTimeout: .nanoseconds(1)))
+        #expect(short.contains(#""discoveryTimeoutMs":1,"#))
+    }
 }
 
 @Suite("Outgoing message fields")
@@ -264,7 +329,7 @@ struct OutgoingMessageTests {
             Data(
                 #"{"jsonrpc":"2.0","id":7,"method":" tools/call ","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#
                     .utf8))
-        #expect(message.requestID == "7")
+        #expect(message.requestID == .number(7))
         #expect(message.method == " tools/call ")
         #expect(message.operationKey == "tools/call")
         #expect(message.protocolVersion == "2026-07-28")
@@ -279,7 +344,7 @@ struct OutgoingMessageTests {
         let cancelled = OutgoingMessage(
             Data(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"r1"}}"#.utf8))
         #expect(cancelled.requestID == nil)
-        #expect(cancelled.cancelledRequestID == "r1")
+        #expect(cancelled.cancelledRequestID == .string("r1"))
         let read = OutgoingMessage(
             Data(#"{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"file:///a","name":"x"}}"#.utf8))
         #expect(read.nameValue == "file:///a")
@@ -324,6 +389,22 @@ struct OutgoingMessageTests {
             try await transport.connect()
             await #expect {
                 try await transport.send(request)
+            } throws: { error in
+                guard case .transportError(let underlying) = error as? MCPError else { return false }
+                return (underlying as? HTTPStatusError)?.statusCode == 400
+            }
+            await transport.disconnect()
+        }
+
+        @Test("An error with the id \"1\" does not answer request 1: it fails with the status")
+        func stringIDDoesNotAnswerNumberID() async throws {
+            let transport = await makeTransport { _ in
+                reply(400, #"{"jsonrpc":"2.0","id":"1","error":{"code":-32602,"message":"Bad params"}}"#)
+            }
+            try await transport.connect()
+            await #expect {
+                try await transport.send(
+                    Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}"#.utf8))
             } throws: { error in
                 guard case .transportError(let underlying) = error as? MCPError else { return false }
                 return (underlying as? HTTPStatusError)?.statusCode == 400
@@ -560,6 +641,57 @@ struct OutgoingMessageTests {
             Issue.record("The sign-in of server/discover started after every discovery timeout")
         }
 
+        // Reading a token can need the user too, such as a Keychain item
+        // behind Face ID: that time is authorization time as well.
+        @Test("Authorizer time in authorizationHeaders does not count against the discovery timeout")
+        func headersOutlastDiscoveryTimeout() async throws {
+            for timeout in Self.discoveryTimeouts {
+                let attempt = SignInAttempt(timeout: timeout, stage: .headers)
+                let connecting = Task { try await attempt.connect() }
+                guard try await attempt.timerWaitsForSignIn() else {
+                    await attempt.abandon(connecting)
+                    continue
+                }
+                attempt.authorizer.release()
+                guard case .returned(let result) = await attempt.outcome(of: connecting) else {
+                    Issue.record("connect did not return a result")
+                    await attempt.client.disconnect()
+                    return
+                }
+                #expect(result.protocolVersion == Version.v2026_07_28)
+                #expect(attempt.authorizer.challenges == 0)
+                #expect(ChallengedDiscoverProtocol.state.methods(of: attempt.host) == [ServerDiscover.name])
+                await attempt.client.disconnect()
+                return
+            }
+            Issue.record("The header building of server/discover started after every discovery timeout")
+        }
+
+        // So can a requestModifier that reads a credential of its own.
+        @Test("requestModifier time does not count against the discovery timeout")
+        func modifierOutlastsDiscoveryTimeout() async throws {
+            for timeout in Self.discoveryTimeouts {
+                let attempt = SignInAttempt(timeout: timeout, stage: .modifier)
+                let connecting = Task { try await attempt.connect() }
+                guard try await attempt.timerWaitsForSignIn() else {
+                    await attempt.abandon(connecting)
+                    continue
+                }
+                attempt.authorizer.release()
+                guard case .returned(let result) = await attempt.outcome(of: connecting) else {
+                    Issue.record("connect did not return a result")
+                    await attempt.client.disconnect()
+                    return
+                }
+                #expect(result.protocolVersion == Version.v2026_07_28)
+                #expect(attempt.authorizer.challenges == 0)
+                #expect(ChallengedDiscoverProtocol.state.methods(of: attempt.host) == [ServerDiscover.name])
+                await attempt.client.disconnect()
+                return
+            }
+            Issue.record("The requestModifier of server/discover started after every discovery timeout")
+        }
+
         @Test("The discovery timeout starts again after signing in")
         func timeoutAfterSignIn() async throws {
             for timeout in Self.discoveryTimeouts {
@@ -657,10 +789,18 @@ struct OutgoingMessageTests {
         /// Before `connect`, so before the discovery timer starts.
         let start = ContinuousClock.now
 
-        init(timeout: Duration, host suffix: String = "answering.test", succeeds: Bool = true) {
+        init(
+            timeout: Duration, host suffix: String = "answering.test", succeeds: Bool = true,
+            stage: SlowSignInAuthorizer.Stage = .challenge
+        ) {
             host = "\(UUID().uuidString).\(suffix)"
-            authorizer = SlowSignInAuthorizer(succeeds: succeeds)
-            transport = ChallengedDiscoverProtocol.transport(host: host, authorizer: authorizer)
+            let authorizer = SlowSignInAuthorizer(succeeds: succeeds, stage: stage)
+            self.authorizer = authorizer
+            let signIn: @Sendable (inout URLRequest) async throws -> Void = { _ in
+                if stage == .modifier { try await authorizer.signIn() }
+            }
+            transport = ChallengedDiscoverProtocol.transport(
+                host: host, authorizer: authorizer, requestModifier: signIn)
             client = Client(
                 name: "probe", version: "1.0",
                 configuration: .init(protocolMode: .automatic, discoveryTimeout: timeout))
@@ -721,70 +861,88 @@ struct OutgoingMessageTests {
 
     /// Signs in on a 401 like a user at a browser, then authorizes every
     /// request when `succeeds` is `true`. The sign-in ignores cancellation
-    /// and lasts until ``release()``.
-    private final class SlowSignInAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
+    /// and lasts until ``release()``. With the `.headers` stage the sign-in
+    /// is instead the first `authorizationHeaders(for:method:)` call, like
+    /// reading a Keychain item behind Face ID, and no request is challenged.
+    /// With the `.modifier` stage, the transport's `requestModifier` signs in.
+    private final class SlowSignInAuthorizer: HTTPClientAuthorizer {
+        enum Stage { case challenge, headers, modifier }
+
         private struct SignInDenied: LocalizedError {
             var errorDescription: String? { "User cancelled sign-in" }
         }
 
-        private let lock = NSLock()
-        private let succeeds: Bool
-        private var signedIn = false
-        private var challengeCount = 0
-        private var firstChallenge: ContinuousClock.Instant?
-        private var endedCount = 0
-        private var released = false
-        /// Every sign-in waiting for ``release()``. Cancelling `connect` can
-        /// send `notifications/cancelled`, which is challenged too, so more
-        /// than one can wait.
-        private var pendingReleases: [CheckedContinuation<Void, Never>] = []
-
-        init(succeeds: Bool = true) {
-            self.succeeds = succeeds
+        private struct State {
+            var signedIn = false
+            var challengeCount = 0
+            var firstChallenge: ContinuousClock.Instant?
+            var endedCount = 0
+            var released = false
+            /// Every sign-in waiting for ``release()``. Cancelling `connect` can
+            /// send `notifications/cancelled`, which is challenged too, so more
+            /// than one can wait.
+            var pendingReleases: [CheckedContinuation<Void, Never>] = []
         }
 
-        var challenges: Int { lock.withLock { challengeCount } }
+        private let state = Mutex(State())
+        private let succeeds: Bool
+        private let stage: Stage
+
+        init(succeeds: Bool = true, stage: Stage = .challenge) {
+            self.succeeds = succeeds
+            self.stage = stage
+        }
+
+        var challenges: Int { state.withLock { $0.challengeCount } }
         /// When the first sign-in started, if one has.
-        var firstSignInStart: ContinuousClock.Instant? { lock.withLock { firstChallenge } }
+        var firstSignInStart: ContinuousClock.Instant? { state.withLock { $0.firstChallenge } }
         /// Sign-ins that returned or threw.
-        var signInsEnded: Int { lock.withLock { endedCount } }
+        var signInsEnded: Int { state.withLock { $0.endedCount } }
         var maxAuthorizationAttempts: Int { 2 }
 
         /// Ends every sign-in, and lets later ones end at once.
         func release() {
-            let pending = lock.withLock {
-                released = true
-                defer { pendingReleases = [] }
-                return pendingReleases
+            let pending = state.withLock { state in
+                state.released = true
+                defer { state.pendingReleases = [] }
+                return state.pendingReleases
             }
             for continuation in pending { continuation.resume() }
         }
 
-        func validateEndpointSecurity(for endpoint: URL) throws {}
+        func prepare(for endpoint: URL, session: URLSession) async throws {}
 
-        func authorizationHeaders(for url: URL, method: String) throws -> [String: String] {
-            lock.withLock { signedIn ? ["Authorization": "Bearer signed-in"] : [:] }
+        func authorizationHeaders(for url: URL, method: String) async throws -> [String: String] {
+            if stage == .headers {
+                try await signIn()
+            }
+            return state.withLock { $0.signedIn ? ["Authorization": "Bearer signed-in"] : [:] }
         }
 
-        func handleChallenge(
-            statusCode: Int, headers: [String: String], endpoint: URL, operationKey: String?,
-            session: URLSession
-        ) async throws -> Bool {
-            lock.withLock {
-                challengeCount += 1
-                if firstChallenge == nil { firstChallenge = ContinuousClock.now }
+        func handleChallenge(_ challenge: HTTPAuthorizationChallenge, session: URLSession) async throws
+            -> HTTPChallengeResult
+        {
+            state.withLock { $0.challengeCount += 1 }
+            try await signIn()
+            return .retry
+        }
+
+        /// Waits for ``release()``, then signs in, or throws when `succeeds` is `false`.
+        func signIn() async throws {
+            state.withLock { state in
+                if state.firstChallenge == nil { state.firstChallenge = ContinuousClock.now }
             }
-            defer { lock.withLock { endedCount += 1 } }
+            defer { state.withLock { $0.endedCount += 1 } }
+            // The continuation is resumed after the lock is released.
             await withCheckedContinuation { continuation in
-                let now = lock.withLock {
-                    if !released { pendingReleases.append(continuation) }
-                    return released
+                let now = state.withLock { state in
+                    if !state.released { state.pendingReleases.append(continuation) }
+                    return state.released
                 }
                 if now { continuation.resume() }
             }
             guard succeeds else { throw SignInDenied() }
-            lock.withLock { signedIn = true }
-            return true
+            state.withLock { $0.signedIn = true }
         }
     }
 
@@ -801,12 +959,15 @@ struct OutgoingMessageTests {
         }
         static let state = State()
 
-        static func transport(host: String, authorizer: any HTTPClientAuthorizer) -> HTTPClientTransport {
+        static func transport(
+            host: String, authorizer: any HTTPClientAuthorizer,
+            requestModifier: @escaping @Sendable (inout URLRequest) async throws -> Void = { _ in }
+        ) -> HTTPClientTransport {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [ChallengedDiscoverProtocol.self]
             return HTTPClientTransport(
-                endpoint: URL(string: "http://\(host)/mcp")!, configuration: configuration, streaming: false,
-                authorizer: authorizer)
+                endpoint: URL(string: "https://\(host)/mcp")!, configuration: configuration, streaming: false,
+                authorizer: authorizer, requestModifier: requestModifier)
         }
 
         override class func canInit(with request: URLRequest) -> Bool { true }

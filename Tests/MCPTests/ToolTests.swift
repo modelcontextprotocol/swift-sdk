@@ -267,7 +267,7 @@ struct ToolTests {
     @Test("Image content encoding and decoding")
     func testToolContentImageEncoding() throws {
         let content = Tool.Content.image(
-            data: "base64data",
+            Data("image bytes".utf8),
             mimeType: "image/png",
             annotations: nil,
             _meta: nil
@@ -279,7 +279,7 @@ struct ToolTests {
         let decoded = try decoder.decode(Tool.Content.self, from: data)
 
         if case .image(let data, let mimeType, _, _) = decoded {
-            #expect(data == "base64data")
+            #expect(data == Data("image bytes".utf8))
             #expect(mimeType == "image/png")
         } else {
             #expect(Bool(false), "Expected image content")
@@ -303,7 +303,7 @@ struct ToolTests {
         if case .resource(let resource, let annotations, let _meta) = decoded {
             #expect(resource.uri == "file://test.txt")
             #expect(resource.mimeType == "text/plain")
-            #expect(resource.text == "Sample text")
+            #expect(resource.body == .text("Sample text"))
             #expect(annotations == nil)
             #expect(_meta == nil)
         } else {
@@ -345,7 +345,7 @@ struct ToolTests {
     @Test("Audio content encoding and decoding")
     func testToolContentAudioEncoding() throws {
         let content = Tool.Content.audio(
-            data: "base64audiodata",
+            Data("audio bytes".utf8),
             mimeType: "audio/wav",
             annotations: nil,
             _meta: nil
@@ -357,7 +357,7 @@ struct ToolTests {
         let decoded = try decoder.decode(Tool.Content.self, from: data)
 
         if case .audio(let data, let mimeType, _, _) = decoded {
-            #expect(data == "base64audiodata")
+            #expect(data == Data("audio bytes".utf8))
             #expect(mimeType == "audio/wav")
         } else {
             #expect(Bool(false), "Expected audio content")
@@ -396,7 +396,7 @@ struct ToolTests {
             "vendor.example/source": .string("tool-image")
         ])
         let expected = Tool.Content.image(
-            data: "base64-image",
+            Data([0xFF, 0xD8, 0xFF]),
             mimeType: "image/jpeg",
             annotations: annotations,
             _meta: meta
@@ -418,7 +418,7 @@ struct ToolTests {
             "vendor.example/source": .string("tool-audio")
         ])
         let expected = Tool.Content.audio(
-            data: "base64-audio",
+            Data([0x49, 0x44, 0x33]),
             mimeType: "audio/mp3",
             annotations: annotations,
             _meta: meta
@@ -427,6 +427,64 @@ struct ToolTests {
         let data = try JSONEncoder().encode(expected)
         let decoded = try JSONDecoder().decode(Tool.Content.self, from: data)
         #expect(decoded == expected)
+    }
+
+    @Test("Image content encodes its bytes as base64 data")
+    func imageGolden() throws {
+        let content = Tool.Content.image(Data([0x89, 0x50, 0x4E, 0x47]), mimeType: "image/png")
+        #expect(try wireString(content) == #"{"data":"iVBORw==","mimeType":"image/png","type":"image"}"#)
+    }
+
+    @Test("Audio content encodes its bytes as base64 data")
+    func audioGolden() throws {
+        let content = Tool.Content.audio(Data("RIFF".utf8), mimeType: "audio/wav")
+        #expect(try wireString(content) == #"{"data":"UklGRg==","mimeType":"audio/wav","type":"audio"}"#)
+    }
+
+    @Test("Image and audio decode a fixed base64 literal")
+    func decodeLiteral() throws {
+        let png = Data([0x89, 0x50, 0x4E, 0x47])
+        for data in [#""iVBORw==""#, #""iVBO\nRw""#] {
+            let image = #"{"type":"image","data":\#(data),"mimeType":"image/png"}"#
+            #expect(try JSONDecoder().decode(Tool.Content.self, from: Data(image.utf8)) == .image(png, mimeType: "image/png"))
+            let audio = #"{"type":"audio","data":\#(data),"mimeType":"audio/wav"}"#
+            #expect(try JSONDecoder().decode(Tool.Content.self, from: Data(audio.utf8)) == .audio(png, mimeType: "audio/wav"))
+        }
+    }
+
+    @Test("Image and audio data that is not base64 fails", arguments: ["image", "audio"])
+    func invalidData(type: String) throws {
+        let json = #"{"type":"\#(type)","data":"not base64!","mimeType":"x/y"}"#
+        let error = try #require(throws: DecodingError.self) {
+            try JSONDecoder().decode(Tool.Content.self, from: Data(json.utf8))
+        }
+        guard case .dataCorrupted = error else {
+            Issue.record("Expected dataCorrupted, got \(error)")
+            return
+        }
+        #expect(codingPath(of: error) == ["data"])
+    }
+
+    @Test("A tool result with a non-base64 image fails with ResponseDecodingError")
+    func clientRefusesInvalidImage() async throws {
+        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        await server.withMethodHandler(RawResult<CallTool>.self) { _ in
+            ["content": [["type": "image", "data": "%%%", "mimeType": "image/png"]]]
+        }
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        try await server.start(transport: serverTransport)
+        let client = Client(name: "c", version: "1")
+        try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        do {
+            _ = try await client.callTool(name: "t")
+            Issue.record("Expected a response decoding error")
+        } catch let error as ResponseDecodingError {
+            #expect(error.expectedType == String(reflecting: CallTool.Result.self))
+            #expect(codingPath(of: error.underlyingError) == ["content", "0", "data"])
+            #expect(!error.description.contains("%%%"))
+        }
     }
 
     @Test("ListTools parameters validation")

@@ -292,7 +292,7 @@ import Testing
                 return sse("id: e1\nretry: 10\ndata: \n\n")
             }
             try await transport.connect()
-            await transport.useStatelessProtocol("2026-07-28")
+            await transport.didNegotiate(protocolVersion: "2026-07-28")
             try await transport.send(request)
             let delivered = try await messages(transport, 1)
             let error = try JSONSerialization.jsonObject(with: Data(delivered[0].utf8)) as? [String: Any]

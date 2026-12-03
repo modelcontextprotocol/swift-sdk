@@ -55,13 +55,13 @@ import Logging
 /// To serve both session-based and stateless clients on one endpoint, route
 /// requests whose ``HTTPRequest/statelessProtocolVersion`` is non-`nil` to
 /// this transport and the rest to a ``StatefulHTTPServerTransport``.
-public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
+public actor StatelessHTTPServerTransport: Transport {
     /// The logger of the transport; a no-op logger unless one was passed to `init`.
     public nonisolated let logger: Logger
 
     // MARK: - Dependencies
 
-    private let validationPipeline: any HTTPRequestValidationPipeline
+    private let validation: StandardValidationPipeline
 
     // MARK: - State
 
@@ -99,8 +99,9 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
     /// slowly. The oldest are dropped first; the response is always last.
     public static let maxBufferedMessages = 1024
 
-    /// In-flight requests keyed by the internal id given to the server.
-    private var exchanges: [String: Exchange] = [:]
+    /// In-flight requests keyed by the internal id given to the server,
+    /// always a `.string` ID.
+    private var exchanges: [ID: Exchange] = [:]
 
     /// The interval of `: keep-alive` comments on open SSE streams; `nil`
     /// sends none.
@@ -110,13 +111,24 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
     static let keepAliveComment = Data(": keep-alive\n\n".utf8)
 
     /// The protocol versions the server on this transport serves, newest
-    /// first; set by ``Server/start(transport:initializeHook:statelessRequestHook:)``.
+    /// first; set by ``prepare(servingProtocolVersions:)``. Until then, every
+    /// version the SDK implements.
     private var servedVersions = Version.stateless + Version.handshake
 
-    /// Sets the protocol versions the server on this transport serves.
-    func serve(protocolVersions: [String]) {
-        servedVersions = protocolVersions
+    /// Sets the protocol versions the server on this transport serves, which
+    /// validators check `MCP-Protocol-Version` against and -32022 lists.
+    ///
+    /// ``Server/start(transport:initializeHook:statelessRequestHook:)`` calls
+    /// it with `Server.Configuration.protocolVersions` before ``connect()``.
+    ///
+    /// - Parameter versions: The versions, newest first.
+    public func prepare(servingProtocolVersions versions: [String]) async {
+        servedVersions = versions
     }
+
+    /// `true`: requests share no session, so ``Server`` serves each
+    /// handshake request on its own, without `initialize`.
+    public nonisolated var isSessionless: Bool { true }
 
     /// Whether the server serves a handshake revision. A server that serves
     /// none answers every request by the 2026-07-28 rules, including the
@@ -127,27 +139,44 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
 
     // MARK: - Init
 
-    /// Creates a new stateless HTTP server transport.
+    /// The validators the transport runs when `init` is called without
+    /// `validators:`, in order: `OriginValidator.localhost()`,
+    /// `AcceptHeaderValidator(mode: .jsonOnly)`, `ContentTypeValidator()` and
+    /// `ProtocolVersionValidator()`.
     ///
-    /// - Parameters:
-    ///   - validationPipeline: Custom validation pipeline. If `nil`, uses sensible defaults:
-    ///     origin validation (localhost), Accept header (JSON required), Content-Type,
-    ///     and protocol version validation.
-    ///   - keepAliveInterval: The interval of `: keep-alive` comments on
-    ///     open SSE streams; `nil` sends none.
-    ///   - logger: Optional logger. If `nil`, a no-op logger is used.
-    public init(
-        validationPipeline: (any HTTPRequestValidationPipeline)? = nil,
-        keepAliveInterval: Duration? = .seconds(15),
-        logger: Logger? = nil
-    ) {
-        self.keepAliveInterval = keepAliveInterval
-        self.validationPipeline = validationPipeline ?? StandardValidationPipeline(validators: [
+    /// They check `Host` and `Origin` for a localhost server, the `Accept` header
+    /// (JSON for a POST), `Content-Type` and `MCP-Protocol-Version`.
+    public static var defaultValidators: [any HTTPRequestValidator] {
+        [
             OriginValidator.localhost(),
             AcceptHeaderValidator(mode: .jsonOnly),
             ContentTypeValidator(),
             ProtocolVersionValidator(),
-        ])
+        ]
+    }
+
+    /// Creates a new stateless HTTP server transport.
+    ///
+    /// - Parameters:
+    ///   - validators: The validators every request passes, in order; the
+    ///     first that returns a response ends the request. Defaults to
+    ///     ``defaultValidators``. Put an authentication validator such as
+    ///     ``BearerTokenValidator`` early, after
+    ///     ``ProtectedResourceMetadataValidator``. The built-in validators
+    ///     other than ``BearerTokenValidator`` run without suspending. While
+    ///     a validator suspends, the transport handles other requests; a
+    ///     `notifications/cancelled` whose validators finish before those of
+    ///     the request it cancels is ignored.
+    ///   - keepAliveInterval: The interval of `: keep-alive` comments on
+    ///     open SSE streams; `nil` sends none.
+    ///   - logger: Optional logger. If `nil`, a no-op logger is used.
+    public init(
+        validators: [any HTTPRequestValidator] = defaultValidators,
+        keepAliveInterval: Duration? = .seconds(15),
+        logger: Logger? = nil
+    ) {
+        self.keepAliveInterval = keepAliveInterval
+        self.validation = StandardValidationPipeline(validators: validators)
         self.logger = logger ?? Logger(
             label: "mcp.transport.http.server.stateless",
             factory: { _ in SwiftLogNoOpLogHandler() }
@@ -158,40 +187,55 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
         self.incomingContinuation = continuation
     }
 
+    /// Replaced by ``init(validators:keepAliveInterval:logger:)``.
+    @available(
+        *, unavailable,
+        message: "Use init(validators:keepAliveInterval:logger:); pass validators directly or omit validators: for defaults"
+    )
+    public init(
+        validationPipeline: (any HTTPRequestValidationPipeline)?,
+        logger: Logger? = nil
+    ) {
+        fatalError()
+    }
+
     // MARK: - Transport Conformance
 
     /// Marks the transport started; it opens no socket, since the framework
     /// adapter delivers requests through ``handleRequest(_:)``.
     ///
-    /// - Throws: ``MCPError/internalError(_:)`` when already started.
+    /// - Throws: ``MCPError/internalError(_:)`` when already connected, or
+    ///   after ``disconnect()``.
     public func connect() async throws {
+        guard !terminated else {
+            throw MCPError.internalError("Transport disconnected; create a new transport to reconnect")
+        }
         guard !started else {
-            throw MCPError.internalError("Transport already started")
+            throw MCPError.internalError("Transport already connected")
         }
         started = true
         logger.debug("Stateless HTTP server transport started")
     }
 
     /// Stops the transport: ends every in-flight exchange and the incoming
-    /// stream; later requests get 404.
+    /// stream; later requests get 404. Calling it again, or before
+    /// ``connect()``, leaves the transport stopped.
     public func disconnect() async {
         terminate()
     }
 
     /// Routes outgoing server messages to the HTTP exchange they belong to.
     ///
-    /// Responses are matched by JSON-RPC ID. Other messages are dropped:
-    /// there is no stream outside a request.
-    public func send(_ data: Data) async throws {
-        try await send(data, relatedRequestID: nil)
-    }
-
-    /// Routes outgoing server messages to the HTTP exchange they belong to.
-    ///
-    /// Notifications and requests related to an in-flight request are
+    /// Responses are matched by JSON-RPC ID. Notifications and requests
+    /// related to an in-flight request (`options.relatedRequestID`) are
     /// delivered on that request's response stream; unrelated ones are
-    /// dropped.
-    public func send(_ data: Data, relatedRequestID: ID?) async throws {
+    /// dropped: there is no stream outside a request.
+    ///
+    /// - Parameters:
+    ///   - data: The encoded message.
+    ///   - options: The request the message belongs to. Headers are ignored.
+    /// - Throws: ``MCPError/connectionClosed`` after ``disconnect()``.
+    public func send(_ data: Data, options: TransportSendOptions) async throws {
         guard !terminated else {
             throw MCPError.connectionClosed
         }
@@ -207,6 +251,8 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
             // was already answered.
             logger.debug("Outgoing response without an id dropped")
         case .response(let id?):
+            // The server answers with the internal id the transport gave
+            // the request.
             guard let exchange = exchanges.removeValue(forKey: id) else {
                 logger.debug("No waiter for response", metadata: ["requestID": "\(id)"])
                 return
@@ -218,7 +264,7 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
             exchange.outgoing.finish()
 
         case .notification(let method), .request(_, let method):
-            guard let related = relatedRequestID?.description, let exchange = exchanges[related]
+            guard let related = options.relatedRequestID, let exchange = exchanges[related]
             else {
                 logger.debug(
                     "Message without an in-flight request dropped in stateless mode",
@@ -241,6 +287,9 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
 
     /// The JSON-RPC messages that clients POST, each request carrying an
     /// internal id in place of the client's.
+    ///
+    /// Every call returns the same stream; iterate it from one task only. It
+    /// finishes at ``disconnect()``.
     public func receive() -> AsyncThrowingStream<Data, Swift.Error> {
         incomingStream
     }
@@ -254,12 +303,13 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
     /// - **GET**: 405 Method Not Allowed
     /// - **DELETE**: 405 Method Not Allowed
     /// - Others: 405 Method Not Allowed
+    ///
+    /// The transport handles other requests while this one's validators
+    /// suspend. A request whose validators finish after ``disconnect()`` gets
+    /// 404, as one that arrives after it.
     public func handleRequest(_ request: HTTPRequest) async -> HTTPResponse {
         if terminated {
-            return .error(
-                statusCode: 404,
-                .invalidRequest("Not Found: Transport has been terminated")
-            )
+            return Self.terminatedResponse
         }
 
         switch request.method.uppercased() {
@@ -273,9 +323,9 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
             let context = HTTPValidationContext(
                 httpMethod: request.method.uppercased(), sessionID: nil,
                 supportedProtocolVersions: Set(servedVersions))
-            if let response = validationPipeline.validate(request, context: context),
-                (200..<300).contains(response.statusCode) || response.statusCode == 304
-            {
+            let response = await validation.validateInline(request, context: context)
+            guard !terminated else { return Self.terminatedResponse }
+            if let response, (200..<300).contains(response.statusCode) || response.statusCode == 304 {
                 return response
             }
             return .error(
@@ -284,6 +334,11 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
                 extraHeaders: [HTTPHeaderName.allow: "POST"]
             )
         }
+    }
+
+    /// The answer to a request after ``disconnect()``.
+    private static var terminatedResponse: HTTPResponse {
+        .error(statusCode: 404, .invalidRequest("Not Found: Transport has been terminated"))
     }
 
     // MARK: - POST Handler
@@ -322,7 +377,11 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
             supportedProtocolVersions: Set(servedVersions)
         )
 
-        if let errorResponse = validationPipeline.validate(request, context: context) {
+        let errorResponse = await validation.validateInline(request, context: context)
+        // The transport may have stopped while the validators ran; nothing
+        // below may reach the server then.
+        guard !terminated else { return Self.terminatedResponse }
+        if let errorResponse {
             return errorResponse.withRequestID(requestID)
         }
 
@@ -434,7 +493,7 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
         guard !request.isRepeated(MCPRequestHeaders.method) else {
             return .headerMismatch("\(MCPRequestHeaders.method) header appears more than once")
         }
-        guard methodHeader == method else {
+        guard methodHeader.isExactly(method) else {
             return .headerMismatch(
                 "\(MCPRequestHeaders.method) header \(methodHeader) does not match method \(method)")
         }
@@ -447,7 +506,7 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
         guard !request.isRepeated(MCPRequestHeaders.name, valuesMayContainCommas: true) else {
             return .headerMismatch("\(MCPRequestHeaders.name) header appears more than once")
         }
-        guard MCPRequestHeaders.decode(raw) == expected else {
+        guard MCPRequestHeaders.decode(raw)?.isExactly(expected) == true else {
             return .headerMismatch("\(MCPRequestHeaders.name) header does not match the request")
         }
         return nil
@@ -459,8 +518,8 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
         isStateless: Bool,
         request: HTTPRequest
     ) async -> HTTPResponse {
-        let internalID = "mcp-http-\(UUID().uuidString)"
-        guard let rewritten = JSONRPCMessageFields.replacingID(in: body, with: .string(internalID))
+        let internalID = ID.string("mcp-http-\(UUID().uuidString)")
+        guard let rewritten = JSONRPCMessageFields.replacingID(in: body, with: internalID)
         else {
             return .error(statusCode: 400, .parseError("Invalid JSON-RPC message"), id: clientID)
         }
@@ -488,7 +547,7 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
     /// Waits for the server's messages for one request and turns them into
     /// the HTTP response: JSON, or an SSE stream once a notification arrives.
     private func respond(
-        to outgoing: AsyncStream<Outgoing>, internalID: String, clientID: ID,
+        to outgoing: AsyncStream<Outgoing>, internalID: ID, clientID: ID,
         isStateless: Bool, acceptsSSE: Bool, keepAliveInterval: Duration?, logger: Logger
     ) async -> HTTPResponse {
         await withCheckedContinuation { (decision: CheckedContinuation<HTTPResponse, Never>) in
@@ -565,11 +624,11 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
 
     /// Forgets a request whose client went away and cancels it in the
     /// server, so that long-lived handlers such as `subscriptions/listen` end.
-    private func abandon(_ internalID: String) {
+    private func abandon(_ internalID: ID) {
         guard let exchange = exchanges.removeValue(forKey: internalID) else { return }
         exchange.outgoing.finish()
         let cancelled = CancelledNotification.message(
-            .init(requestId: .string(internalID), reason: "Client disconnected"))
+            .init(requestId: internalID, reason: "Client disconnected"))
         if let data = try? JSONEncoder().encode(cancelled) {
             incomingContinuation.yield(data)
         }
@@ -595,7 +654,7 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
         exchange.outgoing.yield(.cancelled)
         exchange.outgoing.finish()
         let cancelled = CancelledNotification.message(
-            .init(requestId: .string(internalID), reason: "Cancelled by the client"))
+            .init(requestId: internalID, reason: "Cancelled by the client"))
         return try? JSONEncoder().encode(cancelled)
     }
 
@@ -613,11 +672,22 @@ public actor StatelessHTTPServerTransport: Transport, HTTPContextProviding {
             data, statusCode: status, headers: [HTTPHeaderName.contentType: ContentType.json])
     }
 
-    // MARK: - HTTPContextProviding
+    // MARK: - HTTP Context
 
-    /// The HTTP request of the in-flight exchange with internal id `id`.
+    /// Returns the HTTP request of the in-flight exchange with internal id `id`.
+    ///
+    /// ``Server`` puts it in ``Server/HandlerContext/httpContext``.
+    ///
+    /// - Parameter id: The internal JSON-RPC ID the transport gave the request.
+    /// - Returns: The HTTP request, or `nil` once the response is sent.
+    public func httpRequest(for id: ID) async -> HTTPRequest? {
+        exchanges[id]?.request
+    }
+
+    /// Renamed to ``httpRequest(for:)``.
+    @available(*, unavailable, renamed: "httpRequest(for:)")
     public func httpRequestContext(for id: ID) -> HTTPRequest? {
-        exchanges[id.description]?.request
+        fatalError()
     }
 
     // MARK: - Termination
@@ -748,15 +818,16 @@ enum JSONRPCMessageFields {
     /// The message with `_meta["io.modelcontextprotocol/subscriptionId"]` of
     /// its `params` or `result` replaced when it equals `internalID`.
     /// Returns `data` unchanged otherwise.
-    static func replacingSubscriptionID(in data: Data, internalID: String, with id: ID) -> Data {
-        guard data.range(of: Data(internalID.utf8)) != nil,
+    static func replacingSubscriptionID(in data: Data, internalID: ID, with id: ID) -> Data {
+        guard case .string(let internalString) = internalID,
+            data.range(of: Data(internalString.utf8)) != nil,
             var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return data }
         var changed = false
         for member in ["params", "result"] {
             guard var object = json[member] as? [String: Any],
                 var meta = object["_meta"] as? [String: Any],
-                meta[MetaKey.subscriptionID] as? String == internalID
+                (meta[MetaKey.subscriptionID] as? String).map(ID.string) == internalID
             else { continue }
             switch id {
             case .string(let string): meta[MetaKey.subscriptionID] = string

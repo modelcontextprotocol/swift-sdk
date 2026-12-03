@@ -41,7 +41,7 @@ func reviewMessages(diff: String, screenshot: Data) -> [Prompt.Message] {
     [
         .user(.text(text: "Review the change below.")),
         .user(.resource(resource: .text(diff, uri: "repo://changes/42.diff", mimeType: "text/x-diff"))),
-        .user(.image(data: screenshot.base64EncodedString(), mimeType: "image/png")),
+        .user(.image(screenshot, mimeType: "image/png")),
         .user(.resourceLink(uri: "repo://files/README.md", name: "README.md", mimeType: "text/markdown")),
     ]
 }

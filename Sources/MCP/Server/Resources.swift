@@ -88,18 +88,53 @@ public struct Resource: Hashable, Codable, Sendable {
         try container.encodeIfPresent(_meta, forKey: ._meta)
     }
 
-    /// Content of a resource.
+    /// The contents of a resource: its text or its bytes, with the URI it was read from.
+    ///
+    /// On the wire it is `TextResourceContents` (`text`) or `BlobResourceContents` (`blob`,
+    /// standard RFC 4648 §4 base64). Per the MCP specification, decoding throws
+    /// `DecodingError.dataCorrupted` when an item has neither `text` nor `blob`, has both, or
+    /// has a `blob` that is not standard base64 (including non-standard URL-safe base64 using
+    /// `-` and `_`); ASCII whitespace and omitted trailing `=` padding in `blob` are accepted.
+    /// An embedded resource in a tool result, a prompt message, or a sampling tool result
+    /// decodes the same way, so a malformed item fails decoding of the containing result.
+    ///
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#resource-contents
     public struct Content: Hashable, Codable, Sendable {
-        /// The resource URI
+        /// The URI of the resource.
         public let uri: String
-        /// The resource MIME type
+        /// The MIME type of the resource, if known.
         public let mimeType: String?
-        /// The resource text content
-        public let text: String?
-        /// The resource binary content
-        public let blob: String?
-        /// Metadata fields (see spec for _meta usage)
+        /// The text or the bytes of the resource.
+        public let body: Body
+        /// Metadata (`_meta`).
         public var _meta: Metadata?
+
+        /// Replaced by ``body`` (``Body/text(_:)``).
+        @available(*, unavailable, message: "Switch on body (.text(String) or .blob(Data)) instead")
+        public var text: String? { fatalError() }
+
+        /// Replaced by ``body`` (``Body/blob(_:)``).
+        @available(*, unavailable, message: "Switch on body (.text(String) or .blob(Data)) instead")
+        public var blob: String? { fatalError() }
+
+        /// The text or the bytes of a resource contents item.
+        ///
+        /// Frozen: no case is added in 1.x (every revision defines `TextResourceContents` and
+        /// `BlobResourceContents` only).
+        public enum Body: Hashable, Sendable {
+            /// The contents as text, sent in `text`.
+            case text(String)
+            /// The contents as bytes, sent base64-encoded in `blob`.
+            case blob(Data)
+        }
+
+        /// Creates the contents of the resource at `uri`.
+        public init(uri: String, mimeType: String? = nil, body: Body, _meta: Metadata? = nil) {
+            self.uri = uri
+            self.mimeType = mimeType
+            self.body = body
+            self._meta = _meta
+        }
 
         /// Creates the text contents of the resource at `uri`.
         public static func text(
@@ -108,50 +143,17 @@ public struct Resource: Hashable, Codable, Sendable {
             mimeType: String? = nil,
             _meta: Metadata? = nil
         ) -> Self {
-            .init(uri: uri, mimeType: mimeType, text: content, _meta: _meta)
+            .init(uri: uri, mimeType: mimeType, body: .text(content), _meta: _meta)
         }
 
-        /// Creates the binary contents of the resource at `uri`.
-        ///
-        /// The data is sent base64-encoded in `blob`.
+        /// Creates the binary contents of the resource at `uri`, sent base64-encoded in `blob`.
         public static func binary(
             _ data: Data,
             uri: String,
             mimeType: String? = nil,
             _meta: Metadata? = nil
         ) -> Self {
-            .init(
-                uri: uri,
-                mimeType: mimeType,
-                blob: data.base64EncodedString(),
-                _meta: _meta
-            )
-        }
-
-        private init(
-            uri: String,
-            mimeType: String? = nil,
-            text: String? = nil,
-            _meta: Metadata? = nil
-        ) {
-            self.uri = uri
-            self.mimeType = mimeType
-            self.text = text
-            self.blob = nil
-            self._meta = _meta
-        }
-
-        private init(
-            uri: String,
-            mimeType: String? = nil,
-            blob: String,
-            _meta: Metadata? = nil
-        ) {
-            self.uri = uri
-            self.mimeType = mimeType
-            self.text = nil
-            self.blob = blob
-            self._meta = _meta
+            .init(uri: uri, mimeType: mimeType, body: .blob(data), _meta: _meta)
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -166,17 +168,35 @@ public struct Resource: Hashable, Codable, Sendable {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             uri = try container.decode(String.self, forKey: .uri)
             mimeType = try container.decodeIfPresent(String.self, forKey: .mimeType)
-            text = try container.decodeIfPresent(String.self, forKey: .text)
-            blob = try container.decodeIfPresent(String.self, forKey: .blob)
             _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            let text = try container.decodeIfPresent(String.self, forKey: .text)
+            let blob = try container.decodeBase64IfPresent(forKey: .blob)
+            switch (text, blob) {
+            case (let text?, nil):
+                body = .text(text)
+            case (nil, let data?):
+                body = .blob(data)
+            case (nil, nil):
+                throw DecodingError.dataCorruptedError(
+                    forKey: .text, in: container,
+                    debugDescription: "Resource contents have neither text nor blob")
+            case (.some, .some):
+                throw DecodingError.dataCorruptedError(
+                    forKey: .blob, in: container,
+                    debugDescription: "Resource contents have both text and blob")
+            }
         }
 
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(uri, forKey: .uri)
             try container.encodeIfPresent(mimeType, forKey: .mimeType)
-            try container.encodeIfPresent(text, forKey: .text)
-            try container.encodeIfPresent(blob, forKey: .blob)
+            switch body {
+            case .text(let text):
+                try container.encode(text, forKey: .text)
+            case .blob(let data):
+                try container.encodeBase64(data, forKey: .blob)
+            }
             try container.encodeIfPresent(_meta, forKey: ._meta)
         }
     }
@@ -324,7 +344,7 @@ public enum ListResources: Method {
             resources = try container.decode([Resource].self, forKey: .resources)
             nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor)
             _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-            ttlMs = container.decodeTTL(forKey: .ttlMs)
+            ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
     }
@@ -468,7 +488,7 @@ public enum ReadResource: Method {
                 return
             }
             contents = try container.decode([Resource.Content].self, forKey: .contents)
-            ttlMs = container.decodeTTL(forKey: .ttlMs)
+            ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
     }
@@ -560,7 +580,7 @@ public enum ListResourceTemplates: Method {
             templates = try container.decode([Resource.Template].self, forKey: .templates)
             nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor)
             _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-            ttlMs = container.decodeTTL(forKey: .ttlMs)
+            ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
     }
@@ -583,13 +603,18 @@ public enum ResourceSubscribe: Method {
     public struct Parameters: Hashable, Codable, Sendable {
         /// The URI of the resource to subscribe to.
         public let uri: String
+
+        /// Creates the parameters for the resource at `uri`.
+        public init(uri: String) {
+            self.uri = uri
+        }
     }
 
     public typealias Result = Empty
 }
 
 /// Sent from the client to request cancellation of resources/updated notifications from the server. This should follow a previous resources/subscribe request.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-06-18/schema#unsubscriberequest
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#subscriptions
 public enum ResourceUnsubscribe: Method {
     public static let name: String = "resources/unsubscribe"
 
@@ -597,6 +622,11 @@ public enum ResourceUnsubscribe: Method {
     public struct Parameters: Hashable, Codable, Sendable {
         /// The URI of the resource to unsubscribe from.
         public let uri: String
+
+        /// Creates the parameters for the resource at `uri`.
+        public init(uri: String) {
+            self.uri = uri
+        }
     }
 
     public typealias Result = Empty

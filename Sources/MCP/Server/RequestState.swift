@@ -282,10 +282,12 @@ struct RequestStateBoundary: Sendable {
         guard claims.iat <= time + Self.futureSkew else { throw InvalidRequestState("issued in the future") }
         guard time < claims.exp else { throw InvalidRequestState("expired") }
         let expected = binding()
-        guard claims.m == method, claims.t == expected.target, claims.a == expected.digest else {
+        // By code points: a canonically equivalent method or target is
+        // another request on the wire.
+        guard claims.m.isExactly(method), claims.t.isExactly(expected.target), claims.a == expected.digest else {
             throw InvalidRequestState("request binding")
         }
-        guard claims.aud == audience else { throw InvalidRequestState("audience") }
+        guard claims.aud.isExactly(audience) else { throw InvalidRequestState("audience") }
         switch (claims.p, principal(context)) {
         case (nil, nil):
             break

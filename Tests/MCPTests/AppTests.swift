@@ -192,7 +192,7 @@ struct AppWireTests {
     @Test("A data: URL string in _meta.ui is written and read as a string")
     func dataURLStrings() throws {
         func wire(_ value: some Encodable) throws -> Value {
-            try JSONDecoder().decode(Value.Preserved.self, from: JSONEncoder().encode(value)).value
+            try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(value))
         }
         var tool = Tool(name: "t", description: nil, inputSchema: ["type": "object"])
         tool.ui = ToolUIMeta(visibility: ["data:,custom", .app])
@@ -368,7 +368,17 @@ struct AppServerTests {
         let read = try await result(wire, ReadResource.name, ["uri": "ui://b"])
         #expect(
             read.objectValue?["contents"]
-                == [["uri": "ui://b", "mimeType": "text/html;profile=mcp-app", "blob": .string(html.base64EncodedString())]])
+                == [["uri": "ui://b", "mimeType": "text/html;profile=mcp-app", "blob": "PGh0bWw+w6k8L2h0bWw+"]])
+    }
+
+    @Test("A view's body is the body of its content item")
+    func bodyIsContentBody() throws {
+        #expect(UIResource.Body.self == Resource.Content.Body.self)
+        let view = try UIResource(uri: "ui://b", name: "b", body: .blob(Data("<html>é</html>".utf8)))
+        #expect(view.contents.body == view.body)
+        #expect(
+            try wireString(view.contents)
+                == #"{"blob":"PGh0bWw+w6k8L2h0bWw+","mimeType":"text/html;profile=mcp-app","uri":"ui://b"}"#)
     }
 
     @Test("The first page has the application's page, the views and the skills; then the application continues")
@@ -640,6 +650,47 @@ struct AppClientTests {
                 #expect(error.reason == reason, "\(uri)")
                 #expect(error.uri == uri)
             }
+        }
+    }
+
+    @Test(
+        "A malformed content item fails readAppResource with ResponseDecodingError",
+        arguments: [
+            (Value.object([:]), "text"), (["text": "<html></html>", "blob": "PGh0bWw+"], "blob"),
+            (["blob": "PGh0bWw+!"], "blob"),
+        ] as [(Value, String)])
+    func malformedItem(body: Value, key: String) async throws {
+        var item = body.objectValue ?? [:]
+        item["uri"] = "ui://v"
+        item["mimeType"] = .string(UIResource.mimeType)
+        let reply: Value = ["contents": [.object(item)]]
+        let (client, server) = try await connect { server in
+            await server.withMethodHandler(RawResult<ReadResource>.self) { _ in reply }
+        }
+        defer { Task { await client.disconnect(); await server.stop() } }
+        do {
+            _ = try await client.readAppResource(uri: "ui://v")
+            Issue.record("\(body) was read")
+        } catch let error as ResponseDecodingError {
+            #expect(error.expectedType == String(reflecting: ReadResource.Result.self))
+            #expect(codingPath(of: error.underlyingError) == ["contents", "0", key])
+        }
+    }
+
+    @Test("A blob that is not UTF-8 is invalidContent")
+    func blobNotUTF8() async throws {
+        let (client, server) = try await connect { server in
+            await server.withMethodHandler(ReadResource.self) { params in
+                .init(contents: [.binary(Data([0xC3, 0x28]), uri: params.uri, mimeType: UIResource.mimeType)])
+            }
+        }
+        defer { Task { await client.disconnect(); await server.stop() } }
+        do {
+            _ = try await client.readAppResource(uri: "ui://v")
+            Issue.record("A non-UTF-8 blob was read")
+        } catch let error as AppResourceError {
+            #expect(error.reason == .invalidContent)
+            #expect(error.message == "ui://v has a blob that is not UTF-8")
         }
     }
 

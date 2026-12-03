@@ -9,7 +9,13 @@ import Foundation
 public struct Icon: Hashable, Codable, Sendable {
     /// The theme this icon is designed for.
     ///
-    /// Frozen: no case is added in 1.x (the values of CSS `prefers-color-scheme`).
+    /// Frozen in 1.x: no case is added in a 1.x release, so switches over
+    /// `Theme` stay exhaustive (the 2025-11-25 schema defines `"light"` and
+    /// `"dark"`, matching CSS `prefers-color-scheme`). If a peer sends another
+    /// string, ``Icon/init(from:)`` decodes ``Icon/theme`` as `nil` instead of
+    /// failing the enclosing listing; the icon then reads as usable with any
+    /// theme, compares equal to one with no theme, and omits `theme` if encoded
+    /// again.
     public enum Theme: String, Hashable, Codable, Sendable {
         /// Icon is designed for light backgrounds
         case light
@@ -45,7 +51,12 @@ public struct Icon: Hashable, Codable, Sendable {
     /// - `light`: Icon is designed to be used with a light background
     /// - `dark`: Icon is designed to be used with a dark background
     ///
-    /// If not provided, the client should assume the icon can be used with any theme.
+    /// `nil` means either that the icon omitted `theme` or that the peer sent a
+    /// string outside ``Theme`` (for example from a newer protocol revision or
+    /// a custom value). Either way, treat the icon as usable with any theme, as
+    /// the specification says for an icon without a theme. Because unrecognized
+    /// strings decode to `nil`, such an icon compares equal to one with no
+    /// theme and omits `theme` if encoded again.
     public let theme: Theme?
 
     /// Creates a new icon.
@@ -65,5 +76,18 @@ public struct Icon: Hashable, Codable, Sendable {
         self.mimeType = mimeType
         self.sizes = sizes
         self.theme = theme
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case src, mimeType, sizes, theme
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        src = try container.decode(String.self, forKey: .src)
+        mimeType = try container.decodeIfPresent(String.self, forKey: .mimeType)
+        sizes = try container.decodeIfPresent([String].self, forKey: .sizes)
+        // A theme from a later revision reads as no theme, so one icon can't fail a listing.
+        theme = try container.decodeIfPresent(String.self, forKey: .theme).flatMap(Theme.init(rawValue:))
     }
 }

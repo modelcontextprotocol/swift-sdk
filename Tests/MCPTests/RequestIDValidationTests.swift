@@ -13,8 +13,18 @@ import Testing
 
 /// Ids a request may have, as JSON, with the id the answer echoes.
 private let validIDs: [(json: String, echo: Value)] = [
-    (#""""#, ""), (#""x""#, "x"), ("0", 0), ("-1", -1), ("9007199254740993", .int(9_007_199_254_740_993)),
+    (#""""#, ""), (#""x""#, "x"), ("0", 0), ("-1", -1),
+] + largeIntegerIDs
+
+/// An id above 2^53, which only a 64-bit `Int` holds (watchOS's arm64_32
+/// has a 32-bit `Int`).
+#if _pointerBitWidth(_64)
+private let largeIntegerIDs: [(json: String, echo: Value)] = [
+    ("9007199254740993", .int(9_007_199_254_740_993))
 ]
+#else
+private let largeIntegerIDs: [(json: String, echo: Value)] = []
+#endif
 
 /// Ids a request may not have, as JSON.
 private let invalidIDs = ["1.5", "5.2", "null", "[]", "{}", "true", "1e20"]
@@ -429,7 +439,7 @@ struct StatelessHTTPRequestIDTests {
 struct StatefulHTTPRequestIDTests {
     @Test("An invalid id gets 400 and -32600 with a null id", arguments: invalidIDs + ["1e400"])
     func invalidID(_ json: String) async throws {
-        let transport = StatefulHTTPServerTransport(validationPipeline: StandardValidationPipeline(validators: []))
+        let transport = StatefulHTTPServerTransport(validators: [])
         try await transport.connect()
         let response = await transport.handleRequest(
             HTTPRequest(
@@ -445,7 +455,7 @@ struct StatefulHTTPRequestIDTests {
 
     @Test("An invalid jsonrpc gets 400 and -32600 with the request's id", arguments: invalidVersions)
     func invalidVersion(_ line: String) async throws {
-        let transport = StatefulHTTPServerTransport(validationPipeline: StandardValidationPipeline(validators: []))
+        let transport = StatefulHTTPServerTransport(validators: [])
         try await transport.connect()
         let response = await transport.handleRequest(
             HTTPRequest(
@@ -478,7 +488,7 @@ struct StatefulHTTPRequestIDTests {
         func kind(_ json: String) -> JSONRPCMessageKind? { JSONRPCMessageKind(data: Data(json.utf8)) }
         if case .notification? = kind(#"{"jsonrpc":"2.0","method":"m"}"#) {} else { Issue.record("notification") }
         if case .request(let id, _)? = kind(#"{"jsonrpc":"2.0","id":"","method":"m"}"#) {
-            #expect(id == "")
+            #expect(id == .string(""))
         } else {
             Issue.record("empty string id")
         }
@@ -486,6 +496,39 @@ struct StatefulHTTPRequestIDTests {
             if case .invalid? = kind(#"{"jsonrpc":"2.0","id":\#(id),"method":"m"}"#) {} else { Issue.record("\(id)") }
         }
         if case .invalid? = kind(#"{"id":1,"method":"m"}"#) {} else { Issue.record("no jsonrpc") }
+    }
+
+    @Test("Classification keeps the type of an id: 1 and \"1\" are different ids")
+    func classificationKeepsIDType() throws {
+        func kind(_ json: String) -> JSONRPCMessageKind? { JSONRPCMessageKind(data: Data(json.utf8)) }
+        for (json, id) in [("1", ID.number(1)), (#""1""#, ID.string("1"))] {
+            if case .request(let read, _)? = kind(#"{"jsonrpc":"2.0","id":\#(json),"method":"m"}"#) {
+                #expect(read == id)
+            } else {
+                Issue.record("request \(json)")
+            }
+            if case .response(let read?)? = kind(#"{"jsonrpc":"2.0","id":\#(json),"result":{}}"#) {
+                #expect(read == id)
+            } else {
+                Issue.record("response \(json)")
+            }
+            if case .invalidResponse(let read)? = kind(#"{"id":\#(json),"result":{}}"#) {
+                #expect(read == id)
+            } else {
+                Issue.record("invalid response \(json)")
+            }
+            let cancelled = JSONRPCMessageKind.cancelledRequestID(
+                in: Data(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":\#(json)}}"#.utf8))
+            #expect(cancelled == id)
+        }
+        // A JSON `true` is no id, though it reads as an `NSNumber`.
+        for json in ["1", #""1""#, "true"] {
+            let object = try #require(
+                try JSONSerialization.jsonObject(with: Data(#"{"id":\#(json)}"#.utf8)) as? [String: Any])
+            #expect(
+                JSONRPCMessageKind.extractID(from: object)
+                    == ["1": ID.number(1), #""1""#: ID.string("1")][json], "\(json)")
+        }
     }
 
     @Test(
@@ -516,7 +559,7 @@ struct StatefulHTTPRequestIDTests {
     /// POSTs a `tools/list` with `member` beside its `id`, and returns the
     /// answer and the request context the transport kept for that `id`.
     private func postAnswerMember(_ member: String) async throws -> (HTTPResponse, HTTPRequest?) {
-        let transport = StatefulHTTPServerTransport(validationPipeline: StandardValidationPipeline(validators: []))
+        let transport = StatefulHTTPServerTransport(validators: [])
         try await transport.connect()
         let response = await transport.handleRequest(
             HTTPRequest(
@@ -524,7 +567,7 @@ struct StatefulHTTPRequestIDTests {
                 headers: ["Content-Type": "application/json", "Accept": "application/json, text/event-stream"],
                 body: Data(#"{"jsonrpc":"2.0","id":"x1","method":"tools/list",\#(member)}"#.utf8)))
         // Read before disconnecting, which drops every request's context.
-        let context = await transport.httpRequestContext(for: .string("x1"))
+        let context = await transport.httpRequest(for: .string("x1"))
         await transport.disconnect()
         return (response, context)
     }
@@ -534,7 +577,7 @@ struct StatefulHTTPRequestIDTests {
         let transport =
             defaultValidators
             ? StatefulHTTPServerTransport()
-            : StatefulHTTPServerTransport(validationPipeline: StandardValidationPipeline(validators: []))
+            : StatefulHTTPServerTransport(validators: [])
         try await transport.connect()
         func post(_ body: String) async -> HTTPResponse {
             await transport.handleRequest(
@@ -569,7 +612,7 @@ struct StatefulHTTPRequestIDTests {
                 let message = #"{"jsonrpc":"2.0","id":\#(json),"method":"m",\#(member)}"#
                 switch kind(message) {
                 case .response(let read)? where responses.contains(member):
-                    #expect(read == id.description)
+                    #expect(read == id)
                 case .invalid(let method, let read, let reason)? where invalid.contains(member):
                     #expect(method == "m")
                     #expect(read == id)
@@ -593,5 +636,53 @@ struct StatefulHTTPRequestIDTests {
                 Issue.record("no id with \(member)")
             }
         }
+    }
+}
+
+@Suite("Request ids in Client", .timeLimit(.minutes(2)))
+struct ClientRequestIDTests {
+    /// A handshake client connected to `transport`, whose server has tools.
+    private func connect(_ transport: MockTransport) async throws -> Client {
+        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let answer = Task {
+            try await transport.waitForSentMessages()
+            let data = try #require(await transport.sentMessages.last?.data(using: .utf8))
+            let request = try JSONDecoder().decode(Request<Initialize>.self, from: data)
+            try await transport.queue(
+                response: Initialize.response(
+                    id: request.id,
+                    result: .init(
+                        protocolVersion: Version.latestHandshake, capabilities: .init(tools: .init()),
+                        serverInfo: .init(name: "s", version: "1"), instructions: nil)))
+        }
+        _ = try await client.connect(transport: transport)
+        try await answer.value
+        return client
+    }
+
+    @Test("Responses to canonically equivalent string ids reach their own requests")
+    func canonicallyEquivalentIDs() async throws {
+        let transport = MockTransport()
+        let client = try await connect(transport)
+        let precomposed = try await client.send(ListTools.request(id: .string("\u{E9}"), .init()))
+        let decomposed = try await client.send(ListTools.request(id: .string("e\u{301}"), .init()))
+
+        // Answered in the other order, each naming its request by its scalars.
+        for (id, name) in [("e\\u0301", "decomposed"), ("\\u00e9", "precomposed")] {
+            await transport.queue(
+                data: Data(
+                    #"{"jsonrpc":"2.0","id":"\#(id)","result":{"tools":[{"name":"\#(name)","inputSchema":{"type":"object"}}]}}"#
+                        .utf8))
+        }
+        let first = await outcome(within: .seconds(10)) { try await precomposed.value }
+        let second = await outcome(within: .seconds(10)) { try await decomposed.value }
+        guard case .returned(let firstTools) = first, case .returned(let secondTools) = second else {
+            Issue.record("Not both answered: \(first), \(second)")
+            await client.disconnect()
+            return
+        }
+        #expect(firstTools.tools.map(\.name) == ["precomposed"])
+        #expect(secondTools.tools.map(\.name) == ["decomposed"])
+        await client.disconnect()
     }
 }

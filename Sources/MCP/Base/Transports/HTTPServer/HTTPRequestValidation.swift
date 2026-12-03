@@ -4,25 +4,49 @@ import Foundation
 
 /// Validates an incoming HTTP request before the transport processes it.
 ///
-/// Validators are composed into a pipeline and executed in order. The first validator
-/// that returns a non-nil response short-circuits the pipeline and that error response
-/// is returned to the client.
+/// A transport runs its `validators` in order. The first validator that returns a
+/// response ends the request with that response, usually an error.
 ///
-/// Conform to this protocol to add custom validation (e.g., authentication):
+/// Conform to this protocol to add custom validation, such as authentication. A
+/// validator may suspend, for example to look a key up in a database. Put it after the
+/// cheap synchronous checks, such as ``OriginValidator``, so a request they refuse never
+/// reaches the lookup, and before ``SessionValidator``:
+///
 /// ```swift
-/// struct BearerTokenValidator: HTTPRequestValidator {
-///     func validate(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
-///         guard let auth = request.header("Authorization"),
-///               auth.hasPrefix("Bearer ") else {
-///             return .error(statusCode: 401, .invalidRequest("Missing bearer token"))
+/// struct APIKeyValidator: HTTPRequestValidator {
+///     let keys: KeyStore  // an actor
+///
+///     func validate(_ request: HTTPRequest, context: HTTPValidationContext) async -> HTTPResponse? {
+///         guard let key = request.header("X-API-Key"), await keys.contains(key) else {
+///             return .error(statusCode: 401, .invalidRequest("Missing or unknown API key"))
 ///         }
 ///         return nil
 ///     }
 /// }
+///
+/// let transport = StatefulHTTPServerTransport(validators: [
+///     OriginValidator.localhost(),
+///     AcceptHeaderValidator(mode: .sseRequired),
+///     ContentTypeValidator(),
+///     ProtocolVersionValidator(),
+///     APIKeyValidator(keys: keys),
+///     SessionValidator(),
+/// ])
 /// ```
 public protocol HTTPRequestValidator: Sendable {
-    /// Validates the request. Returns an error response if invalid, or `nil` if valid.
-    func validate(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse?
+    /// Validates the request.
+    ///
+    /// A synchronous implementation satisfies this requirement. The transport awaits
+    /// validators in order; while one suspends, the transport can handle other requests.
+    /// The built-in validators other than ``BearerTokenValidator``, which awaits its
+    /// token validator, run without suspending.
+    ///
+    /// - Parameters:
+    ///   - request: The HTTP request.
+    ///   - context: The transport's state the request is validated against.
+    /// - Returns: The response that ends the request, such as an error, or `nil` to let the
+    ///   request through.
+    func validate(_ request: HTTPRequest, context: HTTPValidationContext) async -> HTTPResponse?
 }
 
 // MARK: - Validation Context
@@ -395,8 +419,8 @@ public struct OriginValidator: HTTPRequestValidator {
 /// Metadata at `/.well-known/oauth-protected-resource` so that clients can discover
 /// authorization server endpoints automatically.
 ///
-/// Place this validator **before** ``BearerTokenValidator`` in the pipeline so that
-/// unauthenticated metadata discovery requests succeed.
+/// Place this validator **before** ``BearerTokenValidator`` in a transport's validators so
+/// that unauthenticated metadata discovery requests succeed.
 ///
 /// ```swift
 /// let prmValidator = ProtectedResourceMetadataValidator(
@@ -405,7 +429,7 @@ public struct OriginValidator: HTTPRequestValidator {
 ///         authorizationServers: [URL(string: "https://auth.example.com")!]
 ///     )
 /// )
-/// let pipeline = StandardValidationPipeline(validators: [
+/// let transport = StatefulHTTPServerTransport(validators: [
 ///     prmValidator,
 ///     bearerTokenValidator,
 ///     // ...
@@ -490,8 +514,8 @@ public struct BearerTokenValidationResult: Sendable, Equatable {
 /// - `403` with `error="insufficient_scope"` for insufficient permissions
 /// - `400` with `error="invalid_request"` for malformed Bearer authorization requests
 ///
-/// Include this validator early in your pipeline, before `SessionValidator`, so unauthenticated
-/// initialization requests can return a challenge.
+/// Include this validator early in a transport's validators, before ``SessionValidator``, so
+/// unauthenticated initialization requests can return a challenge.
 ///
 /// ## Audience Validation (MUST)
 ///
@@ -507,7 +531,7 @@ public struct BearerTokenValidationResult: Sendable, Equatable {
 ///     resourceMetadataURL: metadataURL,
 ///     resourceIdentifier: URL(string: "https://api.example.com")!,
 ///     tokenValidator: { token, request, context in
-///         guard let claims = verifyAndDecode(token) else {
+///         guard let claims = await verifier.verifyAndDecode(token) else {
 ///             return .invalidToken(errorDescription: "Token verification failed")
 ///         }
 ///         // MUST: Verify token audience matches this resource server
@@ -520,11 +544,18 @@ public struct BearerTokenValidationResult: Sendable, Equatable {
 /// ```
 public struct BearerTokenValidator: HTTPRequestValidator {
     /// Validates a bearer token and returns token info for audience and expiry enforcement.
+    ///
+    /// The closure may suspend: it can verify a JWT with keys it fetches, or ask the
+    /// authorization server's introspection endpoint (RFC 7662). While it suspends, the
+    /// transport handles other requests. It must check the token's audience, and map a
+    /// failed verification or introspection call to a result, usually
+    /// ``BearerTokenValidationResult/invalidToken(errorDescription:)``. A synchronous
+    /// closure also converts to this type.
     public typealias TokenValidator = @Sendable (
         _ token: String,
         _ request: HTTPRequest,
         _ context: HTTPValidationContext
-    ) -> BearerTokenValidationResult
+    ) async -> BearerTokenValidationResult
 
     /// Closure that returns the scopes to advertise in `WWW-Authenticate` challenge headers.
     ///
@@ -588,8 +619,9 @@ public struct BearerTokenValidator: HTTPRequestValidator {
     /// Bearer credentials (no `Authorization` header, or another scheme) and
     /// for an invalid, expired or wrong-audience token, 403 for insufficient
     /// scope, and 400 with an `error="invalid_request"` challenge for a
-    /// malformed Bearer `Authorization` header (RFC 6750 §3.1).
-    public func validate(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
+    /// malformed Bearer `Authorization` header (RFC 6750 §3.1). Awaits the
+    /// token validator.
+    public func validate(_ request: HTTPRequest, context: HTTPValidationContext) async -> HTTPResponse? {
         guard requiresAuthentication(request, context) else { return nil }
 
         let parsedToken: String
@@ -611,7 +643,7 @@ public struct BearerTokenValidator: HTTPRequestValidator {
                 sessionID: context.sessionID)
         }
 
-        switch tokenValidator(parsedToken, request, context).outcome {
+        switch await tokenValidator(parsedToken, request, context).outcome {
         case .valid(let info):
             // Expiry check
             if let exp = info.expiresAt, exp <= Date() {
@@ -784,39 +816,111 @@ public struct BearerTokenValidator: HTTPRequestValidator {
     }
 }
 
-// MARK: - Validation Pipeline Protocol
-
-/// Runs a validation pipeline against an HTTP request.
-///
-/// Implementations execute a sequence of validators and return the first error,
-/// or `nil` if all validations pass.
-public protocol HTTPRequestValidationPipeline: Sendable {
-    /// Validates the request using the configured pipeline.
-    /// Returns an error response if validation fails, or `nil` if the request is valid.
-    func validate(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse?
-}
-
 // MARK: - Standard Validation Pipeline
 
-/// Standard implementation of `HTTPRequestValidationPipeline` that runs validators in sequence.
+/// A validator that runs other validators in order and returns the first response.
 ///
-/// The first validator that returns a non-nil error response short-circuits the pipeline.
-public struct StandardValidationPipeline: HTTPRequestValidationPipeline {
+/// Use it to group validators into one, for example to reuse them on several transports.
+/// The HTTP server transports take an array of validators and run them the same way.
+public struct StandardValidationPipeline: HTTPRequestValidator {
+    /// The validators in order, with nested pipelines expanded into their members.
     private let validators: [any HTTPRequestValidator]
 
-    /// Creates a pipeline with the given validators.
-    /// Validators are executed in the order provided.
+    /// Creates a validator that runs `validators` in the order given.
     public init(validators: [any HTTPRequestValidator]) {
-        self.validators = validators
+        // Running a nested pipeline's members in its place gives the same
+        // responses, and lets `validateInline` see each member.
+        self.validators = validators.flatMap { validator -> [any HTTPRequestValidator] in
+            (validator as? StandardValidationPipeline)?.validators ?? [validator]
+        }
     }
 
-    /// Returns the first error response of the validators, in order, or `nil`.
-    public func validate(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
+    /// Awaits each validator in order and returns the first response, or `nil` when every
+    /// validator lets the request through. Validators after the one that responds don't run.
+    public func validate(_ request: HTTPRequest, context: HTTPValidationContext) async -> HTTPResponse? {
         for validator in validators {
-            if let errorResponse = validator.validate(request, context: context) {
-                return errorResponse
+            if let response = await validator.validate(request, context: context) {
+                return response
+            }
+        }
+        return nil
+    }
+
+    /// Runs the validators as `validate(_:context:)` does, on the caller's
+    /// actor: a `SynchronousRequestValidator` runs without a suspension
+    /// point, and only the other validators are awaited.
+    ///
+    /// With synchronous validators only, the HTTP server transports handle a
+    /// request from its arrival to its hand-off to the server without
+    /// suspending, so no other request runs in between.
+    func validateInline(
+        _ request: HTTPRequest, context: HTTPValidationContext,
+        isolation: isolated (any Actor)? = #isolation
+    ) async -> HTTPResponse? {
+        for validator in validators {
+            if let synchronous = validator as? any SynchronousRequestValidator {
+                if let response = synchronous.validateSynchronously(request, context: context) {
+                    return response
+                }
+            } else if let response = await validator.validate(request, context: context) {
+                return response
             }
         }
         return nil
     }
 }
+
+// MARK: - Synchronous Validators
+
+/// A validator that never suspends, which the HTTP server transports run
+/// without leaving their actor.
+protocol SynchronousRequestValidator: HTTPRequestValidator {
+    /// Validates the request, as `validate(_:context:)` does.
+    func validateSynchronously(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse?
+}
+
+extension AcceptHeaderValidator: SynchronousRequestValidator {
+    func validateSynchronously(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
+        validate(request, context: context)
+    }
+}
+
+extension ContentTypeValidator: SynchronousRequestValidator {
+    func validateSynchronously(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
+        validate(request, context: context)
+    }
+}
+
+extension ProtocolVersionValidator: SynchronousRequestValidator {
+    func validateSynchronously(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
+        validate(request, context: context)
+    }
+}
+
+extension SessionValidator: SynchronousRequestValidator {
+    func validateSynchronously(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
+        validate(request, context: context)
+    }
+}
+
+extension OriginValidator: SynchronousRequestValidator {
+    func validateSynchronously(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
+        validate(request, context: context)
+    }
+}
+
+extension ProtectedResourceMetadataValidator: SynchronousRequestValidator {
+    func validateSynchronously(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
+        validate(request, context: context)
+    }
+}
+
+extension ServerCardValidator: SynchronousRequestValidator {
+    func validateSynchronously(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
+        response(to: request)
+    }
+}
+
+/// Removed in 1.0: pass `[any HTTPRequestValidator]` directly to `validators:` instead.
+@available(*, unavailable, message: "Pass [any HTTPRequestValidator] directly to validators: instead")
+public protocol HTTPRequestValidationPipeline: Sendable {}

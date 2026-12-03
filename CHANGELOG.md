@@ -25,9 +25,64 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   `RequestContext` overload of `callTool`; `Client.initialize()` is removed.
 - `Client.connect(transport:)` returns `Client.ConnectionInfo`.
 - The deprecated `Tool.Content` short forms are removed.
+- Binary `image` and `audio` cases on `Tool.Content`, `Prompt.Message.Content`,
+  `Sampling.Message.Content.ContentBlock` and `Sampling.ToolResultContent.ContentBlock`, along
+  with `Sampling.Message.Content.image(_:mimeType:)` and `.audio(_:mimeType:)`, now take
+  unlabeled `Data` instead of a base64 `String` (`data:`). The old `data: String` factories are
+  unavailable with compiler diagnostics; pattern matches bind `Data`.
+- `Resource.Content` replaces its stored `text: String?` and `blob: String?` properties with
+  `body: Resource.Content.Body` (`.text(String)` or `.blob(Data)`). `text` and `blob` are
+  unavailable with compiler diagnostics pointing to `body`.
+- `Value.data(mimeType:_:)` is removed: every JSON string, including `data:` URLs, decodes as
+  `Value.string`. Parse and format `data:` URLs explicitly with `DataURL`; `Value.dataValue`,
+  `Data.isDataURL(string:)`, `Data.parseDataURL(_:)` and `Data.dataURLEncoded(mimeType:)` are
+  unavailable with compiler diagnostics pointing to `DataURL`.
+- `Server.cancelRequest(_:reason:)` is removed (unavailable with a compiler diagnostic); cancel the
+  task awaiting `requestSampling`, `requestElicitation`, or `listRoots` instead.
 - `HTTPClientTransport` throws `transportError(HTTPStatusError)` and
   `transportError(OAuthAuthorizationError)` instead of `internalError` with a message.
-- `HTTPClientAuthorizer.authorizationHeader(for:)` is `authorizationHeaders(for:method:)`.
+- `HTTPClientAuthorizer` is no longer class-bound (`Sendable`, not `AnyObject`):
+  `authorizationHeader(for:)` is `authorizationHeaders(for:method:) async throws`;
+  `prepareAuthorization(for:session:)` is renamed `prepare(for:session:)` (with an empty default —
+  custom authorizers that still define `prepareAuthorization` compile without it being called —
+  and its thrown errors now fail the request rather than being ignored);
+  `handleChallenge(_:session:)` takes `HTTPAuthorizationChallenge` and returns
+  `HTTPChallengeResult`; `didReceiveResponse(headers:for:)` is `async`; and
+  `validateEndpointSecurity(for:)` is removed from `HTTPClientAuthorizer` and `OAuthAuthorizer`
+  because the transport always runs the check ([details](docs/migration.md#httpclientauthorizer)).
+- `TokenStorage` and `InMemoryTokenStorage` are replaced by `OAuthTokenStorage` (not class-bound,
+  keyed by canonical resource `URL`, with `async throws` `load(for:)`, `save(_:for:)`, and
+  `clear(for:)`) and `InMemoryOAuthTokenStorage` ([details](docs/migration.md#oauthtokenstorage)).
+- `OAuthScopeSelecting` and `OAuthWWWAuthenticateParsing` refine `Sendable`.
+- `OAuthAuthorizationError.tokenRequestFailed(statusCode:oauthError:)` takes `statusCode: Int?`
+  (`nil` when the response is not HTTP), and four error codes are added:
+  `authorizationEndpointMissing`, `authorizationEndpointInvalid`, `registrationRequestFailed`, and
+  `registrationResponseInvalid` ([details](docs/migration.md#oauthauthorizationerror)).
+- `HTTPClientTransport`'s `requestModifier` is `@Sendable (inout URLRequest) async throws -> Void`
+  instead of `(URLRequest) -> URLRequest`
+  ([details](docs/migration.md#httpclienttransport-requestmodifier)).
+- `Transport`: `logger` is `nonisolated`; `send(_:options:)` with `TransportSendOptions` replaces
+  `send(_:)` as the requirement; `receive()` is `async`; six defaulted protocol hooks replace
+  concrete transport downcasts; `HTTPContextProviding` is removed (`httpRequestContext(for:)` is
+  renamed `httpRequest(for:)`); `HTTPClientTransport.updateNegotiatedProtocolVersion(_:)` is
+  renamed `didNegotiate(protocolVersion:)`
+  ([details](docs/migration.md#transport-protocol)).
+- `HTTPRequestValidationPipeline` and `validationPipeline:` are removed in favor of
+  `validators:` (defaulting to `defaultValidators`), and `HTTPRequestValidator.validate`,
+  `BearerTokenValidator.TokenValidator` and `StandardValidationPipeline.validate` are `async`
+  ([details](docs/migration.md#async-http-request-validation)).
+- `NetworkTransport.Heartbeat`, `HeartbeatConfiguration`, `BufferConfiguration` and the old
+  five-parameter initializer are removed in favor of
+  `init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:)`; reconnection is
+  off by default and heartbeats are no longer sent. `MCPError.isResourceTemporarilyUnavailable(_:)`
+  is removed ([details](docs/migration.md#networktransport-and-mcperrorisresourcetemporarilyunavailable)).
+- `Server.waitUntilCompleted()` is now `async throws` (add `try`); `Server.start` throws
+  `MCPError.internalError` on overlapping starts or when `stop()` is called while connecting
+  ([details](docs/migration.md#serverwaituntilcompleted)).
+- `Client.withBatch(body:)` is now `@discardableResult withBatch(isolation:body:)`, generic over
+  `R: Sendable`, and `Client.Batch` is a `Sendable` struct whose `addRequest(_:)` throws
+  `internalError` after `withBatch` returns; trailing-closure call sites compile unchanged
+  ([details](docs/migration.md#clientwithbatchisolationbody-and-clientbatch)).
 - Clients connect with `ProtocolMode.automatic`: `server/discover` at 2026-07-28, then
   `initialize` for older servers. Servers serve both eras by default.
 - `Version.supported` lists 2026-07-28; `Version.handshake` lists the `initialize` revisions
@@ -69,11 +124,52 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   that server is, and fails with `privateIPAddressBlocked` otherwise. Set `endpointOverrides` for
   a local authorization server used with a remote MCP endpoint
   ([details](docs/migration.md#authorization)).
-- `HTTPClientTransport.connect()` after `disconnect()` throws `internalError`: create a new
-  transport to reconnect.
+- `DefaultOAuthMetadataDiscovery.canonicalResourceURI(from:)` normalizes resource URIs per RFC
+  3986 §6 (lowercase scheme and host, dot segments collapsed, trailing slash stripped, hostless
+  URLs such as `https:///` rejected), including `endpointOverrides.resource`; servers where a
+  trailing slash is significant can pass a custom `OAuthMetadataDiscovering`. Reloaded tokens
+  after a resource key change are checked against the listed authorization servers and DPoP
+  requirements, and DPoP nonce keys normalize host case and omit default ports `443`/`80`
+  ([details](docs/migration.md#authorization)).
+- `HTTPClientTransport` sends `Authorization`, `Proxy-Authorization`, `Cookie`, and
+  `Mcp-Session-Id` only on same-origin redirects (also separating credentials from
+  `URLSessionConfiguration.httpAdditionalHeaders` so they never reach cross-origin redirects or
+  the authorizer's own requests), re-authorizes same-origin hops (fresh DPoP proofs; no stale
+  `Authorization` when empty), refuses non-HTTP(S), `https`→`http`, and remote↔loopback/unspecified
+  redirects, fails credential-less `401`/`403` after a cross-origin redirect with
+  `protectedResourceMismatch`, and does not mark a live session expired on a `404` from a
+  redirected hop that did not send `Mcp-Session-Id`
+  ([details](docs/migration.md#http-client-transport)).
+- `connect()` after `disconnect()` throws `internalError` on all SDK transports
+  (`HTTPClientTransport`, `StdioTransport`, `NetworkTransport`, `InMemoryTransport`): create a
+  new transport to reconnect. Sends after `disconnect()` or peer close throw `connectionClosed`.
+- `StdioTransport` read errors finish the receive stream with `MCPError.transportError` instead
+  of ending it like end of input, and `StdioTransport` no longer mutates `O_NONBLOCK` on its
+  descriptors.
+- `StatefulHTTPServerTransport` rejects `Last-Event-ID` counter `0` (emitted counters start at 1).
+- `HTTPClientTransport` ignores `Mcp-Session-Id` on replies to 2026-07-28 requests and on
+  transports configured for 2026-07-28 (handshake `initialize` fallback still records it).
+- `ID`, `ProgressToken`, task IDs and owners, method names, SEP-2243 request headers and
+  argument keys, resource subscription URIs and `RequestState` audiences compare by exact Unicode
+  scalars rather than Swift canonical equivalence
+  ([details](docs/migration.md#exact-code-point-matching-and-32-bit-safety)).
 - `Client.connect(transport:)` disconnects and throws `internalError` when the server answers
   `initialize` with a version that is not in `Version.handshake`. The client used that version
   before.
+- In strict mode, `Client.subscribeToResource(uri:)` and handshake `unsubscribeFromResource(uri:)`
+  now require `resources.subscribe: true` and throw `methodNotFound` (-32601) when `subscribe` is
+  `false` or omitted.
+- `Server.requestSampling`, `requestElicitation`, and `listRoots` withdraw the request
+  (`notifications/cancelled`) and throw `CancellationError` when their awaiting task is cancelled
+  ([details](docs/migration.md#server-to-client-request-cancellation)).
+- Binary image/audio `data` and resource `blob` fields decode as standard RFC 4648 §4 base64
+  (accepting ASCII whitespace and omitted trailing `=` padding). Non-standard URL-safe base64
+  (`-`, `_`), invalid base64, or a `Resource.Content` item with both or neither of `text` and
+  `blob` fails decoding of the containing result with `DecodingError.dataCorrupted`.
+- `Client.Configuration` and `Client.Configuration.Tasks` encode durations as whole-millisecond
+  JSON keys (`discoveryTimeoutMs`, `minimumPollIntervalMs`, `maximumPollIntervalMs`,
+  `defaultPollIntervalMs`, `requestedTimeToLiveMs`) instead of Swift `Duration`'s `[high, low]`
+  attosecond form; the prerelease form under the old keys still decodes.
 
 ### Features
 
@@ -125,15 +221,19 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   a repeated `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` or `Mcp-Param-*` header at
   2026-07-28 (-32020) without guessing from commas. A repeated `MCP-Protocol-Version` that names
   only handshake revisions keeps -32022. Adapters should switch to it; the SwiftNIO example does.
-- `statelessRequestHook` on `Server.start`, `HTTPClientTransport.cancelRequest(_:)`,
-  `BearerTokenValidationResult.tokenInfo`, and the `HTTPClientAuthorizer` requirement
-  `handleChallenge(statusCode:headers:endpoint:operationKey:sentAuthorization:session:)`, with a
-  default, which receives the `Authorization` header of the challenged request and returns an
-  `HTTPChallengeResult` that says whether the retry is a DPoP nonce retry.
-- The `Transport` requirement `send(_:additionalHeaders:)`, with a default that ignores the
-  headers, through which the client hands the `Mcp-Param-*` headers of a `tools/call` to any
-  transport. A custom Streamable HTTP transport sends them on the request's POST, and a wrapping
-  transport forwards them; `HTTPClientTransport` implements it.
+- `statelessRequestHook` on `Server.start`, `BearerTokenValidationResult.tokenInfo`, and
+  `HTTPClientAuthorizer.handleChallenge(_:session:)`, which receives an `HTTPAuthorizationChallenge`
+  (carrying status, headers, endpoint, operation key, and the `Authorization` header the request
+  sent) and returns an `HTTPChallengeResult` (`.retry`, `.retryWithDPoPNonce`, or `.unhandled`).
+- `TransportSendOptions` (`relatedRequestID`, `headers`), `Transport.send(_:options:)`, six
+  defaulted transport protocol hooks, and `TransportWrapper`, through which the client hands
+  `Mcp-Param-*` headers and per-request routing to any transport and wrapping transports forward
+  every hook automatically.
+- `ResourceSubscribe.Parameters.init(uri:)` and `ResourceUnsubscribe.Parameters.init(uri:)` are
+  public, and `Client.subscribedResourceURIs` lists active handshake subscriptions in addition to
+  2026-07-28 listen streams.
+- `DataURL`: explicit RFC 2397 `data:` URL value type (`Codable`, `Hashable`, `Sendable`) with
+  strict RFC 2045 token header validation and MIME type normalization.
 - From `main` after 0.12.1: `Server.init` takes `description`, `websiteUrl` and `icons`, sent in
   `serverInfo` and, at 2026-07-28, in the `_meta` server info of every result, with `data:` icon
   URLs as written (#258); `Value.numberValue` reads `.int` and `.double` as `Double` (#226); `Value.init(_:)`
@@ -158,7 +258,13 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 - A decoded standard error equals the error that was sent, without its message text repeated.
 - OAuth: a challenge keeps the stored tokens when the authorization server metadata cannot be
   read, proactive renewal tries each token once, a failed client registration is tried again,
-  `http://[::1]` counts as loopback, and more private address forms are blocked.
+  `http://[::1]` counts as loopback, more private address forms are blocked, error descriptions
+  redact URL userinfo, query, and fragment, and `makePrivateKeyJWTAssertion` uses `Int64`
+  `NumericDate`s and rejects non-finite lifetimes or dates.
+- HTTP redirects: `HTTPClientTransport`, OAuth discovery/token requests, and `ServerCard.fetch`
+  separate credentials from `URLSessionConfiguration.httpAdditionalHeaders` and keep them
+  same-origin; on Linux `HTTPClientTransport` follows up to 20 redirects itself, preserving
+  307/308 bodies and stripping representation headers and `Host` when 301/302/303 rewrite to `GET`.
 - `HTTPStatusError`'s `debugDescription` names the response headers without their values.
 - An `HTTPClientTransport` dropped without `disconnect()` is released and stops its GET stream;
   before, it was never released and, with `streaming: true`, kept reconnecting.
@@ -228,9 +334,14 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 - A response the client cannot decode (an error `code` that is a string, no `jsonrpc`) fails the
   request it names with `internalError("The server sent an invalid response")` instead of leaving
   it to wait for its timeout, and the warning logs a sanitized prefix, not the whole message.
-- `Data.isDataURL(string:)` and `Data.parseDataURL(_:)` accept only an empty or `type/subtype`
-  media type made of RFC 2045 tokens (RFC 2397 §3), so text such as `data: 3 rows, 2 columns`
-  decodes as `Value.string`, not `.data`.
+- `DataURL` accepts only an empty or `type/subtype` media type made of RFC 2045 tokens
+  (RFC 2397 §3), so prose such as `data: 3 rows, 2 columns` is rejected.
+- Outbound millisecond duration conversions (`ttl`, `ttlMs`, `pollInterval`, `pollIntervalMs`) clamp
+  negative durations to `0` and saturate at `Int.max` instead of trapping on overflow, while lenient
+  decoding returns `nil` for negative or out-of-range values and clamps values above `Int.max` on
+  32-bit platforms; `TaskRecord` and `CacheHint` pin their `CodingKeys`; task RFC 3339 timestamps
+  (`createdAt`, `lastUpdatedAt`) clamp store dates outside `1970-01-01T00:00:00Z...9999-12-31T23:59:59Z`
+  (and `NaN` to the epoch) so encoded timestamps are always valid four-digit-year dates.
 - `Server` answers a request whose `id` is already in flight with -32600 and runs no handler for
   it, also for a batch item, including a second item of one batch with the same `id`. Before, the
   duplicate replaced the first request's entry, so `notifications/cancelled` stopped the wrong
@@ -242,9 +353,8 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   was searched about 8 GiB in all. A received message longer than 16 MiB, the limit of an SSE line
   on `HTTPClientTransport`, now ends the receive stream with `internalError` instead of being
   buffered however long it grows. That closes the connection: a `Client` fails its pending
-  requests with the error, and `NetworkTransport` also cancels its `NWConnection`. A
-  `NetworkTransport` whose `BufferConfiguration.maxReceiveBufferSize` is larger than 16 MiB accepts
-  messages up to that size, and one with `BufferConfiguration.unlimited` keeps no limit.
+  requests with the error, and `NetworkTransport` also cancels its `NWConnection`. On
+  `NetworkTransport`, pass `maximumMessageLength:` to raise the limit (`Int.max` removes it).
   `StdioTransport` has no setting that raises or removes the limit.
 - Concurrent `StdioTransport.send(_:)` calls write their messages one at a time, in the order
   they were called. A send that waited for room in a full pipe let another send write into the
@@ -254,20 +364,31 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   the peer stops reading but keeps the pipe open, only `disconnect()` ends such a send. A send
   cancelled while it waits for an earlier send or for room in the pipe, before it writes
   anything, throws `CancellationError`, also when it was handed its turn as it was cancelled.
-- `NetworkTransport` finds the peer's heartbeats in the received byte stream, where a message
-  would start, instead of in the first bytes of each read. Before, a message that arrived in the
-  same read after a heartbeat was dropped, a heartbeat at the end of a read or split across two
-  reads left its bytes at the start of the next message, and a read that started at U+1F493
-  inside a message was discarded. A receiver on an earlier release still mishandles heartbeats;
-  set `HeartbeatConfiguration.disabled` on the peer that sends to it.
-- `NetworkTransport.connect()` retries on a fresh connection to the same endpoint instead of
-  restarting the cancelled `NWConnection`, which reported no further state, so a retry never
-  completed. `connect()` to an unreachable peer now fails within the retry budget rather than
-  blocking forever: a `.waiting` connection counts as a failed attempt, so `maxAttempts` and
-  backoff apply. `disconnect()` stops a `connect()` in progress and releases its connection. A
-  second `connect()` while one is in progress throws instead of replacing the first one's
-  connection, and that includes a `connect()` stopped by `disconnect()` until it has returned,
-  which can take the rest of its backoff. A `connect()` after that dials a fresh connection.
+- `NetworkTransport` no longer sends heartbeats, and skips incoming heartbeats from 0.12 peers
+  where a message would start instead of in the first bytes of each read. Before, a message that
+  arrived in the same read after a heartbeat was dropped, a heartbeat at the end of a read or
+  split across two reads left its bytes at the start of the next message, and a read that started
+  at U+1F493 inside a message was discarded.
+- `NetworkTransport.connect()` retries (when reconnection is enabled) on a fresh connection to
+  the same endpoint instead of restarting the cancelled `NWConnection`, which reported no further
+  state, so a retry never completed. `connectionTimeout` (30 seconds by default) bounds
+  `connect()` and reconnections while `.waiting` connections wait without consuming retry
+  attempts. `disconnect()` stops a `connect()` in progress and releases its connection, and
+  `connect()` after `disconnect()` throws `internalError` (create a new transport to reconnect).
+  A second `connect()` while one is in progress throws instead of replacing the first one's
+  connection.
+- Disconnected `InMemoryTransport` pairs clear their peer references so both actors deallocate
+  instead of leaking in a retain cycle.
+- Wire-controlled integers that exceed `Int` bounds on 32-bit platforms saturate instead of
+  trapping.
+- `Server` drains queued `start()` and `stop()` calls in FIFO order, clears `connection` when
+  `start()` fails without a concurrent `stop()`, and waits for `stop()` to disconnect before
+  settling `waitUntilCompleted()`.
+- `Icon` decodes unrecognized `theme` strings as `nil` instead of failing the enclosing listing
+  (`Icon.Theme` remains frozen in 1.x; unrecognized themes are not re-encoded).
+- `Response.init(from:)` reports the failing coding path when `result` or `error` fails to decode
+  instead of throwing a generic root `"Invalid response"` error.
+- `TaskSnapshot` equality and hashing ignore its internal wire-generation field.
 - On Linux, an OAuth authorization code flow without an `OAuthAuthorizationDelegate` no longer
   crashes the process with `SWIFT TASK CONTINUATION MISUSE` after the authorization request.
   `OAuthAuthorizationCodeFlow` cancelled its session's request once the request had returned, and
@@ -279,16 +400,16 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   cache, nor do the sessions the OAuth requests run in. `ServerCard.fetch(from:session:)` on
   Linux therefore no longer answers from the session's cache; `fetch(from:ifNoneMatch:session:)`
   revalidates a card the caller kept.
-- From `main` after 0.12.1: `Data.parseDataURL(_:)` reads `;base64` from the header only and
-  decodes any percent-escaped byte (#309, #310); `client_secret_basic` percent-encodes the client
+- From `main` after 0.12.1: `DataURL` reads `;base64` from the header only and decodes any
+  percent-escaped byte (#309, #310); `client_secret_basic` percent-encodes the client
   credentials (RFC 6749 §2.3.1, #300); PKCE verifier characters are uniformly distributed (#303);
   `WWW-Authenticate` parameter values unescape every quoted pair, not only `\"` (#305);
   `NetworkTransport` without reconnection cancels its connection when the receive loop gives up,
   so the socket no longer stays in `CLOSE_WAIT`, and finishes the receive stream with
-  `connectionClosed` after repeated empty reads (#283), and then stops its heartbeats (#326);
+  `connectionClosed` after repeated empty reads (#283); heartbeats are no longer sent (#326);
   `NetworkTransport` clears the connection's state update handler only on the actor's executor,
   which removes a data race (#301); `StdioTransport.disconnect()` waits for
-  sends in progress and restores the blocking mode of the descriptors (#297).
+  sends in progress, and `StdioTransport` leaves descriptor blocking flags unchanged (#297).
 - The other behavior changes: [docs/migration.md](docs/migration.md#behavior-changes).
 
 ### Dependencies

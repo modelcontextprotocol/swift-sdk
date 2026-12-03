@@ -182,6 +182,172 @@ struct OAuthAuthorizationTests {
         }
     }
 
+    // MCP 2025-11-25 "Canonical Server URI" and RFC 3986 §6.2.2-6.2.3.
+    @Test(
+        "Canonical resource URIs",
+        arguments: [
+            ("https://mcp.example.com/mcp/", "https://mcp.example.com/mcp"),
+            ("https://mcp.example.com/mcp", "https://mcp.example.com/mcp"),
+            ("https://mcp.example.com/", "https://mcp.example.com"),
+            ("https://mcp.example.com", "https://mcp.example.com"),
+            ("https://mcp.example.com/server/mcp/", "https://mcp.example.com/server/mcp"),
+            ("https://mcp.example.com:443/mcp", "https://mcp.example.com/mcp"),
+            ("https://mcp.example.com:443/", "https://mcp.example.com"),
+            ("http://localhost:80/mcp", "http://localhost/mcp"),
+            ("http://127.0.0.1:443/mcp", "http://127.0.0.1:443/mcp"),
+            ("https://mcp.example.com:80/mcp", "https://mcp.example.com:80/mcp"),
+            ("https://mcp.example.com:8443/mcp", "https://mcp.example.com:8443/mcp"),
+            ("https://MCP.Example.COM/Mcp", "https://mcp.example.com/Mcp"),
+            ("HTTPS://mcp.example.com/mcp?tenant=a", "https://mcp.example.com/mcp"),
+            ("https://user:secret@mcp.example.com/mcp", "https://mcp.example.com/mcp"),
+            ("https://user@mcp.example.com:443/mcp/", "https://mcp.example.com/mcp"),
+            ("https://mcp.example.com/a%2fb/%7euser/%e2%82%ac", "https://mcp.example.com/a%2Fb/~user/%E2%82%AC"),
+            ("https://mcp.example.com/%41%2D%5F", "https://mcp.example.com/A-_"),
+            ("https://mcp.example.com/a%20b/", "https://mcp.example.com/a%20b"),
+            ("http://[::1]:80/mcp", "http://[::1]/mcp"),
+            ("https://mcp.example.com/mcp//", "https://mcp.example.com/mcp"),
+            ("https://mcp.example.com//", "https://mcp.example.com"),
+            ("https://mcp.example.com/mcp/../admin", "https://mcp.example.com/admin"),
+            ("https://mcp.example.com/a/./b/../c/", "https://mcp.example.com/a/c"),
+            ("https://mcp.example.com/mcp/%2E%2E/admin", "https://mcp.example.com/admin"),
+            ("https://mcp.example.com/..", "https://mcp.example.com"),
+            ("https://mcp.example.com/a%2F..%2Fb", "https://mcp.example.com/a%2F..%2Fb"),
+        ])
+    func testCanonicalResourceURIs(_ input: String, _ expected: String) throws {
+        let canonical = try metadataDiscovery.canonicalResourceURI(from: URL(string: input)!)
+        #expect(canonical.absoluteString == expected)
+        // Canonicalizing is idempotent: a key canonicalizes to itself.
+        #expect(try metadataDiscovery.canonicalResourceURI(from: canonical) == canonical)
+    }
+
+    @Test("Percent-encoding normalization decodes unreserved characters and keeps a % without two hex digits")
+    func testPercentEncodingNormalizationKeepsMalformedEscapes() {
+        #expect(DefaultOAuthMetadataDiscovery.normalizingPercentEncodings(in: "/a%2e%2E") == "/a..")
+        #expect(DefaultOAuthMetadataDiscovery.normalizingPercentEncodings(in: "/a%2") == "/a%2")
+        #expect(DefaultOAuthMetadataDiscovery.normalizingPercentEncodings(in: "/a%zz%2f") == "/a%zz%2F")
+        #expect(DefaultOAuthMetadataDiscovery.normalizingPercentEncodings(in: "/plain") == "/plain")
+    }
+
+    // RFC 3986 §5.2.4 and its examples (§5.4).
+    @Test(
+        "Dot segments are removed as RFC 3986 removes them",
+        arguments: [
+            ("/a/b/c/./../../g", "/a/g"), ("mid/content=5/../6", "mid/6"), ("/../a", "/a"),
+            ("/a/..", "/"), ("/a/.", "/a/"), ("/.hidden/..x", "/.hidden/..x"), ("/mcp", "/mcp"),
+        ])
+    func testRemovingDotSegments(_ path: String, _ expected: String) {
+        #expect(DefaultOAuthMetadataDiscovery.removingDotSegments(from: path) == expected)
+    }
+
+    // RFC 3986 §6.2.2.1: only ASCII letters are lowercased, in the host's
+    // encoded (punycode) form.
+    @Test("An internationalized host gives one canonical URI in its Unicode and punycode spellings")
+    func testCanonicalResourceURIOfInternationalizedHost() throws {
+        let spellings = [
+            "https://Bücher.Example/mcp", "https://BÜCHER.example/mcp", "https://xn--bcher-kva.example/mcp",
+            "https://XN--BCHER-KVA.EXAMPLE/mcp",
+        ]
+        let keys = try Set(spellings.map { try metadataDiscovery.canonicalResourceURI(from: URL(string: $0)!) })
+        #expect(keys.map(\.absoluteString) == ["https://xn--bcher-kva.example/mcp"])
+    }
+
+    // User information, a query and a fragment can carry a password or a
+    // token; errors are logged, so they show none of them.
+    @Test(
+        "An endpoint error names the URL without user information, query or fragment",
+        arguments: [
+            "http://user:pw-secret@example.com/mcp?token=q-secret",
+            "https://user:pw-secret@mcp.example.com/mcp?token=q-secret#f-secret",
+            "https://mcp.example.com/mcp#access_token=f-secret",
+        ])
+    func testEndpointErrorsAreRedacted(endpoint: String) {
+        let error = #expect(throws: OAuthAuthorizationError.self) {
+            try OAuthURLValidator().validateHTTPSOrLoopback(URL(string: endpoint)!, context: "MCP endpoint")
+        }
+        for text in [error?.errorDescription ?? "", error?.url ?? "", error?.detail ?? "", "\(String(describing: error))"] {
+            #expect(!text.contains("pw-secret"), "\(text)")
+            #expect(!text.contains("q-secret"), "\(text)")
+            #expect(!text.contains("f-secret"), "\(text)")
+        }
+        let description = error?.errorDescription ?? ""
+        #expect(description.contains("example.com/mcp"))
+    }
+
+    @Test("Discovery URLs and the fallback issuer carry no user information")
+    func testDiscoveryURLsDropUserInformation() throws {
+        let endpoint = URL(string: "https://user:pw-secret@mcp.example.com/a%2Fb")!
+        #expect(
+            metadataDiscovery.protectedResourceMetadataURLs(for: endpoint).map(\.absoluteString) == [
+                "https://mcp.example.com/.well-known/oauth-protected-resource/a%2Fb",
+                "https://mcp.example.com/.well-known/oauth-protected-resource",
+            ])
+        #expect(try metadataDiscovery.authorizationServerFallbackIssuer(from: endpoint).absoluteString == "https://mcp.example.com")
+        let issuer = URL(string: "https://user:pw-secret@auth.example.com/tenant")!
+        let asURLs = metadataDiscovery.authorizationServerMetadataURLs(for: issuer).map(\.absoluteString)
+        #expect(asURLs == [
+            "https://auth.example.com/.well-known/oauth-authorization-server/tenant",
+            "https://auth.example.com/.well-known/openid-configuration/tenant",
+            "https://auth.example.com/tenant/.well-known/openid-configuration",
+        ])
+        #expect(asURLs.allSatisfy { !$0.contains("pw-secret") && !$0.contains("user") })
+    }
+
+    @Test("Protected resource matching collapses dot segments and %2e%2e directly without pre-canonicalization")
+    func testDirectProtectedResourceMatchesCollapsesDotSegments() {
+        let resource = URL(string: "https://mcp.example.com/mcp")!
+        #expect(!metadataDiscovery.protectedResourceMatches(
+            resource: resource, endpoint: URL(string: "https://mcp.example.com/mcp/../admin")!))
+        #expect(!metadataDiscovery.protectedResourceMatches(
+            resource: resource, endpoint: URL(string: "https://mcp.example.com/mcp/%2e%2e/admin")!))
+        #expect(!metadataDiscovery.protectedResourceMatches(
+            resource: resource, endpoint: URL(string: "https://mcp.example.com/mcp/%2E%2E/admin")!))
+        #expect(metadataDiscovery.protectedResourceMatches(
+            resource: resource, endpoint: URL(string: "https://mcp.example.com/mcp/./sub")!))
+        #expect(metadataDiscovery.protectedResourceMatches(
+            resource: URL(string: "https://mcp.example.com/mcp/./")!,
+            endpoint: URL(string: "https://mcp.example.com/mcp/sub")!))
+    }
+
+    @Test("Hostless https:/// URIs are rejected by canonicalResourceURI, discovery URLs, and protectedResourceMatches")
+    func testHostlessHTTPSRejected() {
+        let hostless = URL(string: "https:///mcp")!
+        #expect(throws: OAuthAuthorizationError.self) {
+            _ = try metadataDiscovery.canonicalResourceURI(from: hostless)
+        }
+        #expect(metadataDiscovery.protectedResourceMetadataURLs(for: hostless).isEmpty)
+        #expect(metadataDiscovery.authorizationServerMetadataURLs(for: hostless).isEmpty)
+        #expect(!metadataDiscovery.protectedResourceMatches(resource: hostless, endpoint: hostless))
+        #expect(!DefaultOAuthMetadataDiscovery.isSecureOAuthScheme(scheme: "https", host: ""))
+    }
+
+    // RFC 9728 §3.3: the authorizer compares the metadata's resource with the
+    // endpoint after canonicalizing both.
+    @Test(
+        "A metadata resource matches the endpoint in any spelling of the same canonical URI",
+        arguments: [
+            ("https://mcp.example.com/mcp/", "https://mcp.example.com/mcp", true),
+            ("https://mcp.example.com:443/mcp", "https://mcp.example.com/mcp", true),
+            ("HTTPS://MCP.EXAMPLE.COM/mcp", "https://mcp.example.com/mcp", true),
+            ("https://mcp.example.com/mcp", "https://mcp.example.com:443/mcp/", true),
+            ("https://mcp.example.com/", "https://mcp.example.com/mcp", true),
+            ("https://mcp.example.com:8443/mcp", "https://mcp.example.com/mcp", false),
+            ("https://mcp.example.com/mcp/", "https://mcp.example.com/mcp2", false),
+            // %2F is not a path separator.
+            ("https://mcp.example.com/a%2Fb", "https://mcp.example.com/a/b/mcp", false),
+            ("https://mcp.example.com/mcp", "https://mcp.example.com/mcp%2Fadmin", false),
+            ("https://mcp.example.com/a%2fb", "https://mcp.example.com/a%2Fb/mcp", true),
+            // Dot segments are removed before the prefix match.
+            ("https://mcp.example.com/mcp/", "https://mcp.example.com/mcp/../admin", false),
+            ("https://mcp.example.com/mcp", "https://mcp.example.com/mcp/./tools", true),
+        ])
+    func testCanonicalProtectedResourceMatching(resource: String, endpoint: String, matches: Bool) throws {
+        let canonicalResource = try metadataDiscovery.canonicalResourceURI(from: URL(string: resource)!)
+        let canonicalEndpoint = try metadataDiscovery.canonicalResourceURI(from: URL(string: endpoint)!)
+        #expect(
+            metadataDiscovery.protectedResourceMatches(resource: canonicalResource, endpoint: canonicalEndpoint)
+                == matches)
+    }
+
     @Test("Protected resource matching allows same-origin parent resource")
     func testProtectedResourceMatchingParentResource() {
         let resource = URL(string: "https://mcp.example.com")!
@@ -267,6 +433,97 @@ struct OAuthAuthorizationTests {
                 expiresIn: 0
             )
         }
+    }
+
+    /// The `iat` and `exp` claims of an assertion, decoded as JSON integers.
+    private struct NumericDateClaims: Decodable, Equatable {
+        let iat: Int64
+        let exp: Int64
+    }
+
+    private static func makeAssertion(issuedAt: Date, expiresIn: TimeInterval) throws -> String {
+        try OAuthConfiguration.makePrivateKeyJWTAssertion(
+            clientID: "test-client",
+            tokenEndpoint: URL(string: "https://auth.example.com/token")!,
+            privateKeyPEM: testPrivateKeyPEM,
+            issuedAt: issuedAt,
+            expiresIn: expiresIn
+        )
+    }
+
+    /// The decoded `iat` and `exp` claims, and the payload JSON text.
+    private static func numericDateClaims(of assertion: String) throws -> (NumericDateClaims, String) {
+        let parts = assertion.split(separator: ".")
+        try #require(parts.count == 3)
+        let payload = try #require(decodeBase64URL(parts[1]))
+        let claims = try JSONDecoder().decode(NumericDateClaims.self, from: payload)
+        return (claims, String(decoding: payload, as: UTF8.self))
+    }
+
+    private static func isInvalidLifetime(_ error: any Error, _ lifetime: TimeInterval) -> Bool {
+        guard case .invalidLifetime(let reported) = error as? OAuthConfiguration.PrivateKeyJWTAssertionError
+        else { return false }
+        return reported == lifetime || (reported.isNaN && lifetime.isNaN)
+    }
+
+    @Test(
+        "private_key_jwt helper rejects a lifetime that is not finite or not an Int64",
+        arguments: [
+            TimeInterval.infinity, -.infinity, .nan, 1e300, .greatestFiniteMagnitude, 1e19,
+        ])
+    func testPrivateKeyJWTAssertionRejectsUnrepresentableLifetime(lifetime: TimeInterval) {
+        #expect {
+            _ = try Self.makeAssertion(issuedAt: Date(timeIntervalSince1970: 1_700_000_000), expiresIn: lifetime)
+        } throws: { error in
+            Self.isInvalidLifetime(error, lifetime)
+        }
+    }
+
+    @Test("private_key_jwt helper rejects a lifetime whose exp overflows Int64")
+    func testPrivateKeyJWTAssertionRejectsOverflowingExpiration() throws {
+        // 2^59 + 2^58 seconds: a multiple of 128, so `Date` keeps it exactly.
+        let issuedAt = Date(timeIntervalSince1970: 864_691_128_455_135_232)
+
+        // 7 × 2^60 seconds: iat + lifetime still fits in Int64.
+        let (claims, _) = try Self.numericDateClaims(
+            of: Self.makeAssertion(issuedAt: issuedAt, expiresIn: 8_070_450_532_247_928_832))
+        #expect(claims == NumericDateClaims(iat: 864_691_128_455_135_232, exp: 8_935_141_660_703_064_064))
+
+        // 15 × 2^59 seconds is an Int64, but iat + lifetime is not.
+        let lifetime: TimeInterval = 8_646_911_284_337_852_416
+        #expect {
+            _ = try Self.makeAssertion(issuedAt: issuedAt, expiresIn: lifetime)
+        } throws: { error in
+            Self.isInvalidLifetime(error, lifetime)
+        }
+    }
+
+    // The error's value is the TimeInterval, not the Date: describing a NaN
+    // date traps on Linux.
+    @Test(
+        "private_key_jwt helper rejects an issuedAt without an Int64 NumericDate",
+        arguments: [TimeInterval.infinity, -.infinity, .nan, 1e300, -1e300, 1e19])
+    func testPrivateKeyJWTAssertionRejectsUnrepresentableIssuedAt(seconds: TimeInterval) {
+        #expect {
+            _ = try Self.makeAssertion(issuedAt: Date(timeIntervalSince1970: seconds), expiresIn: 300)
+        } throws: { error in
+            guard case .invalidValue(let value, _) = error as? EncodingError else { return false }
+            return value is TimeInterval
+        }
+    }
+
+    // 2038-01-19T03:14:08Z (one second past Int32.max, where a 32-bit `Int`
+    // such as watchOS's overflows) and 2100-01-01T00:00:00Z.
+    @Test(
+        "private_key_jwt helper writes iat and exp after 2038-01-19 as Int64 JSON numbers",
+        arguments: [Int64(2_147_483_648), 4_102_444_800])
+    func testPrivateKeyJWTAssertionNumericDatesAfter2038(issuedAt: Int64) throws {
+        let assertion = try Self.makeAssertion(
+            issuedAt: Date(timeIntervalSince1970: TimeInterval(issuedAt)), expiresIn: 300.9)
+        let (claims, payload) = try Self.numericDateClaims(of: assertion)
+        #expect(claims == NumericDateClaims(iat: issuedAt, exp: issuedAt + 300))
+        #expect(payload.contains(#""iat":\#(issuedAt)"#), "\(payload)")
+        #expect(payload.contains(#""exp":\#(issuedAt + 300)"#), "\(payload)")
     }
 
     // MARK: - WWW-Authenticate Parser Edge Cases
@@ -465,113 +722,181 @@ struct OAuthAuthorizationTests {
         #expect(!isValid, "Whitespace-only token_type must not be accepted as Bearer")
     }
 
-    // MARK: - InMemoryTokenStorage
+    // MARK: - InMemoryOAuthTokenStorage
 
-    @Test("InMemoryTokenStorage save and load round-trip")
+    private static func storedToken(_ value: String, scopes: Set<String> = []) -> OAuthAccessToken {
+        OAuthAccessToken(
+            value: value, tokenType: "Bearer", expiresAt: nil, scopes: scopes, authorizationServer: nil,
+            refreshToken: nil)
+    }
+
+    @Test("InMemoryOAuthTokenStorage save and load round-trip")
     func testTokenStorageSaveAndLoad() {
-        let storage = InMemoryTokenStorage()
-        #expect(storage.load() == nil)
+        let resource = URL(string: "https://mcp.example.com/mcp")!
+        let storage = InMemoryOAuthTokenStorage()
+        #expect(storage.load(for: resource) == nil)
 
-        let token = OAuthAccessToken(
-            value: "access-123",
-            tokenType: "Bearer",
-            expiresAt: nil,
-            scopes: ["read"],
-            authorizationServer: nil,
-            refreshToken: nil
-        )
-        storage.save(token)
+        storage.save(Self.storedToken("access-123", scopes: ["read"]), for: resource)
 
-        let loaded = storage.load()
+        let loaded = storage.load(for: resource)
         #expect(loaded?.value == "access-123")
         #expect(loaded?.tokenType == "Bearer")
         #expect(loaded?.scopes == Set(["read"]))
     }
 
-    @Test("InMemoryTokenStorage clear removes stored token")
+    @Test("InMemoryOAuthTokenStorage clear removes stored token")
     func testTokenStorageClear() {
-        let storage = InMemoryTokenStorage()
-        let token = OAuthAccessToken(
-            value: "access-456",
-            tokenType: "Bearer",
-            expiresAt: nil,
-            scopes: [],
-            authorizationServer: nil,
-            refreshToken: nil
-        )
-        storage.save(token)
-        #expect(storage.load() != nil)
+        let resource = URL(string: "https://mcp.example.com/mcp")!
+        let storage = InMemoryOAuthTokenStorage()
+        storage.save(Self.storedToken("access-456"), for: resource)
+        #expect(storage.load(for: resource) != nil)
 
-        storage.clear()
-        #expect(storage.load() == nil)
+        storage.clear(for: resource)
+        #expect(storage.load(for: resource) == nil)
     }
 
-    @Test("InMemoryTokenStorage save overwrites previous token")
+    @Test("InMemoryOAuthTokenStorage save overwrites previous token")
     func testTokenStorageSaveOverwrites() {
-        let storage = InMemoryTokenStorage()
-        let first = OAuthAccessToken(
-            value: "first",
-            tokenType: "Bearer",
-            expiresAt: nil,
-            scopes: [],
-            authorizationServer: nil,
-            refreshToken: nil
-        )
-        let second = OAuthAccessToken(
-            value: "second",
-            tokenType: "Bearer",
-            expiresAt: nil,
-            scopes: [],
-            authorizationServer: nil,
-            refreshToken: nil
-        )
-        storage.save(first)
-        storage.save(second)
+        let resource = URL(string: "https://mcp.example.com/mcp")!
+        let storage = InMemoryOAuthTokenStorage()
+        storage.save(Self.storedToken("first"), for: resource)
+        storage.save(Self.storedToken("second"), for: resource)
 
-        #expect(storage.load()?.value == "second")
+        #expect(storage.load(for: resource)?.value == "second")
+    }
+
+    @Test("In-memory storage keeps one token per resource")
+    func testTokenStorageKeepsOneTokenPerResource() {
+        let a = URL(string: "https://a.example.com/mcp")!
+        let b = URL(string: "https://b.example.com/mcp")!
+        let storage = InMemoryOAuthTokenStorage()
+        storage.save(Self.storedToken("token-a"), for: a)
+        storage.save(Self.storedToken("token-b"), for: b)
+
+        #expect(storage.load(for: a)?.value == "token-a")
+        #expect(storage.load(for: b)?.value == "token-b")
+        #expect(storage.load(for: URL(string: "https://c.example.com/mcp")!) == nil)
+    }
+
+    @Test("Clearing one resource leaves the others")
+    func testTokenStorageClearsOneResource() {
+        let a = URL(string: "https://a.example.com/mcp")!
+        let b = URL(string: "https://b.example.com/mcp")!
+        let storage = InMemoryOAuthTokenStorage()
+        storage.save(Self.storedToken("token-a"), for: a)
+        storage.save(Self.storedToken("token-b"), for: b)
+
+        storage.clear(for: a)
+        // Clearing a resource without a token is not an error.
+        storage.clear(for: URL(string: "https://c.example.com/mcp")!)
+
+        #expect(storage.load(for: a) == nil)
+        #expect(storage.load(for: b)?.value == "token-b")
+    }
+
+    @Test("In-memory token storage is safe from several tasks")
+    func testTokenStorageIsThreadSafe() async {
+        let storage = InMemoryOAuthTokenStorage()
+        let resources = [URL(string: "https://a.example.com/mcp")!, URL(string: "https://b.example.com/mcp")!]
+        await withTaskGroup(of: Void.self) { group in
+            for index in 0..<200 {
+                group.addTask {
+                    let resource = resources[index % 2]
+                    if index.isMultiple(of: 3) {
+                        storage.clear(for: resource)
+                    } else {
+                        storage.save(Self.storedToken("\(index)"), for: resource)
+                    }
+                    _ = storage.load(for: resource)
+                }
+            }
+        }
+        // Each resource keeps only tokens saved for it.
+        for (offset, resource) in resources.enumerated() {
+            if let value = storage.load(for: resource)?.value {
+                #expect(Int(value).map { $0 % 2 } == offset)
+            }
+        }
+    }
+
+    /// Keeps tokens as JSON, as a store backed by the Keychain does.
+    private actor JSONTokenStorage: OAuthTokenStorage {
+        private var stored: [URL: Data] = [:]
+
+        func save(_ token: OAuthAccessToken, for resource: URL) throws {
+            stored[resource] = try JSONEncoder().encode(token)
+        }
+
+        func load(for resource: URL) throws -> OAuthAccessToken? {
+            try stored[resource].map { try JSONDecoder().decode(OAuthAccessToken.self, from: $0) }
+        }
+
+        func clear(for resource: URL) {
+            stored[resource] = nil
+        }
+    }
+
+    @Test("An actor conforms to OAuthTokenStorage")
+    func testActorTokenStorage() async throws {
+        let resource = URL(string: "https://mcp.example.com/mcp")!
+        let storage: any OAuthTokenStorage = JSONTokenStorage()
+        try await storage.save(Self.storedToken("access-789", scopes: ["read"]), for: resource)
+        let loaded = try await storage.load(for: resource)
+        #expect(loaded?.value == "access-789")
+        #expect(loaded?.scopes == ["read"])
+        try await storage.clear(for: resource)
+        #expect(try await storage.load(for: resource) == nil)
+
+        // The authorizer takes it, and finds a token stored for its endpoint.
+        try await storage.save(Self.storedToken("persisted"), for: resource)
+        let authorizer = OAuthAuthorizer(
+            configuration: OAuthConfiguration(authentication: .none(clientID: "client")), tokenStorage: storage)
+        let headers = try await authorizer.authorizationHeaders(for: resource, method: "POST")
+        #expect(headers["Authorization"] == "Bearer persisted")
     }
 
     // MARK: - Proactive Token Refresh
 
-    @Test("prepareAuthorization does nothing when proactiveRefreshWindowSeconds is zero")
+    @Test("prepare does nothing when proactiveRefreshWindowSeconds is zero")
     func testPrepareAuthorizationSkipsWhenWindowIsZero() async throws {
-        let storage = InMemoryTokenStorage()
+        let endpoint = URL(string: "https://example.com/mcp")!
+        let storage = InMemoryOAuthTokenStorage()
         // Token expires in 50 s — within a large proactive window but not within the 30 s default skew.
-        storage.save(OAuthAccessToken(
-            value: "original-token",
-            tokenType: "Bearer",
-            expiresAt: Date().addingTimeInterval(50),
-            scopes: [],
-            authorizationServer: nil,
-            refreshToken: "some-refresh-token"
-        ))
+        storage.save(
+            OAuthAccessToken(
+                value: "original-token",
+                tokenType: "Bearer",
+                expiresAt: Date().addingTimeInterval(50),
+                scopes: [],
+                authorizationServer: nil,
+                refreshToken: "some-refresh-token"
+            ), for: endpoint)
         let config = OAuthConfiguration(
             authentication: .none(clientID: "client"),
             proactiveRefreshWindowSeconds: 0
         )
         let authorizer = OAuthAuthorizer(configuration: config, tokenStorage: storage)
 
-        try await authorizer.prepareAuthorization(
-            for: URL(string: "https://example.com/mcp")!,
-            session: .shared
-        )
+        try await authorizer.prepare(for: endpoint, session: .shared)
 
         // Token must be unchanged — proactive refresh is disabled.
-        #expect(storage.load()?.value == "original-token")
+        #expect(storage.load(for: endpoint)?.value == "original-token")
     }
 
-    @Test("prepareAuthorization does nothing without cached authorization server metadata")
+    @Test("prepare does nothing without cached authorization server metadata")
     func testPrepareAuthorizationSkipsWithoutCachedASMetadata() async throws {
-        let storage = InMemoryTokenStorage()
+        let endpoint = URL(string: "https://example.com/mcp")!
+        let storage = InMemoryOAuthTokenStorage()
         // Token expires in 50 s — within the 400 s proactive window.
-        storage.save(OAuthAccessToken(
-            value: "original-token",
-            tokenType: "Bearer",
-            expiresAt: Date().addingTimeInterval(50),
-            scopes: [],
-            authorizationServer: nil,
-            refreshToken: "some-refresh-token"
-        ))
+        storage.save(
+            OAuthAccessToken(
+                value: "original-token",
+                tokenType: "Bearer",
+                expiresAt: Date().addingTimeInterval(50),
+                scopes: [],
+                authorizationServer: nil,
+                refreshToken: "some-refresh-token"
+            ), for: endpoint)
         let config = OAuthConfiguration(
             authentication: .none(clientID: "client"),
             proactiveRefreshWindowSeconds: 400
@@ -579,13 +904,10 @@ struct OAuthAuthorizationTests {
         // No handleChallenge call → authorizationServerMetadata remains nil.
         let authorizer = OAuthAuthorizer(configuration: config, tokenStorage: storage)
 
-        try await authorizer.prepareAuthorization(
-            for: URL(string: "https://example.com/mcp")!,
-            session: .shared
-        )
+        try await authorizer.prepare(for: endpoint, session: .shared)
 
         // Token must be unchanged — refresh requires cached AS metadata.
-        #expect(storage.load()?.value == "original-token")
+        #expect(storage.load(for: endpoint)?.value == "original-token")
     }
 
     // MARK: - WWW-Authenticate Bare Scheme Detection
@@ -662,38 +984,38 @@ struct OAuthAuthorizationTests {
     }
 
     @Test("BearerTokenValidator allows valid token with nil audience (opaque token)")
-    func testBearerValidatorNilAudienceAllows() {
+    func testBearerValidatorNilAudienceAllows() async {
         let validator = makeBearerValidator { _, _, _ in
             .valid(BearerTokenInfo(audience: nil))
         }
-        let result = validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
+        let result = await validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
         #expect(result == nil)
     }
 
     @Test("BearerTokenValidator allows token with matching audience")
-    func testBearerValidatorMatchingAudienceAllows() {
+    func testBearerValidatorMatchingAudienceAllows() async {
         let validator = makeBearerValidator { _, _, _ in
             .valid(BearerTokenInfo(audience: ["https://api.example.com"]))
         }
-        let result = validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
+        let result = await validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
         #expect(result == nil)
     }
 
     @Test("BearerTokenValidator allows token when one aud entry matches")
-    func testBearerValidatorOneOfMultipleAudienceMatches() {
+    func testBearerValidatorOneOfMultipleAudienceMatches() async {
         let validator = makeBearerValidator { _, _, _ in
             .valid(BearerTokenInfo(audience: ["https://other.example.com", "https://api.example.com"]))
         }
-        let result = validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
+        let result = await validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
         #expect(result == nil)
     }
 
     @Test("BearerTokenValidator returns 401 invalid_token when audience does not match")
-    func testBearerValidatorAudienceMismatchReturns401() {
+    func testBearerValidatorAudienceMismatchReturns401() async {
         let validator = makeBearerValidator { _, _, _ in
             .valid(BearerTokenInfo(audience: ["https://other.example.com"]))
         }
-        let result = validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
+        let result = await validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
         #expect(result?.statusCode == 401)
         let challenge = result?.headers[HTTPHeaderName.wwwAuthenticate]
         #expect(challenge?.contains("error=\"invalid_token\"") == true)
@@ -701,12 +1023,12 @@ struct OAuthAuthorizationTests {
     }
 
     @Test("BearerTokenValidator returns 401 invalid_token when token is expired")
-    func testBearerValidatorExpiredTokenReturns401() {
+    func testBearerValidatorExpiredTokenReturns401() async {
         let pastDate = Date(timeIntervalSinceNow: -3600)
         let validator = makeBearerValidator { _, _, _ in
             .valid(BearerTokenInfo(expiresAt: pastDate))
         }
-        let result = validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
+        let result = await validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
         #expect(result?.statusCode == 401)
         let challenge = result?.headers[HTTPHeaderName.wwwAuthenticate]
         #expect(challenge?.contains("error=\"invalid_token\"") == true)
@@ -714,23 +1036,23 @@ struct OAuthAuthorizationTests {
     }
 
     @Test("BearerTokenValidator allows token that has not yet expired")
-    func testBearerValidatorNonExpiredTokenAllows() {
+    func testBearerValidatorNonExpiredTokenAllows() async {
         let futureDate = Date(timeIntervalSinceNow: 3600)
         let validator = makeBearerValidator { _, _, _ in
             .valid(BearerTokenInfo(expiresAt: futureDate))
         }
-        let result = validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
+        let result = await validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
         #expect(result == nil)
     }
 
     @Test("BearerTokenValidator checks expiry before audience")
-    func testBearerValidatorExpiryCheckedBeforeAudience() {
+    func testBearerValidatorExpiryCheckedBeforeAudience() async {
         let pastDate = Date(timeIntervalSinceNow: -1)
         let validator = makeBearerValidator { _, _, _ in
             // Expired token but matching audience — expiry should win
             .valid(BearerTokenInfo(audience: ["https://api.example.com"], expiresAt: pastDate))
         }
-        let result = validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
+        let result = await validator.validate(makeRequest(authorization: "Bearer tok"), context: makeContext())
         #expect(result?.statusCode == 401)
         let challenge = result?.headers[HTTPHeaderName.wwwAuthenticate]
         #expect(challenge?.contains("Token has expired") == true)

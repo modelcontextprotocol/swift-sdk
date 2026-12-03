@@ -447,8 +447,9 @@ extension Client {
         guard let content = result.contents.first(where: { $0.uri == uri }) ?? result.contents.first else {
             throw SkillVerificationError(.unreadable, uri: uri, message: "\(uri) returned no content")
         }
-        if let text = content.text { return Data(text.utf8) }
-        if let blob = content.blob, let data = Data(base64Encoded: blob) { return data }
-        throw SkillVerificationError(.unreadable, uri: uri, message: "\(uri) returned no text or blob")
+        switch content.body {
+        case .text(let text): return Data(text.utf8)
+        case .blob(let data): return data
+        }
     }
 }

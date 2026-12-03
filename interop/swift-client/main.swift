@@ -216,8 +216,8 @@ struct Battery: Sendable {
             await check(id) {
                 let result = try await callTool(name)
                 try require(kinds(result.content) == [kind], "kinds \(kinds(result.content))")
-                if case .image(let data, let mime, _, _) = result.content[0] { return "\(mime), \(data.count) b64" }
-                if case .audio(let data, let mime, _, _) = result.content[0] { return "\(mime), \(data.count) b64" }
+                if case .image(let data, let mime, _, _) = result.content[0] { return "\(mime), \(data.count) bytes" }
+                if case .audio(let data, let mime, _, _) = result.content[0] { return "\(mime), \(data.count) bytes" }
                 if case .resource(let resource, _, _) = result.content[0] { return resource.uri }
                 return kind
             }
@@ -300,13 +300,13 @@ struct Battery: Sendable {
         }
         await check("resource-static-text") {
             let contents = try await client.readResource(uri: "test://static-text").contents
-            try require(contents.first?.text?.isEmpty == false, "no text")
-            return contents[0].text!
+            guard case .text(let text)? = contents.first?.body, !text.isEmpty else { throw Failure("no text") }
+            return text
         }
         await check("resource-static-binary") {
             let contents = try await client.readResource(uri: "test://static-binary").contents
-            try require(contents.first?.blob?.isEmpty == false, "no blob")
-            return "\(contents[0].mimeType ?? "?"), \(contents[0].blob!.count) b64"
+            guard case .blob(let data)? = contents.first?.body, !data.isEmpty else { throw Failure("no blob") }
+            return "\(contents[0].mimeType ?? "?"), \(data.count) bytes"
         }
         await check("resource-templates-list") {
             let templates = try await client.listResourceTemplates().templates.map(\.uriTemplate)
@@ -315,8 +315,10 @@ struct Battery: Sendable {
         }
         await check("resource-template-read") {
             let contents = try await client.readResource(uri: "test://template/42/data").contents
-            try require(contents.first?.text?.contains("42") == true, "text \(contents.first?.text ?? "nil")")
-            return contents[0].text!
+            guard case .text(let text)? = contents.first?.body, text.contains("42") else {
+                throw Failure("body \(contents.first.map { "\($0.body)" } ?? "nil")")
+            }
+            return text
         }
         await check("unknown-resource") {
             do {

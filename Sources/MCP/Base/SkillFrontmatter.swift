@@ -547,8 +547,7 @@ enum SkillFrontmatter {
 
     /// Whether two frontmatter objects have the same JSON content: numbers
     /// compare by value (`1` and `1.0` are equal), key order does not matter,
-    /// and a `data:` URL string equals the ``Value/data(mimeType:_:)`` it
-    /// decodes to.
+    /// and strings compare as strings.
     static func matches(_ lhs: [String: Value], _ rhs: [String: Value]) -> Bool {
         equivalent(.object(lhs), .object(rhs))
     }
@@ -561,10 +560,6 @@ enum SkillFrontmatter {
         case (.double(let a), .double(let b)): return a == b
         case (.int(let a), .double(let b)), (.double(let b), .int(let a)): return Double(a) == b
         case (.string(let a), .string(let b)): return a == b
-        case (.data(let m1, let d1), .data(let m2, let d2)): return m1 == m2 && d1 == d2
-        case (.data(let mimeType, let data), .string(let string)), (.string(let string), .data(let mimeType, let data)):
-            guard let (parsedType, parsedData) = Data.parseDataURL(string) else { return false }
-            return parsedType == mimeType && parsedData == data
         case (.array(let a), .array(let b)):
             return a.count == b.count && zip(a, b).allSatisfy { equivalent($0, $1) }
         case (.object(let a), .object(let b)):

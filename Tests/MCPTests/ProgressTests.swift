@@ -72,6 +72,39 @@ struct ProgressTests {
         #expect(set.count == 2)
     }
 
+    @Test("String tokens with different scalars are different tokens, also when canonically equivalent")
+    func testProgressTokenCanonicallyEquivalentStringsDiffer() {
+        for (first, second) in IDTests.canonicallyEquivalentPairs {
+            #expect(first == second, "the pair must be canonically equivalent")
+            #expect(ProgressToken.string(first) != ProgressToken.string(second))
+            #expect(Set([ProgressToken.string(first), ProgressToken.string(second)]).count == 2)
+            // By assignment: a literal with keys that are equal traps.
+            var progress: [ProgressToken: String] = [:]
+            progress[.string(first)] = "first"
+            progress[.string(second)] = "second"
+            #expect(progress.count == 2)
+            #expect(progress[.string(first)] == "first")
+            #expect(progress[.string(second)] == "second")
+        }
+    }
+
+    @Test("Equal tokens hash alike; a string and an integer with the same text differ")
+    func testProgressTokenEqualTokensHashAlike() {
+        let spelled = ProgressToken.string("e\u{301}")
+        let built = ProgressToken.string(String(decoding: Array("e\u{301}".utf16), as: UTF16.self))
+        #expect(spelled == built)
+        #expect(spelled.hashValue == built.hashValue)
+        #expect(ProgressToken.string("1") != .integer(1))
+        #expect(Set([ProgressToken.string("1"), .integer(1)]).count == 2)
+        #expect(ProgressToken.integer(7).hashValue == ProgressToken.integer(7).hashValue)
+        #if canImport(ObjectiveC)
+            let native = "r\u{E9}q-\u{212A}"
+            let bridged = NSString(string: native) as String
+            #expect(ProgressToken.string(native) == .string(bridged))
+            #expect(ProgressToken.string(native).hashValue == ProgressToken.string(bridged).hashValue)
+        #endif
+    }
+
     // MARK: - RequestMeta Tests
 
     @Test("RequestMeta empty initialization")

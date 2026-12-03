@@ -200,10 +200,9 @@ public struct UIResourceMeta: Hashable, Codable, Sendable {
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            // As written: a `data:` URL stays a string.
             func strings(_ key: CodingKeys) -> [String]? {
-                ((try? container.decodeIfPresent([Value.Preserved].self, forKey: key)) ?? nil)?
-                    .compactMap(\.value.stringValue)
+                ((try? container.decodeIfPresent([Value].self, forKey: key)) ?? nil)?
+                    .compactMap(\.stringValue)
             }
             connectDomains = strings(.connectDomains)
             resourceDomains = strings(.resourceDomains)
@@ -348,9 +347,8 @@ public struct ToolUIMeta: Hashable, Codable, Sendable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         resourceUri = (try? container.decodeIfPresent(String.self, forKey: .resourceUri)) ?? nil
-        // As written: a `data:` URL stays a string.
-        visibility = ((try? container.decodeIfPresent([Value.Preserved].self, forKey: .visibility)) ?? nil)?
-            .compactMap(\.value.stringValue).map(Visibility.init(rawValue:))
+        visibility = ((try? container.decodeIfPresent([Value].self, forKey: .visibility)) ?? nil)?
+            .compactMap(\.stringValue).map(Visibility.init(rawValue:))
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -441,7 +439,7 @@ private enum UIMetaField {
 
     static func write<T: Codable>(_ newValue: T?, keys: [String], into meta: inout Metadata?) {
         var fields = meta?.fields ?? [:]
-        if let newValue, let encoded = (try? Value.preservingStrings(newValue))?.objectValue {
+        if let newValue, let encoded = (try? Value(newValue))?.objectValue {
             var ui = fields[key]?.objectValue ?? [:]
             for known in keys { ui[known] = nil }
             ui.merge(encoded) { _, new in new }

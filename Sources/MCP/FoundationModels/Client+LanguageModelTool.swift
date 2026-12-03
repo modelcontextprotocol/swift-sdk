@@ -123,7 +123,7 @@ import Foundation
                     case .audio(_, let mimeType, _, _):
                         others.append("[audio: \(mimeType)]")
                     case .resource(let resource, _, _):
-                        if let text = resource.text {
+                        if case .text(let text) = resource.body {
                             texts.append(text)
                         } else {
                             others.append("[resource: \(resource.uri)]")
@@ -187,7 +187,7 @@ import Foundation
                     do {
                         tools.append(try LanguageModelTool(tool, client: self, approval: approval))
                     } catch {
-                        await logger?.warning(
+                        logger?.warning(
                             "A tool is not offered to the language model: its input schema cannot be converted",
                             metadata: [
                                 "tool": "\(MCPRequestHeaders.sanitized(tool.name))",

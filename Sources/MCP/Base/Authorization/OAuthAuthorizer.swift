@@ -1,154 +1,170 @@
 import Foundation
+import Synchronization
 
 #if canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
 
-
 // MARK: - HTTPClientAuthorizer Protocol
 
-/// Abstraction used by ``HTTPClientTransport`` to handle OAuth authorization challenges.
+/// The authorization that ``HTTPClientTransport`` applies to its requests.
 ///
-/// Implement this protocol to provide custom token acquisition strategies,
-/// or use the built-in ``OAuthAuthorizer`` for a full OAuth 2.1 implementation.
+/// Use the built-in ``OAuthAuthorizer`` for MCP authorization (OAuth 2.1), or
+/// implement this protocol for another token source. A class, a struct or an actor
+/// can conform; an actor declares ``maxAuthorizationAttempts`` `nonisolated`.
 ///
-/// ``HTTPClientTransport`` calls these methods automatically when it receives
-/// `401 Unauthorized` or `403 Forbidden` responses from the server.
-public protocol HTTPClientAuthorizer: AnyObject, Sendable {
-    /// The maximum number of authorization retries permitted for a single request.
+/// For each POST and each GET stream, the transport requires its endpoint to be
+/// `https`, or `http` on a loopback host, without a fragment, and otherwise fails
+/// the request with ``MCPError/transportError(_:)`` wrapping
+/// ``OAuthAuthorizationError/insecureOAuthEndpoint(context:url:)``
+/// (``OAuthAuthorizationError/invalidResourceURI(_:)`` for a fragment) before it
+/// calls the authorizer. Then it calls ``prepare(for:session:)``, builds the
+/// request, runs its `requestModifier`, checks the final URL in the same way, and
+/// sets the headers of
+/// ``authorizationHeaders(for:method:)``. It passes the headers of every response to
+/// ``didReceiveResponse(headers:for:)``. On a `401` or `403` it calls
+/// ``handleChallenge(_:session:)`` and retries the request while the result says
+/// so, up to ``maxAuthorizationAttempts`` total attempts (the initial request plus
+/// up to `maxAuthorizationAttempts - 1` retries).
+///
+/// The transport follows redirects. For a redirect to the same origin (scheme, host
+/// and port) it calls ``authorizationHeaders(for:method:)`` again, with the target URL
+/// and the method of the redirected request, while the request is in flight; the
+/// redirected request has no `Authorization` when that call returns none. That call
+/// is part of the request: its time counts against
+/// ``Client/Configuration/discoveryTimeout``, and cancelling the request cancels it.
+/// An error it throws stops the redirect and fails the request like any other error
+/// of the authorizer. A redirect to another origin gets no credentials, and neither
+/// does any later hop, one back to the origin included; a `401` or `403` it leads to
+/// is not passed to ``handleChallenge(_:session:)``: the request fails with
+/// ``OAuthAuthorizationError/protectedResourceMismatch(expected:actual:)``.
+///
+/// Requests of one transport run concurrently, so these methods are called from
+/// several tasks at once. An error thrown by any of them fails the request with
+/// ``MCPError/transportError(_:)``; a `CancellationError` is thrown as is.
+///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization
+public protocol HTTPClientAuthorizer: Sendable {
+    /// The maximum number of total attempts ``HTTPClientTransport`` makes for one
+    /// request, including the initial attempt (`1` allows no non-nonce retry; `3`
+    /// allows the initial attempt plus up to `2` retries).
     ///
-    /// ``HTTPClientTransport`` will not call ``handleChallenge(statusCode:headers:endpoint:operationKey:session:)``
-    /// more than this many times for a single outgoing request.
+    /// A retry that ``HTTPChallengeResult/isDPoPNonceRetry`` marks is not counted.
     var maxAuthorizationAttempts: Int { get }
 
-    /// Validates that the MCP endpoint URL satisfies the security requirements for OAuth.
+    /// Prepares the authorization of a request to `endpoint`, before the request is built.
     ///
-    /// Called once before the first request is sent. Throw ``OAuthAuthorizationError/insecureOAuthEndpoint(context:url:)``
-    /// if the URL does not meet the requirements (e.g., non-HTTPS non-loopback).
-    /// - Parameter endpoint: The MCP endpoint URL to validate.
-    func validateEndpointSecurity(for endpoint: URL) throws
+    /// Renew a token here that is about to expire. The request fails with an error
+    /// thrown here; an implementation that renews ahead of time ignores a failed
+    /// renewal, and the `401` path recovers.
+    ///
+    /// The transport checks `endpoint` first: it refuses to authorize requests to an
+    /// endpoint that is neither `https` nor `http` on a loopback host, or that has a
+    /// fragment, and fails them without calling this method, so an implementation
+    /// doesn't repeat the check. The default does nothing.
+    ///
+    /// - Parameters:
+    ///   - endpoint: The MCP endpoint the request goes to.
+    ///   - session: The `URLSession` for token requests.
+    /// - Throws: An error of the implementation, which fails the request.
+    func prepare(for endpoint: URL, session: URLSession) async throws
 
-    /// Returns the headers that authorize a request, if a valid token is available.
+    /// Returns the headers that authorize a request, empty when no valid token is available.
     ///
-    /// ``HTTPClientTransport`` calls this for every request, after its
-    /// `requestModifier`, with the final URL and method; the returned headers
-    /// replace any of the same name.
+    /// Called for every request, after the `requestModifier`, with the final URL and
+    /// method, and for each redirect of it to the same origin, with the target URL and
+    /// the method of the redirected request. The returned headers replace any of the
+    /// same name.
     ///
     /// - Parameters:
     ///   - url: The request URL.
     ///   - method: The HTTP method, such as `POST` or `GET`.
-    /// - Returns: `Authorization` (`Bearer <token>` or `DPoP <token>`) and, for
-    ///   a DPoP-bound token, a `DPoP` proof; empty if no valid token is cached.
-    func authorizationHeaders(for url: URL, method: String) throws -> [String: String]
+    /// - Returns: `Authorization` (`Bearer <token>` or `DPoP <token>`) and, for a
+    ///   DPoP-bound token, a `DPoP` proof (RFC 9449 §4, §7.1).
+    /// - Throws: An error of the implementation, such as one of its token storage or
+    ///   its signing key, which fails the request.
+    func authorizationHeaders(for url: URL, method: String) async throws -> [String: String]
 
-    /// Handles an authorization challenge received from the server and attempts to acquire a new token.
+    /// Answers an authorization challenge, and says whether to send the request again.
     ///
-    /// Called by ``HTTPClientTransport`` when a `401` or `403` response is received.
-    /// The implementation should attempt to obtain a valid access token and store it
-    /// so that a subsequent call to ``authorizationHeaders(for:method:)`` returns it.
+    /// Obtain a token here so that the next ``authorizationHeaders(for:method:)``
+    /// returns it. Compare ``HTTPAuthorizationChallenge/sentAuthorization`` with the
+    /// current token: when another challenge has replaced the token meanwhile, return
+    /// ``HTTPChallengeResult/retry`` without another flow. Return
+    /// ``HTTPChallengeResult/retryWithDPoPNonce`` for a `use_dpop_nonce` challenge
+    /// that only needs the server's nonce (RFC 9449 §9), and
+    /// ``HTTPChallengeResult/unhandled`` for a challenge you don't answer.
     ///
     /// - Parameters:
-    ///   - statusCode: The HTTP status code (401 or 403).
-    ///   - headers: All response headers from the challenge response.
-    ///   - endpoint: The MCP endpoint that returned the challenge.
-    ///   - operationKey: An optional identifier for the MCP operation (e.g., the JSON-RPC method),
-    ///     used to track step-up attempts per operation.
-    ///   - session: The `URLSession` to use for discovery and token requests.
-    /// - Returns: `true` if a new token was acquired and the original request should be retried;
-    ///   `false` if the challenge cannot be handled.
-    func handleChallenge(
-        statusCode: Int,
-        headers: [String: String],
-        endpoint: URL,
-        operationKey: String?,
-        session: URLSession
-    ) async throws -> Bool
-
-    /// Handles an authorization challenge, knowing the `Authorization` value
-    /// the challenged request carried.
-    ///
-    /// ``HTTPClientTransport`` calls this method. With the sent value, an
-    /// implementation can tell a challenge for a token that another request
-    /// has already replaced from a challenge for the current token. The
-    /// result also says whether the retry only answers a DPoP `use_dpop_nonce`
-    /// challenge (RFC 9449 §9), which the transport allows once per request
-    /// without counting it against ``maxAuthorizationAttempts``.
-    ///
-    /// The default implementation calls
-    /// ``handleChallenge(statusCode:headers:endpoint:operationKey:session:)``
-    /// and reports a DPoP nonce retry when it returns `true` for a `401`
-    /// whose `DPoP` challenge, read with ``DefaultOAuthWWWAuthenticateParser``,
-    /// has the error `use_dpop_nonce`, and that carries a `DPoP-Nonce` header.
-    ///
-    /// - Parameters:
-    ///   - statusCode: The HTTP status code (401 or 403).
-    ///   - headers: All response headers from the challenge response.
-    ///   - endpoint: The MCP endpoint that returned the challenge.
-    ///   - operationKey: An optional identifier for the MCP operation (e.g., the JSON-RPC method).
-    ///   - sentAuthorization: The `Authorization` header of the challenged request,
-    ///     or `nil` when it had none.
-    ///   - session: The `URLSession` to use for discovery and token requests.
-    /// - Returns: Whether to retry the original request, and whether that
-    ///   retry is a DPoP nonce retry.
-    func handleChallenge(
-        statusCode: Int,
-        headers: [String: String],
-        endpoint: URL,
-        operationKey: String?,
-        sentAuthorization: String?,
-        session: URLSession
-    ) async throws -> HTTPChallengeResult
-
-    /// Proactively refreshes the access token if it is close to expiry.
-    ///
-    /// Called by ``HTTPClientTransport`` before sending each request and before opening
-    /// an SSE stream, allowing the token to be silently renewed without a 401 round-trip.
-    /// Implementations should swallow refresh errors — if refresh fails, the normal
-    /// ``handleChallenge(statusCode:headers:endpoint:operationKey:session:)`` path recovers.
-    ///
-    /// - Parameters:
-    ///   - endpoint: The MCP endpoint about to be contacted.
-    ///   - session: The `URLSession` to use for token refresh requests.
-    func prepareAuthorization(for endpoint: URL, session: URLSession) async throws
+    ///   - challenge: The `401` or `403` response.
+    ///   - session: The `URLSession` for discovery and token requests.
+    /// - Returns: Whether to send the request again.
+    /// - Throws: An error of the implementation, such as a refused grant or a user
+    ///   who cancelled the sign-in, which fails the request instead of the challenge's
+    ///   ``HTTPStatusError``.
+    func handleChallenge(_ challenge: HTTPAuthorizationChallenge, session: URLSession) async throws
+        -> HTTPChallengeResult
 
     /// Inspects the headers of a response, before any challenge handling.
     ///
-    /// ``HTTPClientTransport`` calls this for every response with the URL the
-    /// request was sent to. ``OAuthAuthorizer`` records a `DPoP-Nonce` here
-    /// (RFC 9449 §8). The default does nothing.
+    /// ``OAuthAuthorizer`` records a `DPoP-Nonce` here (RFC 9449 §8). The default does nothing.
     ///
     /// - Parameters:
     ///   - headers: The response headers.
-    ///   - url: The request URL.
-    func didReceiveResponse(headers: [String: String], for url: URL)
+    ///   - url: The URL that answered, after any redirects.
+    func didReceiveResponse(headers: [String: String], for url: URL) async
 }
 
 extension HTTPClientAuthorizer {
     /// Does nothing.
-    public func prepareAuthorization(for endpoint: URL, session: URLSession) async throws {}
+    ///
+    /// ``HTTPClientTransport`` has already refused an endpoint that is neither
+    /// `https` nor `http` on a loopback host.
+    ///
+    /// - Parameters:
+    ///   - endpoint: The MCP endpoint the request goes to.
+    ///   - session: Not used.
+    public func prepare(for endpoint: URL, session: URLSession) async throws {}
 
-    /// Calls ``handleChallenge(statusCode:headers:endpoint:operationKey:session:)``,
-    /// ignoring `sentAuthorization`, and reports a DPoP nonce retry for a
-    /// retried `401` `use_dpop_nonce` challenge with a `DPoP-Nonce` header.
+    /// Does nothing.
+    ///
+    /// - Parameters:
+    ///   - headers: The response headers.
+    ///   - url: The URL that answered, after any redirects.
+    public func didReceiveResponse(headers: [String: String], for url: URL) async {}
+
+    /// Removed in 1.0: ``HTTPClientTransport`` validates endpoint security automatically.
+    @available(*, unavailable, message: "HTTPClientTransport validates endpoint security automatically before calling the authorizer")
+    public func validateEndpointSecurity(for endpoint: URL) throws {
+        fatalError()
+    }
+
+    /// Renamed to ``prepare(for:session:)``.
+    @available(*, unavailable, renamed: "prepare(for:session:)")
+    public func prepareAuthorization(for endpoint: URL, session: URLSession) async throws {
+        fatalError()
+    }
+
+    /// Replaced by ``authorizationHeaders(for:method:)``.
+    @available(*, unavailable, message: "Use authorizationHeaders(for:method:) instead")
+    public func authorizationHeader(for endpoint: URL) -> String? {
+        fatalError()
+    }
+
+    /// Replaced by ``handleChallenge(_:session:)``.
+    @available(
+        *, unavailable,
+        message: "Use handleChallenge(_:session:) with HTTPAuthorizationChallenge and HTTPChallengeResult instead"
+    )
     public func handleChallenge(
         statusCode: Int,
         headers: [String: String],
         endpoint: URL,
         operationKey: String?,
-        sentAuthorization: String?,
         session: URLSession
-    ) async throws -> HTTPChallengeResult {
-        let retry = try await handleChallenge(
-            statusCode: statusCode, headers: headers, endpoint: endpoint, operationKey: operationKey,
-            session: session)
-        return HTTPChallengeResult(
-            retry: retry,
-            isDPoPNonceRetry: retry
-                && HTTPChallengeResult.isDPoPNonceChallenge(statusCode: statusCode, headers: headers))
+    ) async throws -> Bool {
+        fatalError()
     }
-
-    /// Does nothing.
-    public func didReceiveResponse(headers: [String: String], for url: URL) {}
 }
 
 // MARK: - OAuthAuthorizer
@@ -183,111 +199,119 @@ extension HTTPClientAuthorizer {
 /// let transport = HTTPClientTransport(endpoint: serverURL, authorizer: authorizer)
 /// ```
 ///
-/// - Important: Requests of one transport run concurrently. `handleChallenge`
-///   and `prepareAuthorization` run one at a time: a challenge that arrives
-///   while another is handled waits for it, and retries with the token it
-///   obtained instead of starting another flow. Each piece of state is read
-///   and written under a lock. One authorizer serves one resource; do not
-///   share it between transports for different servers.
-public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
+/// - Important: Requests of one transport run concurrently. Challenges and
+///   proactive renewals run one at a time: a challenge that arrives while
+///   another is handled waits for it, and retries with the token it obtained
+///   instead of starting another flow. Storage writes run one at a time too,
+///   and a token is cleared only while it is still the stored one. Tokens are
+///   kept per resource (see ``OAuthTokenStorage``), so one storage can serve
+///   authorizers for several servers. One authorizer serves one MCP server: use
+///   one per server, and the same one for every transport to that server.
+public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
 
     // MARK: - Mutable State
 
-    /// Guards every stored property below that has an underscore.
-    private let stateLock = NSLock()
-    /// Runs `handleChallenge` and `prepareAuthorization` one at a time.
-    let gate = AsyncGate()
+    /// The authorizer's mutable state. Each access takes the lock once; a
+    /// read-modify-write that must be atomic uses one `withLock`.
+    private struct State {
+        var configuration: OAuthConfiguration
+        var selectedAuthorizationServer: URL?
+        var protectedResourceMetadata: OAuthProtectedResourceMetadata?
+        var authorizationServerMetadata: OAuthAuthorizationServerMetadata?
+        var cachedProtectedResourceMetadataURL: URL?
+        var stepUpAttempts: [String: Int] = [:]
+        var clientRegistrationAttempted = false
+        var clientSecretExpiresAt: Date?
+        /// The authorization server that issued registered credentials (SEP-2352).
+        var registrationIssuer: URL?
+        /// The authorization server of the last registration attempt.
+        var registrationAttemptIssuer: URL?
+        var refreshedTokenValue: String?
+        var completedChallenges = 0
+        var lastChallengeError: (any Error)?
+        var storedTokenLifetime: (value: String, seconds: TimeInterval)?
+        var proactivelyRenewedToken: String?
+        /// The MCP endpoint of the last `prepare(for:session:)` or challenge.
+        var servedEndpoint: URL?
+        /// A token left under a previous storage key when a resource key change
+        /// failed transiently before migration completed.
+        var pendingSuperseded: (key: URL, token: OAuthAccessToken)?
+        /// The newly discovered resource key whose pre-existing token has not
+        /// yet been validated or replaced after a resource key change.
+        var pendingKeyChangeResource: URL?
+    }
 
-    private var _configuration: OAuthConfiguration
-    private var _selectedAuthorizationServer: URL?
-    private var _protectedResourceMetadata: OAuthProtectedResourceMetadata?
-    private var _authorizationServerMetadata: OAuthAuthorizationServerMetadata?
-    private var _cachedProtectedResourceMetadataURL: URL?
-    private var _stepUpAttempts: [String: Int] = [:]
-    private var _clientRegistrationAttempted = false
-    private var _clientSecretExpiresAt: Date?
-    private var _registrationIssuer: URL?
-    private var _registrationAttemptIssuer: URL?
-    private var _refreshedTokenValue: String?
-    private var _completedChallenges = 0
-    private var _lastChallengeError: (any Error)?
-    private var _storedTokenLifetime: (value: String, seconds: TimeInterval)?
-    private var _proactivelyRenewedToken: String?
+    private let state: Mutex<State>
+    /// Runs challenges and proactive renewals one at a time.
+    let gate = AsyncGate()
+    /// The token storage; its writes run one at a time (see `TokenStore`).
+    let tokens: TokenStore
 
     private var configuration: OAuthConfiguration {
-        get { stateLock.withLock { _configuration } }
-        set { stateLock.withLock { _configuration = newValue } }
+        get { state.withLock { $0.configuration } }
+        set { state.withLock { $0.configuration = newValue } }
     }
     private var selectedAuthorizationServer: URL? {
-        get { stateLock.withLock { _selectedAuthorizationServer } }
-        set { stateLock.withLock { _selectedAuthorizationServer = newValue } }
+        get { state.withLock { $0.selectedAuthorizationServer } }
+        set { state.withLock { $0.selectedAuthorizationServer = newValue } }
     }
     private var protectedResourceMetadata: OAuthProtectedResourceMetadata? {
-        get { stateLock.withLock { _protectedResourceMetadata } }
-        set { stateLock.withLock { _protectedResourceMetadata = newValue } }
+        get { state.withLock { $0.protectedResourceMetadata } }
+        set { state.withLock { $0.protectedResourceMetadata = newValue } }
     }
     private var authorizationServerMetadata: OAuthAuthorizationServerMetadata? {
-        get { stateLock.withLock { _authorizationServerMetadata } }
-        set { stateLock.withLock { _authorizationServerMetadata = newValue } }
+        get { state.withLock { $0.authorizationServerMetadata } }
+        set { state.withLock { $0.authorizationServerMetadata = newValue } }
     }
     private var cachedProtectedResourceMetadataURL: URL? {
-        get { stateLock.withLock { _cachedProtectedResourceMetadataURL } }
-        set { stateLock.withLock { _cachedProtectedResourceMetadataURL = newValue } }
-    }
-    private var stepUpAttempts: [String: Int] {
-        get { stateLock.withLock { _stepUpAttempts } }
-        set { stateLock.withLock { _stepUpAttempts = newValue } }
-    }
-    private var clientRegistrationAttempted: Bool {
-        get { stateLock.withLock { _clientRegistrationAttempted } }
-        set { stateLock.withLock { _clientRegistrationAttempted = newValue } }
-    }
-    private var clientSecretExpiresAt: Date? {
-        get { stateLock.withLock { _clientSecretExpiresAt } }
-        set { stateLock.withLock { _clientSecretExpiresAt = newValue } }
-    }
-    /// The authorization server that issued registered credentials (SEP-2352).
-    private var registrationIssuer: URL? {
-        get { stateLock.withLock { _registrationIssuer } }
-        set { stateLock.withLock { _registrationIssuer = newValue } }
-    }
-    /// The authorization server of the last registration attempt.
-    private var registrationAttemptIssuer: URL? {
-        get { stateLock.withLock { _registrationAttemptIssuer } }
-        set { stateLock.withLock { _registrationAttemptIssuer = newValue } }
+        get { state.withLock { $0.cachedProtectedResourceMetadataURL } }
+        set { state.withLock { $0.cachedProtectedResourceMetadataURL = newValue } }
     }
     /// The access token the last refresh returned. When the resource rejects
     /// it, the next challenge reads the resource metadata again before
     /// refreshing at the same server.
     private var refreshedTokenValue: String? {
-        get { stateLock.withLock { _refreshedTokenValue } }
-        set { stateLock.withLock { _refreshedTokenValue = newValue } }
+        get { state.withLock { $0.refreshedTokenValue } }
+        set { state.withLock { $0.refreshedTokenValue = newValue } }
     }
     /// The number of challenges handled to the end, and the error the last
     /// one ended with (`nil` when it succeeded). Cancelled ones are not
     /// counted.
     private var lastChallenge: (count: Int, error: (any Error)?) {
-        stateLock.withLock { (_completedChallenges, _lastChallengeError) }
+        state.withLock { ($0.completedChallenges, $0.lastChallengeError) }
     }
     private func recordChallenge(error: (any Error)?) {
-        stateLock.withLock {
-            _completedChallenges += 1
-            _lastChallengeError = error
+        state.withLock {
+            $0.completedChallenges += 1
+            $0.lastChallengeError = error
         }
     }
     /// The `expires_in` of the token this authorizer stored last.
     private var storedTokenLifetime: (value: String, seconds: TimeInterval)? {
-        get { stateLock.withLock { _storedTokenLifetime } }
-        set { stateLock.withLock { _storedTokenLifetime = newValue } }
+        get { state.withLock { $0.storedTokenLifetime } }
+        set { state.withLock { $0.storedTokenLifetime = newValue } }
     }
-    /// The access token `prepareAuthorization` last tried to replace. It is
+    /// The MCP endpoint the authorizer serves: the resource when neither the
+    /// configuration nor the metadata names one.
+    private var servedEndpoint: URL? {
+        get { state.withLock { $0.servedEndpoint } }
+        set { state.withLock { $0.servedEndpoint = newValue } }
+    }
+    private var pendingSuperseded: (key: URL, token: OAuthAccessToken)? {
+        get { state.withLock { $0.pendingSuperseded } }
+        set { state.withLock { $0.pendingSuperseded = newValue } }
+    }
+    private var pendingKeyChangeResource: URL? {
+        get { state.withLock { $0.pendingKeyChangeResource } }
+        set { state.withLock { $0.pendingKeyChangeResource = newValue } }
+    }
+    /// The access token `prepare(for:session:)` last tried to replace. It is
     /// tried once: a failed renewal is left to the 401 path.
     private var proactivelyRenewedToken: String? {
-        get { stateLock.withLock { _proactivelyRenewedToken } }
-        set { stateLock.withLock { _proactivelyRenewedToken = newValue } }
+        get { state.withLock { $0.proactivelyRenewedToken } }
+        set { state.withLock { $0.proactivelyRenewedToken = newValue } }
     }
 
-    private let tokenStorage: TokenStorage
     /// The authentication configured at creation, restored when registered
     /// credentials no longer apply.
     private let configuredAuthentication: OAuthConfiguration.TokenEndpointAuthentication
@@ -309,9 +333,9 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
     /// - Parameters:
     ///   - configuration: OAuth 2.1 configuration controlling the grant type, authentication method,
     ///     endpoint discovery overrides, and retry policy.
-    ///   - tokenStorage: Stores acquired access tokens. Defaults to ``InMemoryTokenStorage``,
-    ///     which loses tokens when the process exits. Supply a Keychain-backed implementation
-    ///     to persist tokens across sessions.
+    ///   - tokenStorage: Stores acquired access tokens, one per resource. Defaults to
+    ///     ``InMemoryOAuthTokenStorage``, which loses tokens when the process exits. Supply a
+    ///     Keychain-backed implementation to persist tokens across sessions.
     ///   - scopeSelector: Strategy for selecting OAuth scopes from challenge and metadata hints.
     ///     Defaults to ``DefaultOAuthScopeSelector``.
     ///   - challengeParser: Parses `WWW-Authenticate: Bearer` challenge headers.
@@ -320,7 +344,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
     ///     Defaults to ``DefaultOAuthMetadataDiscovery``.
     public convenience init(
         configuration: OAuthConfiguration,
-        tokenStorage: TokenStorage = InMemoryTokenStorage(),
+        tokenStorage: any OAuthTokenStorage = InMemoryOAuthTokenStorage(),
         scopeSelector: any OAuthScopeSelecting = DefaultOAuthScopeSelector(),
         challengeParser: any OAuthWWWAuthenticateParsing = DefaultOAuthWWWAuthenticateParser(),
         metadataDiscovery: any OAuthMetadataDiscovering = DefaultOAuthMetadataDiscovery()
@@ -347,7 +371,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
 
     init(
         configuration: OAuthConfiguration,
-        tokenStorage: TokenStorage = InMemoryTokenStorage(),
+        tokenStorage: any OAuthTokenStorage = InMemoryOAuthTokenStorage(),
         scopeSelector: any OAuthScopeSelecting = DefaultOAuthScopeSelector(),
         challengeParser: any OAuthWWWAuthenticateParsing = DefaultOAuthWWWAuthenticateParser(),
         urlValidator: any OAuthURLValidating,
@@ -356,9 +380,9 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
         clientRegistrar: any OAuthClientRegistering,
         authCodeFlow: any OAuthAuthorizationCodeFlowing
     ) {
-        self._configuration = configuration
+        self.state = Mutex(State(configuration: configuration))
         self.configuredAuthentication = configuration.authentication
-        self.tokenStorage = tokenStorage
+        self.tokens = TokenStore(storage: tokenStorage)
         self.scopeSelector = scopeSelector
         self.challengeParser = challengeParser
         self.urlValidator = urlValidator
@@ -377,32 +401,55 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
     }
 
     /// Requires the MCP endpoint to use HTTPS, or HTTP on a loopback host, without a fragment.
-    public func validateEndpointSecurity(for endpoint: URL) throws {
+    private func validateEndpoint(_ endpoint: URL) throws {
         try urlValidator.validateHTTPSOrLoopback(endpoint, context: "MCP endpoint")
     }
 
-    /// Returns the `Authorization` header for the stored access token, with a
-    /// `DPoP` proof when the token is DPoP-bound.
+    /// Returns the `Authorization` header for the token stored for the
+    /// resource of `url`, with a `DPoP` proof when the token is DPoP-bound.
     ///
     /// Returns no headers when the token has expired. A token from another
     /// authorization server than the selected one, or bound to another DPoP
     /// key, is cleared.
-    public func authorizationHeaders(for url: URL, method: String) throws -> [String: String] {
-        guard let accessToken = tokenStorage.load() else { return [:] }
-        if let tokenAuthorizationServer = accessToken.authorizationServer,
-            let selectedAuthorizationServer,
-            !authorizationServersMatch(tokenAuthorizationServer, selectedAuthorizationServer)
-        {
-            clearStoredToken(accessToken)
-            return [:]
+    ///
+    /// - Parameters:
+    ///   - url: The request URL.
+    ///   - method: The HTTP method, such as `POST` or `GET`.
+    /// - Returns: The headers, or none without a valid token.
+    /// - Throws: ``OAuthAuthorizationError/protectedResourceMismatch(expected:actual:)``
+    ///   for a URL the named resource doesn't cover, or, when nothing names a
+    ///   resource, a URL on another origin than the endpoint, once the metadata
+    ///   has been read; an error of the token storage; or an error of the DPoP key.
+    public func authorizationHeaders(for url: URL, method: String) async throws -> [String: String] {
+        // Snapshot metadata and pending key-change state together before
+        // awaiting tokens.load(for:) so a pre-existing unvalidated token loaded
+        // while a migration finishes cannot slip through once the migration
+        // clears pendingKeyChangeResource.
+        let (metadata, pendingResource) = state.withLock {
+            ($0.protectedResourceMetadata, $0.pendingKeyChangeResource)
         }
+        let resource = try canonicalResource(for: url, using: metadata)
+        guard let accessToken = try await tokens.load(for: resource) else { return [:] }
         // A DPoP-bound token, expired or not, is usable only with the key it
         // is bound to, and so is its refresh token (RFC 9449 §5).
-        if isBoundToAnotherKey(accessToken) {
-            clearStoredToken(accessToken)
+        if isFromAnotherAuthorizationServer(accessToken) || isBoundToAnotherKey(accessToken) {
+            try await tokens.clear(accessToken, for: resource) { [self] current in
+                isFromAnotherAuthorizationServer(current) || isBoundToAnotherKey(current)
+            }
+            return [:]
+        }
+        let unvalidatedBeforeLoad =
+            pendingResource == resource
+            && (metadata.map { !isUsableAfterKeyChange(accessToken, metadata: $0) } ?? false)
+        if unvalidatedBeforeLoad || isUnvalidatedAfterKeyChange(accessToken, for: resource) {
             return [:]
         }
         if accessToken.isExpired() {
+            return [:]
+        }
+        // RFC 9449 §5.2: do not send a Bearer token to a resource requiring
+        // DPoP-bound tokens, while keeping any refresh token for the 401 path.
+        if protectedResourceMetadata?.dpopBoundAccessTokensRequired == true, !accessToken.isDPoPBound {
             return [:]
         }
         guard let dpopSigner, accessToken.isDPoPBound else {
@@ -410,9 +457,141 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
         }
         return [
             HTTPHeaderName.authorization: "\(OAuthTokenType.dpop) \(accessToken.value)",
-            HTTPHeaderName.dpop: try dpopSigner.proof(
+            HTTPHeaderName.dpop: try await dpopSigner.proof(
                 method: method, url: url, accessToken: accessToken.value, server: .resourceServer),
         ]
+    }
+
+    /// Whether `token` records another authorization server than the active
+    /// constraint (selected server, configured override, or discovered
+    /// protected resource metadata).
+    private func isFromAnotherAuthorizationServer(_ token: OAuthAccessToken) -> Bool {
+        guard let issuer = token.authorizationServer else { return false }
+        let (selected, configured, metadata) = state.withLock {
+            (
+                $0.selectedAuthorizationServer,
+                $0.configuration.endpointOverrides.authorizationServerURL,
+                $0.protectedResourceMetadata
+            )
+        }
+        if let selected { return !authorizationServersMatch(issuer, selected) }
+        if let configured { return !authorizationServersMatch(issuer, configured) }
+        if let metadata { return !metadata.authorizationServers.contains { authorizationServersMatch(issuer, $0) } }
+        return false
+    }
+
+    /// Whether a server that `metadata` lists issued `token`, or, with
+    /// `endpointOverrides.authorizationServerURL`, the configured server. A
+    /// token that records no server was issued by none.
+    private func isIssued(_ token: OAuthAccessToken, byServerOf metadata: OAuthProtectedResourceMetadata) -> Bool {
+        guard let issuer = token.authorizationServer else { return false }
+        if let configured = configuration.endpointOverrides.authorizationServerURL {
+            return authorizationServersMatch(issuer, configured)
+        }
+        return metadata.authorizationServers.contains { authorizationServersMatch(issuer, $0) }
+    }
+
+    /// Whether `token`, found under the key the resource metadata names, may be
+    /// used: a server the metadata lists issued it, it is not from another
+    /// server than the active constraint, it is not bound to another DPoP key,
+    /// and it is DPoP-bound when the resource requires DPoP.
+    private func isUsableAfterKeyChange(_ token: OAuthAccessToken, metadata: OAuthProtectedResourceMetadata) -> Bool {
+        isIssued(token, byServerOf: metadata) && !isFromAnotherAuthorizationServer(token)
+            && !isBoundToAnotherKey(token)
+            && (metadata.dpopBoundAccessTokensRequired != true || token.isDPoPBound)
+    }
+
+    /// Whether `token` can be sent as-is given the authorizer's current state.
+    private func isUsableToken(_ token: OAuthAccessToken) -> Bool {
+        let requiresDPoP = state.withLock { $0.protectedResourceMetadata?.dpopBoundAccessTokensRequired == true }
+        return !isFromAnotherAuthorizationServer(token) && !isBoundToAnotherKey(token)
+            && (!requiresDPoP || token.isDPoPBound)
+    }
+
+    /// Whether a token stored under a superseded key may be kept for refresh
+    /// or scope union after a resource key change.
+    private func isEligibleSuperseded(_ token: OAuthAccessToken) -> Bool {
+        !isFromAnotherAuthorizationServer(token) && !isBoundToAnotherKey(token)
+    }
+
+    /// Whether `token` loaded under `resource` must be ignored because a
+    /// resource key change to `resource` has not yet validated or replaced
+    /// pre-existing tokens under that key.
+    func isUnvalidatedAfterKeyChange(_ token: OAuthAccessToken, for resource: URL) -> Bool {
+        let (pendingResource, metadata) = state.withLock {
+            ($0.pendingKeyChangeResource, $0.protectedResourceMetadata)
+        }
+        guard pendingResource == resource, let metadata else { return false }
+        return !isUsableAfterKeyChange(token, metadata: metadata)
+    }
+
+    /// Marks any unfinished resource key migration to `resource` complete.
+    private func clearPendingKeyChange(for resource: URL) {
+        state.withLock { state in
+            if state.pendingKeyChangeResource == resource {
+                state.pendingKeyChangeResource = nil
+            }
+        }
+    }
+
+    /// Reloads the pending superseded token recorded before a transient
+    /// failure, if its key differs from `resource`, it is still stored, and it
+    /// remains eligible for the current authorization server and DPoP key.
+    ///
+    /// Best effort, like ``clearSuperseded(_:for:)``: a non-cancellation
+    /// storage error reading the old key drops the pending record and returns
+    /// `nil` instead of failing every later challenge.
+    private func loadPendingSuperseded(excluding resource: URL) async throws -> (key: URL, token: OAuthAccessToken)? {
+        guard let pending = pendingSuperseded, pending.key != resource else { return nil }
+        let stillStored: OAuthAccessToken?
+        do {
+            stillStored = try await tokens.load(for: pending.key)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // A storage error on the old key must not break every later challenge.
+            state.withLock { state in
+                if state.pendingSuperseded?.key == pending.key,
+                    state.pendingSuperseded?.token.value == pending.token.value
+                {
+                    state.pendingSuperseded = nil
+                }
+            }
+            return nil
+        }
+        if let stillStored, stillStored.value == pending.token.value, isEligibleSuperseded(stillStored) {
+            return (pending.key, stillStored)
+        }
+        state.withLock { state in
+            if state.pendingSuperseded?.key == pending.key,
+                state.pendingSuperseded?.token.value == pending.token.value
+            {
+                state.pendingSuperseded = nil
+            }
+        }
+        return nil
+    }
+
+    /// Clears `token` under `resource`, the key it was stored under before the
+    /// resource metadata named another resource, if it is still stored there.
+    ///
+    /// Best effort: no request reads the old key any more, so a storage error
+    /// here must not fail a request that has a usable token. The token stays
+    /// behind until a challenge after the next launch, which starts from the
+    /// old key again, clears it.
+    private func clearSuperseded(_ token: OAuthAccessToken?, for resource: URL) async {
+        guard let token else { return }
+        let value = token.value
+        state.withLock { state in
+            if state.pendingSuperseded?.key == resource, state.pendingSuperseded?.token.value == value {
+                state.pendingSuperseded = nil
+            }
+        }
+        do {
+            try await tokens.clear(token, for: resource) { $0.value == value }
+        } catch {
+            // Left for a later challenge; see above.
+        }
     }
 
     /// Whether `token` is DPoP-bound to another key than the configured one,
@@ -423,26 +602,50 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
         return token.keyThumbprint != dpopSigner.thumbprint
     }
 
-    /// Clears the stored token if it is still `token`. Runs outside the gate:
-    /// a challenge may have saved a new token since `token` was loaded.
-    private func clearStoredToken(_ token: OAuthAccessToken) {
-        guard tokenStorage.load()?.value == token.value else { return }
-        tokenStorage.clear()
-    }
-
     /// Records the `DPoP-Nonce` of a resource server response (RFC 9449 §8)
     /// when ``OAuthConfiguration/dpop`` is set.
-    public func didReceiveResponse(headers: [String: String], for url: URL) {
+    ///
+    /// - Parameters:
+    ///   - headers: The response headers.
+    ///   - url: The URL that answered, after any redirects.
+    public func didReceiveResponse(headers: [String: String], for url: URL) async {
         dpopSigner?.recordNonce(from: headers, for: url, server: .resourceServer)
     }
 
     /// Answers a `401` by refreshing or acquiring an access token, and a `403`
     /// `insufficient_scope` by requesting the union of the granted and required
-    /// scopes; returns `false` for any other challenge.
+    /// scopes.
+    ///
+    /// A challenge for a token that another challenge has already replaced
+    /// retries with the new token. The result is
+    /// ``HTTPChallengeResult/retryWithDPoPNonce`` when the challenge, read with
+    /// the authorizer's challenge parser, is a `401` with a `use_dpop_nonce`
+    /// error and a `DPoP-Nonce` header, and a valid token bound to the
+    /// configured DPoP key is stored (RFC 9449 §9). Of a `Bearer` and a `DPoP`
+    /// challenge, the one for the scheme of
+    /// ``HTTPAuthorizationChallenge/sentAuthorization`` is answered (RFC 9449 §7.2).
     ///
     /// Step-up attempts per resource, operation and scope set are limited by
     /// ``OAuthConfiguration/RetryPolicy/maxScopeUpgradeAttempts``.
-    public func handleChallenge(
+    ///
+    /// - Parameters:
+    ///   - challenge: The `401` or `403` response.
+    ///   - session: The `URLSession` for discovery and token requests.
+    /// - Returns: Whether to send the request again, and whether that retry only
+    ///   answers a DPoP nonce challenge; ``HTTPChallengeResult/unhandled`` for any
+    ///   other challenge.
+    /// - Throws: An ``OAuthAuthorizationError``, an error of the token storage or
+    ///   of the authorization delegate, or `CancellationError`.
+    public func handleChallenge(_ challenge: HTTPAuthorizationChallenge, session: URLSession) async throws
+        -> HTTPChallengeResult
+    {
+        try await handleChallenge(
+            statusCode: challenge.statusCode, headers: challenge.headers, endpoint: challenge.endpoint,
+            operationKey: challenge.operationKey, sentAuthorization: challenge.sentAuthorization, session: session)
+    }
+
+    /// Handles a challenge, taking the stored token as the one the request sent.
+    func handleChallenge(
         statusCode: Int,
         headers: [String: String],
         endpoint: URL,
@@ -451,24 +654,15 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
     ) async throws -> Bool {
         // The sent token is not known: take the stored one, before waiting
         // for a challenge in progress.
-        let stored = tokenStorage.load()
+        let stored = try await tokens.load(for: canonicalResource(for: endpoint))
         return try await handleChallenge(
             statusCode: statusCode, headers: headers, endpoint: endpoint, operationKey: operationKey,
             sentToken: stored?.value, sentDPoP: stored?.isDPoPBound == true, session: session
-        ).retry
+        ).shouldRetry
     }
 
     /// Handles a challenge for the request that carried `sentAuthorization`.
-    /// A challenge for a token that another challenge has already replaced
-    /// retries with the new token.
-    ///
-    /// The result is a DPoP nonce retry when the challenge, read with the
-    /// authorizer's `challengeParser`, is a `401` with a `use_dpop_nonce`
-    /// error and a `DPoP-Nonce` header, and a valid token bound to the
-    /// configured DPoP key is stored (RFC 9449 §9). Of a `Bearer` and a
-    /// `DPoP` challenge, the one for the scheme of `sentAuthorization` is
-    /// answered (RFC 9449 §7.2).
-    public func handleChallenge(
+    func handleChallenge(
         statusCode: Int,
         headers: [String: String],
         endpoint: URL,
@@ -498,7 +692,8 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
         sentDPoP: Bool,
         session: URLSession
     ) async throws -> HTTPChallengeResult {
-        try validateEndpointSecurity(for: endpoint)
+        try validateEndpoint(endpoint)
+        servedEndpoint = endpoint
         let completedBefore = lastChallenge.count
         return try await gate.run {
             // A challenge that ended while this one waited failed (a user who
@@ -507,10 +702,14 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
             // resource rejected: fail with it instead of starting the same
             // flow again.
             let last = lastChallenge
-            if last.count > completedBefore, let error = last.error,
-                tokenStorage.load().map({ $0.isExpired() || $0.value == sentToken }) ?? true
-            {
-                throw error
+            if last.count > completedBefore, let error = last.error {
+                let resource = try canonicalResource(for: endpoint)
+                if try await tokens.load(for: resource)
+                    .map({ $0.isExpired() || $0.value == sentToken || isUnvalidatedAfterKeyChange($0, for: resource) })
+                    ?? true
+                {
+                    throw error
+                }
             }
             do {
                 let handled = try await handleChallengeAlone(
@@ -547,18 +746,21 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
         if let dpopSigner {
             let nonce = dpopSigner.recordNonce(from: headers, for: endpoint, server: .resourceServer)
             // RFC 9449 §9: the token is valid; retry with the server's nonce.
-            if statusCode == 401, dpopChallenge?.error == OAuthErrorCode.useDPoPNonce, nonce != nil,
-                let token = tokenStorage.load(), token.isDPoPBound,
-                token.keyThumbprint == dpopSigner.thumbprint, !token.isExpired()
-            {
-                return HTTPChallengeResult(retry: true, isDPoPNonceRetry: true)
+            if statusCode == 401, dpopChallenge?.error == OAuthErrorCode.useDPoPNonce, nonce != nil {
+                let resource = try canonicalResource(for: endpoint)
+                if let token = try await tokens.load(for: resource), token.isDPoPBound,
+                    token.keyThumbprint == dpopSigner.thumbprint, !token.isExpired(),
+                    !isFromAnotherAuthorizationServer(token), !isUnvalidatedAfterKeyChange(token, for: resource)
+                {
+                    return .retryWithDPoPNonce
+                }
             }
         }
 
-        return HTTPChallengeResult(
-            retry: try await answerChallenge(
-                statusCode: statusCode, challenge: challenge, endpoint: endpoint, operationKey: operationKey,
-                sentToken: sentToken, session: session))
+        let handled = try await answerChallenge(
+            statusCode: statusCode, challenge: challenge, endpoint: endpoint, operationKey: operationKey,
+            sentToken: sentToken, session: session)
+        return handled ? .retry : .unhandled
     }
 
     /// The `preferred` challenge, or `other` when there is none. The
@@ -588,27 +790,31 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
     ) async throws -> Bool {
         switch statusCode {
         case 401:
+            let keyBefore = try canonicalResource(for: endpoint)
             // Another challenge replaced the token meanwhile: retry with it.
-            if let current = tokenStorage.load(), current.value != sentToken, !current.isExpired() {
+            if let current = try await tokens.load(for: keyBefore), current.value != sentToken, !current.isExpired(),
+                isUsableToken(current), !isUnvalidatedAfterKeyChange(current, for: keyBefore)
+            {
                 return true
             }
             let movedMetadata =
                 challenge?.resourceMetadataURL.map { $0 != cachedProtectedResourceMetadataURL } ?? false
-            var triedRefresh = false
-            if let rejected = tokenStorage.load(), let refreshToken = rejected.refreshToken,
+            // The token and resource whose refresh this challenge has tried.
+            var triedRefresh: (value: String, resource: URL)?
+            if let rejected = try await tokens.load(for: keyBefore), let refreshToken = rejected.refreshToken,
                 !movedMetadata, rejected.value != refreshedTokenValue,
+                !isUnvalidatedAfterKeyChange(rejected, for: keyBefore),
                 let asMetadata = authorizationServerMetadata
             {
-                triedRefresh = true
+                triedRefresh = (rejected.value, keyBefore)
                 // Refresh first, at the server that issued the token; read the
                 // resource metadata again only when that does not help.
-                let resource = try canonicalResource(for: endpoint)
                 let requestedScopes = scopeSelector.selectScopes(
                     challengeScope: challenge?.scope,
                     scopesSupported: protectedResourceMetadata?.scopesSupported
                 )
                 if try await refreshAccessToken(
-                    rejected, refreshToken: refreshToken, resource: resource, requestedScopes: requestedScopes,
+                    rejected, refreshToken: refreshToken, resource: keyBefore, requestedScopes: requestedScopes,
                     asMetadata: asMetadata, session: session)
                 {
                     return true
@@ -619,10 +825,49 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
             // A failed read falls back to the cached copy; with none, it
             // throws and the token is kept. A refreshed token is refreshed
             // again only after this read.
-            let rejected = tokenStorage.load()
+            var rejected = try await tokens.load(for: keyBefore)
             let current = try await discoverProtectedResourceMetadata(
                 endpoint: endpoint, challenge: challenge, refresh: rejected != nil, session: session)
-            if !triedRefresh, let rejected, let refreshToken = rejected.refreshToken {
+            // The metadata can name another resource than the endpoint, and so
+            // another storage key: a token saved under it, for example in an
+            // earlier launch, is used before a new sign-in, if a server the
+            // metadata lists issued it. The token under the old key, which no
+            // request reads any more, is cleared once the challenge is
+            // answered; its refresh token is tried when the new key has none.
+            let resource = try canonicalResource(for: endpoint)
+            var supersededKey = keyBefore
+            var superseded: OAuthAccessToken?
+            if resource != keyBefore {
+                pendingKeyChangeResource = resource
+                if let rejected, isEligibleSuperseded(rejected) {
+                    superseded = rejected
+                    pendingSuperseded = (keyBefore, rejected)
+                }
+            } else if let pending = try await loadPendingSuperseded(excluding: resource) {
+                supersededKey = pending.key
+                superseded = pending.token
+            }
+            if resource != keyBefore || superseded != nil || pendingKeyChangeResource == resource {
+                let stored = try await tokens.load(for: resource)
+                let usableStored = stored.flatMap { isUsableAfterKeyChange($0, metadata: current) ? $0 : nil }
+                if let usableStored, usableStored.value != sentToken, !usableStored.isExpired() {
+                    clearPendingKeyChange(for: resource)
+                    await clearSuperseded(superseded, for: supersededKey)
+                    return true
+                }
+                // Refresh the usable token under the new key, or the superseded one
+                // when only it has a refresh token; either is saved under the
+                // new key.
+                rejected =
+                    usableStored?.refreshToken == nil && superseded?.refreshToken != nil ? superseded : usableStored
+            }
+            // A refresh this challenge tried already for the same resource is
+            // not tried again; a different token or a newly discovered resource
+            // is tried.
+            if let rejected,
+                triedRefresh.map({ $0.value != rejected.value || $0.resource != resource }) ?? true,
+                let refreshToken = rejected.refreshToken
+            {
                 let asMetadata: OAuthAuthorizationServerMetadata?
                 do {
                     asMetadata = try await resolveAuthorizationServerMetadata(
@@ -635,15 +880,17 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
                 }
                 if let asMetadata,
                     try await refreshAccessToken(
-                        rejected, refreshToken: refreshToken, resource: try canonicalResource(for: endpoint),
+                        rejected, refreshToken: refreshToken, resource: resource,
                         requestedScopes: scopeSelector.selectScopes(
                             challengeScope: challenge?.scope, scopesSupported: current.scopesSupported),
                         asMetadata: asMetadata, session: session)
                 {
+                    await clearSuperseded(superseded, for: supersededKey)
                     return true
                 }
             }
-            tokenStorage.clear()
+            await clearSuperseded(superseded, for: supersededKey)
+            try await tokens.clear(for: canonicalResource(for: endpoint))
 
             let metadata = try await discoverProtectedResourceMetadata(
                 endpoint: endpoint,
@@ -667,10 +914,11 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
                 context: providerContext,
                 session: session
             ) {
-                storeExternalAccessToken(
+                try await storeExternalAccessToken(
                     externalToken,
                     requestedScopes: providerContext.requestedScopes,
-                    authorizationServer: providerContext.authorizationServer
+                    authorizationServer: providerContext.authorizationServer,
+                    for: providerContext.resource
                 )
                 return true
             }
@@ -686,6 +934,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
         case 403:
             guard challenge?.error?.lowercased() == "insufficient_scope" else { return false }
 
+            let keyBefore = try canonicalResource(for: endpoint)
             let metadata = try await discoverProtectedResourceMetadata(
                 endpoint: endpoint,
                 challenge: challenge,
@@ -697,14 +946,43 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
                     scopesSupported: metadata.scopesSupported
                 ) ?? []
 
+            // As for a 401: when the metadata, read for the first time, names
+            // another resource, a token under the new key is used only if a
+            // server the metadata lists issued it, and the token under the old
+            // key gives its scopes to the step-up and is then cleared.
+            let resource = try canonicalResource(for: endpoint)
+            let keyChanged = resource != keyBefore
+            var supersededKey = keyBefore
+            var superseded: OAuthAccessToken?
+            if keyChanged {
+                pendingKeyChangeResource = resource
+                if let previous = try await tokens.load(for: keyBefore), isEligibleSuperseded(previous) {
+                    superseded = previous
+                    pendingSuperseded = (keyBefore, previous)
+                }
+            } else if let pending = try await loadPendingSuperseded(excluding: resource) {
+                supersededKey = pending.key
+                superseded = pending.token
+            }
+            let pendingKeyChange = keyChanged || superseded != nil || pendingKeyChangeResource == resource
+            let stored = try await tokens.load(for: resource).flatMap { token in
+                if pendingKeyChange {
+                    return isUsableAfterKeyChange(token, metadata: metadata) ? token : nil
+                }
+                return isFromAnotherAuthorizationServer(token) || isBoundToAnotherKey(token) ? nil : token
+            }
+
             // Another challenge obtained a token with these scopes meanwhile: retry with it.
-            if let current = tokenStorage.load(), current.value != sentToken, !current.isExpired(),
-                current.scopes.isSuperset(of: requiredScopes)
+            if let current = stored, current.value != sentToken, !current.isExpired(),
+                current.scopes.isSuperset(of: requiredScopes),
+                isUsableToken(current)
             {
+                clearPendingKeyChange(for: resource)
+                await clearSuperseded(superseded, for: supersededKey)
                 return true
             }
 
-            let existingScopes = tokenStorage.load()?.scopes ?? []
+            let existingScopes = (stored ?? superseded)?.scopes ?? []
             let upgradedScopes = existingScopes.union(requiredScopes)
             let resourceKey = try discoveryClient.metadataDiscovery.canonicalResourceURI(
                 from: endpoint
@@ -712,11 +990,13 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
             let operationAttemptKey = normalizedOperationKey(operationKey)
             let attemptKey =
                 "\(resourceKey)|\(operationAttemptKey)|\(upgradedScopes.sorted().joined(separator: " "))"
-            let attempts = stepUpAttempts[attemptKey, default: 0]
-            guard attempts < configuration.retryPolicy.maxScopeUpgradeAttempts else {
-                return false
+            let allowed = state.withLock { state in
+                let attempts = state.stepUpAttempts[attemptKey, default: 0]
+                guard attempts < state.configuration.retryPolicy.maxScopeUpgradeAttempts else { return false }
+                state.stepUpAttempts[attemptKey] = attempts + 1
+                return true
             }
-            stepUpAttempts[attemptKey] = attempts + 1
+            guard allowed else { return false }
 
             let providerRequestedScopes = upgradedScopes.isEmpty ? nil : upgradedScopes
             let providerContext = try await makeAccessTokenProviderContext(
@@ -731,11 +1011,13 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
                 context: providerContext,
                 session: session
             ) {
-                storeExternalAccessToken(
+                try await storeExternalAccessToken(
                     externalToken,
                     requestedScopes: providerContext.requestedScopes,
-                    authorizationServer: providerContext.authorizationServer
+                    authorizationServer: providerContext.authorizationServer,
+                    for: providerContext.resource
                 )
+                await clearSuperseded(superseded, for: supersededKey)
                 return true
             }
 
@@ -745,6 +1027,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
                 requestedScopes: upgradedScopes,
                 session: session
             )
+            await clearSuperseded(superseded, for: supersededKey)
             return true
 
         default:
@@ -752,17 +1035,35 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
         }
     }
 
-    /// Renews the access token when it expires within
-    /// ``OAuthConfiguration/proactiveRefreshWindowSeconds``: with its refresh
-    /// token, or with a new `client_credentials` or `jwt-bearer` grant.
+    /// Requires the MCP endpoint to use HTTPS, or HTTP on a loopback host,
+    /// without a fragment, then renews the access token when it expires
+    /// within ``OAuthConfiguration/proactiveRefreshWindowSeconds``: with its
+    /// refresh token, or with a new `client_credentials` or `jwt-bearer` grant.
     ///
-    /// Failures are ignored; the `401` path recovers.
-    public func prepareAuthorization(for endpoint: URL, session: URLSession) async throws {
+    /// A failed renewal is ignored; the `401` path recovers.
+    ///
+    /// - Parameters:
+    ///   - endpoint: The MCP endpoint the request goes to.
+    ///   - session: The `URLSession` for token requests.
+    /// - Throws: ``OAuthAuthorizationError/insecureOAuthEndpoint(context:url:)`` for an
+    ///   insecure endpoint, an error of the token storage when it can't load the
+    ///   token, or `CancellationError`.
+    public func prepare(for endpoint: URL, session: URLSession) async throws {
+        try validateEndpoint(endpoint)
+        servedEndpoint = endpoint
         guard configuration.proactiveRefreshWindowSeconds > 0 else { return }
-        guard let token = tokenStorage.load(), isDueForRenewal(token) else { return }
+        // A resource the endpoint doesn't match has no token to renew; the
+        // request reports the mismatch.
+        guard let resource = try? canonicalResource(for: endpoint) else { return }
+        guard let token = try await tokens.load(for: resource), !isUnvalidatedAfterKeyChange(token, for: resource),
+            isDueForRenewal(token)
+        else { return }
         try await gate.run {
-            // Read again: a refresh may have run while this one waited.
-            guard let token = tokenStorage.load(), isDueForRenewal(token) else { return }
+            // Read again: a challenge may have changed the resource or refreshed the token while this one waited.
+            guard let resource = try? canonicalResource(for: endpoint) else { return }
+            guard let token = try await tokens.load(for: resource), !isUnvalidatedAfterKeyChange(token, for: resource),
+                isDueForRenewal(token)
+            else { return }
             guard let asMeta = authorizationServerMetadata,
                 configuration.endpointOverrides.tokenEndpoint != nil || asMeta.tokenEndpoint != nil
             else { return }
@@ -773,36 +1074,43 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
                     let metadata = protectedResourceMetadata
                 else { return }
                 proactivelyRenewedToken = token.value
-                try? await acquireToken(
-                    endpoint: endpoint, metadata: metadata,
-                    requestedScopes: token.scopes.isEmpty ? nil : token.scopes, session: session)
-                // A cancelled attempt is not a try: the next request makes it.
-                if Task.isCancelled { proactivelyRenewedToken = nil }
-                return
-            }
-
-            let resource: URL
-            do {
-                resource = try canonicalResource(for: endpoint)
-            } catch {
+                try await ignoringRenewalFailure {
+                    try await acquireToken(
+                        endpoint: endpoint, metadata: metadata,
+                        requestedScopes: token.scopes.isEmpty ? nil : token.scopes, session: session)
+                }
                 return
             }
 
             let requestedScopes = token.scopes.isEmpty ? nil : token.scopes
             proactivelyRenewedToken = token.value
-            _ = try? await refreshAccessToken(
-                token,
-                refreshToken: refreshToken,
-                resource: resource,
-                requestedScopes: requestedScopes,
-                asMetadata: asMeta,
-                session: session
-            )
-            if Task.isCancelled { proactivelyRenewedToken = nil }
+            try await ignoringRenewalFailure {
+                _ = try await refreshAccessToken(
+                    token,
+                    refreshToken: refreshToken,
+                    resource: resource,
+                    requestedScopes: requestedScopes,
+                    asMetadata: asMeta,
+                    session: session
+                )
+            }
         }
     }
 
-    /// Whether `prepareAuthorization` replaces `token`: it expires within
+    /// Runs a proactive renewal, ignoring its failure: the `401` path
+    /// recovers. A renewal that fails because the task is cancelled is not a
+    /// try, so the next request makes it, and the cancellation is thrown.
+    private func ignoringRenewalFailure(_ renewal: () async throws -> Void) async throws {
+        do {
+            try await renewal()
+        } catch {
+            guard error is CancellationError || Task.isCancelled else { return }
+            proactivelyRenewedToken = nil
+            throw CancellationError()
+        }
+    }
+
+    /// Whether `prepare(for:session:)` replaces `token`: it expires within
     /// `proactiveRefreshWindowSeconds`, and it was not tried already. For a
     /// token this authorizer stored with a lifetime shorter than the window,
     /// the window shrinks to half the time the token is sent (until
@@ -879,19 +1187,39 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
         }
         try validateProtectedResource(metadata: metadata, endpoint: endpoint)
 
+        let resourceBefore = try canonicalResource(for: endpoint)
+        let resourceAfter = try canonicalResource(for: endpoint, using: metadata)
+
         // A configured authorization server is used whatever the resource
         // lists, so the resource cannot move away from it.
+        var switchedServer = false
         if configuration.endpointOverrides.authorizationServerURL == nil,
             let selected = selectedAuthorizationServer,
             !metadata.authorizationServers.contains(where: { authorizationServersMatch($0, selected) })
         {
-            // Another server: the token, and its refresh token, belong to the old one.
-            selectedAuthorizationServer = nil
-            authorizationServerMetadata = nil
-            tokenStorage.clear()
+            // Another server: the token, and its refresh token, belong to the
+            // old one. Cleared under the key in use before the metadata
+            // changes, and before the selection is dropped: until the clear
+            // has finished, authorizationHeaders still checks tokens against
+            // the old server, and a clear that fails leaves the state as it
+            // was, so the next challenge makes the switch again.
+            try await tokens.clear(for: resourceBefore)
+            switchedServer = true
         }
-        self.protectedResourceMetadata = metadata
-        self.cachedProtectedResourceMetadataURL = candidates.first
+        // Publish metadata and any resource-key change atomically so no
+        // concurrent authorizationHeaders(for:method:) call can resolve to
+        // resourceAfter before pendingKeyChangeResource guards it.
+        state.withLock { state in
+            if switchedServer {
+                state.selectedAuthorizationServer = nil
+                state.authorizationServerMetadata = nil
+            }
+            state.protectedResourceMetadata = metadata
+            state.cachedProtectedResourceMetadataURL = candidates.first
+            if resourceAfter != resourceBefore {
+                state.pendingKeyChangeResource = resourceAfter
+            }
+        }
         return metadata
     }
 
@@ -979,7 +1307,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
             (server, asMetadata) = (origin, .defaultEndpoints(issuer: origin))
         }
         if let previous = selectedAuthorizationServer, !authorizationServersMatch(previous, server) {
-            tokenStorage.clear()
+            try await tokens.clear(for: canonicalResource(for: endpoint))
         }
         self.selectedAuthorizationServer = server
         self.authorizationServerMetadata = asMetadata
@@ -1083,7 +1411,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
             dpop: dpopSigner,
             session: session
         )
-        try storeTokenResponse(decoded, requestedScopes: requestedScopes)
+        try await storeTokenResponse(decoded, requestedScopes: requestedScopes, for: resource)
     }
 
     /// The `aud` claim of a JWT (the strings of an array), or `nil` when
@@ -1121,7 +1449,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
             dpop: dpopSigner,
             session: session
         )
-        try storeTokenResponse(decoded, requestedScopes: requestedScopes)
+        try await storeTokenResponse(decoded, requestedScopes: requestedScopes, for: resource)
     }
 
     private func acquireTokenViaAuthorizationCode(
@@ -1131,7 +1459,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
         session: URLSession
     ) async throws {
         guard let authorizationEndpoint = asMetadata.authorizationEndpoint else {
-            throw OAuthAuthorizationError.tokenEndpointMissing
+            throw OAuthAuthorizationError.authorizationEndpointMissing
         }
         try urlValidator.validateAuthorizationServerAndHost(
             authorizationEndpoint, context: "Authorization endpoint", allowingLoopback: authorizationServerIsLoopback)
@@ -1186,7 +1514,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
             dpop: dpopSigner,
             session: session
         )
-        try storeTokenResponse(decoded, requestedScopes: requestedScopes)
+        try await storeTokenResponse(decoded, requestedScopes: requestedScopes, for: resource)
     }
 
     /// RFC 9449 §5.1, §5.2: the resource may require DPoP, and the
@@ -1257,7 +1585,10 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
                 dpop: dpopSigner,
                 session: session
             )
-            guard try storeTokenResponse(decoded, requestedScopes: requestedScopes, refreshing: token) else {
+            guard
+                try await storeTokenResponse(
+                    decoded, requestedScopes: requestedScopes, refreshing: token, for: resource)
+            else {
                 return false
             }
             refreshedTokenValue = decoded.accessToken
@@ -1280,35 +1611,40 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
         asMetadata: OAuthAuthorizationServerMetadata,
         session: URLSession
     ) async throws {
-        if let expiry = clientSecretExpiresAt, Date() >= expiry {
-            clientSecretExpiresAt = nil
-            clientRegistrationAttempted = false
-            // Register again: the expired client ID is not reused.
-            configuration.authentication = .none(clientID: "")
-        }
-        // Registered credentials belong to the server that issued them (SEP-2352).
-        if let registrationIssuer, let selectedAuthorizationServer,
-            !authorizationServersMatch(registrationIssuer, selectedAuthorizationServer)
-        {
-            self.registrationIssuer = nil
-            clientSecretExpiresAt = nil
-            clientRegistrationAttempted = false
-            configuration.authentication = configuredAuthentication
-        } else if clientRegistrationAttempted, registrationIssuer == nil, let selectedAuthorizationServer,
-            let attempted = registrationAttemptIssuer,
-            !authorizationServersMatch(attempted, selectedAuthorizationServer)
-        {
-            // Registration was not possible at the previous server; try the new one.
-            clientRegistrationAttempted = false
-        }
+        let configuredAuthentication = configuredAuthentication
+        let shouldRegister: Bool = state.withLock { state in
+            if let expiry = state.clientSecretExpiresAt, Date() >= expiry {
+                state.clientSecretExpiresAt = nil
+                state.clientRegistrationAttempted = false
+                // Register again: the expired client ID is not reused.
+                state.configuration.authentication = .none(clientID: "")
+            }
+            // Registered credentials belong to the server that issued them (SEP-2352).
+            if let registrationIssuer = state.registrationIssuer, let selected = state.selectedAuthorizationServer,
+                !authorizationServersMatch(registrationIssuer, selected)
+            {
+                state.registrationIssuer = nil
+                state.clientSecretExpiresAt = nil
+                state.clientRegistrationAttempted = false
+                state.configuration.authentication = configuredAuthentication
+            } else if state.clientRegistrationAttempted, state.registrationIssuer == nil,
+                let selected = state.selectedAuthorizationServer, let attempted = state.registrationAttemptIssuer,
+                !authorizationServersMatch(attempted, selected)
+            {
+                // Registration was not possible at the previous server; try the new one.
+                state.clientRegistrationAttempted = false
+            }
 
-        guard !clientRegistrationAttempted else { return }
-        guard case .none = configuration.authentication.method else { return }
-        // The assertion identifies the client: nothing to register.
-        guard configuration.grantType != .jwtBearer else { return }
+            guard !state.clientRegistrationAttempted else { return false }
+            guard case .none = state.configuration.authentication.method else { return false }
+            // The assertion identifies the client: nothing to register.
+            guard state.configuration.grantType != .jwtBearer else { return false }
 
-        clientRegistrationAttempted = true
-        registrationAttemptIssuer = selectedAuthorizationServer
+            state.clientRegistrationAttempted = true
+            state.registrationAttemptIssuer = state.selectedAuthorizationServer
+            return true
+        }
+        guard shouldRegister else { return }
 
         let result: (OAuthClientRegistrationResponse, OAuthConfiguration.TokenEndpointAuthentication)?
         do {
@@ -1322,22 +1658,27 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
             // Nothing is remembered when registration failed, or when the
             // server cannot register this client (`registrationInformationRequired`,
             // `cimdNotSupported`, `invalidClientIDMetadataURL`): the next flow checks again.
-            clientRegistrationAttempted = false
-            registrationAttemptIssuer = nil
+            state.withLock { state in
+                state.clientRegistrationAttempted = false
+                state.registrationAttemptIssuer = nil
+            }
             throw error
         }
         if let (registration, updatedAuth) = result {
-            configuration.authentication = updatedAuth
-            registrationIssuer = selectedAuthorizationServer
-            if let expiresAt = registration.clientSecretExpiresAt, expiresAt > 0 {
-                clientSecretExpiresAt = Date(timeIntervalSince1970: Double(expiresAt))
+            state.withLock { state in
+                state.configuration.authentication = updatedAuth
+                state.registrationIssuer = state.selectedAuthorizationServer
+                if let expiresAt = registration.clientSecretExpiresAt, expiresAt > 0 {
+                    state.clientSecretExpiresAt = Date(timeIntervalSince1970: Double(expiresAt))
+                }
             }
         }
     }
 
     // MARK: - State Helpers
 
-    /// Stores a token response. `previous` is the token a refresh replaces.
+    /// Stores a token response under `resource`, the `resource` the token
+    /// request named. `previous` is the token a refresh replaces.
     /// A Bearer token for a resource whose metadata requires DPoP-bound tokens
     /// returns `false` during a refresh (so a full grant can try) and throws
     /// `dpopRequired` otherwise, as the resource would reject it.
@@ -1345,8 +1686,9 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
     private func storeTokenResponse(
         _ decoded: OAuthTokenResponse,
         requestedScopes: Set<String>?,
-        refreshing previous: OAuthAccessToken? = nil
-    ) throws -> Bool {
+        refreshing previous: OAuthAccessToken? = nil,
+        for resource: URL
+    ) async throws -> Bool {
         // A Bearer answer to a DPoP request is a downgrade (RFC 9449 §5): use it as Bearer.
         let boundKey =
             decoded.tokenType.caseInsensitiveCompare(OAuthTokenType.dpop) == .orderedSame
@@ -1365,10 +1707,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
             scopeSet = requestedScopes ?? previous?.scopes ?? []
         }
         let expiresAt = decoded.expiresIn.map { Date().addingTimeInterval(TimeInterval($0)) }
-        storedTokenLifetime = decoded.expiresIn.map { (decoded.accessToken, TimeInterval($0)) }
-        // A stored token is new, even with the value of the one tried.
-        proactivelyRenewedToken = nil
-        tokenStorage.save(OAuthAccessToken(
+        let token = OAuthAccessToken(
             value: decoded.accessToken,
             tokenType: boundKey == nil ? OAuthTokenType.bearer : OAuthTokenType.dpop,
             expiresAt: expiresAt,
@@ -1378,7 +1717,16 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
             refreshToken: decoded.refreshToken ?? previous?.refreshToken,
             clientID: nonEmptyClientID(),
             keyThumbprint: boundKey
-        ))
+        )
+        try await tokens.save(token, for: resource)
+        state.withLock { state in
+            state.storedTokenLifetime = decoded.expiresIn.map { (decoded.accessToken, TimeInterval($0)) }
+            // A stored token is new, even with the value of the one tried.
+            state.proactivelyRenewedToken = nil
+            if state.pendingKeyChangeResource == resource {
+                state.pendingKeyChangeResource = nil
+            }
+        }
         return true
     }
 
@@ -1406,6 +1754,12 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
     }
 
     private func canonicalResource(for endpoint: URL) throws -> URL {
+        try canonicalResource(for: endpoint, using: protectedResourceMetadata)
+    }
+
+    private func canonicalResource(
+        for endpoint: URL, using metadata: OAuthProtectedResourceMetadata?
+    ) throws -> URL {
         let endpointCanonical = try discoveryClient.metadataDiscovery.canonicalResourceURI(
             from: endpoint)
 
@@ -1423,7 +1777,9 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
             return configuredCanonical
         }
 
-        if let prmResourceString = protectedResourceMetadata?.resource,
+        if let prmResourceString = metadata?.resource?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !prmResourceString.isEmpty,
             let prmResourceURL = URL(string: prmResourceString)
         {
             let prmCanonical = try discoveryClient.metadataDiscovery.canonicalResourceURI(
@@ -1439,17 +1795,40 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
             return prmCanonical
         }
 
+        // Nothing names a resource: the resource is the endpoint the
+        // authorizer serves, the `resource` its token requests sent
+        // (RFC 8707 §2), so a request that the requestModifier moves to
+        // another path of that origin finds the token saved for it. A URL
+        // on another origin is another server: after discovery it fails as
+        // a URL outside a named resource does, before it has no token.
+        guard let servedEndpoint else { return endpointCanonical }
+        let servedCanonical = try discoveryClient.metadataDiscovery.canonicalResourceURI(from: servedEndpoint)
+        if DefaultOAuthMetadataDiscovery.haveSameOrigin(servedCanonical, endpointCanonical) {
+            return servedCanonical
+        }
+        guard metadata == nil else {
+            throw OAuthAuthorizationError.protectedResourceMismatch(
+                expected: endpointCanonical.absoluteString,
+                actual: servedCanonical.absoluteString
+            )
+        }
         return endpointCanonical
     }
 
     private func authorizationServersMatch(_ lhs: URL, _ rhs: URL) -> Bool {
-        normalizedAuthorizationServer(lhs) == normalizedAuthorizationServer(rhs)
+        guard let lhs = normalizedAuthorizationServer(lhs),
+            let rhs = normalizedAuthorizationServer(rhs)
+        else {
+            return false
+        }
+        return lhs == rhs
     }
 
     private func normalizedAuthorizationServer(_ url: URL) -> URL? {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
             let scheme = components.scheme?.lowercased(),
             let host = components.host?.lowercased(),
+            !host.isEmpty,
             scheme == OAuthURLScheme.http || scheme == OAuthURLScheme.https
         else {
             return nil
@@ -1476,10 +1855,10 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
     private func storeExternalAccessToken(
         _ token: String,
         requestedScopes: Set<String>?,
-        authorizationServer: URL?
-    ) {
-        proactivelyRenewedToken = nil
-        tokenStorage.save(OAuthAccessToken(
+        authorizationServer: URL?,
+        for resource: URL
+    ) async throws {
+        let accessToken = OAuthAccessToken(
             value: token,
             tokenType: OAuthTokenType.bearer,
             expiresAt: nil,
@@ -1487,7 +1866,14 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
             authorizationServer: authorizationServer,
             refreshToken: nil,
             clientID: nonEmptyClientID()
-        ))
+        )
+        try await tokens.save(accessToken, for: resource)
+        state.withLock { state in
+            state.proactivelyRenewedToken = nil
+            if state.pendingKeyChangeResource == resource {
+                state.pendingKeyChangeResource = nil
+            }
+        }
     }
 
     private func makeAccessTokenProviderContext(
@@ -1533,65 +1919,47 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, @unchecked Sendable {
     }
 }
 
-/// Runs async operations one at a time, in arrival order. A waiting task
-/// that is cancelled stops waiting and throws `CancellationError`.
-final class AsyncGate: @unchecked Sendable {
-    private let lock = NSLock()
-    private var busy = false
-    private var nextWaiter = 0
-    private var waiters: [(id: Int, continuation: CheckedContinuation<Void, any Error>)] = []
+// MARK: - Token Store
 
-    /// The number of tasks waiting for the gate.
-    var waiterCount: Int { lock.withLock { waiters.count } }
+/// The authorizer's access to its ``OAuthTokenStorage``: loads run concurrently,
+/// writes one at a time.
+///
+/// Lock order: `OAuthAuthorizer.gate` may be held while waiting for `writes`,
+/// never the reverse, and a `writes` body only calls the storage. So the two
+/// gates can't deadlock. Internal, not private, so tests can read `writes`.
+struct TokenStore: Sendable {
+    let storage: any OAuthTokenStorage
+    let writes = AsyncGate()
 
-    func run<T>(_ body: () async throws -> T) async throws -> T {
-        try await acquire()
-        defer { release() }
-        return try await body()
+    func load(for resource: URL) async throws -> OAuthAccessToken? {
+        try await storage.load(for: resource)
     }
 
-    private func acquire() async throws {
-        let id: Int? = lock.withLock {
-            if busy {
-                nextWaiter += 1
-                return nextWaiter
-            }
-            busy = true
-            return nil
-        }
-        guard let id else { return }
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                let resumeNow: Result<Void, any Error>? = lock.withLock {
-                    // Checked under the lock: a cancellation either finds
-                    // this waiter or is seen here.
-                    if Task.isCancelled { return .failure(CancellationError()) }
-                    if busy {
-                        waiters.append((id, continuation))
-                        return nil
-                    }
-                    busy = true
-                    return .success(())
-                }
-                if let resumeNow { continuation.resume(with: resumeNow) }
-            }
-        } onCancel: {
-            let cancelled: CheckedContinuation<Void, any Error>? = lock.withLock {
-                guard let index = waiters.firstIndex(where: { $0.id == id }) else { return nil }
-                return waiters.remove(at: index).continuation
-            }
-            cancelled?.resume(throwing: CancellationError())
+    /// Saves `token`. Waits for the gate even when the task is cancelled: the
+    /// token endpoint has issued the token, and may have rotated the refresh
+    /// token it replaces (OAuth 2.1 §4.3.1).
+    func save(_ token: OAuthAccessToken, for resource: URL) async throws {
+        try await writes.run(ignoringCancellation: true) {
+            try await storage.save(token, for: resource)
         }
     }
 
-    private func release() {
-        let next: CheckedContinuation<Void, any Error>? = lock.withLock {
-            if waiters.isEmpty {
-                busy = false
-                return nil
-            }
-            return waiters.removeFirst().continuation
+    func clear(for resource: URL) async throws {
+        try await writes.run { try await storage.clear(for: resource) }
+    }
+
+    /// Clears the token stored for `resource` if it is still `token` and
+    /// `shouldClear` still holds for it: compare-then-clear, with no write
+    /// between the compare and the clear.
+    func clear(
+        _ token: OAuthAccessToken, for resource: URL,
+        if shouldClear: @Sendable (OAuthAccessToken) -> Bool
+    ) async throws {
+        try await writes.run {
+            guard let current = try await storage.load(for: resource),
+                current.value == token.value, shouldClear(current)
+            else { return }
+            try await storage.clear(for: resource)
         }
-        next?.resume()
     }
 }

@@ -130,16 +130,22 @@ public struct Prompt: Hashable, Codable, Sendable {
             return Message(_role: .assistant, _content: content)
         }
 
-        /// Content types for messages
+        /// Content types for messages.
         ///
         /// No other case is added in 1.x: a kind from a later revision is ``unknown(type:_:)``.
+        ///
+        /// Binary `image` and `audio` blocks decode `data` as standard RFC 4648 §4 base64
+        /// (accepting ASCII whitespace and omitted trailing `=` padding). Per the MCP
+        /// specification, non-standard URL-safe base64 (`-`, `_`), invalid base64, or an embedded
+        /// ``Resource/Content`` with both or neither of `text` and `blob` throws
+        /// `DecodingError.dataCorrupted` and fails decoding of the containing result.
         public enum Content: Hashable, Sendable {
             /// Text content
             case text(text: String)
-            /// Image content
-            case image(data: String, mimeType: String)
-            /// Audio content
-            case audio(data: String, mimeType: String)
+            /// Image content: the image's bytes, sent base64-encoded in `data`, and its MIME type.
+            case image(_ data: Data, mimeType: String)
+            /// Audio content: the audio's bytes, sent base64-encoded in `data`, and its MIME type.
+            case audio(_ data: Data, mimeType: String)
             /// Embedded resource content (EmbeddedResource from spec)
             case resource(resource: Resource.Content, annotations: Resource.Annotations? = nil, _meta: Metadata? = nil)
             /// Resource link
@@ -151,6 +157,18 @@ public struct Prompt: Hashable, Codable, Sendable {
             /// rounded. The bytes can differ: key order, whitespace, string escapes
             /// and number formatting may change.
             case unknown(type: String, Value)
+
+            /// Replaced by ``image(_:mimeType:)``.
+            @available(*, unavailable, message: "Pass Data directly with .image(_:mimeType:) instead")
+            public static func image(data: String, mimeType: String) -> Self {
+                fatalError()
+            }
+
+            /// Replaced by ``audio(_:mimeType:)``.
+            @available(*, unavailable, message: "Pass Data directly with .audio(_:mimeType:) instead")
+            public static func audio(data: String, mimeType: String) -> Self {
+                fatalError()
+            }
         }
     }
 
@@ -208,11 +226,11 @@ extension Prompt.Message.Content: Codable {
             try container.encode(text, forKey: .text)
         case .image(let data, let mimeType):
             try container.encode("image", forKey: .type)
-            try container.encode(data, forKey: .data)
+            try container.encodeBase64(data, forKey: .data)
             try container.encode(mimeType, forKey: .mimeType)
         case .audio(let data, let mimeType):
             try container.encode("audio", forKey: .type)
-            try container.encode(data, forKey: .data)
+            try container.encodeBase64(data, forKey: .data)
             try container.encode(mimeType, forKey: .mimeType)
         case .resource(let resourceContent, let annotations, let _meta):
             try container.encode("resource", forKey: .type)
@@ -241,13 +259,13 @@ extension Prompt.Message.Content: Codable {
             let text = try container.decode(String.self, forKey: .text)
             self = .text(text: text)
         case "image":
-            let data = try container.decode(String.self, forKey: .data)
+            let data = try container.decodeBase64(forKey: .data)
             let mimeType = try container.decode(String.self, forKey: .mimeType)
-            self = .image(data: data, mimeType: mimeType)
+            self = .image(data, mimeType: mimeType)
         case "audio":
-            let data = try container.decode(String.self, forKey: .data)
+            let data = try container.decodeBase64(forKey: .data)
             let mimeType = try container.decode(String.self, forKey: .mimeType)
-            self = .audio(data: data, mimeType: mimeType)
+            self = .audio(data, mimeType: mimeType)
         case "resource":
             let resourceContent = try container.decode(Resource.Content.self, forKey: .resource)
             let annotations = try container.decodeIfPresent(Resource.Annotations.self, forKey: .annotations)
@@ -352,7 +370,7 @@ public enum ListPrompts: Method {
             prompts = try container.decode([Prompt].self, forKey: .prompts)
             nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor)
             _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-            ttlMs = container.decodeTTL(forKey: .ttlMs)
+            ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
     }

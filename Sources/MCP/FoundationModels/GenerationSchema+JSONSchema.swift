@@ -1040,7 +1040,7 @@ import Foundation
             case .bool: return "boolean"
             case .int: return "integer"
             case .double: return "number"
-            case .string, .data: return "string"
+            case .string: return "string"
             case .array: return "array"
             case .object: return "object"
             case .null: return "null"

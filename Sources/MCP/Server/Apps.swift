@@ -26,13 +26,10 @@ public struct UIResource: Hashable, Sendable {
     /// The security and rendering configuration of the view.
     public var meta: UIResourceMeta?
 
-    /// The HTML document of a view.
-    public enum Body: Hashable, Sendable {
-        /// The document as text.
-        case text(String)
-        /// The document as bytes, sent base64-encoded.
-        case blob(Data)
-    }
+    /// The HTML document of a view: text, or bytes sent base64-encoded.
+    ///
+    /// The same type as the body of the view's content item.
+    public typealias Body = Resource.Content.Body
 
     /// A view that is not valid.
     public struct ValidationError: Error, Hashable, CustomStringConvertible {
@@ -87,11 +84,7 @@ public struct UIResource: Hashable, Sendable {
 
     /// The `resources/read` content item of the view.
     public var contents: Resource.Content {
-        var content: Resource.Content
-        switch body {
-        case .text(let html): content = .text(html, uri: uri, mimeType: Self.mimeType)
-        case .blob(let data): content = .binary(data, uri: uri, mimeType: Self.mimeType)
-        }
+        var content = Resource.Content(uri: uri, mimeType: Self.mimeType, body: body)
         content.ui = meta
         return content
     }

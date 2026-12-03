@@ -52,51 +52,46 @@ The loggers do not print message bodies. To see them, wrap the transport:
 
 ```swift
 /// Wraps a transport and records every message it sends and receives.
-actor WireLog: Transport {
+///
+/// `TransportWrapper` forwards everything else to `wrapped`, so the wrapped
+/// transport keeps its behavior, such as the headers of an HTTP transport.
+actor WireLog: TransportWrapper {
+    nonisolated let wrapped: any Transport
     nonisolated let logger: Logger
-    private let base: any Transport
     private(set) var lines: [String] = []
+    /// The stream `receive()` returns, made by its first call.
+    private var tapped: AsyncThrowingStream<Data, Swift.Error>?
 
-    init(_ base: any Transport, logger: Logger) {
-        self.base = base
+    init(_ wrapped: any Transport, logger: Logger) {
+        self.wrapped = wrapped
         self.logger = logger
     }
 
-    func connect() async throws { try await base.connect() }
-    func disconnect() async { await base.disconnect() }
-
-    func send(_ data: Data) async throws {
+    func send(_ data: Data, options: TransportSendOptions) async throws {
         record("send", data)
-        try await base.send(data)
+        try await wrapped.send(data, options: options)
     }
 
-    func send(_ data: Data, relatedRequestID: ID?) async throws {
-        record("send", data)
-        try await base.send(data, relatedRequestID: relatedRequestID)
-    }
-
-    /// Forwards the `Mcp-Param-*` headers of a `tools/call` at 2026-07-28.
-    func send(_ data: Data, additionalHeaders: [String: String]) async throws {
-        record("send", data)
-        try await base.send(data, additionalHeaders: additionalHeaders)
-    }
-
-    func receive() -> AsyncThrowingStream<Data, Swift.Error> {
-        let base = self.base
-        return AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    for try await data in await base.receive() {
-                        self.record("receive", data)
-                        continuation.yield(data)
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
+    /// Returns the same stream on every call, as `Transport` requires.
+    func receive() async -> AsyncThrowingStream<Data, Swift.Error> {
+        if let tapped { return tapped }
+        let (stream, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
+        // Stored before the await, so a concurrent call gets the same stream.
+        tapped = stream
+        let messages = await wrapped.receive()
+        let task = Task {
+            do {
+                for try await data in messages {
+                    self.record("receive", data)
+                    continuation.yield(data)
                 }
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
             }
-            continuation.onTermination = { _ in task.cancel() }
         }
+        continuation.onTermination = { _ in task.cancel() }
+        return stream
     }
 
     private func record(_ direction: String, _ data: Data) {
@@ -109,7 +104,9 @@ actor WireLog: Transport {
 
 Pass `WireLog(transport, logger:)` to `connect(transport:)` or
 `start(transport:)` instead of the transport. Each line is the direction and
-the JSON message.
+the JSON message. `WireLog` adopts `TransportWrapper`, which forwards
+everything it doesn't implement to the wrapped transport, so an HTTP
+transport behind it keeps its headers and sessions.
 
 ### HTTP traffic
 
@@ -228,9 +225,10 @@ missing from the list that caller sees is refused when headers are sent.
 
 `Client` with `HTTPClientTransport` sends these headers itself. A mismatch
 usually means a proxy changed or removed headers, or a hand-built request.
-A custom or wrapping transport receives the `Mcp-Param-*` headers through
-`send(_:additionalHeaders:)`; one that keeps the default implementation drops
-them.
+A custom or wrapping transport receives the `Mcp-Param-*` headers in
+`options.headers` of `send(_:options:)`, and must pass `options` on; a wrapper
+that adopts `TransportWrapper` and doesn't implement `send(_:options:)` forwards
+them unchanged.
 Values that are not printable ASCII are sent as `=?base64?<Base64>?=`; build
 them with `MCPRequestHeaders.encode(_:)`.
 
@@ -284,11 +282,12 @@ Server transports:
 | 415 | both | A POST whose `Content-Type` is not `application/json`. |
 | 421 | both | A `Host` header that the `OriginValidator` does not allow. |
 | 503 | stateless | The transport stopped before the server answered. |
+| 503 | stateful | A POST, GET or DELETE whose session was created, or dropped by a refused `initialize`, during each of three runs of its validators. |
 
-The stateless transport's default pipeline is `OriginValidator.localhost()`,
+The stateless transport's default validators are `OriginValidator.localhost()`,
 `AcceptHeaderValidator(mode: .jsonOnly)`, `ContentTypeValidator()` and
-`ProtocolVersionValidator()`. Behind a proxy or on a public host, pass a
-pipeline with `OriginValidator(allowedHosts:allowedOrigins:)` listing the
+`ProtocolVersionValidator()`. Behind a proxy or on a public host, pass
+`validators:` with `OriginValidator(allowedHosts:allowedOrigins:)` listing the
 public host names and the browser origins you allow. A server behind a proxy
 is often an internal service that a web page visited by an employee can reach
 through DNS rebinding; the Host and Origin checks stop that, and the MCP
@@ -382,12 +381,37 @@ as `Authentication required` and `Access forbidden`).
 | `The protected resource requires DPoP-bound tokens` | `dpopRequired` | The protected resource metadata has `dpop_bound_access_tokens_required: true`; set `OAuthConfiguration.dpop`. With it set, the authorization server issued a Bearer token: configure it to issue DPoP-bound tokens. |
 | `The authorization server does not accept ES256 DPoP proofs` | `dpopAlgorithmUnsupported` | `dpop_signing_alg_values_supported` lacks `ES256`, the only algorithm the SDK signs with. |
 | `Token request failed with status 400 (oauth_error: use_dpop_nonce)` | `tokenRequestFailed` | The token endpoint asked for a nonce twice in a row, or sent no `DPoP-Nonce` header. |
-| `Token response is invalid` | `tokenResponseInvalid` | Among other causes: a `token_type` other than `Bearer`, or `DPoP` for a request without `dpop`. |
+| `Token response is invalid` | `tokenResponseInvalid` | Among other causes: a body that is not a token response, a `token_type` other than `Bearer`, or `DPoP` for a request without `dpop`. |
+| `Client registration failed with status` | `registrationRequestFailed` | The registration endpoint (RFC 7591) refused the client; `oauthError` has its `error`, such as `invalid_redirect_uri`. A status of `unknown` means the response was not HTTP. |
+| `Client registration response is invalid` | `registrationResponseInvalid` | The registration endpoint answered 2xx without a client information response, for example without `client_id`. |
+| `Authorization server metadata is missing authorization_endpoint` | `authorizationEndpointMissing` | `grantType` is `.authorizationCode`, and the metadata names no authorization endpoint. |
+| `Authorization endpoint cannot be made into an authorization request URL` | `authorizationEndpointInvalid` | The metadata's `authorization_endpoint` is not a URL that the authorization request's query can be added to. The error names it without user information, query or fragment, or as `<url>` when it can't be read. Fix the metadata. |
 
 A DPoP client that keeps asking for authorization after a relaunch has stored
 tokens bound to a key it no longer has: the authorizer discards a token whose
 `keyThumbprint` differs from the configured key's, with its refresh token.
 Persist the key with the tokens.
+
+`HTTPClientTransport` follows redirects to `http` and `https` URLs. It doesn't
+follow one to another scheme, to a loopback host from a remote host, from
+`https` to `http`, or from a loopback host to `http` on a host that is not a
+loopback host: the request fails with the 3xx's `HTTPStatusError`, and the
+transport logs a warning with the reason. On the same origin (scheme, host and
+port) the request keeps `Proxy-Authorization`, `Cookie` and `Mcp-Session-Id`,
+from the transport, the `requestModifier` or the configuration's
+`httpAdditionalHeaders`. Without an authorizer it keeps `Authorization` too;
+with one, it gets the authorizer's headers for the new URL, with a new DPoP
+proof, since no redirect keeps the first request's `DPoP`, and no
+`Authorization` when the authorizer has none for it, even if the
+`requestModifier` or the configuration set one: a 401 there is a challenge for
+the endpoint, as for any request. A redirect to another origin removes those
+headers, for that hop and every later one, including a hop back to the first
+origin. With an authorizer, the 401 or 403 the request then gets fails it with
+`protectedResourceMismatch`, whose description names the URL the server
+redirected to: configure that URL as the endpoint. Without an authorizer, the
+request fails with that `HTTPStatusError`. An error the authorizer throws while
+the transport follows a redirect fails the request with that error, and the
+transport logs a warning naming the redirect's target.
 
 Issuer mismatches are configuration errors on the server side: the issuer in
 the metadata must equal the URL that serves it, with no other normalization.

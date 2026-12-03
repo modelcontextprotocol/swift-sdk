@@ -275,39 +275,21 @@ struct ClientToolHeaderCacheTests {
 }
 
 /// A transport that wraps another one and records the headers the client
-/// passes to `send(_:additionalHeaders:)`, by method.
-private actor HeaderForwardingTransport: Transport {
-    nonisolated let logger = Logger(label: "test.header-forwarding")
-    private let base: any Transport
+/// passes in `options.headers`, by method, when there are any.
+private actor HeaderForwardingTransport: TransportWrapper {
+    nonisolated let wrapped: any Transport
     private(set) var headers: [String: [String: String]] = [:]
 
-    init(_ base: any Transport) {
-        self.base = base
+    init(_ wrapped: any Transport) {
+        self.wrapped = wrapped
     }
 
-    func connect() async throws { try await base.connect() }
-    func disconnect() async { await base.disconnect() }
-    func send(_ data: Data) async throws { try await base.send(data) }
-
-    func send(_ data: Data, additionalHeaders: [String: String]) async throws {
-        let method = try JSONDecoder().decode(Value.self, from: data).objectValue?["method"]?.stringValue
-        headers[method ?? ""] = additionalHeaders
-        try await base.send(data, additionalHeaders: additionalHeaders)
-    }
-
-    func receive() -> AsyncThrowingStream<Data, Swift.Error> {
-        let base = self.base
-        return AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    for try await data in await base.receive() { continuation.yield(data) }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
+    func send(_ data: Data, options: TransportSendOptions) async throws {
+        if !options.headers.isEmpty {
+            let method = try JSONDecoder().decode(Value.self, from: data).objectValue?["method"]?.stringValue
+            headers[method ?? ""] = options.headers
         }
+        try await wrapped.send(data, options: options)
     }
 }
 
@@ -476,7 +458,7 @@ struct ClientDiscoveryNegotiationTests {
             let transport = HTTPClientTransport(
                 endpoint: endpoint, configuration: configuration, streaming: false)
             try await transport.connect()
-            await transport.useStatelessProtocol("2026-07-28")
+            await transport.didNegotiate(protocolVersion: "2026-07-28")
 
             await MockURLProtocol.requestHandlerStorage.setHandler { [endpoint] request in
                 #expect(request.value(forHTTPHeaderField: "Mcp-Session-Id") == nil)

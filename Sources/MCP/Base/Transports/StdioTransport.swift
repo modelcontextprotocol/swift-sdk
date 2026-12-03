@@ -1,6 +1,8 @@
 import Logging
 
+import Dispatch
 import struct Foundation.Data
+import Synchronization
 
 #if canImport(System)
     import System
@@ -20,14 +22,22 @@ import struct Foundation.Data
 #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
     /// An implementation of the MCP stdio transport protocol.
     ///
-    /// This transport implements the [stdio transport](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#stdio)
+    /// This transport implements the [stdio transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio)
     /// specification from the Model Context Protocol.
     ///
     /// The stdio transport works by:
     /// - Reading JSON-RPC messages from standard input
     /// - Writing JSON-RPC messages to standard output
     /// - Using newline characters as message delimiters
-    /// - Supporting non-blocking I/O operations
+    ///
+    /// The transport never changes the descriptors' flags: it works with blocking and
+    /// non-blocking descriptors alike. On a pipe, a socket or a terminal it waits until the
+    /// descriptor is ready before each read and write; the wait blocks no thread, and
+    /// ``disconnect()`` ends a read or a send that is waiting. A regular file, or a device
+    /// such as `/dev/null`, is read and written directly. The read or write itself runs on the
+    /// transport's actor, so on a blocking descriptor that another process reads or writes too,
+    /// or on a terminal that reports room for less than `PIPE_BUF` bytes, one call can block,
+    /// and the transport waits for it.
     ///
     /// This transport is the recommended option for most MCP applications due to its
     /// simplicity and broad platform support.
@@ -37,8 +47,13 @@ import struct Foundation.Data
     /// The limit is fixed, as it is for an SSE line on `HTTPClientTransport`: no setting
     /// raises or removes it.
     ///
-    /// - Important: This transport is available on Apple platforms and Linux distributions with glibc
-    ///   (Ubuntu, Debian, Fedora, CentOS, RHEL).
+    /// The end of the input finishes the receive stream normally. A read that fails, for
+    /// example with `EIO`, finishes it by throwing ``MCPError/transportError(_:)`` with the
+    /// error, so a ``Client`` fails its pending requests with that error instead of
+    /// ``MCPError/connectionClosed``, and ``Server/waitUntilCompleted()`` throws it.
+    ///
+    /// - Important: This transport is available on Apple platforms, Linux distributions with
+    ///   glibc (Ubuntu, Debian, Fedora, CentOS, RHEL), and the static Linux SDK (musl).
     ///
     /// ## Example Usage
     ///
@@ -59,31 +74,40 @@ import struct Foundation.Data
         public nonisolated let logger: Logger
 
         private var isConnected = false
+        /// Whether ``disconnect()`` ran: the transport cannot connect again.
+        private var isClosed = false
         private var readTask: Task<Void, Never>?
         private var disconnectTask: Task<Void, Never>?
+        /// The queue the readiness sources of both descriptors run their handlers on.
+        private let queue = DispatchQueue(label: "mcp.transport.stdio")
+        /// Waits until `input` can be read; set by ``connect()``.
+        private var readable: DescriptorReadiness?
+        /// Waits until `output` can be written; set by ``connect()``.
+        private var writable: DescriptorReadiness?
         /// The sends in progress, including those waiting for their turn. Tests wait on it.
         private(set) var activeSends = 0
         private var sendsDrained: CheckedContinuation<Void, Never>?
-        /// Whether a send holds the output. A send can suspend mid-frame on `EAGAIN`, so
-        /// the others wait in `sendWaiters`, oldest first, and are handed the output in turn.
+        /// Whether a send holds the output. A send can suspend mid-frame waiting for room,
+        /// so the others wait in `sendWaiters`, oldest first, and are handed the output in turn.
         private var isSending = false
         private var sendWaiters: [(id: UInt64, continuation: CheckedContinuation<Void, Swift.Error>)] = []
         private var nextSendWaiterID: UInt64 = 0
         private let messageStream: AsyncThrowingStream<Data, Swift.Error>
         private let messageContinuation: AsyncThrowingStream<Data, Swift.Error>.Continuation
-        private struct DescriptorState {
-            let flags: CInt
-            let device: UInt64
-            let inode: UInt64
-        }
-        private var inputState: DescriptorState?
-        private var outputState: DescriptorState?
         /// The bytes the read buffer's storage spans after the last read was parsed: the
         /// unparsed remainder, plus any consumed prefix still held. Tests check it stays bounded.
         private(set) var receiveBufferSpan = 0
         /// The bytes the read loop has searched for a newline. Tests check that a message read
         /// in many pieces is searched once, not again with each read.
         private(set) var searchedByteCount = 0
+        /// The `read` calls the read loop has made, those that failed included. Tests check that
+        /// an idle transport makes none.
+        private(set) var readCount = 0
+        /// The bytes the read loop has read. Tests use it to end a write where a read ends.
+        private(set) var receivedByteCount = 0
+        /// The times sends have waited for room in the output. Tests check that a send to an
+        /// output with room doesn't wait.
+        private(set) var sendWaitCount = 0
 
         /// The most bytes a received message may hold: the limit of one SSE line in
         /// `HTTPClientTransport`. A longer message ends the receive stream.
@@ -91,6 +115,19 @@ import struct Foundation.Data
 
         /// The error of a received message longer than `maxMessageLength`.
         static let messageTooLong = "Message longer than 16 MiB"
+
+        /// The most bytes one `write` to a blocking descriptor sends. A pipe reported writable
+        /// has room for `PIPE_BUF` bytes (POSIX `write`; kqueue and epoll report a pipe writable
+        /// at that mark), and a socket reported writable has at least its send low-water mark
+        /// free (`SO_SNDLOWAT`, 2048 bytes on Darwin, where `PIPE_BUF` is 512; Linux reports a
+        /// Unix socket writable once three quarters of its send buffer are free, far more than
+        /// its `PIPE_BUF` of 4096), so such a write returns without blocking. A terminal can
+        /// report room for less, and then the write blocks until the terminal takes the rest.
+        static let blockingWriteLength = Int(PIPE_BUF)
+
+        /// The bytes a read loop or a send moves without waiting before it lets other work on
+        /// the actor run, such as ``disconnect()`` or the other direction.
+        static let bytesBetweenYields = 64 * 1024
 
         /// Creates a new stdio transport with the specified file descriptors
         ///
@@ -119,85 +156,54 @@ import struct Foundation.Data
 
         /// Establishes connection with the transport
         ///
-        /// This method configures the file descriptors for non-blocking I/O
-        /// and starts the background message reading loop.
+        /// This method checks both file descriptors and starts the background message
+        /// reading loop. It doesn't change the descriptors' flags.
         ///
-        /// - Throws: Error if the file descriptors cannot be configured
+        /// - Throws: ``MCPError/transportError(_:)`` when a descriptor is not open, and
+        ///   `MCPError.internalError` when the transport is already connected or
+        ///   was disconnected.
         public func connect() async throws {
-            await disconnectTask?.value
-            guard !isConnected else { return }
+            guard !isConnected else {
+                throw MCPError.internalError("Transport already connected")
+            }
+            guard !isClosed else {
+                throw MCPError.internalError("Transport disconnected; create a new transport to reconnect")
+            }
 
-            // Set non-blocking mode
-            let originalInputState = try setNonBlocking(fileDescriptor: input)
+            let readable = try DescriptorReadiness(input, for: .read, queue: queue)
+            let writable: DescriptorReadiness
             do {
-                outputState = try setNonBlocking(fileDescriptor: output)
+                writable = try DescriptorReadiness(output, for: .write, queue: queue)
             } catch {
-                restoreFlags(originalInputState, for: input)
+                await readable.close()
                 throw error
             }
-            inputState = originalInputState
+            self.readable = readable
+            self.writable = writable
 
             isConnected = true
             logger.debug("Transport connected successfully")
 
             // Start reading loop in background
             readTask = Task {
-                await readLoop()
+                await readLoop(readable)
             }
         }
 
-        /// Configures a file descriptor for non-blocking I/O
-        ///
-        /// - Parameter fileDescriptor: The file descriptor to configure
-        /// - Throws: Error if the operation fails
-        private func setNonBlocking(fileDescriptor: FileDescriptor) throws -> DescriptorState {
-            #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
-                // Get current flags
-                let flags = fcntl(fileDescriptor.rawValue, F_GETFL)
-                guard flags >= 0 else {
-                    throw MCPError.transportError(Errno(rawValue: CInt(errno)))
-                }
-                var status = stat()
-                guard fstat(fileDescriptor.rawValue, &status) == 0 else {
-                    throw MCPError.transportError(Errno(rawValue: CInt(errno)))
-                }
-
-                // Set non-blocking flag
-                let result = fcntl(fileDescriptor.rawValue, F_SETFL, flags | O_NONBLOCK)
-                guard result >= 0 else {
-                    throw MCPError.transportError(Errno(rawValue: CInt(errno)))
-                }
-                return DescriptorState(
-                    flags: flags, device: UInt64(truncatingIfNeeded: status.st_dev),
-                    inode: UInt64(truncatingIfNeeded: status.st_ino))
-            #else
-                // For platforms where non-blocking operations aren't supported
-                throw MCPError.internalError(
-                    "Setting non-blocking mode not supported on this platform")
-            #endif
-        }
-
-        private func restoreFlags(_ state: DescriptorState, for fileDescriptor: FileDescriptor) {
-            guard state.flags & O_NONBLOCK == 0 else { return }
-            var status = stat()
-            guard fstat(fileDescriptor.rawValue, &status) == 0,
-                UInt64(truncatingIfNeeded: status.st_dev) == state.device,
-                UInt64(truncatingIfNeeded: status.st_ino) == state.inode
-            else { return }
-            let currentFlags = fcntl(fileDescriptor.rawValue, F_GETFL)
-            guard currentFlags >= 0 else { return }
-            if fcntl(fileDescriptor.rawValue, F_SETFL, currentFlags & ~O_NONBLOCK) < 0 {
-                logger.warning("Failed to restore file descriptor blocking mode")
-            }
+        /// Whether `error` is `EAGAIN`: a read or write on a descriptor that the caller made
+        /// non-blocking found no data, or no room.
+        private static func wouldBlock(_ error: any Swift.Error) -> Bool {
+            (error as? Errno) == .resourceTemporarilyUnavailable
         }
 
         /// Continuous loop that reads and processes incoming messages
         ///
         /// This method runs in the background while the transport is connected,
         /// parsing complete messages delimited by newlines and yielding them
-        /// to the message stream. A message longer than `maxMessageLength`
-        /// ends the stream with `internalError`.
-        private func readLoop() async {
+        /// to the message stream. Before each read it waits until the input is
+        /// readable. A message longer than `maxMessageLength` ends the stream
+        /// with `internalError`, and a failed read with `transportError`.
+        private func readLoop(_ readable: DescriptorReadiness) async {
             let bufferSize = 4096
             var buffer = [UInt8](repeating: 0, count: bufferSize)
             var pendingData = Data()
@@ -205,9 +211,30 @@ import struct Foundation.Data
             // read searches only the bytes it added.
             var searched = 0
             var failure: MCPError?
+            // Whether the last read found no data: the next one waits for the source, whatever
+            // `poll` says.
+            var mustWait = false
+            var bytesSinceYield = 0
 
             while isConnected && !Task.isCancelled {
                 do {
+                    // Reading without waiting keeps the actor until the input runs dry; give
+                    // sends and disconnect() a turn now and then.
+                    if bytesSinceYield >= Self.bytesBetweenYields {
+                        bytesSinceYield = 0
+                        await Task.yield()
+                        continue
+                    }
+                    // A readable descriptor returns at least one byte, or 0 at the end of the
+                    // input, without blocking, whatever its flags. Waiting hops off the actor,
+                    // so only wait when the input isn't readable now.
+                    if mustWait || !readable.isReadyNow() {
+                        try await readable.wait(cancellable: true, afterWouldBlock: mustWait)
+                        bytesSinceYield = 0
+                        guard isConnected else { break }
+                    }
+                    mustWait = false
+                    readCount &+= 1
                     let bytesRead = try buffer.withUnsafeMutableBufferPointer { pointer in
                         try input.read(into: UnsafeMutableRawBufferPointer(pointer))
                     }
@@ -216,8 +243,10 @@ import struct Foundation.Data
                         logger.notice("EOF received")
                         break
                     }
+                    receivedByteCount &+= bytesRead
+                    bytesSinceYield += bytesRead
 
-                    pendingData.append(Data(buffer[..<bytesRead]))
+                    pendingData.append(contentsOf: buffer[..<bytesRead])
 
                     // Process complete messages
                     var tooLong = false
@@ -258,12 +287,18 @@ import struct Foundation.Data
                         pendingData = pendingData.isEmpty ? Data() : Data(pendingData)
                     }
                     receiveBufferSpan = pendingData.endIndex
-                } catch let error where MCPError.isResourceTemporarilyUnavailable(error) {
-                    try? await Task.sleep(for: .milliseconds(10))
+                } catch let error where Self.wouldBlock(error) {
+                    // Another reader of a non-blocking input took the data first.
+                    mustWait = true
                     continue
                 } catch {
-                    if !Task.isCancelled {
+                    // `disconnect()` cancels the loop and closes `readable`: the stream
+                    // finishes normally. Any other error is a failed read, such as `EIO`, or
+                    // `ECONNRESET` on a socket, which the stream ends with, so the client or
+                    // server sees a failure rather than the end of the input.
+                    if !Task.isCancelled && isConnected {
                         logger.error("Read error occurred", metadata: ["error": "\(error)"])
+                        failure = .transportError(error)
                     }
                     break
                 }
@@ -278,28 +313,40 @@ import struct Foundation.Data
 
         /// Disconnects from the transport
         ///
-        /// This stops the message reading loop and releases associated resources.
+        /// This stops the message reading loop, ends the sends in progress, releases
+        /// associated resources and finishes the stream ``receive()`` returns. It leaves
+        /// the descriptors open, with their flags unchanged. Calling it again, or before
+        /// ``connect()``, leaves the transport closed.
         public func disconnect() async {
             if let disconnectTask {
                 await disconnectTask.value
                 return
             }
-            guard isConnected else { return }
+            guard !isClosed else { return }
+            isClosed = true
+            guard isConnected else {
+                messageContinuation.finish()
+                return
+            }
             isConnected = false
             let read = readTask
             read?.cancel()
+            let readable = readable
+            let writable = writable
             let cleanup = Task {
+                // Wakes a read waiting for input and a send waiting for room, and returns once
+                // neither source watches its descriptor, so the caller may close it.
+                await readable?.close()
+                await writable?.close()
                 await read?.value
                 if activeSends > 0 {
                     await withCheckedContinuation { continuation in
                         sendsDrained = continuation
                     }
                 }
-                if let inputState { restoreFlags(inputState, for: input) }
-                if let outputState { restoreFlags(outputState, for: output) }
-                inputState = nil
-                outputState = nil
                 readTask = nil
+                self.readable = nil
+                self.writable = nil
                 messageContinuation.finish()
             }
             disconnectTask = cleanup
@@ -319,12 +366,23 @@ import struct Foundation.Data
         /// task is cancelled, so the next message doesn't continue a partial line. If the peer
         /// stops reading but keeps the pipe open, only ``disconnect()`` ends such a send.
         ///
-        /// - Parameter message: The message data to send (without a trailing newline)
-        /// - Throws: Error if the message cannot be sent, or `CancellationError` if the task is
+        /// The end of the input doesn't close the output, and neither does a failed read: a
+        /// peer that closes its end of the input pipe can still read what is sent, until
+        /// ``disconnect()``.
+        ///
+        /// - Parameters:
+        ///   - message: The message data to send (without a trailing newline)
+        ///   - options: Ignored: stdio has no streams per request and no headers.
+        /// - Throws: ``MCPError/connectionClosed`` after ``disconnect()``,
+        ///   ``MCPError/transportError(_:)`` (`ENOTCONN`) before ``connect()``,
+        ///   `CancellationError` if the task is
         ///   cancelled while the message waits for an earlier one or for room in the output,
-        ///   before any of it is written
-        public func send(_ message: Data) async throws {
-            guard isConnected else {
+        ///   before any of it is written, or the error of the write.
+        public func send(_ message: Data, options: TransportSendOptions) async throws {
+            guard !isClosed else {
+                throw MCPError.connectionClosed
+            }
+            guard isConnected, let writable else {
                 throw MCPError.transportError(Errno(rawValue: ENOTCONN))
             }
             activeSends += 1
@@ -342,39 +400,63 @@ import struct Foundation.Data
             var messageWithNewline = message
             messageWithNewline.append(UInt8(ascii: "\n"))
 
-            var remaining = messageWithNewline
+            // A write to a blocking pipe, socket or terminal waits for room first, and writes
+            // what that room holds. A non-blocking descriptor is written at once and fails with
+            // `EAGAIN` when full; a regular file or a device such as /dev/null is always ready.
+            // Waiting hops off the actor, so it waits only when the output has no room now.
+            var wouldBlock = false
+            var bytesSinceYield = 0
+            // Read once before the loop and refresh after a readiness wait, EAGAIN, or yield
+            // so a blocking pipe does not invoke fcntl(F_GETFL) on every PIPE_BUF chunk.
+            var isBlocking = writable.waitsForReadiness && !Self.isNonBlocking(output)
+            var remaining = messageWithNewline[...]
             while !remaining.isEmpty {
+                // Writing without waiting keeps the actor until the output fills; give the
+                // read loop and disconnect() a turn now and then.
+                if bytesSinceYield >= Self.bytesBetweenYields {
+                    bytesSinceYield = 0
+                    await Task.yield()
+                    isBlocking = writable.waitsForReadiness && !Self.isNonBlocking(output)
+                }
                 guard isConnected else {
-                    throw MCPError.transportError(Errno(rawValue: ENOTCONN))
+                    throw MCPError.connectionClosed
+                }
+                // Nothing is written yet, so a cancelled send passes the output on. Once part
+                // of the line is out, finish it even if cancelled, or the next send's message
+                // would continue that line.
+                let nothingWritten = remaining.count == messageWithNewline.count
+                if wouldBlock || (isBlocking && !writable.isReadyNow()) {
+                    // After EAGAIN, checks cancellation and awaits the source; otherwise
+                    // returns at once when the output has room.
+                    sendWaitCount &+= 1
+                    try await writable.wait(cancellable: nothingWritten, afterWouldBlock: wouldBlock)
+                    bytesSinceYield = 0
+                    guard isConnected else {
+                        throw MCPError.connectionClosed
+                    }
+                    isBlocking = writable.waitsForReadiness && !Self.isNonBlocking(output)
                 }
                 do {
-                    let written = try remaining.withUnsafeBytes { buffer in
+                    let chunk = isBlocking ? remaining.prefix(Self.blockingWriteLength) : remaining
+                    let written = try chunk.withUnsafeBytes { buffer in
                         try output.write(UnsafeRawBufferPointer(buffer))
                     }
-                    if written > 0 {
-                        remaining = remaining.dropFirst(written)
-                    }
-                } catch let error where MCPError.isResourceTemporarilyUnavailable(error) {
-                    if remaining.count == messageWithNewline.count {
-                        // Nothing is written yet, so a cancelled send passes the output on.
-                        try await Task.sleep(for: .milliseconds(10))
-                    } else {
-                        // Part of the line is out: finish it even if cancelled, or the next
-                        // send's message would continue that line.
-                        await Self.sleepIgnoringCancellation(for: .milliseconds(10))
-                    }
-                    continue
+                    remaining = remaining.dropFirst(written)
+                    bytesSinceYield += written
+                    wouldBlock = false
+                } catch let error where Self.wouldBlock(error) {
+                    wouldBlock = true
+                    isBlocking = writable.waitsForReadiness && !Self.isNonBlocking(output)
                 } catch {
                     throw MCPError.transportError(error)
                 }
             }
         }
 
-        /// Sleeps for `duration` even if the current task is cancelled.
-        private static func sleepIgnoringCancellation(for duration: Duration) async {
-            // An unstructured task isn't cancelled with the task that awaits it, and nothing
-            // else cancels it, so it always sleeps the full duration.
-            _ = await Task { try await Task.sleep(for: duration) }.result
+        /// Whether `descriptor` is in non-blocking mode. Reads its flags without changing them.
+        private static func isNonBlocking(_ descriptor: FileDescriptor) -> Bool {
+            let flags = fcntl(descriptor.rawValue, F_GETFL)
+            return flags >= 0 && flags & O_NONBLOCK != 0
         }
 
         /// Waits until no other send holds the output, then takes it.
@@ -386,7 +468,7 @@ import struct Foundation.Data
                 return
             }
             let id = nextSendWaiterID
-            nextSendWaiterID += 1
+            nextSendWaiterID &+= 1
             try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
                     sendWaiters.append((id: id, continuation: continuation))
@@ -422,9 +504,263 @@ import struct Foundation.Data
         /// or batches containing multiple requests/notifications encoded as JSON arrays.
         /// Each message is guaranteed to be a complete JSON object or array.
         ///
+        /// Every call returns the same stream; iterate it from one task only. It finishes at
+        /// the end of the input and at ``disconnect()``. A read that fails, such as with `EIO`,
+        /// or with `ECONNRESET` on a socket, finishes it by throwing
+        /// ``MCPError/transportError(_:)`` with the error. After the end of the input or a
+        /// failed read, sends still work until ``disconnect()``: the output is a descriptor of
+        /// its own.
+        ///
         /// - Returns: An AsyncThrowingStream of Data objects representing JSON-RPC messages
         public func receive() -> AsyncThrowingStream<Data, Swift.Error> {
             return messageStream
+        }
+    }
+
+    // MARK: - DescriptorReadiness
+
+    /// Waits until a descriptor can be read or written, without changing its flags.
+    ///
+    /// A pipe, a socket or a terminal is watched by a dispatch source, created once and kept
+    /// suspended while nobody waits, so an idle descriptor costs no wake-ups. A `poll` that
+    /// doesn't wait checks the descriptor before each wait and after each wake-up. Other
+    /// descriptors are always ready: POSIX `select` reports a regular file ready, kqueue never
+    /// reports one at its end ready, and epoll refuses regular files and devices such as
+    /// /dev/null, whose reads and writes don't block.
+    // @unchecked Sendable: `source` is a dispatch source, which libdispatch lets any thread
+    // resume, suspend and cancel; this class calls those only while it holds `state`, so the
+    // source's suspend count stays balanced. Every mutable field is in `state`, behind a Mutex.
+    final class DescriptorReadiness: @unchecked Sendable {
+        /// Whether to wait until the descriptor can be read, or written.
+        enum Direction {
+            case read
+            case write
+        }
+
+        private struct Waiter {
+            let id: UInt64
+            let continuation: CheckedContinuation<Void, any Swift.Error>
+            let isCancellable: Bool
+        }
+
+        private struct State {
+            var waiters: [Waiter] = []
+            var nextWaiterID: UInt64 = 0
+            /// Whether the source is resumed. A new source is inactive, which `resume()` ends
+            /// as it ends a suspension.
+            var isRunning = false
+            var isClosed = false
+            /// Whether the source no longer watches the descriptor: its cancel handler ran.
+            var isReleased = false
+            var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+        }
+
+        private let descriptor: FileDescriptor
+        private let direction: Direction
+        /// The source, or `nil` for a descriptor that is always ready.
+        private let source: (any DispatchSourceProtocol)?
+        private let state = Mutex(State())
+
+        /// Whether the descriptor is watched for readiness, rather than always ready.
+        var waitsForReadiness: Bool { source != nil }
+
+        /// Creates a waiter for `descriptor`, whose source runs its handlers on `queue`.
+        ///
+        /// - Throws: ``MCPError/transportError(_:)`` when the descriptor is not open.
+        init(_ descriptor: FileDescriptor, for direction: Direction, queue: DispatchQueue) throws {
+            var status = stat()
+            guard fstat(descriptor.rawValue, &status) == 0 else {
+                throw MCPError.transportError(Errno(rawValue: errno))
+            }
+            let type = status.st_mode & mode_t(S_IFMT)
+            let watched =
+                type == mode_t(S_IFIFO) || type == mode_t(S_IFSOCK) || isatty(descriptor.rawValue) == 1
+            self.descriptor = descriptor
+            self.direction = direction
+            guard watched else {
+                self.source = nil
+                state.withLock { $0.isReleased = true }
+                return
+            }
+            let source: any DispatchSourceProtocol =
+                switch direction {
+                case .read: DispatchSource.makeReadSource(fileDescriptor: descriptor.rawValue, queue: queue)
+                case .write: DispatchSource.makeWriteSource(fileDescriptor: descriptor.rawValue, queue: queue)
+                }
+            self.source = source
+            source.setEventHandler { [weak self] in self?.descriptorIsReady() }
+            source.setCancelHandler { [weak self] in self?.sourceIsReleased() }
+        }
+
+        deinit {
+            // `close()` normally ran. A source must not be released while inactive or
+            // suspended, so end both.
+            state.withLock { state in
+                guard !state.isClosed else { return }
+                state.isClosed = true
+                source?.cancel()
+                if !state.isRunning {
+                    state.isRunning = true
+                    source?.resume()
+                }
+            }
+        }
+
+        /// Returns once the descriptor is ready: at once when it is ready now, even if the task
+        /// is cancelled.
+        ///
+        /// A wake-up the descriptor no longer backs, such as an event the source delivers once
+        /// resumed for data read since, is checked and waited out, so a read or write on a
+        /// blocking descriptor that follows doesn't block.
+        ///
+        /// - Parameters:
+        ///   - cancellable: Whether cancelling the task ends the wait.
+        ///   - afterWouldBlock: Whether the preceding non-blocking I/O call returned `EAGAIN`:
+        ///     checks cancellation and awaits the source before re-checking `poll`.
+        /// - Throws: ``MCPError/connectionClosed`` after ``close()``; `CancellationError` when
+        ///   `cancellable` and the task is cancelled while the descriptor isn't ready.
+        func wait(cancellable: Bool, afterWouldBlock: Bool = false) async throws {
+            guard source != nil else {
+                try state.withLock { state in
+                    if state.isClosed { throw MCPError.connectionClosed }
+                }
+                if afterWouldBlock && cancellable && Task.isCancelled { throw CancellationError() }
+                // Lets the actor that waits run other work between reads of a long file.
+                await Task.yield()
+                return
+            }
+            var woke = false
+            var skipInitialPoll = afterWouldBlock
+            while true {
+                try state.withLock { state in
+                    if state.isClosed { throw MCPError.connectionClosed }
+                }
+                if !skipInitialPoll {
+                    switch readinessNow() {
+                    case true?: return
+                    // `poll` can't tell: trust the source once it fired.
+                    case nil where woke: return
+                    default: break
+                    }
+                }
+                skipInitialPoll = false
+                try await nextEvent(cancellable: cancellable)
+                woke = true
+            }
+        }
+
+        /// Returns at the source's next event.
+        private func nextEvent(cancellable: Bool) async throws {
+            let id = state.withLock { state in
+                defer { state.nextWaiterID &+= 1 }
+                return state.nextWaiterID
+            }
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Swift.Error>) in
+                    let failure: (any Swift.Error)? = state.withLock { state in
+                        if state.isClosed { return MCPError.connectionClosed }
+                        if cancellable && Task.isCancelled { return CancellationError() }
+                        state.waiters.append(
+                            Waiter(id: id, continuation: continuation, isCancellable: cancellable))
+                        if !state.isRunning {
+                            state.isRunning = true
+                            source?.resume()
+                        }
+                        return nil
+                    }
+                    if let failure { continuation.resume(throwing: failure) }
+                }
+            } onCancel: {
+                guard cancellable else { return }
+                let waiter = state.withLock { state -> Waiter? in
+                    guard let index = state.waiters.firstIndex(where: { $0.id == id }) else { return nil }
+                    let waiter = state.waiters.remove(at: index)
+                    if state.waiters.isEmpty && state.isRunning && !state.isClosed {
+                        state.isRunning = false
+                        source?.suspend()
+                    }
+                    return waiter
+                }
+                waiter?.continuation.resume(throwing: CancellationError())
+            }
+        }
+
+        /// Whether the descriptor is ready now, without waiting: an always-ready descriptor
+        /// is, and a watched one when a `poll` that doesn't wait says so. Callers that get
+        /// `false` call ``wait(cancellable:)``.
+        func isReadyNow() -> Bool {
+            source == nil || readinessNow() == true
+        }
+
+        /// Whether the descriptor is ready now, from a `poll` that doesn't wait; `nil` when
+        /// `poll` can't tell.
+        private func readinessNow() -> Bool? {
+            let events = direction == .read ? POLLIN : POLLOUT
+            var entry = pollfd(fd: descriptor.rawValue, events: Int16(events), revents: 0)
+            var result: CInt
+            repeat {
+                result = poll(&entry, 1, 0)
+            } while result < 0 && errno == EINTR
+            guard result >= 0 else { return nil }
+            // An error, hang-up or invalid descriptor (POLLNVAL) is ready too:
+            // the read or write that follows reports it without blocking.
+            return result == 1
+        }
+
+        /// Wakes every waiter with ``MCPError/connectionClosed``, and returns once the source
+        /// no longer watches the descriptor, so its owner may close it.
+        func close() async {
+            let waiters = state.withLock { state -> [Waiter] in
+                guard !state.isClosed else { return [] }
+                state.isClosed = true
+                source?.cancel()
+                if !state.isRunning {
+                    // The cancel handler of an inactive or suspended source runs once resumed.
+                    state.isRunning = true
+                    source?.resume()
+                }
+                defer { state.waiters = [] }
+                return state.waiters
+            }
+            for waiter in waiters {
+                waiter.continuation.resume(throwing: MCPError.connectionClosed)
+            }
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let isReleased = state.withLock { state in
+                    if !state.isReleased { state.releaseWaiters.append(continuation) }
+                    return state.isReleased
+                }
+                if isReleased { continuation.resume() }
+            }
+        }
+
+        /// The source's event handler: resumes the waiters and suspends the source until the
+        /// next wait.
+        private func descriptorIsReady() {
+            let waiters = state.withLock { state -> [Waiter] in
+                guard !state.isClosed else { return [] }
+                if state.isRunning {
+                    state.isRunning = false
+                    source?.suspend()
+                }
+                defer { state.waiters = [] }
+                return state.waiters
+            }
+            for waiter in waiters {
+                waiter.continuation.resume()
+            }
+        }
+
+        /// The source's cancel handler.
+        private func sourceIsReleased() {
+            let waiters = state.withLock { state in
+                state.isReleased = true
+                defer { state.releaseWaiters = [] }
+                return state.releaseWaiters
+            }
+            for waiter in waiters {
+                waiter.resume()
+            }
         }
     }
 #endif

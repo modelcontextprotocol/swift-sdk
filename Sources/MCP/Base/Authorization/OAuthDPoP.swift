@@ -5,6 +5,7 @@ import Foundation
 #endif
 
 import Crypto
+import Synchronization
 
 /// A P-256 key that signs DPoP proofs (ES256).
 ///
@@ -12,20 +13,19 @@ import Crypto
 /// `SecureEnclave.P256.Signing.PrivateKey`. Conform another type to sign with
 /// a key held elsewhere, such as a hardware security module.
 ///
-/// The SDK signs synchronously, once for every MCP request and every token
-/// request. ``HTTPClientTransport`` handles no other request or response
-/// while it signs one of its requests, so a key that is slow to use, such as
-/// one behind a network call, delays every request. Use a key that signs
-/// locally, such as one in the Secure Enclave.
+/// The SDK signs once for every MCP request and every token request, and the
+/// request waits for the signature. A key behind a network call delays every
+/// request; prefer one that signs locally, such as one in the Secure Enclave.
 public protocol DPoPSigningKey: Sendable {
     /// The public key, published in each proof's `jwk` header.
     var publicKey: P256.Signing.PublicKey { get }
 
-    /// An ECDSA signature of `data` with SHA-256.
+    /// Returns an ECDSA signature of `data` with SHA-256.
     ///
-    /// Called synchronously for each proof; it should return in
-    /// milliseconds. See ``DPoPSigningKey``.
-    func signature(for data: Data) throws -> P256.Signing.ECDSASignature
+    /// - Parameter data: The JWS signing input of a proof.
+    /// - Returns: The signature.
+    /// - Throws: An error of the key, which fails the request.
+    func signature(for data: Data) async throws -> P256.Signing.ECDSASignature
 }
 
 extension P256.Signing.PrivateKey: DPoPSigningKey {}
@@ -46,7 +46,7 @@ extension OAuthConfiguration {
     /// support DPoP answers with a Bearer token, which is then used as one.
     ///
     /// Only ES256 is supported. Tokens are bound to the key: a token in
-    /// ``TokenStorage`` bound to another key is discarded, so persist the key
+    /// ``OAuthTokenStorage`` bound to another key is discarded, so persist the key
     /// together with the tokens.
     public struct DPoP: Sendable {
         let key: any DPoPSigningKey
@@ -79,7 +79,7 @@ extension OAuthConfiguration {
 ///
 /// Nonces are kept per origin, separately for authorization servers and
 /// resource servers.
-final class DPoPProofSigner: @unchecked Sendable {
+final class DPoPProofSigner: Sendable {
     enum ServerKind: String {
         case authorizationServer = "as"
         case resourceServer = "rs"
@@ -92,8 +92,8 @@ final class DPoPProofSigner: @unchecked Sendable {
     private let jwk: [String: String]
     let thumbprint: String
 
-    private let lock = NSLock()
-    private var nonces: [String: String] = [:]
+    /// The last nonce of each server, keyed by `nonceKey(_:_:)`.
+    private let nonces = Mutex<[String: String]>([:])
 
     init(configuration: OAuthConfiguration.DPoP) {
         key = configuration.key
@@ -108,13 +108,19 @@ final class DPoPProofSigner: @unchecked Sendable {
     ///   - url: The request URL; `htu` drops its query and fragment.
     ///   - accessToken: The token the request presents (`ath`), if any.
     ///   - server: Which nonce to include.
+    ///   - now: The `iat` claim.
+    /// - Throws: An error of the key, `invalidResourceURI` for a URL
+    ///   without a target URI, or `EncodingError.invalidValue` for a `now`
+    ///   that has no NumericDate.
     func proof(
         method: String,
         url: URL,
         accessToken: String?,
         server: ServerKind,
         now: Date = Date()
-    ) throws -> String {
+    ) async throws -> String {
+        // NumericDate (RFC 7519 §2) as Int64: `Int` is 32 bits on watchOS.
+        let issuedAt = try now.jwtNumericDate()
         let header: [String: Any] = [
             JWTClaimName.type: Self.proofType,
             JWTClaimName.algorithm: Self.algorithm,
@@ -124,7 +130,7 @@ final class DPoPProofSigner: @unchecked Sendable {
             JWTClaimName.jwtID: Self.randomIdentifier(),
             "htm": method.uppercased(),
             "htu": try Self.targetURI(url),
-            JWTClaimName.issuedAt: Int(now.timeIntervalSince1970),
+            JWTClaimName.issuedAt: issuedAt,
         ]
         if let accessToken {
             claims["ath"] = Data(SHA256.hash(data: Data(accessToken.utf8))).base64URLEncodedString()
@@ -136,22 +142,18 @@ final class DPoPProofSigner: @unchecked Sendable {
         let claimsData = try JSONSerialization.data(withJSONObject: claims, options: [.sortedKeys])
         let signingInput =
             "\(headerData.base64URLEncodedString()).\(claimsData.base64URLEncodedString())"
-        let signature = try key.signature(for: Data(signingInput.utf8)).rawRepresentation
+        let signature = try await key.signature(for: Data(signingInput.utf8)).rawRepresentation
         return "\(signingInput).\(signature.base64URLEncodedString())"
     }
 
     func nonce(for url: URL, server: ServerKind) -> String? {
         guard let key = Self.nonceKey(url, server) else { return nil }
-        lock.lock()
-        defer { lock.unlock() }
-        return nonces[key]
+        return nonces.withLock { $0[key] }
     }
 
     func setNonce(_ nonce: String, for url: URL, server: ServerKind) {
         guard let key = Self.nonceKey(url, server) else { return }
-        lock.lock()
-        defer { lock.unlock() }
-        nonces[key] = nonce
+        nonces.withLock { $0[key] = nonce }
     }
 
     /// Records the `DPoP-Nonce` response header, if present. Returns the nonce.
@@ -207,10 +209,11 @@ final class DPoPProofSigner: @unchecked Sendable {
 
     private static func nonceKey(_ url: URL, _ server: ServerKind) -> String? {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-            let scheme = components.scheme?.lowercased(),
-            let host = components.host?.lowercased()
+            let scheme = components.scheme?.lowercased(), !scheme.isEmpty,
+            let host = components.encodedHost.map(DefaultOAuthMetadataDiscovery.asciiLowercased), !host.isEmpty
         else { return nil }
-        let port = components.port.map { ":\($0)" } ?? ""
+        let defaultPort = DefaultOAuthMetadataDiscovery.defaultPort(for: scheme)
+        let port = components.port.flatMap { $0 == defaultPort ? nil : ":\($0)" } ?? ""
         return "\(server.rawValue)|\(scheme)://\(host)\(port)"
     }
 

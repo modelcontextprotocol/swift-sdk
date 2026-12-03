@@ -96,11 +96,11 @@ public enum InputRequest: Hashable, Sendable {
         }
     }
 
-    /// The `params` of the request, with strings as written.
+    /// The `params` of the request.
     func params() throws -> Value {
         switch self {
-        case .elicitation(let params): return try Value.preservingStrings(params)
-        case .sampling(let params): return try Value.preservingStrings(params)
+        case .elicitation(let params): return try Value(params)
+        case .sampling(let params): return try Value(params)
         case .listRoots: return [:]
         case .unknown(_, let params): return params
         }
@@ -123,8 +123,8 @@ extension InputRequest: Codable {
         case ListRoots.name:
             self = .listRoots
         default:
-            let params = try container.decodeIfPresent(Value.Preserved.self, forKey: .params)
-            self = .unknown(method: method, params: params?.value ?? [:])
+            let params = try container.decodeIfPresent(Value.self, forKey: .params)
+            self = .unknown(method: method, params: params ?? [:])
         }
     }
 
@@ -186,15 +186,13 @@ public enum InputResponse: Hashable, Sendable {
         return nil
     }
 
-    /// Decodes the result of a request of `method`, with strings as
-    /// written: the response is sent on as the handler returned it.
+    /// Decodes the result of a request of `method`: the response is sent on
+    /// as the handler returned it.
     init(method: String, result: Value) throws {
         switch method {
-        case CreateElicitation.name:
-            self = .elicitation(try CreateElicitation.Result(decoding: result, preservingStrings: true))
-        case CreateSamplingMessage.name:
-            self = .sampling(try CreateSamplingMessage.Result(decoding: result, preservingStrings: true))
-        case ListRoots.name: self = .roots(try ListRoots.Result(decoding: result, preservingStrings: true))
+        case CreateElicitation.name: self = .elicitation(try CreateElicitation.Result(decoding: result))
+        case CreateSamplingMessage.name: self = .sampling(try CreateSamplingMessage.Result(decoding: result))
+        case ListRoots.name: self = .roots(try ListRoots.Result(decoding: result))
         default: self = .unknown(result)
         }
     }
@@ -207,9 +205,7 @@ extension InputResponse: Codable {
 
     public init(from decoder: Decoder) throws {
         let shape = try decoder.container(keyedBy: ShapeKeys.self)
-        // A known kind decodes from `decoder` itself, not through a `Value`,
-        // so a `data:` URL string is read once, as for any other type. A
-        // result of a later kind may share a key with a known one: it is
+        // A result of a later kind may share a key with a known one: it is
         // unknown when it does not decode as the kind its shape suggests.
         if shape.contains(.roots), let result = try? ListRoots.Result(from: decoder) {
             self = .roots(result)
@@ -220,7 +216,7 @@ extension InputResponse: Codable {
         {
             self = .sampling(result)
         } else {
-            self = .unknown(try Value.Preserved(from: decoder).value)
+            self = .unknown(try Value(from: decoder))
         }
     }
 
@@ -301,12 +297,8 @@ enum MRTR {
 }
 
 extension Decodable {
-    /// Decodes a value from its JSON `Value`. With `preservingStrings`, a
-    /// `data:` URL string in a `Value` field stays a string.
-    init(decoding value: Value, preservingStrings: Bool = false) throws {
-        let data = try JSONEncoder().encode(value)
-        let decoder = JSONDecoder()
-        if preservingStrings { decoder.userInfo[.valuePreservesStrings] = true }
-        self = try decoder.decode(Self.self, from: data)
+    /// Decodes a value from its JSON `Value`.
+    init(decoding value: Value) throws {
+        self = try JSONDecoder().decode(Self.self, from: JSONEncoder().encode(value))
     }
 }

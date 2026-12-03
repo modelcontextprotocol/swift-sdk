@@ -34,8 +34,10 @@ public func fuzz(_ start: UnsafeRawPointer, _ count: Int) -> CInt {
     probe(SubscriptionsListen.Parameters.self, data)
     probe(Client.Capabilities.self, data)
     probe(Server.Capabilities.self, data)
+    probe(DataURL.self, data)
     if let header = String(data: data, encoding: .utf8) {
         _ = MCPRequestHeaders.decode(header)
+        _ = DataURL(header).map { DataURL($0.description) }
     }
     return 0
 }

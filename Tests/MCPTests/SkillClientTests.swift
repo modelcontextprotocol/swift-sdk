@@ -217,7 +217,9 @@ struct SkillClientTests {
                     + files.map { SkillResource(uri: $0.0, digest: "sha256:00", size: $0.1) })
             return entry
         }
-        #expect(await reason(listing([("skill://pdf/a", 1 << 62), ("skill://pdf/b", 1 << 62)])) == .tooLarge)
+        // Two sizes whose sum is past Int.max, with an Int of any width.
+        let half = Int.max / 2 + 1
+        #expect(await reason(listing([("skill://pdf/a", half), ("skill://pdf/b", half)])) == .tooLarge)
         #expect(await reason(listing([("skill://pdf/a", .max)])) == .tooLarge)
         #expect(await reason(listing([("skill://pdf/a", -1)])) == .invalidEntry)
         #expect(await reason(listing([("skill://pdf/a", -1)]), .init(enforcesLimits: false)) == .invalidEntry)
@@ -308,6 +310,43 @@ struct SkillClientTests {
         }
         #expect(await catalog.recorder.reads == ["skill://pdf/SKILL.md"])
         #expect(try await loaded.read(uri: "skill://pdf/references/FORMS.md") == data("forms"))
+    }
+
+    /// A catalog that leaves the reads of its files to the application's handler.
+    private struct UnreadableCatalog: SkillCatalog {
+        let base: InMemorySkillCatalog
+        func listSkills(cursor: String?) async throws -> ListSkills.Result { try await base.listSkills(cursor: cursor) }
+        func skill(uri: String) async throws -> Skill? { await base.skill(uri: uri) }
+        func readResource(uri: String) async throws -> ReadResource.Result? { nil }
+    }
+
+    @Test(
+        "A skill file with a malformed content item fails to load",
+        arguments: [
+            (Value.object([:]), "text"), (["text": "a", "blob": "YQ=="], "blob"), (["blob": "YQ==YQ=="], "blob"),
+        ] as [(Value, String)])
+    func malformedContentItem(body: Value, key: String) async throws {
+        let server = Server(name: "s", version: "1", capabilities: .init(resources: .init()))
+        await server.withSkills(UnreadableCatalog(base: InMemorySkillCatalog([try pdfPackage()])))
+        await server.withMethodHandler(RawResult<ReadResource>.self) { params in
+            var item = body.objectValue ?? [:]
+            item["uri"] = .string(params.uri)
+            return ["contents": [.object(item)]]
+        }
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        try await server.start(transport: serverTransport)
+        let client = Client(name: "c", version: "1")
+        try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        let skill = try #require(try await client.listSkills().skills.first)
+        do {
+            _ = try await client.loadSkill(skill)
+            Issue.record("\(body) was loaded")
+        } catch let error as ResponseDecodingError {
+            #expect(error.expectedType == String(reflecting: ReadResource.Result.self))
+            #expect(codingPath(of: error.underlyingError) == ["contents", "0", key])
+        }
     }
 
     @Test("A data: URL in the frontmatter is compared as written", arguments: [false, true])

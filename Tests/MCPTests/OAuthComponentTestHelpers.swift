@@ -96,4 +96,36 @@
         return (IsolatedMockURLProtocol.makeSession(key: key), key)
     }
 
+    // MARK: - Responses that are not HTTP
+
+    /// Answers every request with a `URLResponse` that is not an `HTTPURLResponse`, and a
+    /// `{}` body. It keeps no state, so suites can use it concurrently.
+    final class NonHTTPResponseURLProtocol: URLProtocol {
+        /// A session whose every request gets a response that is not HTTP.
+        static func makeSession() -> URLSession {
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [NonHTTPResponseURLProtocol.self]
+            return URLSession(configuration: config)
+        }
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        /// Ends the client calls at `stopLoading()`: see ``URLProtocolStop``.
+        private let stop = URLProtocolStop()
+
+        override func startLoading() {
+            let body = Data("{}".utf8)
+            let response = URLResponse(
+                url: request.url!, mimeType: "application/json",
+                expectedContentLength: body.count, textEncodingName: nil)
+            stop.ifLoading(self) { [self] in client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed) }
+            stop.ifLoading(self) { [self] in client?.urlProtocol(self, didLoad: body) }
+            stop.ifLoading(self) { [self] in client?.urlProtocolDidFinishLoading(self) }
+        }
+
+        override func stopLoading() {
+            stop.stop()
+        }
+    }
+
 #endif

@@ -20,8 +20,7 @@ public struct AppResourceError: Swift.Error, Hashable, Sendable, CustomStringCon
         public static let missingContent = Reason("missingContent")
         /// The content item's MIME type is not ``UIResource/mimeType``.
         public static let unsupportedMimeType = Reason("unsupportedMimeType")
-        /// The content item has neither `text` nor a `blob` of base64-encoded
-        /// UTF-8.
+        /// The content item is a blob that is not UTF-8.
         public static let invalidContent = Reason("invalidContent")
     }
 
@@ -87,7 +86,9 @@ extension Client {
     ///
     /// - Throws: ``AppResourceError`` when `uri` is not a `ui://` URI (in
     ///   lowercase, as ``UIResource`` requires), or the content is not an
-    ///   HTML view; the server's error otherwise.
+    ///   HTML view; ``ResponseDecodingError`` when the server's content item
+    ///   has neither `text` nor `blob`, has both, or has a `blob` that is not
+    ///   base64; the server's error otherwise.
     public func readAppResource(uri: String, listing: Resource? = nil) async throws -> AppResourceContents {
         guard uri.count > 5, uri.hasPrefix("ui://") else {
             throw AppResourceError(.notUIResource, uri: uri, message: "\(uri) is not a ui:// URI")
@@ -102,15 +103,14 @@ extension Client {
                 message: "\(uri) has MIME type \(content.mimeType ?? "none"), not \(UIResource.mimeType)")
         }
         let html: String
-        if let text = content.text {
+        switch content.body {
+        case .text(let text):
             html = text
-        } else if let blob = content.blob, let data = Data(base64Encoded: blob),
-            let decoded = String(data: data, encoding: .utf8)
-        {
+        case .blob(let data):
+            guard let decoded = String(data: data, encoding: .utf8) else {
+                throw AppResourceError(.invalidContent, uri: uri, message: "\(uri) has a blob that is not UTF-8")
+            }
             html = decoded
-        } else {
-            throw AppResourceError(
-                .invalidContent, uri: uri, message: "\(uri) has neither text nor a blob of base64-encoded UTF-8")
         }
         // The listing's only when `_meta.ui` is absent or null, as the
         // specification's `??`.

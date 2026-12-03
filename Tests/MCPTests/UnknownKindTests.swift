@@ -123,17 +123,28 @@ struct UnknownKindTests {
         #expect(roots.roots?.first?.uri == "file:///x")
     }
 
+    @Test("A sampling input response with a non-base64 image is kept as unknown")
+    func inputResponseInvalidImage() throws {
+        let json = #"{"role":"assistant","content":{"type":"image","data":"%%%","mimeType":"image/png"},"model":"m"}"#
+        let (response, encoded) = try roundTrip(InputResponse.self, json)
+        #expect(response == .unknown(try value(json)))
+        #expect(encoded == (try value(json)))
+        let valid = json.replacingOccurrences(of: "%%%", with: "iVBORw==")
+        let (sampling, _) = try roundTrip(InputResponse.self, valid)
+        #expect(sampling.sampling?.content == .image(Data([0x89, 0x50, 0x4E, 0x47]), mimeType: "image/png"))
+    }
+
     @Test("Unknown blocks keep data: URL strings as written")
     func unknownBlockDataURL() throws {
         let json = #"{"type":"hologram","src":"data:,hi","frames":["data:text/plain,a%20b"],"_meta":{"k":"data:,x"}}"#
-        let preserved = try JSONDecoder().decode(Value.Preserved.self, from: Data(json.utf8)).value
+        let preserved = try JSONDecoder().decode(Value.self, from: Data(json.utf8))
         #expect(preserved.objectValue?["src"] == .string("data:,hi"))
 
         func check<T: Codable>(_ type: T.Type, _ json: String) throws -> T {
             let decoded = try JSONDecoder().decode(T.self, from: Data(json.utf8))
             let encoded = try JSONEncoder().encode(decoded)
-            let expected = try JSONDecoder().decode(Value.Preserved.self, from: Data(json.utf8)).value
-            #expect(try JSONDecoder().decode(Value.Preserved.self, from: encoded).value == expected, "\(T.self)")
+            let expected = try JSONDecoder().decode(Value.self, from: Data(json.utf8))
+            #expect(try JSONDecoder().decode(Value.self, from: encoded) == expected, "\(T.self)")
             return decoded
         }
         #expect(try check(Tool.Content.self, json) == .unknown(type: "hologram", preserved))
@@ -171,8 +182,8 @@ struct UnknownKindTests {
             let decoded = try JSONDecoder().decode(T.self, from: json)
             #expect(decoded == value, "\(value)")
             let reencoded = try JSONEncoder().encode(decoded)
-            let expected = try JSONDecoder().decode(Value.Preserved.self, from: json).value
-            #expect(try JSONDecoder().decode(Value.Preserved.self, from: reencoded).value == expected, "\(value)")
+            let expected = try JSONDecoder().decode(Value.self, from: json)
+            #expect(try JSONDecoder().decode(Value.self, from: reencoded) == expected, "\(value)")
         }
         try check(InputResponse.unknown(.object(["src": "data:,hi"])))
         try check(InputRequest.unknown(method: "example/approve", params: ["src": "data:,hi", "list": ["data:,x"]]))
@@ -187,17 +198,15 @@ struct UnknownKindTests {
             try sampling.params().objectValue?["messages"]?.arrayValue?.first?.objectValue?["content"]
                 == ["type": "text", "text": "data:,hello"])
 
-        // A known result reads a `Value` field as its decoder does, once.
+        // A known result keeps a string in a `Value` field.
         let accept = Data(#"{"action":"accept","content":{"x":"data:,hi"}}"#.utf8)
-        let preserving = JSONDecoder()
-        preserving.userInfo[.valuePreservesStrings] = true
-        let elicitation = try preserving.decode(InputResponse.self, from: accept).elicitation
+        let elicitation = try JSONDecoder().decode(InputResponse.self, from: accept).elicitation
         #expect(elicitation?.content?["x"] == .string("data:,hi"))
         // A client handler's result is sent on as the handler returned it.
         let returned = try InputResponse(
             method: CreateElicitation.name, result: ["action": "accept", "content": ["x": "data:,hi"]])
         #expect(returned.elicitation?.content?["x"] == .string("data:,hi"))
-        #expect(try Value.preservingStrings(returned) == ["action": "accept", "content": ["x": "data:,hi"]])
+        #expect(try Value(returned) == ["action": "accept", "content": ["x": "data:,hi"]])
     }
 
     @Test("Elicitation parameters of an unknown mode are kept")

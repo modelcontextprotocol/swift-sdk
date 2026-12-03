@@ -1,7 +1,8 @@
 // HelloServer: an MCP server with one tool, `greet`, served over stdio.
 //
 // The server reads JSON-RPC messages from standard input and writes them to
-// standard output, one per line. It exits when standard input closes.
+// standard output, one per line. It exits when standard input closes, and
+// with status 1 when reading it fails.
 // Run it through the HelloClient example, which starts it as a subprocess:
 //
 //   swift build --product HelloServer
@@ -9,6 +10,7 @@
 //   $(swift build --show-bin-path)/HelloClient $(swift build --show-bin-path)/HelloServer
 
 // snippet: hello-server
+import Foundation
 import MCP
 
 let server = Server(
@@ -38,5 +40,11 @@ await server.withMethodHandler(CallTool.self) { params in
 }
 
 try await server.start(transport: StdioTransport())
-await server.waitUntilCompleted()
+do {
+    // Returns when standard input closes; throws when reading it fails.
+    try await server.waitUntilCompleted()
+} catch {
+    FileHandle.standardError.write(Data("hello-server: \(error)\n".utf8))
+    exit(1)
+}
 // endsnippet

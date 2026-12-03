@@ -53,6 +53,27 @@ struct RequestHeadersTests {
         #expect(MCPRequestHeaders.render(["a"]) == nil)
     }
 
+    // A 32-bit Int decodes integers past Int32.max as doubles.
+    @Test("Whole doubles past a 32-bit Int render in decimal, the same on every platform")
+    func testRenderLargeWholeDoubles() throws {
+        #expect(MCPRequestHeaders.render(.double(3_000_000_000)) == "3000000000")
+        #expect(MCPRequestHeaders.render(.double(-3_000_000_000)) == "-3000000000")
+        #expect(MCPRequestHeaders.render(.double(9_007_199_254_740_991)) == "9007199254740991")
+        #expect(MCPRequestHeaders.render(.double(-9_007_199_254_740_991)) == "-9007199254740991")
+        #expect(MCPRequestHeaders.render(.double(-0.0)) == "0")
+        #expect(MCPRequestHeaders.render(.double(9_007_199_254_740_992)) == nil)
+
+        // As the server checks a tools/call argument against its header.
+        let parameters = try MCPRequestHeaders.parameters(in: [
+            "type": "object",
+            "properties": ["n": ["type": "integer", "x-mcp-header": "N"]],
+        ])
+        let arguments: Value = ["n": .double(3_000_000_000)]
+        #expect(MCPRequestHeaders.parameterHeaders(parameters, arguments: arguments) == ["Mcp-Param-N": "3000000000"])
+        #expect(MCPRequestHeaders.validate(parameters, arguments: arguments) { _ in "3000000000" } == nil)
+        #expect(MCPRequestHeaders.validate(parameters, arguments: arguments) { _ in "3000000001" } != nil)
+    }
+
     @Test("x-mcp-header annotations are read through properties")
     func testParameters() throws {
         let schema: Value = [
@@ -401,5 +422,62 @@ struct HeaderFieldLineTests {
             #expect(response.statusCode == 400, "\(label)")
             #expect(try errorCode(response) == -32020, "\(label)")
         }
+    }
+
+    @Test("argument(at:in:) and validate match keys and values by exact code points")
+    func exactCodePointMatching() throws {
+        // U+212A KELVIN SIGN equals "K", and "e\u{0301}" equals "\u{00E9}" in Swift String.
+        let schema: Value = [
+            "type": "object",
+            "properties": [
+                "Key": ["type": "string", "x-mcp-header": "Key"]
+            ],
+        ]
+        let parameters = try MCPRequestHeaders.parameters(in: schema)
+        #expect(MCPRequestHeaders.argument(at: ["Key"], in: ["\u{212A}ey": "v"]) == nil)
+        #expect(MCPRequestHeaders.argument(at: ["Key"], in: ["Key": "v"]) == .string("v"))
+
+        let exact = MCPRequestHeaders.validate(
+            parameters, arguments: ["Key": "caf\u{E9}"],
+            header: { _ in MCPRequestHeaders.encode("caf\u{E9}") })
+        #expect(exact == nil)
+
+        let nfdHeader = MCPRequestHeaders.validate(
+            parameters, arguments: ["Key": "caf\u{E9}"],
+            header: { _ in MCPRequestHeaders.encode("cafe\u{301}") })
+        #expect(nfdHeader != nil)
+
+        let kelvinHeader = MCPRequestHeaders.validate(
+            parameters, arguments: ["Key": "Kelvin"],
+            header: { _ in MCPRequestHeaders.encode("\u{212A}elvin") })
+        #expect(kelvinHeader != nil)
+
+        // Canonically equivalent argument key is rejected whether the header is sent or omitted.
+        let kelvinKeyWithHeader = MCPRequestHeaders.validate(
+            parameters, arguments: ["\u{212A}ey": "v"],
+            header: { _ in "v" })
+        #expect(kelvinKeyWithHeader != nil)
+
+        let kelvinKeyWithoutHeader = MCPRequestHeaders.validate(
+            parameters, arguments: ["\u{212A}ey": "v"],
+            header: { _ in nil })
+        #expect(kelvinKeyWithoutHeader != nil)
+
+        // Nested canonical key mismatch is also rejected.
+        let nestedSchema: Value = [
+            "type": "object",
+            "properties": [
+                "Key": [
+                    "type": "object",
+                    "properties": [
+                        "leaf": ["type": "string", "x-mcp-header": "Leaf"]
+                    ],
+                ]
+            ],
+        ]
+        let nestedParameters = try MCPRequestHeaders.parameters(in: nestedSchema)
+        #expect(
+            MCPRequestHeaders.validate(
+                nestedParameters, arguments: ["\u{212A}ey": ["leaf": "v"]], header: { _ in nil }) != nil)
     }
 }

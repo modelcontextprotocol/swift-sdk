@@ -27,6 +27,18 @@ enum TaskGeneration: Hashable, Sendable {
     case v2
 }
 
+/// Stores a value that takes no part in the equality and hash of the type
+/// that holds it.
+@propertyWrapper
+struct EqualityIgnored<Value: Sendable>: Hashable, Sendable {
+    var wrappedValue: Value
+
+    init(wrappedValue: Value) { self.wrappedValue = wrappedValue }
+
+    static func == (lhs: Self, rhs: Self) -> Bool { true }
+    func hash(into hasher: inout Hasher) {}
+}
+
 /// The state of a task.
 ///
 /// Open to values this SDK does not know, so a peer's new status does not
@@ -133,7 +145,7 @@ public struct TaskMetadata: Hashable, Codable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        ttl = container.decodeTTL(forKey: .ttl)
+        ttl = container.decodeMilliseconds(forKey: .ttl)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -177,8 +189,9 @@ public struct TaskSnapshot: Hashable, Sendable {
     /// Metadata.
     public var _meta: Metadata?
 
-    /// The form the task is encoded in.
-    var generation: TaskGeneration
+    /// The form the task is encoded in. Not part of equality: it doesn't
+    /// change what the task is.
+    @EqualityIgnored var generation: TaskGeneration
 
     /// Creates a task in its 2026-07-28 form.
     public init(
@@ -266,9 +279,8 @@ extension TaskSnapshot: Codable {
             !container.contains(.ttlMs) && !container.contains(.pollIntervalMs)
             && (container.contains(.ttl) || container.contains(.pollInterval))
         generation = isV1 ? .v1 : .v2
-        ttlMs = isV1 ? container.decodeTTL(forKey: .ttl) : container.decodeTTL(forKey: .ttlMs)
-        pollIntervalMs =
-            isV1 ? container.decodeTTL(forKey: .pollInterval) : container.decodeTTL(forKey: .pollIntervalMs)
+        ttlMs = container.decodeMilliseconds(forKey: isV1 ? .ttl : .ttlMs)
+        pollIntervalMs = container.decodeMilliseconds(forKey: isV1 ? .pollInterval : .pollIntervalMs)
         inputRequests = try container.decodeIfPresent([String: InputRequest].self, forKey: .inputRequests)
         result = try container.decodeIfPresent(Value.self, forKey: .result)
         error = try container.decodeIfPresent(MCPError.self, forKey: .error)
@@ -519,17 +531,28 @@ enum TaskTimestamp {
         return calendar
     }()
 
+    /// 1970-01-01T00:00:00Z and 9999-12-31T23:59:59Z, the dates written (the last whole
+    /// second: a `Date` this late can't hold `.999` exactly, and is written as `.998`).
+    private static let earliest = Date(timeIntervalSince1970: 0)
+    private static let latest = Date(timeIntervalSince1970: 253_402_300_799)
+
     /// `date` as `YYYY-MM-DDTHH:MM:SS.sssZ`.
+    ///
+    /// A task's dates are moments the server recorded, so one before `earliest` or after
+    /// `latest`, or NaN, is bad store data. It is written as the nearer bound, and NaN as
+    /// `earliest`: a valid timestamp beats a trap or an invalid string.
     static func string(from date: Date) -> String {
+        let date = date.timeIntervalSince1970.isNaN ? earliest : min(max(date, earliest), latest)
         let components = calendar.dateComponents(
             [.year, .month, .day, .hour, .minute, .second, .nanosecond], from: date)
         func pad(_ value: Int?, _ width: Int) -> String {
             let digits = String(value ?? 0)
             return String(repeating: "0", count: max(0, width - digits.count)) + digits
         }
+        let milliseconds = min(max((components.nanosecond ?? 0) / 1_000_000, 0), 999)
         return "\(pad(components.year, 4))-\(pad(components.month, 2))-\(pad(components.day, 2))"
             + "T\(pad(components.hour, 2)):\(pad(components.minute, 2)):\(pad(components.second, 2))"
-            + ".\(pad((components.nanosecond ?? 0) / 1_000_000, 3))Z"
+            + ".\(pad(milliseconds, 3))Z"
     }
 
     /// Parses an ISO 8601 timestamp with or without fractional seconds.
@@ -551,16 +574,5 @@ enum TaskIdentifier {
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
-    }
-}
-
-extension Duration {
-    /// The duration in whole milliseconds, rounded down; at least 1 for a
-    /// positive duration.
-    var wholeMilliseconds: Int {
-        let (seconds, attoseconds) = components
-        let total = seconds * 1000 + attoseconds / 1_000_000_000_000_000
-        if total == 0, seconds > 0 || attoseconds > 0 { return 1 }
-        return Int(clamping: total)
     }
 }

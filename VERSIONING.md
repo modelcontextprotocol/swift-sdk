@@ -99,7 +99,7 @@ Every public enum is one of three kinds, and its documentation says which:
 
 | Kind | Types |
 |---|---|
-| Frozen | `ID`, `ProgressToken`, `Value`, `LogLevel`, `Prompt.Message.Role`, `Sampling.Message.Role`, `Resource.Annotations.Audience`, `CreateElicitation.Result.Action`, `Sampling.ContextInclusion`, `Elicitation.RequestSchema.SchemaType`, `Icon.Theme`, `CompletionReference`, `Sampling.Message.Content`, `OAuthConfiguration.ApplicationType`, `OAuthConfiguration.PrivateKeyJWTAssertionError`, `OAuthConfiguration.EnterpriseIdentityProvider.Endpoint`, `Client.ProtocolMode`, `HTTPResponse`, `AcceptHeaderValidator.Mode`, `ServerCard.FetchResult` |
+| Frozen | `ID`, `ProgressToken`, `Value`, `LogLevel`, `Prompt.Message.Role`, `Sampling.Message.Role`, `Resource.Annotations.Audience`, `Resource.Content.Body`, `CreateElicitation.Result.Action`, `Sampling.ContextInclusion`, `Elicitation.RequestSchema.SchemaType`, `Icon.Theme`, `CompletionReference`, `Sampling.Message.Content`, `OAuthConfiguration.ApplicationType`, `OAuthConfiguration.PrivateKeyJWTAssertionError`, `OAuthConfiguration.EnterpriseIdentityProvider.Endpoint`, `Client.ProtocolMode`, `HTTPResponse`, `AcceptHeaderValidator.Mode`, `ServerCard.FetchResult` |
 | `unknown` case | `Tool.Content`, `Prompt.Message.Content`, `Sampling.Message.Content.ContentBlock`, `Sampling.ToolResultContent.ContentBlock`, `InputRequest`, `InputResponse`, `CreateElicitation.Parameters`; `MCPError`, where `serverError(code:message:data:)` plays that role; `Skill.Resources`, where `unrecognized(_:)` plays that role |
 | Open | `OAuthAuthorizationError` and its `Code`, `MCPError.Code`, `OAuthConfiguration.GrantType`, `OAuthConfiguration.TokenEndpointAuthentication`, `OAuthConfiguration.PrivateKeyJWTSigningAlgorithm`, `BearerTokenValidationResult`, `Elicitation.Mode`, `CreateSamplingMessage.ToolChoice.Mode`, `ResultType`, `CacheScope`, `TaskStatus`, `TaskSupport`, `ServerCard.Remote.TransportType`, `ServerCard.Input.Format` |
 
@@ -190,11 +190,15 @@ release notes say when an extension changes stage.
 
 ## Deprecation
 
-- A public API on its way out is marked `@available(*, deprecated, message:)` with its
-  replacement (for example `Version.latest`, replaced by `Version.latestHandshake`).
+- In minor releases, a public API on its way out is marked `@available(*, deprecated, message:)`
+  with its replacement (for example `Version.latest`, replaced by `Version.latestHandshake`).
 - A deprecated API keeps working for at least one minor release and is removed only in a major.
   A deprecated API of a Beta extension may stop working before then, when the peer no longer
   sends what it reads ([Extensions](#extensions)).
+- When a major release (including `0.12.1` to `1.0.0`) removes or replaces a symbol from the
+  previous release, the SDK may leave an `@available(*, unavailable, renamed:/message:)` tombstone
+  to give callers a targeted compiler diagnostic or fix-it instead of carrying a callable shim
+  through the new major.
 - Every removal and every breaking change between majors is described in
   [docs/migration.md](docs/migration.md), with before and after code, in the same change.
 

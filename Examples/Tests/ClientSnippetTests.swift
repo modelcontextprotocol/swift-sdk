@@ -455,7 +455,7 @@ struct ClientSnippetTests {
     func subscribeResource(mode: Client.ProtocolMode) async throws {
         let (server, client) = try await connected(mode)
         let subscribed = try await watchNotes(client)
-        #expect(subscribed == (mode == .handshake ? [] : ["file:///notes.txt"]))
+        #expect(subscribed == ["file:///notes.txt"])
         #expect(await client.subscribedResourceURIs.isEmpty)
         await client.disconnect()
         await server.stop()

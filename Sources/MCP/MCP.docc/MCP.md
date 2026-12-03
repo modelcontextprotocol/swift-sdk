@@ -32,6 +32,8 @@ protocol versions, migration, testing and troubleshooting.
 - ``StatelessHTTPServerTransport``
 - ``InMemoryTransport``
 - ``Transport``
+- ``TransportWrapper``
+- ``TransportSendOptions``
 
 ### Server features
 

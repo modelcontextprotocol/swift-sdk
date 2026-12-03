@@ -389,7 +389,7 @@ private struct SupportedVersionsEcho: HTTPRequestValidator {
 struct StatefulStatelessBoundaryTests {
     @Test("A stateless version in _meta alone is -32022 on a session")
     func metaOnlyStatelessVersion() async throws {
-        let transport = StatefulHTTPServerTransport(validationPipeline: StandardValidationPipeline(validators: []))
+        let transport = StatefulHTTPServerTransport(validators: [])
         try await transport.connect()
         defer { Task { await transport.disconnect() } }
         var incoming = await transport.receive().makeAsyncIterator()
@@ -414,7 +414,7 @@ struct StatefulStatelessBoundaryTests {
     func emptyMetaVersion() async throws {
         let server = Server(name: "empty", version: "1", capabilities: .init(tools: .init()))
         await server.withMethodHandler(ListTools.self) { _ in .init(tools: []) }
-        let transport = StatefulHTTPServerTransport(validationPipeline: StandardValidationPipeline(validators: []))
+        let transport = StatefulHTTPServerTransport(validators: [])
         try await server.start(transport: transport)
         defer { Task { await server.stop() } }
 
@@ -445,7 +445,7 @@ struct StatefulStatelessBoundaryTests {
     @Test("A stateless request still goes through the origin check")
     func statelessRequestIsValidated() async throws {
         let transport = StatefulHTTPServerTransport(
-            validationPipeline: StandardValidationPipeline(validators: [OriginValidator.localhost()]))
+            validators: [OriginValidator.localhost()])
         try await transport.connect()
         defer { Task { await transport.disconnect() } }
 
@@ -457,7 +457,7 @@ struct StatefulStatelessBoundaryTests {
     @Test("A stateless request is validated against the handshake revisions")
     func statelessRequestContextVersions() async throws {
         let transport = StatefulHTTPServerTransport(
-            validationPipeline: StandardValidationPipeline(validators: [SupportedVersionsEcho()]))
+            validators: [SupportedVersionsEcho()])
         try await transport.connect()
         defer { Task { await transport.disconnect() } }
 
@@ -470,7 +470,7 @@ struct StatefulStatelessBoundaryTests {
     @Test("A refused initialize leaves no session")
     func refusedInitializeDropsSession() async throws {
         let transport = StatefulHTTPServerTransport(
-            validationPipeline: StandardValidationPipeline(validators: [SessionValidator()]))
+            validators: [SessionValidator()])
         try await transport.connect()
         defer { Task { await transport.disconnect() } }
         var incoming = await transport.receive().makeAsyncIterator()
@@ -498,7 +498,7 @@ struct StatelessTransportExchangeTests {
         -> StatelessHTTPServerTransport
     {
         let transport = StatelessHTTPServerTransport(
-            validationPipeline: StandardValidationPipeline(validators: validators))
+            validators: validators)
         try await transport.connect()
         return transport
     }
@@ -523,6 +523,32 @@ struct StatelessTransportExchangeTests {
         #expect(delivered.objectValue?["method"]?.stringValue == "notifications/cancelled")
         #expect(delivered.objectValue?["params"]?.objectValue?["requestId"]?.stringValue == internalID)
         pending.cancel()
+    }
+
+    @Test("notifications/cancelled names a request by its id's scalars, not a canonically equivalent id")
+    func cancellationMatchesIDScalars() async throws {
+        let transport = try await makeTransport()
+        defer { Task { await transport.disconnect() } }
+        var incoming = await transport.receive().makeAsyncIterator()
+
+        // The id U+00E9; the cancellation names e with U+0301.
+        let request = call(id: 1).replacingOccurrences(of: #""id":1"#, with: #""id":"\u00e9""#)
+        let pending = Task {
+            await transport.handleRequest(
+                post(request, version: "2026-07-28", accept: "application/json", authorization: "Bearer a"))
+        }
+        let forwarded = try await nextIncoming(&incoming)
+        let internalID = try #require(forwarded.objectValue?["id"]?.stringValue)
+
+        let cancel = #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"e\u0301"}}"#
+        #expect(await transport.handleRequest(post(cancel, authorization: "Bearer a")).statusCode == 202)
+
+        // The request is still in flight: the server's answer reaches it.
+        try await transport.send(Data(#"{"jsonrpc":"2.0","id":"\#(internalID)","result":{"content":[]}}"#.utf8))
+        let response = try #require(await resultInTime(of: pending)).get()
+        #expect(response.statusCode == 200)
+        let body = try #require(response.bodyData)
+        #expect(body.range(of: Data(#""id":"\#u{E9}""#.utf8)) != nil)
     }
 
     @Test("Cancelling a pending JSON reply cancels the request in the server")
@@ -581,7 +607,7 @@ struct StatelessTransportExchangeTests {
         let internalID = try #require(forwarded.objectValue?["id"]?.stringValue)
         try await transport.send(
             Data(#"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"x"}}"#.utf8),
-            relatedRequestID: .string(internalID))
+            options: TransportSendOptions(relatedRequestID: .string(internalID)))
         guard case .stream(let stream, _) = await pending.value else {
             Issue.record("Expected an SSE stream")
             return
@@ -641,7 +667,7 @@ struct StatelessTransportExchangeTests {
             return .init(content: [])
         }
         let transport = StatelessHTTPServerTransport(
-            validationPipeline: StandardValidationPipeline(validators: []))
+            validators: [])
         try await server.start(transport: transport)
         defer { Task { await server.stop() } }
 
@@ -668,13 +694,13 @@ struct StatelessTransportExchangeTests {
         let forwarded = try await nextIncoming(&incoming)
         let internalID = try #require(forwarded.objectValue?["id"]?.stringValue)
         let notification = Data(#"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"x"}}"#.utf8)
-        try await transport.send(notification, relatedRequestID: .string(internalID))
+        try await transport.send(notification, options: TransportSendOptions(relatedRequestID: .string(internalID)))
         guard case .stream(let stream, _) = await pending.value else {
             Issue.record("Expected an SSE stream")
             return
         }
         for _ in 0..<3000 {
-            try await transport.send(notification, relatedRequestID: .string(internalID))
+            try await transport.send(notification, options: TransportSendOptions(relatedRequestID: .string(internalID)))
         }
         try await transport.send(
             Data(#"{"jsonrpc":"2.0","id":"\#(internalID)","result":{"content":[]}}"#.utf8))

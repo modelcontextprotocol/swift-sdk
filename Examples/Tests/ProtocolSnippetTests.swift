@@ -105,16 +105,14 @@ struct ProtocolSnippetTests {
     @Test func customTransportCarriesAConnection() async throws {
         let (toServer, toServerContinuation) = AsyncStream<Data>.makeStream()
         let (toClient, toClientContinuation) = AsyncStream<Data>.makeStream()
-        func throwing(_ stream: AsyncStream<Data>) -> AsyncThrowingStream<Data, Error> {
-            AsyncThrowingStream { continuation in
-                Task {
-                    for await data in stream { continuation.yield(data) }
-                    continuation.finish()
-                }
-            }
-        }
-        let serverTransport = StreamTransport(incoming: throwing(toServer), outgoing: toClientContinuation)
-        let clientTransport = StreamTransport(incoming: throwing(toClient), outgoing: toServerContinuation)
+        let serverTransport = StreamTransport(outgoing: toClientContinuation)
+        let clientTransport = StreamTransport(outgoing: toServerContinuation)
+        // The bridge: each side's outgoing messages reach the other side.
+        let bridges = [
+            Task { for await data in toServer { await serverTransport.deliver(data) } },
+            Task { for await data in toClient { await clientTransport.deliver(data) } },
+        ]
+        defer { bridges.forEach { $0.cancel() } }
         let server = Server(name: "example", version: "1.0.0")
         let client = Client(name: "example-client", version: "1.0.0")
         try await server.start(transport: serverTransport)
@@ -158,29 +156,45 @@ struct ProtocolSnippetTests {
         await server.stop()
     }
 
-    @Test func protectedPipelineChallengesAndServesMetadata() throws {
-        let pipeline = protectedPipeline()
+    @Test func protectedValidatorsChallengeAndServeMetadata() async throws {
+        let pipeline = StandardValidationPipeline(validators: protectedValidators())
         let post = HTTPRequest(
             method: "POST",
             headers: ["Content-Type": "application/json", "Accept": "application/json, text/event-stream"],
             body: Data("{}".utf8), path: "/mcp")
         let context = HTTPValidationContext(
             httpMethod: "POST", sessionID: nil, isInitializationRequest: true)
-        let challenge = try #require(pipeline.validate(post, context: context))
+        let challenge = try #require(await pipeline.validate(post, context: context))
         #expect(challenge.statusCode == 401)
         #expect(challenge.headers[HTTPHeaderName.wwwAuthenticate]?.contains("resource_metadata=") == true)
 
         var authorized = post.headers
         authorized["Authorization"] = "Bearer valid-token"
         authorized["Host"] = "mcp.example.com"
-        let accepted = pipeline.validate(
+        let accepted = await pipeline.validate(
             HTTPRequest(method: "POST", headers: authorized, body: post.body, path: "/mcp"), context: context)
         #expect(accepted == nil)
 
         let get = HTTPRequest(method: "GET", path: "/.well-known/oauth-protected-resource")
         let getContext = HTTPValidationContext(
             httpMethod: "GET", sessionID: nil, isInitializationRequest: false)
-        #expect(pipeline.validate(get, context: getContext)?.statusCode == 200)
+        #expect(await pipeline.validate(get, context: getContext)?.statusCode == 200)
+    }
+
+    @Test func protectedTransportRejectsAnUnknownToken() async throws {
+        let transport = protectedTransport()
+        try await transport.connect()
+        let initialize = HTTPRequest(
+            method: "POST",
+            headers: [
+                "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+                "Host": "mcp.example.com", "Authorization": "Bearer unknown-token",
+            ],
+            body: Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8), path: "/mcp")
+        let response = await transport.handleRequest(initialize)
+        #expect(response.statusCode == 401)
+        #expect(response.headers[HTTPHeaderName.wwwAuthenticate]?.contains("invalid_token") == true)
+        await transport.disconnect()
     }
 
     @Test func enterpriseAndWorkloadConfigurations() {

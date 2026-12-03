@@ -9,12 +9,13 @@ import MCP
 // Snippets for docs/protocol.md, section "Transports".
 
 #if canImport(System)
-    /// Serves a server over the process's stdin and stdout until the client goes away.
+    /// Serves a server over the process's stdin and stdout until the client goes away, and
+    /// throws when reading stdin fails.
     func runStdioServer() async throws {
         // snippet: transport-stdio-server
         let server = Server(name: "example", version: "1.0.0", capabilities: .init(tools: .init()))
         try await server.start(transport: StdioTransport())
-        await server.waitUntilCompleted()
+        try await server.waitUntilCompleted()
         // endsnippet
     }
 #endif
@@ -48,9 +49,7 @@ func connectOverHTTP(endpoint: URL) async throws -> Client {
         endpoint: endpoint,  // for example http://localhost:3000/mcp
         streaming: true,  // open the GET stream on handshake connections
         requestModifier: { request in
-            var request = request
             request.setValue("example/1.0", forHTTPHeaderField: "User-Agent")
-            return request
         })
     let client = Client(name: "example-client", version: "1.0.0")
     try await client.connect(transport: transport)
@@ -191,24 +190,51 @@ func connectInMemory() async throws -> (Client, Server) {
 }
 
 // snippet: transport-custom
-/// A transport over a pair of `AsyncStream`s, for example a WebSocket bridge.
+/// A transport over a message channel, for example a WebSocket bridge. The bridge
+/// passes each message from the peer to `deliver(_:)`, reads `outgoing`, and calls
+/// `disconnect()` when the channel closes.
 actor StreamTransport: Transport {
     nonisolated let logger = Logger(label: "example.stream-transport")
     private let outgoing: AsyncStream<Data>.Continuation
     private let incoming: AsyncThrowingStream<Data, Swift.Error>
+    private let incomingContinuation: AsyncThrowingStream<Data, Swift.Error>.Continuation
+    private var state = State.idle
 
-    init(incoming: AsyncThrowingStream<Data, Swift.Error>, outgoing: AsyncStream<Data>.Continuation) {
-        self.incoming = incoming
+    private enum State { case idle, connected, closed }
+
+    init(outgoing: AsyncStream<Data>.Continuation) {
         self.outgoing = outgoing
+        (incoming, incomingContinuation) = AsyncThrowingStream.makeStream()
     }
 
-    func connect() async throws {}
+    /// Hands a message from the peer to the client or server.
+    func deliver(_ data: Data) { incomingContinuation.yield(data) }
 
-    func disconnect() async { outgoing.finish() }
+    /// A transport serves one connection: it can't connect twice, or after `disconnect()`.
+    func connect() async throws {
+        guard state == .idle else { throw MCPError.internalError("Transport already used") }
+        state = .connected
+    }
+
+    /// Finishes the stream `receive()` returns; calling it again does nothing more.
+    func disconnect() async {
+        state = .closed
+        outgoing.finish()
+        incomingContinuation.finish()
+    }
 
     /// `data` is one JSON-RPC message or batch, without a trailing newline.
-    func send(_ data: Data) async throws { outgoing.yield(data) }
+    /// `options` carry a related request ID and HTTP headers, which only HTTP
+    /// transports use.
+    func send(_ data: Data, options: TransportSendOptions) async throws {
+        switch state {
+        case .idle: throw MCPError.internalError("Transport not connected")
+        case .connected: outgoing.yield(data)
+        case .closed: throw MCPError.connectionClosed
+        }
+    }
 
+    /// Returns the same stream on every call.
     func receive() -> AsyncThrowingStream<Data, Swift.Error> { incoming }
 }
 // endsnippet

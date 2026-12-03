@@ -48,8 +48,8 @@ actor HTTPApp {
 
     private let configuration: Configuration
     private let serverFactory: ServerFactory
-    private let validationPipeline: (any HTTPRequestValidationPipeline)?
-    private let statelessValidationPipeline: (any HTTPRequestValidationPipeline)?
+    private let validators: [any HTTPRequestValidator]
+    private let statelessValidators: [any HTTPRequestValidator]
     private var channel: Channel?
     private var sessions: [String: SessionContext] = [:]
     private var stateless: (server: Server, transport: StatelessHTTPServerTransport)?
@@ -70,21 +70,21 @@ actor HTTPApp {
     ///
     /// - Parameters:
     ///   - configuration: Application configuration.
-    ///   - validationPipeline: Custom validation pipeline passed to each transport.
-    ///     If `nil`, transports use their sensible defaults.
+    ///   - validators: The validators of each session's stateful transport.
+    ///   - statelessValidators: The validators of the stateless transport.
     ///   - serverFactory: Factory function to create Server instances for each session.
     ///   - logger: Optional logger instance.
     init(
         configuration: Configuration = Configuration(),
-        validationPipeline: (any HTTPRequestValidationPipeline)? = nil,
-        statelessValidationPipeline: (any HTTPRequestValidationPipeline)? = nil,
+        validators: [any HTTPRequestValidator] = StatefulHTTPServerTransport.defaultValidators,
+        statelessValidators: [any HTTPRequestValidator] = StatelessHTTPServerTransport.defaultValidators,
         serverFactory: @escaping ServerFactory,
         logger: Logger? = nil
     ) {
         self.configuration = configuration
         self.serverFactory = serverFactory
-        self.validationPipeline = validationPipeline
-        self.statelessValidationPipeline = statelessValidationPipeline
+        self.validators = validators
+        self.statelessValidators = statelessValidators
         self.logger = logger ?? Logger(
             label: "mcp.http.app",
             factory: { _ in SwiftLogNoOpLogHandler() }
@@ -216,9 +216,9 @@ actor HTTPApp {
     private func statelessTransport() async throws -> StatelessHTTPServerTransport {
         if let stateless { return stateless.transport }
         if let statelessStart { return try await statelessStart.value.transport }
-        let start = Task { [serverFactory, statelessValidationPipeline, logger] in
+        let start = Task { [serverFactory, statelessValidators, logger] in
             let transport = StatelessHTTPServerTransport(
-                validationPipeline: statelessValidationPipeline, logger: logger)
+                validators: statelessValidators, logger: logger)
             let server = try await serverFactory(nil, transport)
             try await server.start(transport: transport)
             return (server: server, transport: transport)
@@ -246,7 +246,7 @@ actor HTTPApp {
 
         let transport = StatefulHTTPServerTransport(
             sessionIDGenerator: FixedSessionIDGenerator(sessionID: sessionID),
-            validationPipeline: validationPipeline,
+            validators: validators,
             retryInterval: configuration.retryInterval,
             logger: logger
         )

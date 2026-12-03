@@ -296,8 +296,8 @@ struct ClientTests {
 
         let request1 = Ping.request()
         let request2 = Ping.request()
-        nonisolated(unsafe) var resultTask1: Task<Ping.Result, Swift.Error>?
-        nonisolated(unsafe) var resultTask2: Task<Ping.Result, Swift.Error>?
+        var resultTask1: Task<Ping.Result, Swift.Error>?
+        var resultTask2: Task<Ping.Result, Swift.Error>?
 
         try await client.withBatch { batch in
             resultTask1 = try await batch.addRequest(request1)
@@ -376,7 +376,7 @@ struct ClientTests {
         let request1 = Ping.request()  // Success
         let request2 = Ping.request()  // Error
 
-        nonisolated(unsafe) var resultTasks: [Task<Ping.Result, Swift.Error>] = []
+        var resultTasks: [Task<Ping.Result, Swift.Error>] = []
 
         try await client.withBatch { batch in
             resultTasks.append(try await batch.addRequest(request1))
@@ -715,6 +715,93 @@ struct ClientTests {
 
         await client.disconnect()
     }
+
+    /// A strict handshake client connected to `transport`, which answers
+    /// initialize with `capabilities`.
+    private func connectStrictClient(
+        _ transport: MockTransport, serverCapabilities capabilities: Server.Capabilities
+    ) async throws -> Client {
+        let client = Client(name: "c", version: "1", configuration: .strictHandshake)
+        try await connectAnsweringInitialize(client, over: transport, serverCapabilities: capabilities)
+        return client
+    }
+
+    @Test(
+        "Strict client refuses a resource subscription unless the server declares subscribe: true",
+        arguments: [
+            Server.Capabilities(resources: .init(subscribe: false)),
+            Server.Capabilities(resources: .init(listChanged: true)),
+            Server.Capabilities(),
+        ])
+    func strictSubscriptionRefused(capabilities: Server.Capabilities) async throws {
+        let transport = MockTransport()
+        let client = try await connectStrictClient(transport, serverCapabilities: capabilities)
+        let refusal = MCPError.methodNotFound("Resource subscription is not supported by the server")
+
+        await #expect(throws: refusal) { try await client.subscribeToResource(uri: "test://a") }
+        await #expect(throws: refusal) { try await client.unsubscribeFromResource(uri: "test://a") }
+        // initialize and notifications/initialized only
+        #expect(await transport.sentData.count == 2)
+        await client.disconnect()
+    }
+
+    @Test("Strict client sends a resource subscription when the server declares subscribe: true")
+    func strictSubscriptionSent() async throws {
+        let transport = MockTransport()
+        let client = try await connectStrictClient(
+            transport, serverCapabilities: .init(resources: .init(subscribe: true)))
+
+        /// Answers message `count`, which must be a `method` request for test://a.
+        @Sendable func answer(_ method: String, at count: Int) async throws {
+            try await transport.waitForSentMessages(count: count)
+            let data = try #require(await transport.sentData.last)
+            let message = try #require(try JSONDecoder().decode(Value.self, from: data).objectValue)
+            #expect(message["method"]?.stringValue == method)
+            #expect(message["params"] == .object(["uri": "test://a"]))
+            let reply: Value = .object(["jsonrpc": "2.0", "id": try #require(message["id"]), "result": .object([:])])
+            await transport.queue(data: try JSONEncoder().encode(reply))
+        }
+
+        let subscribed = Task { try await answer(ResourceSubscribe.name, at: 3) }
+        try await client.subscribeToResource(uri: "test://a")
+        try await subscribed.value
+        #expect(await client.subscribedResourceURIs == ["test://a"])
+
+        let unsubscribed = Task { try await answer(ResourceUnsubscribe.name, at: 4) }
+        try await client.unsubscribeFromResource(uri: "test://a")
+        try await unsubscribed.value
+        #expect(await client.subscribedResourceURIs.isEmpty)
+        await client.disconnect()
+    }
+
+    @Test("At 2026-07-28 a strict client refuses subscribe: false and opens no listen stream")
+    func strictStatelessSubscriptionRefused() async throws {
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let server = Server(name: "s", version: "1", capabilities: .init(resources: .init(subscribe: false)))
+        await server.withMethodHandler(ListResources.self) { _ in .init(resources: []) }
+        try await server.start(transport: serverTransport)
+        let recording = RecordingTransport(clientTransport)
+        let client = Client(name: "c", version: "1", configuration: Client.Configuration(strict: true))
+        try await client.connect(transport: recording)
+        #expect(await client.isStateless)
+
+        await #expect(throws: MCPError.methodNotFound("Resource subscription is not supported by the server")) {
+            try await client.subscribeToResource(uri: "test://a")
+        }
+        #expect(await client.subscribedResources.isEmpty)
+        #expect(await client.notificationStream == nil)
+        // Not subscribed, so there is nothing to unsubscribe from.
+        try await client.unsubscribeFromResource(uri: "test://a")
+
+        // A request after both calls: a listen stream opened by either would be sent before it.
+        _ = try await client.listResources()
+        let methods = await recording.methods
+        #expect(methods.contains(ListResources.name))
+        #expect(!methods.contains(SubscriptionsListen.name))
+
+        await client.disconnect()
+        await server.stop()
+    }
 }
 
 @Suite("Client undecodable responses", .timeLimit(.minutes(2)))
@@ -867,6 +954,76 @@ struct ClientUndecodableResponseTests {
             data: Data(#"{"jsonrpc":"1.0","id":"\#(request.id)","method":"ping"}"#.utf8))
         try await transport.queue(response: Ping.response(id: request.id))
         _ = try await context.value
+        await client.disconnect()
+    }
+}
+
+@Suite("Client handler names", .timeLimit(.minutes(2)))
+struct ClientHandlerNameTests {
+    // "Kelvin" and "\u{212A}elvin" (KELVIN SIGN): equal as Swift strings,
+    // different method names on the wire.
+    private enum KelvinRun: MCP.Method {
+        static let name = "Kelvin/run"
+    }
+
+    private struct KelvinNote: MCP.Notification {
+        static let name = "notifications/Kelvin"
+        struct Parameters: Hashable, Codable, Sendable { let tag: String }
+    }
+
+    /// A handshake client connected to `transport`, which answers initialize.
+    private func connect(_ client: Client, _ transport: MockTransport) async throws {
+        let answer = Task {
+            try await transport.waitForSentMessages()
+            let data = try #require(await transport.sentMessages.last?.data(using: .utf8))
+            let request = try JSONDecoder().decode(Request<Initialize>.self, from: data)
+            try await transport.queue(
+                response: Initialize.response(
+                    id: request.id,
+                    result: .init(
+                        protocolVersion: Version.latestHandshake, capabilities: .init(),
+                        serverInfo: .init(name: "s", version: "1"), instructions: nil)))
+        }
+        _ = try await client.connect(transport: transport)
+        try await answer.value
+    }
+
+    @Test("A request handler answers only its method's exact name, not a canonically equivalent one")
+    func methodHandlersMatchExactly() async throws {
+        let transport = MockTransport()
+        let client = Client(name: "c", version: "1", configuration: .handshake)
+        await client.withMethodHandler(KelvinRun.self) { _ in Empty() }
+        try await connect(client, transport)
+        let before = await transport.sentMessages.count
+
+        await transport.queue(data: Data(#"{"jsonrpc":"2.0","id":"sign","method":"\u212Aelvin/run"}"#.utf8))
+        await transport.queue(data: Data(#"{"jsonrpc":"2.0","id":"exact","method":"Kelvin/run"}"#.utf8))
+        try await transport.waitForSentMessages(count: before + 2, timeout: .seconds(10))
+        let sent = await transport.sentMessages
+        let replies = try sent[before...].map { try JSONDecoder().decode(Value.self, from: Data($0.utf8)) }
+        let sign = try #require(replies.first { $0.objectValue?["id"] == "sign" })
+        let exact = try #require(replies.first { $0.objectValue?["id"] == "exact" })
+        #expect(sign.objectValue?["error"]?.objectValue?["code"] == -32601, "\(sign)")
+        #expect(exact.objectValue?["result"] != nil, "\(exact)")
+        await client.disconnect()
+    }
+
+    @Test("A notification handler runs only for its exact name, not a canonically equivalent one")
+    func notificationHandlersMatchExactly() async throws {
+        let transport = MockTransport()
+        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let notes = AsyncStream<String>.makeStream()
+        await client.onNotification(KelvinNote.self) { message in notes.continuation.yield(message.params.tag) }
+        try await connect(client, transport)
+
+        // Notifications are handled in order, so the first one the handler
+        // sees tells whether the other name reached it.
+        await transport.queue(
+            data: Data(#"{"jsonrpc":"2.0","method":"notifications/\u212Aelvin","params":{"tag":"sign"}}"#.utf8))
+        await transport.queue(
+            data: Data(#"{"jsonrpc":"2.0","method":"notifications/Kelvin","params":{"tag":"exact"}}"#.utf8))
+        var iterator = notes.stream.makeAsyncIterator()
+        #expect(await iterator.next() == "exact")
         await client.disconnect()
     }
 }

@@ -506,6 +506,16 @@ extension ServerCard {
     /// names are not resolved: a name whose address is private is fetched. The
     /// body is read up to ``maximumSize``.
     ///
+    /// An `Authorization`, `Proxy-Authorization`, `Cookie`, `Mcp-Session-Id` or
+    /// `DPoP` in the `httpAdditionalHeaders` of `session`'s configuration is
+    /// sent as a header of the request, so a redirect keeps it on the same
+    /// origin only, as ``HTTPClientTransport`` does. On Apple platforms the
+    /// request then runs in a session with that configuration without them, on
+    /// `session`'s delegate queue. The delegate of `session` gets that
+    /// session's calls, such as a server trust challenge, with it as their
+    /// `session`, except `urlSession(_:didBecomeInvalidWithError:)`: the fetch
+    /// invalidates the session it made before it returns.
+    ///
     /// - Throws: ``ServerCardError``, or the error of the session.
     public static func fetch(from url: URL, session: URLSession = .shared) async throws -> ServerCard {
         switch try await fetch(from: url, ifNoneMatch: nil, session: session) {
@@ -532,9 +542,43 @@ extension ServerCard {
         if let etag {
             request.setValue(etag, forHTTPHeaderField: HTTPHeaderName.ifNoneMatch)
         }
+        // The configuration's credentials are the request's, so that a
+        // redirect to another origin drops them.
+        let (configuration, credentials) = HTTPRedirect.separatingCredentials(of: session.configuration)
+        HTTPRedirect.addingCredentials(credentials, to: &request)
+        #if canImport(FoundationNetworking)
+            // The streaming session, on `configuration`, sends the request.
+            return try await load(request, from: url, ifNoneMatch: etag, session: session, configuration: configuration)
+        #else
+            guard !credentials.isEmpty else {
+                return try await load(
+                    request, from: url, ifNoneMatch: etag, session: session, configuration: configuration)
+            }
+            let delegate = ForwardingSessionDelegate(forwardingTo: session.delegate)
+            let fetchSession = URLSession(
+                configuration: configuration, delegate: delegate, delegateQueue: session.delegateQueue)
+            let result: Result<FetchResult, any Error>
+            do {
+                result = .success(
+                    try await load(
+                        request, from: url, ifNoneMatch: etag, session: fetchSession, configuration: configuration))
+            } catch {
+                result = .failure(error)
+            }
+            await delegate.invalidate(fetchSession)
+            return try result.get()
+        #endif
+    }
+
+    /// The card of `request` to `url`, sent through `session`, whose
+    /// configuration's credentials are in `configuration` no longer.
+    private static func load(
+        _ request: URLRequest, from url: URL, ifNoneMatch etag: String?, session: URLSession,
+        configuration: URLSessionConfiguration
+    ) async throws -> FetchResult {
         // Each hop is checked before it is requested, as for OAuth discovery.
         let redirects = OAuthRedirectGuard(policy: .validated, validator: OAuthURLValidator())
-        let streaming = StreamingSession(configuration: session.configuration, redirects: redirects)
+        let streaming = StreamingSession(configuration: configuration, redirects: redirects)
         defer { streaming.invalidate() }
         let (body, response) = try await session.responseBody(for: request, streaming: streaming)
         defer { body.cancel() }

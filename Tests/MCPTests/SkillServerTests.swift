@@ -185,13 +185,14 @@ struct SkillPackageTests {
     }
 
     @Test("Contents: UTF-8 text as text, other bytes and binary types as blobs")
-    func contents() {
+    func contents() throws {
         let text = SkillPackage.contents(data("é"), uri: "u", mimeType: "text/markdown")
-        #expect(text.text == "é")
+        #expect(text.body == .text("é"))
         let invalid = SkillPackage.contents(Data([0xC3]), uri: "u", mimeType: "text/plain")
-        #expect(invalid.blob == "ww==")
+        #expect(invalid.body == .blob(Data([0xC3])))
+        #expect(try wireString(invalid).contains(#""blob":"ww==""#))
         let image = SkillPackage.contents(data("png"), uri: "u", mimeType: "image/png")
-        #expect(image.blob != nil)
+        #expect(image.body == .blob(data("png")))
         #expect(SkillPackage.mimeType(of: "scripts/extract.py") == "text/x-python")
         #expect(SkillPackage.mimeType(of: "templates/a.MD") == "text/markdown")
         #expect(SkillPackage.mimeType(of: "LICENSE") == "text/plain")
@@ -251,7 +252,7 @@ struct InMemorySkillCatalogTests {
             guard case .manifest(let files) = entry.resources else { Issue.record("no manifest"); return }
             let x = try #require(files.first { $0.uri == "skill://a/x.md" })
             let read = try #require(await catalog.readResource(uri: "skill://a/x.md"))
-            #expect(read.contents.first?.text == "two")
+            #expect(read.contents.first?.body == .text("two"))
             #expect(x.digest == SkillResource.digest(of: data("two")))
             let root = try await catalog.readDirectory(uri: "skill://a", cursor: nil)
             #expect(root?.resources.map(\.name) == ["SKILL.md", "x.md"])
@@ -267,7 +268,7 @@ struct InMemorySkillCatalogTests {
         #expect(await catalog.skill(uri: "skill://pdf/SKILL.md")?.name == "pdf")
         #expect(await catalog.skill(uri: "skill://pdf/templates/invoice.md") == nil)
         let read = try #require(await catalog.readResource(uri: "skill://pdf/templates/invoice.md"))
-        #expect(read.contents.first?.text == "i")
+        #expect(read.contents.first?.body == .text("i"))
         #expect(read.contents.first?.mimeType == "text/markdown")
         #expect(await catalog.readResource(uri: "skill://pdf/missing.md") == nil)
 

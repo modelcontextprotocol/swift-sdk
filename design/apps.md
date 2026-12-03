@@ -78,7 +78,8 @@ recommend listing the same tools for every client, with text `content` for hosts
 2. `resources/read`; the content item with the requested URI.
 3. The MIME type must be `text/html` with `profile=mcp-app`. Case, whitespace around `;` and
    `=`, quotes and other parameters are accepted.
-4. `text`, or a `blob` of base64-encoded UTF-8.
+4. `text`, or a `blob` whose bytes are UTF-8 (else `invalidContent`). A malformed item
+   (neither, both, or a `blob` that is not base64) fails earlier, in `readResource`.
 5. The effective metadata is the content item's `_meta.ui`, or, when it has none, the listing
    entry's: the whole value, not a merge of fields (`resource._meta?.ui ??
    listingResource._meta?.ui` in the specification). A content `_meta.ui` that is present but

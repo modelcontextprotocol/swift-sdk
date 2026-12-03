@@ -64,6 +64,29 @@ func wireJSON(_ text: String) throws -> Value {
     try JSONDecoder().decode(Value.self, from: Data(text.utf8))
 }
 
+/// The JSON of `value` as a peer sees it from the server: sorted keys, slashes unescaped.
+///
+/// Use it for exact goldens of a single type; `expectWire` checks a subset of a message
+/// and treats `1` and `1.0` as equal.
+func wireString(_ value: some Encodable) throws -> String {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    return String(decoding: try encoder.encode(value), as: UTF8.self)
+}
+
+/// The coding path of a `DecodingError`, as key names and array indices
+/// (`["content", "1", "data"]`); empty for any other error.
+func codingPath(of error: any Error) -> [String] {
+    let context: DecodingError.Context?
+    switch error as? DecodingError {
+    case .dataCorrupted(let c), .keyNotFound(_, let c), .typeMismatch(_, let c), .valueNotFound(_, let c):
+        context = c
+    default:
+        context = nil
+    }
+    return context?.codingPath.map { $0.intValue.map(String.init) ?? $0.stringValue } ?? []
+}
+
 /// Records an issue unless `actual` contains every member of `expected`.
 ///
 /// Objects match when each expected key matches; extra keys in `actual`

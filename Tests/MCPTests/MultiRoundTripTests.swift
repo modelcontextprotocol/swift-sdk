@@ -272,6 +272,32 @@ struct RequestStateTests {
         #expect(reason { try elsewhere.unseal(token, method: CallTool.name, binding: binding, context: alice, now: now) } == "audience")
     }
 
+    @Test("Sealed state is bound to the method, target, and audience by their code points")
+    func testBindingsMatchExactly() throws {
+        let protection = try RequestStateProtection(keys: [key])
+        // "Kelvin" and "\u{212A}elvin" (KELVIN SIGN): equal as Swift strings,
+        // different names on the wire.
+        let (name, sign) = ("Kelvin", "\u{212A}elvin")
+        let boundary = RequestStateBoundary(protection: protection, audience: name)
+        let binding = RequestStateBoundary.binding(target: name, arguments: [:])
+        let token = try boundary.seal("state", method: "\(name)/run", binding: binding, context: nil)
+        #expect(try boundary.unseal(token, method: "\(name)/run", binding: { binding }, context: nil).state == "state")
+
+        func reason(_ body: () throws -> RequestStateBoundary.Verified) -> String? {
+            do {
+                _ = try body()
+                return nil
+            } catch {
+                return (error as? InvalidRequestState)?.reason
+            }
+        }
+        #expect(reason { try boundary.unseal(token, method: "\(sign)/run", binding: { binding }, context: nil) } == "request binding")
+        let other = RequestStateBoundary.binding(target: sign, arguments: [:])
+        #expect(reason { try boundary.unseal(token, method: "\(name)/run", binding: { other }, context: nil) } == "request binding")
+        let otherAudience = RequestStateBoundary(protection: protection, audience: sign)
+        #expect(reason { try otherAudience.unseal(token, method: "\(name)/run", binding: { binding }, context: nil) } == "audience")
+    }
+
     @Test("Each token has its own id and expiry; the binding is computed only for an authentic token")
     func testTokenIDs() throws {
         let boundary = RequestStateBoundary(protection: try RequestStateProtection(keys: [key]), audience: "srv")

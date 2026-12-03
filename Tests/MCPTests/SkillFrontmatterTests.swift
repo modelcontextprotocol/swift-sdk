@@ -195,12 +195,12 @@ struct SkillFrontmatterTests {
         #expect(throws: SkillFrontmatter.Failure.self) { try SkillFrontmatter.parse("a: .inf", schema: .yaml11) }
     }
 
-    @Test("Comparison: numbers by value, key order ignored, data: URLs as strings")
+    @Test("Comparison: numbers by value, key order ignored, data: URLs are strings")
     func comparison() throws {
         let file = try SkillFrontmatter.parse("n: 1.0\nm: {b: 2, a: 1}\nl: [1, 2]\nd: data:text/plain;base64,aGk=")
         let entry = try json(#"{"m":{"a":1,"b":2},"l":[1,2],"n":1,"d":"data:text/plain;base64,aGk="}"#)
         guard case .object(let object) = entry else { Issue.record("not an object"); return }
-        #expect(object["d"]?.dataValue != nil)
+        #expect(object["d"] == .string("data:text/plain;base64,aGk="))
         #expect(SkillFrontmatter.matches(file, object))
 
         #expect(!SkillFrontmatter.equivalent([1, 2], [2, 1]))
@@ -208,6 +208,6 @@ struct SkillFrontmatterTests {
         #expect(!SkillFrontmatter.equivalent("1", 1))
         #expect(!SkillFrontmatter.equivalent(.null, ""))
         #expect(!SkillFrontmatter.matches(["a": 1], ["a": 1, "b": .null]))
-        #expect(!SkillFrontmatter.equivalent(.data(mimeType: "text/plain", Data("hi".utf8)), "hi"))
+        #expect(!SkillFrontmatter.equivalent("data:text/plain;base64,aGk=", "data:,hi"))
     }
 }

@@ -318,7 +318,7 @@ import Testing
                 }
                 return (HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
             }
-            let storage = InMemoryTokenStorage()
+            let storage = InMemoryOAuthTokenStorage()
             let authorizer = OAuthAuthorizer(
                 configuration: OAuthConfiguration(
                     grantType: .clientCredentials,
@@ -331,7 +331,7 @@ import Testing
             let retried = try await authorizer.handleChallenge(
                 statusCode: 401, headers: ["WWW-Authenticate": "Bearer"], endpoint: mcpEndpoint, session: session)
             #expect(retried)
-            #expect(storage.load()?.value == "override-token")
+            #expect(storage.load(for: mcpEndpoint)?.value == "override-token")
         }
 
         @Test("A loopback candidate is refused without a request unless loopback is allowed")

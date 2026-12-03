@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import MCP
@@ -88,20 +89,19 @@ struct ClientReceiveLoopTerminationTests {
         let inFlight = try await client.send(Ping.request())
         try await transport.waitUntilSent(Ping.name)
 
-        let added = BatchTasks()
+        var tasks: [Task<Ping.Result, Swift.Error>] = []
         await #expect(throws: MCPError.connectionClosed) {
             try await client.withBatch { batch in
-                await added.append(try await batch.addRequest(Ping.request()))
+                tasks.append(try await batch.addRequest(Ping.request()))
                 await transport.finishStream()
                 // The request in flight fails once the client has handled the close.
                 _ = await outcome(within: Self.completionLimit) { try await inFlight.value }
                 // Adding to a batch of a closed connection throws.
-                await added.append(try await batch.addRequest(Ping.request()))
+                tasks.append(try await batch.addRequest(Ping.request()))
             }
         }
         #expect(await transport.sentBatchCount == 0)
 
-        let tasks = await added.tasks
         #expect(tasks.count == 1)
         let task = try #require(tasks.first)
         let result = await outcome(within: Self.completionLimit) { try await task.value }
@@ -362,6 +362,70 @@ struct ClientReceiveLoopTerminationTests {
         await client.disconnect()
     }
 
+    @Test("A stdio input whose read fails fails the request in flight with the read error")
+    func stdioReadErrorFailsInFlightRequest() async throws {
+        // The client reads from a TCP socket, which the fake server resets: the client's next
+        // read fails with ECONNRESET. It writes to a pipe.
+        final class CloseOnce: Sendable {
+            private let closed = Mutex(false)
+            func claim() -> Bool {
+                closed.withLock {
+                    let was = $0
+                    $0 = true
+                    return !was
+                }
+            }
+        }
+        let (clientInput, serverOutput) = try LoopbackTCP.connectedPair()
+        let serverOutputClosed = CloseOnce()
+        defer {
+            _ = close(clientInput)
+            if serverOutputClosed.claim() {
+                _ = close(serverOutput)
+            }
+        }
+        let (serverInput, clientOutput) = try FileDescriptor.pipe()
+        defer {
+            try? clientOutput.close()
+            try? serverInput.close()
+        }
+        let transport = StdioTransport(
+            input: FileDescriptor(rawValue: clientInput), output: clientOutput, logger: nil)
+        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+
+        // Answers initialize, reads notifications/initialized and the ping, then resets the
+        // connection. Its reads block, so it runs off the cooperative pool.
+        let server = Task {
+            try await offThreadPool {
+                let initialize = try Self.readLine(from: serverInput)
+                try FileDescriptor(rawValue: serverOutput).writeAll(
+                    try Self.initializeResponse(to: initialize) + Data("\n".utf8))
+                _ = try Self.readLine(from: serverInput)
+                _ = try Self.readLine(from: serverInput)
+                if serverOutputClosed.claim() {
+                    LoopbackTCP.reset(serverOutput)
+                }
+            }
+        }
+
+        try await client.connect(transport: transport)
+        let context = try await client.send(Ping.request())
+        let served = await outcome(within: Self.completionLimit) { try await server.value }
+        #expect(!served.didTimeOut && served.error == nil, "the fake server didn't reset the connection")
+
+        let result = await outcome(within: Self.completionLimit) { try await context.value }
+        #expect(!result.didTimeOut, "the request never completed after the read failed")
+        // Before the fix the read error ended the stream as end of file: connectionClosed.
+        guard case .transportError(let error) = result.mcpError else {
+            Issue.record("Expected transportError(ECONNRESET), got \(result)")
+            await client.disconnect()
+            return
+        }
+        #expect(error as? Errno == .connectionReset)
+
+        await client.disconnect()
+    }
+
     @Test("An in-memory peer disconnecting fails the request in flight")
     func inMemoryPeerDisconnectFailsInFlightRequest() async throws {
         let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
@@ -404,8 +468,8 @@ struct ClientReceiveLoopTerminationTests {
         return try JSONEncoder().encode(response)
     }
 
-    /// Reads one newline-terminated message. The server ends of the pipes stay
-    /// blocking; `StdioTransport` only changes the client ends.
+    /// Reads one newline-terminated message. The pipes stay blocking:
+    /// `StdioTransport` doesn't change the flags of its descriptors.
     private static func readLine(from descriptor: FileDescriptor) throws -> Data {
         var line = Data()
         var byte: UInt8 = 0
@@ -415,14 +479,5 @@ struct ClientReceiveLoopTerminationTests {
             if byte == UInt8(ascii: "\n") { return line }
             line.append(byte)
         }
-    }
-}
-
-/// Collects the tasks returned by `Batch.addRequest(_:)` inside a batch body.
-private actor BatchTasks {
-    private(set) var tasks: [Task<Ping.Result, Swift.Error>] = []
-
-    func append(_ task: Task<Ping.Result, Swift.Error>) {
-        tasks.append(task)
     }
 }

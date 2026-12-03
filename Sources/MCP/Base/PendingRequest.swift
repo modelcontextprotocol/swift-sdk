@@ -136,8 +136,6 @@ struct AnyPendingRequest: Sendable {
         _resume = { result in
             switch result {
             case .success(let value):
-                // A result decoded from the wire keeps `data:` URL strings;
-                // the typed decode turns those in `Value` fields into `.data`.
                 if let value = value as? Value {
                     do {
                         return deliver(.success(try decodeResponseResult(value, as: T.self)))

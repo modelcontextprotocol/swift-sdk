@@ -8,7 +8,8 @@ struct ServerSentEvent: Equatable, Sendable {
     var event: String?
     /// The `data` lines, joined with line feeds.
     var data: String
-    /// The `retry` field, when it is ASCII digits only.
+    /// The `retry` field, when it is ASCII digits only; `Int.max` when the
+    /// digits are past `Int`'s range.
     var retry: Int?
 }
 
@@ -124,10 +125,10 @@ struct ServerSentEventParser {
             guard !value.contains("\0") else { return nil }
             id = value
         case "retry":
-            guard !value.isEmpty, value.allSatisfy({ $0.isASCII && $0.isNumber }),
-                let milliseconds = Int(value)
-            else { return nil }
-            retry = milliseconds
+            guard !value.isEmpty, value.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+            // Digits past `Int`'s range (32 bits on arm64_32) saturate, so a
+            // huge value is clamped the same way on every platform.
+            retry = Int(value) ?? .max
         default:
             return nil
         }

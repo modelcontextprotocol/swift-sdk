@@ -256,6 +256,16 @@ struct GuidesSnippetTests {
         #expect(client.strict)
     }
 
+    @Test("Migrated data: URL handling")
+    func migratedDataURLs() throws {
+        let image = try #require(imageBytes(["image": "data:image/png;base64,iVBORw=="]))
+        #expect(image.mimeType == "image/png")
+        #expect(image.data == Data([0x89, 0x50, 0x4E, 0x47]))
+        #expect(imageBytes(["image": "data: 3 rows"]) == nil)
+        #expect(imageBytes(nil) == nil)
+        #expect(dataURLString(Data("hi".utf8), mimeType: "TEXT/plain") == "data:text/plain;base64,aGk=")
+    }
+
     @Test("Migrated servers and clients")
     func migratedEndpoints() async throws {
         let server = makeHandshakeOnlyServer()
@@ -386,6 +396,27 @@ struct GuidesSnippetTests {
         await client.disconnect()
         await server.stop()
         _ = await makeLoggedTransports()
+    }
+
+    @Test("WireLog's receive() returns one stream")
+    func wireLogReceivesOnce() async throws {
+        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let log = WireLog(clientEnd, logger: makeDebugLogger())
+        let first = await log.receive()
+        _ = await log.receive()
+        try await log.connect()
+        try await serverEnd.connect()
+        try await serverEnd.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+
+        // The message reaches the stream of the first call, and is recorded once.
+        var messages = first.makeAsyncIterator()
+        let message = try #require(try await messages.next())
+        #expect(String(decoding: message, as: UTF8.self).contains("notifications/initialized"))
+        #expect(await log.lines.filter { $0.hasPrefix("receive: ") }.count == 1)
+
+        await log.disconnect()
+        #expect(try await messages.next() == nil)
+        await serverEnd.disconnect()
     }
 
     @Test("Undeclared capabilities give -32601 in both eras", arguments: [

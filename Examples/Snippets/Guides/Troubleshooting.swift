@@ -23,51 +23,46 @@ func makeLoggedTransports() async -> (StdioTransport, InMemoryTransport, InMemor
 
 // snippet: logging-wire
 /// Wraps a transport and records every message it sends and receives.
-actor WireLog: Transport {
+///
+/// `TransportWrapper` forwards everything else to `wrapped`, so the wrapped
+/// transport keeps its behavior, such as the headers of an HTTP transport.
+actor WireLog: TransportWrapper {
+    nonisolated let wrapped: any Transport
     nonisolated let logger: Logger
-    private let base: any Transport
     private(set) var lines: [String] = []
+    /// The stream `receive()` returns, made by its first call.
+    private var tapped: AsyncThrowingStream<Data, Swift.Error>?
 
-    init(_ base: any Transport, logger: Logger) {
-        self.base = base
+    init(_ wrapped: any Transport, logger: Logger) {
+        self.wrapped = wrapped
         self.logger = logger
     }
 
-    func connect() async throws { try await base.connect() }
-    func disconnect() async { await base.disconnect() }
-
-    func send(_ data: Data) async throws {
+    func send(_ data: Data, options: TransportSendOptions) async throws {
         record("send", data)
-        try await base.send(data)
+        try await wrapped.send(data, options: options)
     }
 
-    func send(_ data: Data, relatedRequestID: ID?) async throws {
-        record("send", data)
-        try await base.send(data, relatedRequestID: relatedRequestID)
-    }
-
-    /// Forwards the `Mcp-Param-*` headers of a `tools/call` at 2026-07-28.
-    func send(_ data: Data, additionalHeaders: [String: String]) async throws {
-        record("send", data)
-        try await base.send(data, additionalHeaders: additionalHeaders)
-    }
-
-    func receive() -> AsyncThrowingStream<Data, Swift.Error> {
-        let base = self.base
-        return AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    for try await data in await base.receive() {
-                        self.record("receive", data)
-                        continuation.yield(data)
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
+    /// Returns the same stream on every call, as `Transport` requires.
+    func receive() async -> AsyncThrowingStream<Data, Swift.Error> {
+        if let tapped { return tapped }
+        let (stream, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
+        // Stored before the await, so a concurrent call gets the same stream.
+        tapped = stream
+        let messages = await wrapped.receive()
+        let task = Task {
+            do {
+                for try await data in messages {
+                    self.record("receive", data)
+                    continuation.yield(data)
                 }
+                continuation.finish()
+            } catch {
+                continuation.finish(throwing: error)
             }
-            continuation.onTermination = { _ in task.cancel() }
         }
+        continuation.onTermination = { _ in task.cancel() }
+        return stream
     }
 
     private func record(_ direction: String, _ data: Data) {

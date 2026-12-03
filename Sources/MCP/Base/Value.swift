@@ -4,7 +4,7 @@ import class Foundation.JSONEncoder
 
 /// A codable value.
 ///
-/// Frozen: no case is added in 1.x (the cases are the JSON data model, plus `data`).
+/// Frozen: no case is added in 1.x (the cases are the JSON data model).
 public enum Value: Hashable, Sendable {
     /// JSON `null`.
     case null
@@ -16,18 +16,6 @@ public enum Value: Hashable, Sendable {
     case double(Double)
     /// A JSON string.
     case string(String)
-    /// Binary data, encoded as a `data:` URL string with its MIME type, if any.
-    ///
-    /// A plain decode gives this case for a string that is a whole `data:`
-    /// URL, always with a MIME type. ``Value/init(from:)`` gives the rules
-    /// and lists where the SDK decodes plainly, so that a tool argument or
-    /// `structuredContent` can hold this case.
-    ///
-    /// This case encodes as `data:<mimeType>;base64,<payload>`, with
-    /// `text/plain` for a `nil` MIME type. The spelling of the decoded
-    /// string is not kept: `data:,hi` encodes as
-    /// `data:text/plain;base64,aGk=`.
-    case data(mimeType: String? = nil, Data)
     /// A JSON array.
     case array([Value])
     /// A JSON object.
@@ -36,8 +24,7 @@ public enum Value: Hashable, Sendable {
     /// Create a `Value` from an `Encodable` value.
     ///
     /// A `Value` is returned as is. Any other value is encoded and the JSON
-    /// is decoded plainly: a string that is a whole `data:` URL becomes
-    /// ``Value/data(mimeType:_:)``. See ``Value/init(from:)`` for the rules.
+    /// is decoded as ``Value/init(from:)`` describes. Strings stay strings.
     /// - Parameter value: The encodable value
     /// - Returns: A value
     public init<T: Encodable>(_ value: T) throws {
@@ -47,21 +34,6 @@ public enum Value: Hashable, Sendable {
             let data = try JSONEncoder().encode(value)
             self = try JSONDecoder().decode(Value.self, from: data)
         }
-    }
-
-    /// Creates a `Value` that encodes to the same JSON as `value`: strings,
-    /// including `data:` URLs, stay strings.
-    static func preservingStrings<T: Encodable>(_ value: T) throws -> Value {
-        if let valueAsValue = value as? Value { return valueAsValue }
-        let decoder = JSONDecoder()
-        decoder.userInfo[.valuePreservesStrings] = true
-        return try decoder.decode(Value.self, from: JSONEncoder().encode(value))
-    }
-
-    /// The value a plain `JSONDecoder` gives for the JSON this value encodes
-    /// to: `data:` URL strings become `.data`.
-    var decodingDataURLs: Value {
-        (try? JSONDecoder().decode(Value.self, from: JSONEncoder().encode(self))) ?? self
     }
 
     /// Returns whether the value is `null`.
@@ -122,12 +94,9 @@ public enum Value: Hashable, Sendable {
         return value
     }
 
-    /// Returns the data value and optional MIME type if the value is `data`,
-    /// otherwise returns `nil`.
-    public var dataValue: (mimeType: String?, Data)? {
-        guard case let .data(mimeType: mimeType, data) = self else { return nil }
-        return (mimeType: mimeType, data)
-    }
+    /// Removed in 1.0: parse string values explicitly with ``DataURL/init(_:)``.
+    @available(*, unavailable, message: "Parse with DataURL(_:) instead")
+    public var dataValue: (mimeType: String?, Data)? { fatalError() }
 
     /// Returns the `[Value]` value if the value is an `array`,
     /// otherwise returns `nil`.
@@ -146,85 +115,16 @@ public enum Value: Hashable, Sendable {
 
 // MARK: - Codable
 
-extension CodingUserInfoKey {
-    /// When `true` in a decoder's `userInfo`, ``Value`` decodes `data:` URL
-    /// strings as `.string` instead of `.data`.
-    static let valuePreservesStrings = CodingUserInfoKey(rawValue: "mcp.value.preservesStrings")!
-}
-
-extension Value {
-    /// A `Value` decoded with strings as written: a `data:` URL stays a
-    /// string, at any depth. It encodes as its value.
-    struct Preserved: Hashable, Codable, Sendable {
-        let value: Value
-
-        func encode(to encoder: Encoder) throws {
-            try value.encode(to: encoder)
-        }
-
-        init(from decoder: Decoder) throws {
-            let container = try decoder.singleValueContainer()
-            if container.decodeNil() {
-                value = .null
-            } else if let bool = try? container.decode(Bool.self) {
-                value = .bool(bool)
-            } else if let int = try? container.decode(Int.self) {
-                value = .int(int)
-            } else if let double = try? container.decode(Double.self) {
-                value = .double(double)
-            } else if let string = try? container.decode(String.self) {
-                value = .string(string)
-            } else if let array = try? container.decode([Preserved].self) {
-                value = .array(array.map(\.value))
-            } else if let object = try? container.decode([String: Preserved].self) {
-                value = .object(object.mapValues(\.value))
-            } else {
-                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Value type not found")
-            }
-        }
-    }
-}
-
 extension Value: Codable {
     /// Creates a value from a decoder.
     ///
     /// The decoder tries `null`, `Bool`, `Int`, `Double`, `String`, an array
-    /// and an object, in this order. A string becomes
-    /// ``Value/data(mimeType:_:)`` when all of these are true:
+    /// and an object, in this order.
     ///
-    /// - The whole string is a `data:` URL (RFC 2397). It starts with
-    ///   `data:` in lowercase, with no space before it.
-    /// - Before the first `,`, it has an optional media type, then an
-    ///   optional `;charset=<value>`, then an optional `;base64`. The media
-    ///   type is `type/subtype`, and the type, the subtype and the charset
-    ///   value are RFC 2045 tokens: printable ASCII with no space and none of
-    ///   `()<>@,;:\"/[]?=`.
-    /// - The payload after that `,` decodes: it is valid base64, or every
-    ///   `%` in it starts a well-formed `%XX` escape. Other text, spaces and
-    ///   commas included, is allowed there.
-    ///
-    /// Other strings stay ``Value/string(_:)``, for example `DATA:,hi`,
-    /// `data: 3 rows, 2 columns`, a `data:` URL with a `;name=` parameter,
-    /// or text with a `data:` URL after its start.
-    ///
-    /// The MIME type of the result is never `nil`: it is `text/plain` for an
-    /// empty media type. `;charset=` is kept, in the MIME type, only for a
-    /// `text/` or empty media type, as in `text/plain;charset=utf-8`. For
-    /// other media types it is dropped.
-    ///
-    /// The SDK's own message paths keep strings as written: the message
-    /// decoders of `Client` and `Server`, type-erased requests and
-    /// responses, and handler results. These decodes are plain:
-    ///
-    /// - The typed decode of a handler's parameters, and of a result before
-    ///   a request returns it. Thus a tool argument, `structuredContent`, an
-    ///   elicitation's `content`, a multi round-trip answer and the `input`
-    ///   of a sampling tool use can hold `.data`.
-    /// - The `data` of a decoded ``MCPError``.
-    /// - ``Value/init(_:)-(T)`` for a value that is not a `Value`.
-    ///   `CallTool.Result(content:structuredContent:isError:_meta:)` uses it
-    ///   for a `Codable` output, so a `data:` URL string in that output is
-    ///   sent in its base64 form.
+    /// A string is always ``Value/string(_:)``, as written. A number is an
+    /// `Int` when it is a whole number in `Int`'s range, else a `Double`, so
+    /// a very large or very precise number can change value, not only
+    /// spelling. To read a `data:` URL string, use ``DataURL``.
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
 
@@ -237,14 +137,7 @@ extension Value: Codable {
         } else if let value = try? container.decode(Double.self) {
             self = .double(value)
         } else if let value = try? container.decode(String.self) {
-            if decoder.userInfo[.valuePreservesStrings] as? Bool != true,
-                Data.isDataURL(string: value),
-                case let (mimeType, data)? = Data.parseDataURL(value)
-            {
-                self = .data(mimeType: mimeType, data)
-            } else {
-                self = .string(value)
-            }
+            self = .string(value)
         } else if let value = try? container.decode([Value].self) {
             self = .array(value)
         } else if let value = try? container.decode([String: Value].self) {
@@ -269,8 +162,6 @@ extension Value: Codable {
             try container.encode(value)
         case .string(let value):
             try container.encode(value)
-        case let .data(mimeType, value):
-            try container.encode(value.dataURLEncoded(mimeType: mimeType))
         case .array(let value):
             try container.encode(value)
         case .object(let value):
@@ -292,8 +183,6 @@ extension Value: CustomStringConvertible {
             return value.description
         case .string(let value):
             return value.description
-        case let .data(mimeType, value):
-            return value.dataURLEncoded(mimeType: mimeType)
         case .array(let value):
             return value.description
         case .object(let value):

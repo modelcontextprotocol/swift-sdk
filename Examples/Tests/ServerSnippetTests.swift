@@ -133,11 +133,11 @@ struct ServerSnippetTests {
         #expect(try await client.listResources().resources.count == 2)
         #expect(try await client.listResourceTemplates().templates.first?.uriTemplate == "file:///project/{path}")
         let readme = try await client.readResource(uri: "file:///project/README.md").contents
-        #expect(readme.first?.text == "# Project\n")
+        #expect(readme.first?.body == .text("# Project\n"))
         let logo = try await client.readResource(uri: "file:///project/logo.png").contents
-        #expect(logo.first?.blob == Data([0x89, 0x50, 0x4E, 0x47]).base64EncodedString())
+        #expect(logo.first?.body == .blob(Data([0x89, 0x50, 0x4E, 0x47])))
         let file = try await client.readResource(uri: "file:///project/notes.txt").contents
-        #expect(file.first?.text == "Contents of notes.txt")
+        #expect(file.first?.body == .text("Contents of notes.txt"))
         do {
             _ = try await client.readResource(uri: "other://x")
             Issue.record("Expected resourceNotFound")
@@ -459,17 +459,35 @@ struct ServerSnippetTests {
         #expect(await code { _ = try await client.listTools(cursor: "bogus") } == -32602)
     }
 
-    @Test("Lifecycle: initialize hook, strict handshake-only server")
+    @Test("Lifecycle: initialize hook, cancelled serve, strict handshake-only server")
     func lifecycle() async throws {
         let blockedServer = makeServer()
         let (blockedClientTransport, blockedServerTransport) = await InMemoryTransport.createConnectedPair()
         let running = Task { try await serve(blockedServer, on: blockedServerTransport) }
-        try await Task.sleep(for: .milliseconds(50))
+        #expect(await eventually { await blockedServer.completionWaiterCount == 1 })
         let blocked = Client(
             name: "blocked-client", version: "1.0", configuration: .init(protocolMode: .handshake))
         #expect(await code { _ = try await blocked.connect(transport: blockedClientTransport) } == -32600)
         running.cancel()
         _ = await running.result
+
+        // Cancelling serve returns once the server is stopped: its transport is disconnected,
+        // so the client's sends fail. (With an initialize hook and no stateless hook the
+        // server serves handshake clients only.)
+        let server = makeServer()
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let serving = Task { try await serve(server, on: serverTransport) }
+        #expect(await eventually { await server.completionWaiterCount == 1 })
+        let connected = Client(name: "client", version: "1.0", configuration: .init(protocolMode: .handshake))
+        try await connected.connect(transport: clientTransport)
+        serving.cancel()
+        if case .failure(let error) = await serving.result {
+            Issue.record("serve threw \(error)")
+        }
+        await #expect(throws: MCPError.connectionClosed) {
+            try await clientTransport.send(Data("{}".utf8))
+        }
+        await connected.disconnect()
 
         // A handshake-only server: an automatic client falls back to initialize.
         let legacy = makeHandshakeOnlyServer()

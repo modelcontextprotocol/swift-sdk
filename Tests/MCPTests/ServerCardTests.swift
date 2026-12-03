@@ -1,12 +1,10 @@
 import Crypto
 import Foundation
+import Synchronization
 import Testing
 
 #if canImport(FoundationNetworking)
     import FoundationNetworking
-#endif
-#if canImport(Glibc)
-    import Glibc
 #endif
 
 @testable import MCP
@@ -284,8 +282,7 @@ struct ServerCardValidatorTests {
 
     @Test("Both HTTP server transports pass the validator's answers")
     func transports() async throws {
-        let pipeline = StandardValidationPipeline(validators: [validator])
-        let stateless = StatelessHTTPServerTransport(validationPipeline: pipeline)
+        let stateless = StatelessHTTPServerTransport(validators: [validator])
         let etag = try #require(await stateless.handleRequest(request()).headers[HTTPHeaderName.etag])
         #expect(await stateless.handleRequest(request()).statusCode == 200)
         #expect(await stateless.handleRequest(request(headers: ["If-None-Match": etag])).statusCode == 304)
@@ -293,7 +290,7 @@ struct ServerCardValidatorTests {
         #expect(await stateless.handleRequest(request("HEAD")).statusCode == 200)
         #expect(await stateless.handleRequest(request("HEAD", headers: ["If-None-Match": etag])).statusCode == 304)
 
-        let stateful = StatefulHTTPServerTransport(validationPipeline: pipeline)
+        let stateful = StatefulHTTPServerTransport(validators: [validator])
         #expect(await stateful.handleRequest(request()).statusCode == 200)
         #expect(await stateful.handleRequest(request(headers: ["If-None-Match": etag])).statusCode == 304)
         #expect(await stateful.handleRequest(request("OPTIONS")).statusCode == 204)
@@ -446,7 +443,7 @@ struct ServerCardValidatorTests {
                 }
             }
         #else
-            @Test("Redirects of a real session are checked before they are followed")
+            @Test("Redirects of a real session are checked before they are followed", .timeLimit(.minutes(1)))
             func loopbackRedirects() async throws {
                 let card = try JSONEncoder().encode(validCard)
                 let server = try LoopbackHTTPServer()
@@ -465,6 +462,88 @@ struct ServerCardValidatorTests {
                 #expect(server.requested == ["/private", "/loopback", "/card"])
             }
         #endif
+
+        #if !canImport(FoundationNetworking)
+            /// Records the session and task calls it gets.
+            final class RecordingSessionDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+                private let state = Mutex<(invalidated: [ObjectIdentifier], metrics: [URL])>(([], []))
+
+                var invalidated: [ObjectIdentifier] { state.withLock { $0.invalidated } }
+                var metricsURLs: [URL] { state.withLock { $0.metrics } }
+
+                func urlSession(_ session: URLSession, didBecomeInvalidWithError error: (any Error)?) {
+                    state.withLock { $0.invalidated.append(ObjectIdentifier(session)) }
+                }
+
+                func urlSession(
+                    _ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics
+                ) {
+                    state.withLock { $0.metrics += task.originalRequest?.url.map { [$0] } ?? [] }
+                }
+            }
+
+            // The fetch runs in a session of its own when the configuration has
+            // credentials; the caller's delegate must not learn that it ended.
+            @Test(
+                "A fetch with configuration credentials passes its task calls to the session's delegate, but not the end of its own session",
+                .timeLimit(.minutes(1)))
+            func delegateOfFetchSession() async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                server.routes = ["/card": (200, [:], try JSONEncoder().encode(validCard))]
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.httpAdditionalHeaders = ["Authorization": "Bearer card-token"]
+                let delegate = RecordingSessionDelegate()
+                let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+                let url = URL(string: "\(server.baseURL)/card")!
+
+                #expect(try await ServerCard.fetch(from: url, session: session) == validCard)
+
+                #expect(server.requests.first?.headers["authorization"] == "Bearer card-token")
+                // Its session ended before the fetch returned: the task's calls came, its end didn't.
+                #expect(delegate.metricsURLs == [url])
+                #expect(delegate.invalidated.isEmpty)
+                // The end of the caller's own session does.
+                session.finishTasksAndInvalidate()
+                let deadline = ContinuousClock.now + .seconds(10)
+                while delegate.invalidated.isEmpty && ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                #expect(delegate.invalidated == [ObjectIdentifier(session)])
+            }
+        #endif
+
+        @Test(
+            "Credentials of the session's configuration follow a card redirect to the same origin only",
+            .timeLimit(.minutes(1)), arguments: [false, true])
+        func configurationCredentials(crossOrigin: Bool) async throws {
+            let card = try JSONEncoder().encode(validCard)
+            let server = try LoopbackHTTPServer()
+            defer { server.stop() }
+            let other = try LoopbackHTTPServer()
+            defer { other.stop() }
+            let landing = crossOrigin ? other : server
+            server.routes = ["/card": (302, ["Location": "\(landing.baseURL)/landed"], Data())]
+            landing.routes["/landed"] = (200, [:], card)
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.httpAdditionalHeaders = [
+                "Authorization": "Bearer card-token", "cookie": "sid=card", "X-Config": "kept",
+            ]
+            let session = URLSession(configuration: configuration)
+            defer { session.finishTasksAndInvalidate() }
+
+            #expect(try await ServerCard.fetch(from: URL(string: "\(server.baseURL)/card")!, session: session) == validCard)
+
+            let first = try #require(server.requests.first)
+            #expect(first.headers["authorization"] == "Bearer card-token")
+            #expect(first.headers["cookie"] == "sid=card")
+            let landed = try #require(landing.requests.first { $0.path == "/landed" })
+            #expect(landed.headers["authorization"] == (crossOrigin ? nil : "Bearer card-token"))
+            #expect(landed.headers["cookie"] == (crossOrigin ? nil : "sid=card"))
+            #expect(landed.headers["x-config"] == "kept")
+            // The caller's configuration is not changed.
+            #expect(session.configuration.httpAdditionalHeaders?["Authorization"] as? String == "Bearer card-token")
+        }
 
         @Test("http is allowed on a loopback host")
         func loopback() async throws {
@@ -635,96 +714,4 @@ struct ServerCardValidatorTests {
             stateLock.withLock { log }?.stop()
         }
     }
-
-    #if canImport(FoundationNetworking)
-        /// An HTTP/1.1 server on every IPv4 address of the host, answering each
-        /// path with a fixed response, one request per connection.
-        private final class LoopbackHTTPServer: @unchecked Sendable {
-            typealias Route = (status: Int, headers: [String: String], body: Data)
-
-            let port: Int
-            private let socket: Int32
-            private let lock = NSLock()
-            private var paths: [String] = []
-            private var table: [String: Route] = [:]
-            private var stopped = false
-
-            var requested: [String] { lock.withLock { paths } }
-            var routes: [String: Route] {
-                get { lock.withLock { table } }
-                set { lock.withLock { table = newValue } }
-            }
-
-            init() throws {
-                let socket = Glibc.socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
-                self.socket = socket
-                var address = sockaddr_in()
-                address.sin_family = sa_family_t(AF_INET)
-                address.sin_addr = in_addr(s_addr: INADDR_ANY)
-                var length = socklen_t(MemoryLayout<sockaddr_in>.size)
-                let bound = withUnsafeMutablePointer(to: &address) { pointer in
-                    pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { address in
-                        bind(socket, address, length) == 0 && listen(socket, 16) == 0
-                            && getsockname(socket, address, &length) == 0
-                    }
-                }
-                guard bound else {
-                    close(socket)
-                    throw URLError(.cannotConnectToHost)
-                }
-                port = Int(UInt16(bigEndian: address.sin_port))
-                let thread = Thread { [self] in serve() }
-                thread.start()
-            }
-
-            /// Stops accepting: a connection wakes the blocked `accept`.
-            func stop() {
-                lock.withLock { stopped = true }
-                let wake = Glibc.socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
-                var address = sockaddr_in()
-                address.sin_family = sa_family_t(AF_INET)
-                address.sin_port = UInt16(port).bigEndian
-                address.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
-                _ = withUnsafePointer(to: &address) {
-                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                        connect(wake, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-                    }
-                }
-                close(wake)
-            }
-
-            private func serve() {
-                defer { close(socket) }
-                while true {
-                    let connection = accept(socket, nil, nil)
-                    guard connection >= 0, !lock.withLock({ stopped }) else {
-                        if connection >= 0 { close(connection) }
-                        return
-                    }
-                    answer(connection)
-                    close(connection)
-                }
-            }
-
-            private func answer(_ connection: Int32) {
-                var request = Data()
-                var buffer = [UInt8](repeating: 0, count: 4096)
-                while request.range(of: Data("\r\n\r\n".utf8)) == nil {
-                    let count = read(connection, &buffer, buffer.count)
-                    guard count > 0 else { return }
-                    request.append(contentsOf: buffer[..<count])
-                }
-                let line = String(decoding: request, as: UTF8.self).split(separator: "\r\n").first ?? ""
-                let path = line.split(separator: " ").dropFirst().first.map(String.init) ?? ""
-                let route = lock.withLock { () -> Route? in
-                    paths.append(path)
-                    return table[path]
-                } ?? (404, [:], Data())
-                var head = "HTTP/1.1 \(route.status) Status\r\nContent-Length: \(route.body.count)\r\nConnection: close\r\n"
-                for (name, value) in route.headers { head += "\(name): \(value)\r\n" }
-                let response = Data((head + "\r\n").utf8) + route.body
-                _ = response.withUnsafeBytes { write(connection, $0.baseAddress, response.count) }
-            }
-        }
-    #endif
 #endif

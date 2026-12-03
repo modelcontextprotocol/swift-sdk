@@ -66,22 +66,22 @@ struct PromptTests {
 
         // Test audio content
         let audioContent = Prompt.Message.Content.audio(
-            data: "base64audiodata", mimeType: "audio/wav")
+            Data("audio bytes".utf8), mimeType: "audio/wav")
         let audioData = try encoder.encode(audioContent)
         let decodedAudio = try decoder.decode(Prompt.Message.Content.self, from: audioData)
         if case .audio(let data, let mimeType) = decodedAudio {
-            #expect(data == "base64audiodata")
+            #expect(data == Data("audio bytes".utf8))
             #expect(mimeType == "audio/wav")
         } else {
             #expect(Bool(false), "Expected audio content")
         }
 
         // Test image content
-        let imageContent = Prompt.Message.Content.image(data: "base64data", mimeType: "image/png")
+        let imageContent = Prompt.Message.Content.image(Data("image bytes".utf8), mimeType: "image/png")
         let imageData = try encoder.encode(imageContent)
         let decodedImage = try decoder.decode(Prompt.Message.Content.self, from: imageData)
         if case .image(let data, let mimeType) = decodedImage {
-            #expect(data == "base64data")
+            #expect(data == Data("image bytes".utf8))
             #expect(mimeType == "image/png")
         } else {
             #expect(Bool(false), "Expected image content")
@@ -99,7 +99,7 @@ struct PromptTests {
         if case .resource(let resourceData, let annotations, let _meta) = decodedResource {
             #expect(resourceData.uri == "file://test.txt")
             #expect(resourceData.mimeType == "text/plain")
-            #expect(resourceData.text == "Sample text")
+            #expect(resourceData.body == .text("Sample text"))
             #expect(annotations == nil)
             #expect(_meta == nil)
         } else {
@@ -245,10 +245,10 @@ struct PromptTests {
         }
 
         // Test with image content
-        let imageMessage: Prompt.Message = .user(.image(data: "base64data", mimeType: "image/png"))
+        let imageMessage: Prompt.Message = .user(.image(Data("image bytes".utf8), mimeType: "image/png"))
         #expect(imageMessage.role == .user)
         if case .image(let data, let mimeType) = imageMessage.content {
-            #expect(data == "base64data")
+            #expect(data == Data("image bytes".utf8))
             #expect(mimeType == "image/png")
         } else {
             #expect(Bool(false), "Expected image content")
@@ -256,10 +256,10 @@ struct PromptTests {
 
         // Test with audio content
         let audioMessage: Prompt.Message = .assistant(
-            .audio(data: "base64audio", mimeType: "audio/wav"))
+            .audio(Data("audio bytes".utf8), mimeType: "audio/wav"))
         #expect(audioMessage.role == .assistant)
         if case .audio(let data, let mimeType) = audioMessage.content {
-            #expect(data == "base64audio")
+            #expect(data == Data("audio bytes".utf8))
             #expect(mimeType == "audio/wav")
         } else {
             #expect(Bool(false), "Expected audio content")
@@ -276,7 +276,7 @@ struct PromptTests {
         if case .resource(let resource, let annotations, let _meta) = resourceMessage.content {
             #expect(resource.uri == "file://test.txt")
             #expect(resource.mimeType == "text/plain")
-            #expect(resource.text == "Sample text")
+            #expect(resource.body == .text("Sample text"))
             #expect(annotations == nil)
             #expect(_meta == nil)
         } else {
@@ -437,7 +437,7 @@ struct PromptTests {
         // Pattern 3: Mixed content types
         let mixedContent: [Prompt.Message] = [
             .user("Please review this design mockup"),
-            .assistant(.image(data: "design_mockup_data", mimeType: "image/png")),
+            .assistant(.image(Data("design_mockup_data".utf8), mimeType: "image/png")),
             .user("What do you think of the user flow?"),
             .assistant(
                 "The design looks clean and intuitive. I particularly like the navigation structure."
@@ -477,6 +477,58 @@ struct PromptTests {
         #expect(prompt.arguments == nil)
         let call = try decoder.decode(CallTool.Parameters.self, from: Data(#"{"name":"t","arguments":null}"#.utf8))
         #expect(call.arguments == nil)
+    }
+
+    @Test("Prompt image and audio content encode their bytes as base64 data")
+    func imageAndAudioGoldens() throws {
+        let image = Prompt.Message.Content.image(Data([0x89, 0x50, 0x4E, 0x47]), mimeType: "image/png")
+        #expect(try wireString(image) == #"{"data":"iVBORw==","mimeType":"image/png","type":"image"}"#)
+        let audio = Prompt.Message.Content.audio(Data("RIFF".utf8), mimeType: "audio/wav")
+        #expect(try wireString(audio) == #"{"data":"UklGRg==","mimeType":"audio/wav","type":"audio"}"#)
+        let message = Prompt.Message.user(image)
+        #expect(
+            try wireString(message)
+                == #"{"content":{"data":"iVBORw==","mimeType":"image/png","type":"image"},"role":"user"}"#)
+    }
+
+    @Test("Prompt image and audio decode a fixed base64 literal")
+    func imageAndAudioDecodeLiteral() throws {
+        let png = Data([0x89, 0x50, 0x4E, 0x47])
+        for data in [#""iVBORw==""#, #""iVBO\nRw""#] {
+            let image = #"{"type":"image","data":\#(data),"mimeType":"image/png"}"#
+            #expect(
+                try JSONDecoder().decode(Prompt.Message.Content.self, from: Data(image.utf8))
+                    == .image(png, mimeType: "image/png"))
+            let audio = #"{"type":"audio","data":\#(data),"mimeType":"audio/wav"}"#
+            #expect(
+                try JSONDecoder().decode(Prompt.Message.Content.self, from: Data(audio.utf8))
+                    == .audio(png, mimeType: "audio/wav"))
+        }
+    }
+
+    @Test("Prompt image and audio data that is not base64 fails", arguments: ["image", "audio"])
+    func imageAndAudioInvalidData(type: String) throws {
+        let json = #"{"type":"\#(type)","data":"not base64!","mimeType":"x/y"}"#
+        let error = try #require(throws: DecodingError.self) {
+            try JSONDecoder().decode(Prompt.Message.Content.self, from: Data(json.utf8))
+        }
+        guard case .dataCorrupted = error else {
+            Issue.record("Expected dataCorrupted, got \(error)")
+            return
+        }
+        #expect(codingPath(of: error) == ["data"])
+    }
+
+    @Test("A GetPrompt result with one bad image fails")
+    func getPromptWithBadImage() throws {
+        let json = #"""
+            {"messages":[{"role":"user","content":{"type":"text","text":"a"}},
+            {"role":"user","content":{"type":"image","data":"%%%","mimeType":"image/png"}}]}
+            """#
+        let error = try #require(throws: DecodingError.self) {
+            try JSONDecoder().decode(GetPrompt.Result.self, from: Data(json.utf8))
+        }
+        #expect(codingPath(of: error) == ["messages", "1", "content", "data"])
     }
 }
 
@@ -632,9 +684,9 @@ struct PromptIntegrationTests {
 
         let expectedMessages: [Prompt.Message] = [
             .user("Please review this design mockup:"),
-            .user(.image(data: "base64_image_data", mimeType: "image/png")),
+            .user(.image(Data("image bytes".utf8), mimeType: "image/png")),
             .assistant("I'll analyze the design mockup for you."),
-            .assistant(.audio(data: "base64_audio_data", mimeType: "audio/mp3")),
+            .assistant(.audio(Data("audio bytes".utf8), mimeType: "audio/mp3")),
         ]
 
         // Register get prompt handler

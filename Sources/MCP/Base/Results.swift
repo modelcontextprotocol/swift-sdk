@@ -72,19 +72,6 @@ public struct CacheScope: RawRepresentable, Hashable, Codable, Sendable,
 }
 
 extension KeyedDecodingContainer {
-    /// A caching hint's `ttlMs`, read leniently: a fractional value is
-    /// rounded down; a negative, non-numeric or out-of-range value is
-    /// ignored instead of failing the result.
-    func decodeTTL(forKey key: Key) -> Int? {
-        if let value = try? decodeIfPresent(Int.self, forKey: key) {
-            return value >= 0 ? value : nil
-        }
-        guard let value = try? decodeIfPresent(Double.self, forKey: key),
-            value.isFinite, value >= 0, value < Double(Int.max)
-        else { return nil }
-        return Int(value)
-    }
-
     /// A caching hint's `cacheScope`; a non-string value is ignored.
     func decodeCacheScope(forKey key: Key) -> CacheScope? {
         try? decodeIfPresent(CacheScope.self, forKey: key)
