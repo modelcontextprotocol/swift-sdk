@@ -41,6 +41,10 @@ each change that breaks source code.
 | `NetworkTransport` | `HeartbeatConfiguration`, `BufferConfiguration`, and old 5-arg `init` removed; reconnection off by default; heartbeats no longer sent | Use `init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:)`; opt in to reconnection if needed |
 | `MCPError.isResourceTemporarilyUnavailable(_:)` | Removed; transports handle `EAGAIN` internally | Remove calls |
 | `Server.waitUntilCompleted()` | Now `async throws`; `Server.start` throws on overlapping starts or a `stop()` while connecting | Add `try` and handle or propagate transport and start errors |
+| `Client.withBatch` and `Client.Batch` | `withBatch(body:)` becomes generic `@discardableResult withBatch(isolation:body:)`; `Client.Batch` is a `Sendable` struct whose `addRequest(_:)` throws after return | Trailing-closure calls compile unchanged; drop `nonisolated(unsafe)` workarounds and avoid escaping `Batch` |
+| `Server.cancelRequest(_:reason:)` | Deprecated; `requestSampling`, `requestElicitation`, and `listRoots` withdraw on task cancellation | Cancel the task awaiting the server-to-client request instead |
+| Resource subscriptions | Strict `Client` requires `resources.subscribe: true` (`false` throws -32601); `subscribedResourceURIs` lists handshake subscriptions; public `init(uri:)` on subscribe/unsubscribe `Parameters` | Declare `resources: .init(subscribe: true)` for strict clients |
+| `Icon.Theme`, `Response` decoding, `TaskSnapshot` | Unknown icon `theme` strings decode as `nil`; `Response` decoding reports the failing coding path; `TaskSnapshot` equality ignores wire generation | Treat `Icon.theme == nil` as usable with any theme (unknown themes are omitted on re-encode) |
 | `Server.start(transport:)` | Keeps handlers registered before it; answers `logging/setLevel` and filters `log` when the server declares `logging` | Remove workarounds |
 | `OAuthScopeSelecting`, `OAuthWWWAuthenticateParsing` | Both refine `Sendable`; `OAuthWWWAuthenticateParsing` adds `parseChallenge(scheme:from:)` with a default | Conform custom implementations to `Sendable` |
 | `Server` | Serves 2026-07-28 requests by default | Nothing, or opt out |
@@ -645,6 +649,29 @@ try await server.waitUntilCompleted()
   `stop()` is called while `connect()` is pending and `connect()` succeeds
   (ending the run normally once `stop()` disconnects).
 
+### `Client.withBatch(isolation:body:)` and `Client.Batch`
+
+`Client.withBatch(body:)` took an `@escaping @Sendable` closure returning
+`Void`, which prevented mutating local variables or actor state in Swift 6, and
+`Client.Batch` was an `actor` that kept registering unsent requests if it
+escaped `withBatch`. It is now:
+
+```swift
+@discardableResult
+public func withBatch<R: Sendable>(
+    isolation: isolated (any Actor)? = #isolation,
+    body: (Batch) async throws -> R
+) async throws -> R
+```
+
+- Trailing-closure call sites compile unchanged, and a single-expression body
+  ending in `batch.addRequest(...)` needs no `_ =`.
+- `body` inherits the caller's actor isolation and can return a value directly,
+  so `nonisolated(unsafe)` workarounds and collector actors can be removed.
+- `Client.Batch` is now a `Sendable` struct instead of an `actor`. Calling
+  `addRequest(_:)` after `withBatch` returns now throws
+  `MCPError.internalError("Batch.addRequest(_:) was called after withBatch returned")`.
+
 ### Platforms
 
 The minimum platforms are the releases of the macOS 15 year
@@ -826,11 +853,27 @@ and `Data.parseDataURL(_:)` refuse it.
 - A request is registered before `send(_:)` returns. `cancelRequest(_:reason:)`
   right after `send` always ends the request; a request cancelled before it
   was sent is not sent.
-- `withBatch(body:)` requests get the 2026-07-28 `_meta` envelope, header
-  parameters and the multi round-trip loop. On a stateless connection they
-  are sent one by one. When the closure throws, its requests fail. When the
-  connection closes or is replaced while the closure runs, the batch is not
-  sent and `withBatch` throws `connectionClosed`.
+- `withBatch(isolation:body:)` requests get the 2026-07-28 `_meta` envelope,
+  header parameters and the multi round-trip loop. On a stateless connection
+  they are sent one by one. When the closure throws, its requests fail. When
+  the connection closes or is replaced while the closure runs, the batch is not
+  sent and `withBatch` throws `connectionClosed` (even if the closure returns
+  normally).
+- In strict mode (`Client.Configuration.strict`), `subscribeToResource(uri:)`
+  (both revisions) and `unsubscribeFromResource(uri:)` (handshake revisions)
+  now require the server to declare `resources.subscribe: true` and throw
+  `MCPError.methodNotFound` (-32601) when `subscribe` is `false` or omitted.
+  0.12.1 only checked that `resources.subscribe` was non-`nil`, so `false` was
+  accepted.
+- `Client.subscribedResourceURIs` now lists active handshake subscriptions
+  (added when `resources/subscribe` succeeds, removed when
+  `resources/unsubscribe` succeeds, and cleared on disconnect or reconnect) as
+  well as 2026-07-28 listen-stream subscriptions. Internally subscriptions are
+  tracked by exact Unicode scalars so canonically equivalent spellings stay
+  independent; the returned `Set<String>` merges canonically equivalent
+  spellings into one entry while both remain subscribed.
+- `ResourceSubscribe.Parameters` and `ResourceUnsubscribe.Parameters` now have
+  public `init(uri:)` initializers.
 - `.stateless(version)` no longer retries with another version on -32022:
   it connects at `version` or throws.
 
@@ -923,6 +966,39 @@ counter `0` is rejected with HTTP 400.
 - A stopped server is released. In the previous release the built-in handlers
   kept every started `Server` alive, so a server per session leaked one per
   session.
+
+### Server-to-client request cancellation
+
+- `Server.requestSampling`, both `requestElicitation` overloads, and
+  `listRoots` now withdraw the outgoing request with `notifications/cancelled`
+  and throw `CancellationError` when the task awaiting them is cancelled. The
+  withdrawal waits for an in-flight request send to finish (skipping
+  `notifications/cancelled` if the request send fails) and finishes sending
+  before the awaiting handler resumes. If the client has already answered, the
+  answer is returned and no `notifications/cancelled` is sent.
+- Over HTTP, after the client cancels the parent request whose handler awaits
+  one of these methods, the parent request's stream is already closed:
+  `StatefulHTTPServerTransport` sends `notifications/cancelled` on the
+  session's standalone GET stream (or stores it for replay when no GET stream
+  is open), and `StatelessHTTPServerTransport` drops it cleanly. On stdio,
+  `InMemoryTransport`, and `NetworkTransport`, the withdrawal arrives on the
+  connection as usual.
+- `Server.cancelRequest(_:reason:)` is deprecated; cancel the task awaiting
+  `requestSampling`, `requestElicitation`, or `listRoots` instead.
+
+### Icon themes, response errors, and task equality
+
+- `Icon` decodes an unrecognized `theme` string as `nil` instead of failing the
+  enclosing tool, resource, or prompt listing. `Icon.Theme` remains frozen in
+  1.x; treat `theme == nil` as usable with any theme. Because unrecognized
+  themes decode as `nil`, such an icon compares equal to one with no theme and
+  omits `theme` if re-encoded.
+- `Response.init(from:)` re-decodes a present `result` or `error` member on
+  failure so `DecodingError` reports the failing coding path (such as
+  `result.tools[0].name`) instead of a generic root `"Invalid response"` error.
+- `TaskSnapshot` equality and hashing ignore its internal wire-generation
+  field, so a task decoded from 2025-11-25 compares equal to the same task
+  constructed with `init`.
 
 ### HTTP client transport
 

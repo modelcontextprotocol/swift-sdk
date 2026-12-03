@@ -483,4 +483,41 @@ struct RootsTests {
         await server.stop()
         await client.disconnect()
     }
+
+    @Test("Cancelling the task awaiting listRoots withdraws the request", .timeLimit(.minutes(1)))
+    @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
+    func testCancellingListRootsWithdrawsRequest() async throws {
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let server = Server(name: "test-server", version: "1.0.0")
+        let client = Client(
+            name: "test-client", version: "1.0.0",
+            capabilities: Client.Capabilities(roots: Client.Capabilities.Roots(listChanged: true)),
+            configuration: .handshake)
+        let started = Flag()
+        let handlerCancelled = Flag()
+        await client.withRootsHandler {
+            await started.set()
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch {
+                if error is CancellationError { await handlerCancelled.set() }
+                throw error
+            }
+            return [Root(uri: "file:///late")]
+        }
+        try await server.start(transport: serverTransport)
+        try await client.connect(transport: clientTransport)
+
+        let listing = Task { try await server.listRoots() }
+        try #require(await eventually { await started.isSet })
+        listing.cancel()
+
+        let result = await outcome(within: .seconds(30)) { try await listing.value }
+        #expect(result.error is CancellationError, "got \(result)")
+        // The client got notifications/cancelled and cancelled its handler.
+        #expect(await eventually { await handlerCancelled.isSet })
+
+        await client.disconnect()
+        await server.stop()
+    }
 }

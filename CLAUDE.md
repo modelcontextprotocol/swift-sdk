@@ -131,8 +131,9 @@ Client: `Client.Configuration.protocolMode` (`.automatic` default, `.handshake`,
 other MCP errors; `.stateless(v)` never retries. Tests that exercise the handshake pin
 `.handshake` (`Tests/MCPTests/Helpers/HandshakeConfiguration.swift`). `send` stamps the `_meta` envelope when
 `isStateless`. Request lifecycle: `register` puts a `ResponseSlot` in `pendingRequests` before
-`send` returns and `transmit` sends from a task (`unsentRequests`); `withBatch` uses the same
-path. Handlers run off the receive loop: notification handlers run one at a time on the
+`send` returns and `transmit` sends from a task (`unsentRequests`); `withBatch(isolation:body:)`
+uses the same path, and its `Batch` registers only while the body runs (`openBatches`).
+Handlers run off the receive loop: notification handlers run one at a time on the
 inbound queue; responses are delivered at once, except that a response waits for queued
 progress notifications of its own request (`progressTokens`, `parkedResponses`; requests sent
 from a notification handler never wait, via the `isHandlingNotification` task-local). The

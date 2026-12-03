@@ -65,6 +65,10 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
 - `Server.waitUntilCompleted()` is now `async throws` (add `try`); `Server.start` throws
   `MCPError.internalError` on overlapping starts or when `stop()` is called while connecting
   ([details](docs/migration.md#serverwaituntilcompleted)).
+- `Client.withBatch(body:)` is now `@discardableResult withBatch(isolation:body:)`, generic over
+  `R: Sendable`, and `Client.Batch` is a `Sendable` struct whose `addRequest(_:)` throws
+  `internalError` after `withBatch` returns; trailing-closure call sites compile unchanged
+  ([details](docs/migration.md#clientwithbatchisolationbody-and-clientbatch)).
 - Clients connect with `ProtocolMode.automatic`: `server/discover` at 2026-07-28, then
   `initialize` for older servers. Servers serve both eras by default.
 - `Version.supported` lists 2026-07-28; `Version.handshake` lists the `initialize` revisions
@@ -138,6 +142,12 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 - `Client.connect(transport:)` disconnects and throws `internalError` when the server answers
   `initialize` with a version that is not in `Version.handshake`. The client used that version
   before.
+- In strict mode, `Client.subscribeToResource(uri:)` and handshake `unsubscribeFromResource(uri:)`
+  now require `resources.subscribe: true` and throw `methodNotFound` (-32601) when `subscribe` is
+  `false` or omitted.
+- `Server.requestSampling`, `requestElicitation`, and `listRoots` withdraw the request
+  (`notifications/cancelled`) and throw `CancellationError` when their awaiting task is cancelled
+  ([details](docs/migration.md#server-to-client-request-cancellation)).
 
 ### Features
 
@@ -197,6 +207,9 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   defaulted transport protocol hooks, and `TransportWrapper`, through which the client hands
   `Mcp-Param-*` headers and per-request routing to any transport and wrapping transports forward
   every hook automatically.
+- `ResourceSubscribe.Parameters.init(uri:)` and `ResourceUnsubscribe.Parameters.init(uri:)` are
+  public, and `Client.subscribedResourceURIs` lists active handshake subscriptions in addition to
+  2026-07-28 listen streams.
 - From `main` after 0.12.1: `Server.init` takes `description`, `websiteUrl` and `icons`, sent in
   `serverInfo` and, at 2026-07-28, in the `_meta` server info of every result, with `data:` icon
   URLs as written (#258); `Value.numberValue` reads `.int` and `.double` as `Double` (#226); `Value.init(_:)`
@@ -342,6 +355,11 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 - `Server` drains queued `start()` and `stop()` calls in FIFO order, clears `connection` when
   `start()` fails without a concurrent `stop()`, and waits for `stop()` to disconnect before
   settling `waitUntilCompleted()`.
+- `Icon` decodes unrecognized `theme` strings as `nil` instead of failing the enclosing listing
+  (`Icon.Theme` remains frozen in 1.x; unrecognized themes are not re-encoded).
+- `Response.init(from:)` reports the failing coding path when `result` or `error` fails to decode
+  instead of throwing a generic root `"Invalid response"` error.
+- `TaskSnapshot` equality and hashing ignore its internal wire-generation field.
 - On Linux, an OAuth authorization code flow without an `OAuthAuthorizationDelegate` no longer
   crashes the process with `SWIFT TASK CONTINUATION MISUSE` after the authorization request.
   `OAuthAuthorizationCodeFlow` cancelled its session's request once the request had returned, and
@@ -388,3 +406,5 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   [docs/rough_edges.md](docs/rough_edges.md#deprecated-by-the-specification).
 - `CreateSamplingMessage.ToolChoice.init(mode:)` with an optional mode: pass a `Mode`. With an
   optional parameter, `.none` is `nil`, which is `auto`.
+- `Server.cancelRequest(_:reason:)`: cancel the task awaiting `requestSampling`,
+  `requestElicitation`, or `listRoots` instead.

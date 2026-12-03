@@ -524,6 +524,10 @@ public actor Client {
     /// The subscribed URIs that `subscribeToResource` added and no stream has
     /// served yet; one is dropped when the last call waiting for it is cancelled.
     private var unservedResources: Set<ExactString> = []
+    /// Resource URIs whose `resources/subscribe` succeeded on this handshake
+    /// connection and that were not unsubscribed. Keyed by `ExactString` so
+    /// canonically equivalent spellings stay distinct.
+    private var handshakeSubscriptions: Set<ExactString> = []
     /// `subscribeToResource` calls waiting for a stream that names their URI.
     private(set) var resourceWaiters: [(id: UUID, uri: String, continuation: CheckedContinuation<Void, Swift.Error>)] = []
     /// Multi round-trip exchanges in progress: first request id to the id of the current round.
@@ -578,6 +582,10 @@ public actor Client {
     /// Registered requests not yet handed to the transport. A request
     /// cancelled while here is never sent.
     private var unsentRequests: Set<ID> = []
+    /// The batches whose `withBatch` body is running, by batch id: the
+    /// connection generation each was opened on and the requests added so far.
+    private var openBatches: [Int: (generation: Int, requests: [OutgoingRequest])] = [:]
+    private var nextBatchID = 0
     /// A running handler of a server-to-client request.
     private struct IncomingHandler {
         /// Tells this run from a later request that reuses the id.
@@ -595,6 +603,55 @@ public actor Client {
     private var queuedIncomingRequests: [Request<AnyMethod>] = []
     /// The most server-to-client requests that wait for a slot.
     static let incomingRequestBacklog = 64
+    /// Tracks active and draining tasks for one class of out-of-band server
+    /// response (`ping` replies or error refusals).
+    private struct ImmediateResponsePool {
+        var active: [UUID: Task<Void, Never>] = [:]
+        var draining: Set<UUID> = []
+        var didLogDrop = false
+        var count: Int { active.count + draining.count }
+
+        mutating func detach(sparing caller: UUID?) {
+            for (token, task) in active where token != caller {
+                task.cancel()
+            }
+            draining.formUnion(active.keys)
+            active = [:]
+            didLogDrop = false
+        }
+    }
+
+    private enum ImmediateResponseKind {
+        case ping
+        case refusal
+
+        var limit: Int {
+            switch self {
+            case .ping: Client.incomingPingLimit
+            case .refusal: Client.incomingRefusalLimit
+            }
+        }
+
+        var label: String {
+            switch self {
+            case .ping: "ping"
+            case .refusal: "refusal"
+            }
+        }
+    }
+
+    /// Out-of-band `ping` replies in flight or draining.
+    private var pingResponses = ImmediateResponsePool()
+    /// Out-of-band error refusals in flight or draining.
+    private var refusalResponses = ImmediateResponsePool()
+    /// The most `ping` replies allowed in flight at once.
+    static let incomingPingLimit = 64
+    /// The most error refusals allowed in flight at once.
+    static let incomingRefusalLimit = 64
+    /// Active plus draining `ping` response tasks (for tests).
+    var inFlightPingResponseCount: Int { pingResponses.count }
+    /// Active plus draining refusal response tasks (for tests).
+    var inFlightRefusalResponseCount: Int { refusalResponses.count }
 
     /// Notifications in arrival order. Their handlers run one at a time.
     private var inboundQueue: AsyncStream<Message<AnyNotification>>.Continuation?
@@ -969,6 +1026,7 @@ public actor Client {
         self.task = nil
         self.connection = nil
         self.pendingRequests = [:]
+        handshakeSubscriptions = []
         pendingToolCalls = []
         abandonedToolCalls = []
         for cancel in roundTripCancellers.values { cancel() }
@@ -993,6 +1051,8 @@ public actor Client {
         drainingIncomingRequests.formUnion(incomingRequests.values.map(\.token))
         incomingRequests = [:]
         queuedIncomingRequests = []
+        pingResponses.detach(sparing: caller)
+        refusalResponses.detach(sparing: caller)
         immediateResponses = []
         progressTokens = [:]
         queuedProgress = [:]
@@ -1899,62 +1959,104 @@ public actor Client {
 
     // MARK: - Batching
 
-    /// A batch of requests.
+    /// A batch of requests that ``Client/withBatch(isolation:body:)`` sends as
+    /// one JSON-RPC array.
     ///
-    /// Objects of this type are passed as an argument to the closure
-    /// of the ``Client/withBatch(body:)`` method.
-    public actor Batch {
-        unowned let client: Client
-        /// The client's connection generation when the batch was created.
-        let generation: Int
-        var requests: [OutgoingRequest] = []
+    /// It is valid only while the `body` closure of `withBatch` runs: once
+    /// `withBatch` returns or throws, ``addRequest(_:)`` throws. It can be used
+    /// from child tasks of the closure.
+    public struct Batch: Sendable {
+        private let client: Client
+        /// The key of the batch in the client's open batches.
+        let id: Int
 
-        init(client: Client, generation: Int) {
+        init(client: Client, id: Int) {
             self.client = client
-            self.generation = generation
+            self.id = id
         }
 
-        /// Adds a request to the batch and prepares its expected response task.
-        /// The actual sending happens when the `withBatch` scope completes.
+        /// Adds a request to the batch and returns the task for its result.
         ///
-        /// The request gets what ``Client/send(_:)`` adds: the 2026-07-28
-        /// `_meta` envelope and header parameters, and the multi round-trip
-        /// loop for `tools/call`, `prompts/get` and `resources/read`.
-        /// - Returns: A `Task` that will eventually produce the result or throw an error.
+        /// The request is sent when the `body` closure of
+        /// ``Client/withBatch(isolation:body:)`` returns. It gets what
+        /// ``Client/send(_:)`` adds: the 2026-07-28 `_meta` envelope and
+        /// header parameters, and the multi round-trip loop for `tools/call`,
+        /// `prompts/get` and `resources/read`.
+        ///
+        /// - Parameter request: The request to add.
+        /// - Returns: A task that produces the result, or throws the peer's error.
+        /// - Throws: ``MCPError/internalError(_:)`` when `withBatch` has already
+        ///   returned or thrown; ``MCPError/connectionClosed`` when the
+        ///   connection closed or was replaced while the closure ran.
         public func addRequest<M: Method>(_ request: Request<M>) async throws -> Task<
             M.Result, Swift.Error
         > {
-            let (outgoing, task) = try await client.registerBatchRequest(request, generation: generation)
-            requests.append(outgoing)
-            return task
+            try await client.addBatchRequest(request, toBatch: id)
         }
     }
 
-    private func registerBatchRequest<M: Method>(_ request: Request<M>, generation: Int) throws -> (
-        OutgoingRequest, Task<M.Result, Error>
-    ) {
+    /// Registers a request of the open batch `id`. Registering and adding run
+    /// in one actor call, so no request is registered without being added, and
+    /// a closed batch can't gain one.
+    private func addBatchRequest<M: Method>(_ request: Request<M>, toBatch id: Int) throws -> Task<
+        M.Result, Error
+    > {
+        guard let batch = openBatches[id] else {
+            throw MCPError.internalError("Batch.addRequest(_:) was called after withBatch returned")
+        }
         // The connection the batch is for closed or was replaced.
-        guard connectionGeneration == generation else {
+        guard batch.generation == connectionGeneration else {
             throw MCPError.connectionClosed
         }
         guard connection != nil else {
             throw MCPError.internalError("Client connection not initialized")
         }
         let (outgoing, first) = try register(request)
-        return (outgoing, withRoundTrips(request, first: first))
+        openBatches[id]?.requests.append(outgoing)
+        return withRoundTrips(request, first: first)
+    }
+
+    /// Opens a batch on the current connection.
+    private func openBatch() throws -> Batch {
+        guard connection != nil else {
+            throw MCPError.internalError("Client connection not initialized")
+        }
+        nextBatchID += 1
+        openBatches[nextBatchID] = (generation: connectionGeneration, requests: [])
+        return Batch(client: self, id: nextBatchID)
+    }
+
+    /// Closes batch `id` without sending it: its registered requests fail with `error`.
+    private func abandonBatch(_ id: Int, with error: Swift.Error) {
+        guard let batch = openBatches.removeValue(forKey: id) else { return }
+        failUnsent(batch.requests, with: error)
     }
 
     /// Fails registered batch requests that will not be sent.
-    private func abandonBatch(_ requests: [OutgoingRequest], with error: Swift.Error) {
+    private func failUnsent(_ requests: [OutgoingRequest], with error: Swift.Error) {
         for request in requests where unsentRequests.remove(request.id) != nil {
             removePendingRequest(id: request.id)?.resume(throwing: error)
         }
     }
 
-    /// Sends the batch requests that were not cancelled as one JSON array.
-    /// On a stateless connection each request is sent alone: 2026-07-28
-    /// requests carry per-request HTTP headers.
-    private func sendBatch(_ requests: [OutgoingRequest], on connection: any Transport) async throws {
+    /// Closes batch `id` and sends its requests that were not cancelled as
+    /// one JSON array. On a stateless connection each request is sent alone:
+    /// 2026-07-28 requests carry per-request HTTP headers.
+    private func sendBatch(_ id: Int) async throws {
+        guard let batch = openBatches.removeValue(forKey: id) else { return }
+        let requests = batch.requests
+        guard !requests.isEmpty else {
+            logger?.debug("Batch requested but no requests were added.")
+            return
+        }
+
+        logger?.debug(
+            "Sending batch request", metadata: ["count": "\(requests.count)"])
+        // Not on a connection that closed or was replaced while the batch was built.
+        guard connectionGeneration == batch.generation, let connection else {
+            failUnsent(requests, with: MCPError.connectionClosed)
+            throw MCPError.connectionClosed
+        }
         if isStateless {
             for request in requests {
                 Task { await self.transmit(request, on: connection) }
@@ -1976,120 +2078,85 @@ public actor Client {
         }
     }
 
-    /// Executes multiple requests in a single batch.
+    /// Sends several requests as one JSON-RPC batch and returns the value of `body`.
     ///
-    /// This method allows you to group multiple MCP requests together,
-    /// which are then sent to the server as a single JSON array.
-    /// The server processes these requests and sends back a corresponding
-    /// JSON array of responses.
+    /// Add requests with ``Batch/addRequest(_:)`` inside `body`; each call
+    /// returns a `Task` for that request's result. `body` runs on the
+    /// caller's actor, so it can assign to local variables and change the
+    /// caller's state. The requests are sent when `body` returns. Await the
+    /// tasks after `withBatch` returns: awaiting one inside `body` waits
+    /// forever, because nothing has been sent yet.
     ///
-    /// Within the `body` closure, use the provided `Batch` actor to add
-    /// requests using `batch.addRequest(_:)`. Each call to `addRequest`
-    /// returns a `Task` handle representing the asynchronous operation
-    /// for that specific request's result.
+    /// JSON-RPC batching is part of MCP 2025-03-26 only; 2025-06-18 removed
+    /// it. Use it with peers that accept batches. An SDK `Server` on a stream
+    /// transport (stdio, network, in-memory) accepts one at every handshake
+    /// revision. The SDK's HTTP server transports answer a JSON array with
+    /// HTTP 400, and other servers at 2025-06-18 or later may refuse it. At
+    /// 2026-07-28 the requests are sent one by one, because each carries its
+    /// own HTTP headers.
     ///
-    /// It's recommended to collect these `Task` handles into an array
-    /// within the `body` closure`. After the `withBatch` method returns
-    /// (meaning the batch request has been sent), you can then process
-    /// the results by awaiting each `Task` in the collected array.
-    ///
-    /// Example 1: Batching multiple tool calls and collecting typed tasks:
+    /// Example 1, returning the tasks:
     /// ```swift
-    /// // Array to hold the task handles for each tool call
-    /// var toolTasks: [Task<CallTool.Result, Error>] = []
-    /// try await client.withBatch { batch in
+    /// let tasks = try await client.withBatch { batch in
+    ///     var tasks: [Task<CallTool.Result, Error>] = []
     ///     for i in 0..<10 {
-    ///         toolTasks.append(
-    ///             try await batch.addRequest(
-    ///                 CallTool.request(.init(name: "square", arguments: ["n": i]))
-    ///             )
-    ///         )
+    ///         tasks.append(try await batch.addRequest(
+    ///             CallTool.request(.init(name: "square", arguments: ["n": .int(i)]))))
     ///     }
+    ///     return tasks
     /// }
-    ///
-    /// // Process results after the batch is sent
-    /// print("Processing \(toolTasks.count) tool results...")
-    /// for (index, task) in toolTasks.enumerated() {
+    /// for (index, task) in tasks.enumerated() {
     ///     do {
-    ///         let result = try await task.value
-    ///         print("\(index): \(result.content)")
+    ///         print("\(index): \(try await task.value.content)")
     ///     } catch {
     ///         print("\(index) failed: \(error)")
     ///     }
     /// }
     /// ```
     ///
-    /// Example 2: Batching different request types and awaiting individual tasks:
+    /// Example 2, assigning to captured variables:
     /// ```swift
-    /// // Declare optional task variables beforehand
     /// var pingTask: Task<Ping.Result, Error>?
     /// var promptTask: Task<GetPrompt.Result, Error>?
-    ///
     /// try await client.withBatch { batch in
-    ///     // Assign the tasks within the batch closure
     ///     pingTask = try await batch.addRequest(Ping.request())
     ///     promptTask = try await batch.addRequest(GetPrompt.request(.init(name: "greeting")))
     /// }
-    ///
-    /// // Await the results after the batch is sent
-    /// do {
-    ///     if let pingTask = pingTask {
-    ///         try await pingTask.value // Await ping result (throws if ping failed)
-    ///         print("Ping successful")
-    ///     }
-    ///     if let promptTask = promptTask {
-    ///         let promptResult = try await promptTask.value // Await prompt result
-    ///         print("Prompt description: \(promptResult.description ?? "None")")
-    ///     }
-    /// } catch {
-    ///     print("Error processing batch results: \(error)")
+    /// _ = try await pingTask?.value
+    /// if let prompt = try await promptTask?.value {
+    ///     print(prompt.description ?? "No description")
     /// }
     /// ```
     ///
-    /// - Parameter body: An asynchronous closure that takes a `Batch` object as input.
-    ///                   Use this object to add requests to the batch.
+    /// - Parameters:
+    ///   - isolation: The actor `body` runs on; leave the default, the caller's.
+    ///   - body: A closure that adds requests to the batch it is passed.
+    /// - Returns: The value `body` returns.
     /// - Throws: `MCPError.internalError` if the client is not connected.
-    ///           `MCPError.connectionClosed` if, while `body` ran, the connection
-    ///           closed or was replaced by ``disconnect()`` or
-    ///           ``connect(transport:)``; the batch is then not sent.
-    ///           Can also rethrow errors from the `body` closure or from sending the batch request.
-    public func withBatch(body: @escaping @Sendable (Batch) async throws -> Void) async throws {
-        guard let connection = connection else {
-            throw MCPError.internalError("Client connection not initialized")
-        }
-
-        // Create Batch actor, passing self (Client)
-        let generation = connectionGeneration
-        let batch = Batch(client: self, generation: generation)
-
-        // Populate the batch actor by calling the user's closure.
+    ///   `MCPError.connectionClosed` if, while `body` ran, the connection
+    ///   closed or was replaced by ``disconnect()`` or
+    ///   ``connect(transport:)``; the batch is then not sent. The error
+    ///   `body` throws, after the requests it added fail with it. The error
+    ///   of sending the batch, which its requests fail with too.
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-03-26/changelog
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-06-18/changelog
+    @discardableResult
+    public func withBatch<R: Sendable>(
+        isolation: isolated (any Actor)? = #isolation,
+        body: (Batch) async throws -> R
+    ) async throws -> R {
+        let batch = try await openBatch()
+        let result: R
         do {
-            try await body(batch)
+            result = try await body(batch)
         } catch {
             // The requests added so far are never sent.
-            abandonBatch(await batch.requests, with: error)
+            await abandonBatch(batch.id, with: error)
             throw error
         }
-
-        // Get the collected requests from the batch actor
-        let requests = await batch.requests
-
-        // Check if there are any requests to send
-        guard !requests.isEmpty else {
-            logger?.debug("Batch requested but no requests were added.")
-            return  // Nothing to send
-        }
-
-        logger?.debug(
-            "Sending batch request", metadata: ["count": "\(requests.count)"])
-        // Not on a connection that closed or was replaced while the batch was built.
-        guard connectionGeneration == generation else {
-            abandonBatch(requests, with: MCPError.connectionClosed)
-            throw MCPError.connectionClosed
-        }
-        try await sendBatch(requests, on: connection)
-
-        // Responses will be handled asynchronously by the message loop and handleBatchResponse/handleResponse.
+        // Responses are delivered by the message loop, like those of `send(_:)`.
+        try await sendBatch(batch.id)
+        return result
     }
 
     // MARK: - Lifecycle
@@ -2366,22 +2433,32 @@ public actor Client {
 
     /// Asks for `notifications/resources/updated` when the resource at `uri` changes.
     ///
-    /// On handshake connections this sends `resources/subscribe`. At
-    /// 2026-07-28 the URI joins the background `subscriptions/listen`
-    /// stream, which is replaced by one that names it; this returns once the
-    /// server acknowledges that stream. Subscribing again to a subscribed URI
+    /// On handshake connections this sends `resources/subscribe` on every
+    /// call, also for a URI that is already subscribed; the URI is listed in
+    /// ``subscribedResourceURIs`` once the server accepts it. At 2026-07-28
+    /// the URI joins the background `subscriptions/listen` stream, which is
+    /// replaced by one that names it; this returns once the server
+    /// acknowledges that stream, and subscribing again to a subscribed URI
     /// does nothing. Cancelling the calling task ends the wait with
-    /// `CancellationError`; the URI is dropped again when no stream has
-    /// served it yet and no other call waits for it.
+    /// `CancellationError`; at 2026-07-28 the URI is dropped again when no
+    /// stream has served it yet and no other call waits for it.
     ///
-    /// - Throws: ``MCPError/invalidRequest(_:)`` when the server does not
-    ///   send updates for `uri`, or the error that kept the stream from
-    ///   opening.
+    /// - Throws: ``MCPError/methodNotFound(_:)`` when ``Configuration/strict-property``
+    ///   is set and the server does not declare `resources.subscribe: true`,
+    ///   before anything is sent. A handshake connection otherwise throws the
+    ///   error of the server's `resources/subscribe` response. At 2026-07-28,
+    ///   ``MCPError/invalidRequest(_:)`` when the acknowledgement of the
+    ///   stream omits `uri`, as it does for a server that does not declare
+    ///   `resources.subscribe: true`, or the error that kept the stream from
+    ///   opening; ``MCPError/internalError(_:)`` when the client is
+    ///   disconnected.
     public func subscribeToResource(uri: String) async throws {
-        try validateServerCapability(\.resources?.subscribe, "Resource subscription")
+        try requireServerFlag(\.resources?.subscribe, "Resource subscription")
         guard isStateless else {
+            let generation = connectionGeneration
             let request = ResourceSubscribe.request(.init(uri: uri))
             _ = try await send(request).value
+            if connectionGeneration == generation { handshakeSubscriptions.insert(ExactString(uri)) }
             return
         }
         guard connection != nil else { throw MCPError.internalError("Client disconnected") }
@@ -2432,15 +2509,26 @@ public actor Client {
 
     /// Stops `notifications/resources/updated` for the resource at `uri`.
     ///
-    /// On handshake connections this sends `resources/unsubscribe`. At
-    /// 2026-07-28 the background stream is replaced by one without the URI;
-    /// updates may arrive until the server acknowledges the replacement. It
-    /// does nothing when the URI is not subscribed.
+    /// On handshake connections this sends `resources/unsubscribe` on every
+    /// call, also for a URI that is not subscribed; the URI leaves
+    /// ``subscribedResourceURIs`` once the server accepts it. At 2026-07-28
+    /// the background stream is replaced by one without the URI; updates may
+    /// arrive until the server acknowledges the replacement, and it does
+    /// nothing when the URI is not subscribed.
+    ///
+    /// - Throws: On handshake connections, ``MCPError/methodNotFound(_:)``
+    ///   when ``Configuration/strict-property`` is set and the server does
+    ///   not declare `resources.subscribe: true`, before anything is sent;
+    ///   otherwise the error of the server's `resources/unsubscribe`
+    ///   response, and the URI then stays in ``subscribedResourceURIs``. It
+    ///   does not throw at 2026-07-28.
     public func unsubscribeFromResource(uri: String) async throws {
         guard isStateless else {
-            try validateServerCapability(\.resources?.subscribe, "Resource subscription")
+            try requireServerFlag(\.resources?.subscribe, "Resource subscription")
+            let generation = connectionGeneration
             let request = ResourceUnsubscribe.request(.init(uri: uri))
             _ = try await send(request).value
+            if connectionGeneration == generation { handshakeSubscriptions.remove(ExactString(uri)) }
             return
         }
         guard subscribedResources.contains(where: { $0.isExactly(uri) }) else { return }
@@ -2464,9 +2552,19 @@ public actor Client {
             .intersection(subscribedResources.map(ExactString.init))
     }
 
-    /// The subscribed URIs the open background stream serves (2026-07-28).
+    /// The resource URIs this connection receives
+    /// `notifications/resources/updated` for: at handshake revisions the URIs
+    /// whose `resources/subscribe` succeeded and that weren't unsubscribed; at
+    /// 2026-07-28 the subscribed URIs the open background stream serves.
+    ///
+    /// Subscriptions are tracked internally by exact Unicode scalars, so
+    /// canonically equivalent spellings (such as NFC and NFD) stay subscribed
+    /// and unsubscribed independently. Because the returned `Set<String>` uses
+    /// Swift `String` equality, two canonically equivalent subscribed URIs
+    /// appear as one element here while both remain subscribed.
     public var subscribedResourceURIs: Set<String> {
-        Set(servedResourceURIs.map(\.value))
+        guard isStateless else { return Set(handshakeSubscriptions.map(\.value)) }
+        return Set(servedResourceURIs.map(\.value))
     }
 
     /// Lists one page of the server's resource templates
@@ -2820,9 +2918,17 @@ public actor Client {
     /// that the receive loop keeps reading while it runs. At most
     /// ``Configuration/maxConcurrentServerRequests`` run at once; up to
     /// ``incomingRequestBacklog`` more wait, and further ones are refused.
+    /// Out-of-band `ping` replies and error refusals use separate bounded
+    /// pools (``incomingPingLimit`` and ``incomingRefusalLimit``) so a refusal
+    /// burst cannot starve `ping` liveness checks and a stalled peer cannot
+    /// accumulate unbounded tasks.
     private func startIncomingRequest(_ request: Request<AnyMethod>, on transport: any Transport) {
         func refuse(_ error: MCPError) {
-            Task { try? await self.send(AnyMethod.response(id: request.id, error: error), on: transport) }
+            let response = AnyMethod.response(id: request.id, error: error)
+            startImmediateIncomingResponse(.refusal) {
+                guard !Task.isCancelled else { return }
+                try? await self.send(response, on: transport)
+            }
         }
         // 2026-07-28 has no server-to-client requests.
         if isStateless {
@@ -2831,11 +2937,16 @@ public actor Client {
         }
         // Answered at once, outside the handler slots: it checks liveness.
         if request.method == Ping.name {
-            Task {
-                if self.methodHandlers[ExactString(Ping.name)] != nil {
+            if methodHandlers[ExactString(Ping.name)] != nil {
+                startImmediateIncomingResponse(.ping) {
+                    guard !Task.isCancelled else { return }
                     await self.handleIncomingRequest(request, on: transport)
-                } else {
-                    try? await self.send(Response<AnyMethod>(id: request.id, result: .object([:])), on: transport)
+                }
+            } else {
+                let response = Response<AnyMethod>(id: request.id, result: .object([:]))
+                startImmediateIncomingResponse(.ping) {
+                    guard !Task.isCancelled else { return }
+                    try? await self.send(response, on: transport)
                 }
             }
             return
@@ -2853,6 +2964,62 @@ public actor Client {
             return
         }
         queuedIncomingRequests.append(request)
+    }
+
+    private func startImmediateIncomingResponse(
+        _ kind: ImmediateResponseKind,
+        _ body: @escaping @Sendable () async -> Void
+    ) {
+        let count: Int
+        let alreadyLogged: Bool
+        switch kind {
+        case .ping:
+            count = pingResponses.count
+            alreadyLogged = pingResponses.didLogDrop
+        case .refusal:
+            count = refusalResponses.count
+            alreadyLogged = refusalResponses.didLogDrop
+        }
+        guard count < kind.limit else {
+            if !alreadyLogged {
+                switch kind {
+                case .ping: pingResponses.didLogDrop = true
+                case .refusal: refusalResponses.didLogDrop = true
+                }
+                logger?.warning(
+                    "Dropping out-of-band server response because too many are already in flight",
+                    metadata: ["kind": "\(kind.label)", "limit": "\(kind.limit)"])
+            }
+            return
+        }
+        let token = UUID()
+        let task = Task {
+            await Client.$incomingHandlerToken.withValue(token) {
+                await body()
+            }
+            self.immediateIncomingResponseFinished(token, kind: kind)
+        }
+        switch kind {
+        case .ping: pingResponses.active[token] = task
+        case .refusal: refusalResponses.active[token] = task
+        }
+    }
+
+    private func immediateIncomingResponseFinished(_ token: UUID, kind: ImmediateResponseKind) {
+        switch kind {
+        case .ping:
+            pingResponses.active[token] = nil
+            pingResponses.draining.remove(token)
+            if pingResponses.count <= kind.limit / 2 {
+                pingResponses.didLogDrop = false
+            }
+        case .refusal:
+            refusalResponses.active[token] = nil
+            refusalResponses.draining.remove(token)
+            if refusalResponses.count <= kind.limit / 2 {
+                refusalResponses.didLogDrop = false
+            }
+        }
     }
 
     private func runIncomingRequest(_ request: Request<AnyMethod>, on transport: any Transport) {
@@ -2953,38 +3120,23 @@ public actor Client {
     )
         throws
     {
-        if configuration.strict {
-            guard let capabilities = serverCapabilities else {
-                throw MCPError.methodNotFound("Server capabilities not initialized")
-            }
-            guard capabilities[keyPath: keyPath] != nil else {
-                throw MCPError.methodNotFound("\(name) is not supported by the server")
-            }
-        }
+        try validateServerCapability(name) { $0[keyPath: keyPath] != nil }
     }
 
-    // Add handler for batch responses
-    private func handleBatchResponse(_ responses: [AnyResponse]) async {
-        logger?.trace("Processing batch response", metadata: ["count": "\(responses.count)"])
-        for response in responses {
-            // Attempt to remove the pending request.
-            // If successful, pendingRequest contains the request.
-            if let pendingRequest = self.removePendingRequest(id: response.id) {
-                // If we successfully removed it, handle the response using the pending request.
-                switch response.result {
-                case .success(let value):
-                    pendingRequest.resume(returning: value)
-                case .failure(let error):
-                    pendingRequest.resume(throwing: error)
-                }
-            } else {
-                // If removal failed, it means the request ID was not found (or already handled).
-                // Log a warning.
-                logger?.warning(
-                    "Received response in batch for unknown or already handled request ID",
-                    metadata: ["id": "\(response.id)"]
-                )
-            }
+    /// Throws -32601 in strict mode when the server doesn't declare the flag `true`.
+    /// An absent flag, or an absent capability, reads as `false`.
+    private func requireServerFlag(_ keyPath: KeyPath<Server.Capabilities, Bool?>, _ name: String) throws {
+        try validateServerCapability(name) { $0[keyPath: keyPath] == true }
+    }
+
+    /// Throws -32601 in strict mode unless `isDeclared` accepts the server's capabilities.
+    private func validateServerCapability(_ name: String, _ isDeclared: (Server.Capabilities) -> Bool) throws {
+        guard configuration.strict else { return }
+        guard let capabilities = serverCapabilities else {
+            throw MCPError.methodNotFound("Server capabilities not initialized")
+        }
+        guard isDeclared(capabilities) else {
+            throw MCPError.methodNotFound("\(name) is not supported by the server")
         }
     }
 }
@@ -2997,12 +3149,13 @@ extension Client.Capabilities.Sampling: Codable {
     }
 
     public init(from decoder: Decoder) throws {
-        // Handle both empty object {} and object with sub-capabilities
+        // Any object, `{}` included, reads its sub-capabilities; a value that
+        // isn't an object reads leniently as no sub-capabilities.
         if let container = try? decoder.container(keyedBy: CodingKeys.self) {
             self.tools = try container.decodeIfPresent(Tools.self, forKey: .tools)
             self.context = try container.decodeIfPresent(Context.self, forKey: .context)
         } else {
-            // Empty object - no capabilities
+            // Not an object: no sub-capabilities.
             self.tools = nil
             self.context = nil
         }
@@ -3021,7 +3174,8 @@ extension Client.Capabilities.Elicitation: Codable {
     }
 
     public init(from decoder: Decoder) throws {
-        // Handle both empty object {} and object with sub-capabilities
+        // Any object, `{}` included, reads its sub-capabilities; a value that
+        // isn't an object reads leniently as form-only.
         if let container = try? decoder.container(keyedBy: CodingKeys.self) {
             self.form = try container.decodeIfPresent(Form.self, forKey: .form)
             self.url = try container.decodeIfPresent(URL.self, forKey: .url)
@@ -3030,7 +3184,7 @@ extension Client.Capabilities.Elicitation: Codable {
                 self.form = Form()
             }
         } else {
-            // Empty object - default to form-only for backward compatibility
+            // Not an object: form-only, as for `{}`.
             self.form = Form()
             self.url = nil
         }

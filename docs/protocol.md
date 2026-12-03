@@ -688,7 +688,7 @@ await subscription.cancel()
 Most clients do not call `listen` directly:
 
 - At 2026-07-28 the client keeps one background stream for the list kinds that have a registered handler and that the server declares, and for the subscribed resources. When the filter changes, the client opens the new stream and cancels the old one after the new one is acknowledged; if the new one fails, the old one stays. Until the old stream ends, its notifications that the client still wants are delivered, so one sent during the replacement may arrive twice. A stream that ends is reopened with a backoff from 1 to 60 seconds that keeps growing while streams end within a minute, even after being acknowledged; a failed reopen keeps the subscribed resources. That includes a stream the server ends with its result, for example when it stops for a restart.
-- `subscribeToResource(uri:)` adds the URI to that stream at 2026-07-28 and waits for an acknowledgement that names it; on handshake connections it sends `resources/subscribe`. `unsubscribeFromResource(uri:)` replaces the stream with one without the URI, or sends `resources/unsubscribe`. `subscribedResourceURIs` lists the URIs the open stream serves.
+- `subscribeToResource(uri:)` adds the URI to that stream at 2026-07-28 and waits for an acknowledgement that names it; on handshake connections it sends `resources/subscribe`. `unsubscribeFromResource(uri:)` replaces the stream with one without the URI, or sends `resources/unsubscribe`. `subscribedResourceURIs` lists the URIs the open stream serves, or on handshake connections the URIs whose `resources/subscribe` succeeded and that were not unsubscribed.
 - `disconnect()` cancels the stream.
 
 ### Closing a stream
@@ -1090,7 +1090,7 @@ Details:
 
 - In a multi round-trip exchange, `cancelRequest` with the first request id cancels the current round.
 - Over stateless HTTP the transport cancels a handler only after its reply has become an SSE stream, which happens when the handler sends a notification for the request and the client accepts SSE. A reply still pending as a JSON body is not cancelled when the client goes away; the handler runs to completion and the response is discarded.
-- The server can cancel its own requests to the client (sampling, elicitation, roots) with `Server.cancelRequest(_:reason:)`, which sends `notifications/cancelled`. These requests exist only on handshake connections.
+- The server withdraws its own requests to the client (sampling, elicitation, roots) when the task that awaits them is cancelled: it sends `notifications/cancelled` on the route of the request. After the client cancelled the request whose handler awaits them, the HTTP server transports have closed that route: `StatefulHTTPServerTransport` sends the notification on the session's GET stream, or stores it for replay when none is open, and `StatelessHTTPServerTransport` doesn't send it. These requests exist only on handshake connections.
 - `RequestContext.value` throws `CancellationError` after a cancellation; `MCPError` is not used.
 
 ### Ping

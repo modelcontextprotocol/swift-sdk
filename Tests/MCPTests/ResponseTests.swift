@@ -115,4 +115,57 @@ struct ResponseTests {
             #expect(Bool(false), "Expected success result")
         }
     }
+
+    /// The coding path of the error that decoding `json` as `Response<M>` throws.
+    private func failurePath<M: Method>(_ type: M.Type, _ json: String) -> [String]? {
+        do {
+            _ = try JSONDecoder().decode(Response<M>.self, from: json.data(using: .utf8)!)
+            return nil
+        } catch let error as DecodingError {
+            switch error {
+            case .typeMismatch(_, let context), .valueNotFound(_, let context), .dataCorrupted(let context):
+                return context.codingPath.map { $0.intValue.map(String.init) ?? $0.stringValue }
+            case .keyNotFound(let key, let context):
+                return (context.codingPath + [key]).map { $0.intValue.map(String.init) ?? $0.stringValue }
+            @unknown default:
+                return []
+            }
+        } catch {
+            return []
+        }
+    }
+
+    @Test("A response whose result doesn't decode reports where")
+    func resultErrorPath() throws {
+        let path = try #require(
+            failurePath(ListTools.self, #"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":1}]}}"#))
+        #expect(path.first == "result")
+        #expect(path.contains("tools"))
+    }
+
+    @Test("A response whose error doesn't decode reports where")
+    func errorErrorPath() throws {
+        let path = try #require(
+            failurePath(ListTools.self, #"{"jsonrpc":"2.0","id":1,"error":{"code":"bad","message":"m"}}"#))
+        #expect(path.first == "error")
+    }
+
+    @Test("A response with neither result nor error throws dataCorrupted at the root path")
+    func missingResultAndErrorThrowsDataCorrupted() throws {
+        let data = #"{"jsonrpc":"2.0","id":1}"#.data(using: .utf8)!
+        do {
+            _ = try JSONDecoder().decode(Response<ListTools>.self, from: data)
+            Issue.record("Expected DecodingError.dataCorrupted")
+        } catch DecodingError.dataCorrupted(let context) {
+            #expect(context.codingPath.isEmpty)
+            #expect(context.debugDescription == "Invalid response")
+        }
+    }
+
+    @Test("A response with a null result reports result in its coding path")
+    func nullResultErrorPath() throws {
+        let path = try #require(
+            failurePath(ListTools.self, #"{"jsonrpc":"2.0","id":1,"result":null}"#))
+        #expect(path == ["result"])
+    }
 }

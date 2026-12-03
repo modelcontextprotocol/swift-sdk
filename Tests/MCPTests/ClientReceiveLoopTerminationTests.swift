@@ -89,20 +89,19 @@ struct ClientReceiveLoopTerminationTests {
         let inFlight = try await client.send(Ping.request())
         try await transport.waitUntilSent(Ping.name)
 
-        let added = BatchTasks()
+        var tasks: [Task<Ping.Result, Swift.Error>] = []
         await #expect(throws: MCPError.connectionClosed) {
             try await client.withBatch { batch in
-                await added.append(try await batch.addRequest(Ping.request()))
+                tasks.append(try await batch.addRequest(Ping.request()))
                 await transport.finishStream()
                 // The request in flight fails once the client has handled the close.
                 _ = await outcome(within: Self.completionLimit) { try await inFlight.value }
                 // Adding to a batch of a closed connection throws.
-                await added.append(try await batch.addRequest(Ping.request()))
+                tasks.append(try await batch.addRequest(Ping.request()))
             }
         }
         #expect(await transport.sentBatchCount == 0)
 
-        let tasks = await added.tasks
         #expect(tasks.count == 1)
         let task = try #require(tasks.first)
         let result = await outcome(within: Self.completionLimit) { try await task.value }
@@ -480,14 +479,5 @@ struct ClientReceiveLoopTerminationTests {
             if byte == UInt8(ascii: "\n") { return line }
             line.append(byte)
         }
-    }
-}
-
-/// Collects the tasks returned by `Batch.addRequest(_:)` inside a batch body.
-private actor BatchTasks {
-    private(set) var tasks: [Task<Ping.Result, Swift.Error>] = []
-
-    func append(_ task: Task<Ping.Result, Swift.Error>) {
-        tasks.append(task)
     }
 }

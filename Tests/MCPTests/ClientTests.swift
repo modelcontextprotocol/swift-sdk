@@ -296,8 +296,8 @@ struct ClientTests {
 
         let request1 = Ping.request()
         let request2 = Ping.request()
-        nonisolated(unsafe) var resultTask1: Task<Ping.Result, Swift.Error>?
-        nonisolated(unsafe) var resultTask2: Task<Ping.Result, Swift.Error>?
+        var resultTask1: Task<Ping.Result, Swift.Error>?
+        var resultTask2: Task<Ping.Result, Swift.Error>?
 
         try await client.withBatch { batch in
             resultTask1 = try await batch.addRequest(request1)
@@ -376,7 +376,7 @@ struct ClientTests {
         let request1 = Ping.request()  // Success
         let request2 = Ping.request()  // Error
 
-        nonisolated(unsafe) var resultTasks: [Task<Ping.Result, Swift.Error>] = []
+        var resultTasks: [Task<Ping.Result, Swift.Error>] = []
 
         try await client.withBatch { batch in
             resultTasks.append(try await batch.addRequest(request1))
@@ -714,6 +714,93 @@ struct ClientTests {
         // (If it did, the test would have crashed)
 
         await client.disconnect()
+    }
+
+    /// A strict handshake client connected to `transport`, which answers
+    /// initialize with `capabilities`.
+    private func connectStrictClient(
+        _ transport: MockTransport, serverCapabilities capabilities: Server.Capabilities
+    ) async throws -> Client {
+        let client = Client(name: "c", version: "1", configuration: .strictHandshake)
+        try await connectAnsweringInitialize(client, over: transport, serverCapabilities: capabilities)
+        return client
+    }
+
+    @Test(
+        "Strict client refuses a resource subscription unless the server declares subscribe: true",
+        arguments: [
+            Server.Capabilities(resources: .init(subscribe: false)),
+            Server.Capabilities(resources: .init(listChanged: true)),
+            Server.Capabilities(),
+        ])
+    func strictSubscriptionRefused(capabilities: Server.Capabilities) async throws {
+        let transport = MockTransport()
+        let client = try await connectStrictClient(transport, serverCapabilities: capabilities)
+        let refusal = MCPError.methodNotFound("Resource subscription is not supported by the server")
+
+        await #expect(throws: refusal) { try await client.subscribeToResource(uri: "test://a") }
+        await #expect(throws: refusal) { try await client.unsubscribeFromResource(uri: "test://a") }
+        // initialize and notifications/initialized only
+        #expect(await transport.sentData.count == 2)
+        await client.disconnect()
+    }
+
+    @Test("Strict client sends a resource subscription when the server declares subscribe: true")
+    func strictSubscriptionSent() async throws {
+        let transport = MockTransport()
+        let client = try await connectStrictClient(
+            transport, serverCapabilities: .init(resources: .init(subscribe: true)))
+
+        /// Answers message `count`, which must be a `method` request for test://a.
+        @Sendable func answer(_ method: String, at count: Int) async throws {
+            try await transport.waitForSentMessages(count: count)
+            let data = try #require(await transport.sentData.last)
+            let message = try #require(try JSONDecoder().decode(Value.self, from: data).objectValue)
+            #expect(message["method"]?.stringValue == method)
+            #expect(message["params"] == .object(["uri": "test://a"]))
+            let reply: Value = .object(["jsonrpc": "2.0", "id": try #require(message["id"]), "result": .object([:])])
+            await transport.queue(data: try JSONEncoder().encode(reply))
+        }
+
+        let subscribed = Task { try await answer(ResourceSubscribe.name, at: 3) }
+        try await client.subscribeToResource(uri: "test://a")
+        try await subscribed.value
+        #expect(await client.subscribedResourceURIs == ["test://a"])
+
+        let unsubscribed = Task { try await answer(ResourceUnsubscribe.name, at: 4) }
+        try await client.unsubscribeFromResource(uri: "test://a")
+        try await unsubscribed.value
+        #expect(await client.subscribedResourceURIs.isEmpty)
+        await client.disconnect()
+    }
+
+    @Test("At 2026-07-28 a strict client refuses subscribe: false and opens no listen stream")
+    func strictStatelessSubscriptionRefused() async throws {
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let server = Server(name: "s", version: "1", capabilities: .init(resources: .init(subscribe: false)))
+        await server.withMethodHandler(ListResources.self) { _ in .init(resources: []) }
+        try await server.start(transport: serverTransport)
+        let recording = RecordingTransport(clientTransport)
+        let client = Client(name: "c", version: "1", configuration: Client.Configuration(strict: true))
+        try await client.connect(transport: recording)
+        #expect(await client.isStateless)
+
+        await #expect(throws: MCPError.methodNotFound("Resource subscription is not supported by the server")) {
+            try await client.subscribeToResource(uri: "test://a")
+        }
+        #expect(await client.subscribedResources.isEmpty)
+        #expect(await client.notificationStream == nil)
+        // Not subscribed, so there is nothing to unsubscribe from.
+        try await client.unsubscribeFromResource(uri: "test://a")
+
+        // A request after both calls: a listen stream opened by either would be sent before it.
+        _ = try await client.listResources()
+        let methods = await recording.methods
+        #expect(methods.contains(ListResources.name))
+        #expect(!methods.contains(SubscriptionsListen.name))
+
+        await client.disconnect()
+        await server.stop()
     }
 }
 

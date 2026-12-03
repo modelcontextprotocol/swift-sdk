@@ -364,6 +364,12 @@ public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
         } else if let error = try? container.decode(MCPError.self, forKey: .error) {
             self.result = .failure(error)
         } else {
+            // Decode again to report where the result or the error is wrong.
+            if container.contains(.result) {
+                _ = try container.decode(M.Result.self, forKey: .result)
+            } else if container.contains(.error) {
+                _ = try container.decode(MCPError.self, forKey: .error)
+            }
             throw DecodingError.dataCorrupted(
                 DecodingError.Context(
                     codingPath: container.codingPath,

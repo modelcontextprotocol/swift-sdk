@@ -997,6 +997,97 @@ struct SamplingIntegrationTests {
         #expect(decodedAnalysis == dataAnalysisParams)
         #expect(decodedCreative == creativeParams)
     }
+
+    @Test("Cancelling the task awaiting requestSampling withdraws the request", .timeLimit(.minutes(1)))
+    @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
+    func testCancellingRequestSamplingWithdrawsRequest() async throws {
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let server = Server(name: "SamplingCancelServer", version: "1.0")
+        let client = Client(
+            name: "SamplingCancelClient", version: "1.0",
+            capabilities: .init(sampling: .init()), configuration: .handshake)
+        let started = Flag()
+        let handlerCancelled = Flag()
+        await client.withSamplingHandler { _ in
+            await started.set()
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch {
+                if error is CancellationError { await handlerCancelled.set() }
+                throw error
+            }
+            return CreateSamplingMessage.Result(
+                model: "test-model", stopReason: .endTurn, role: .assistant, content: .text("late"))
+        }
+        try await server.start(transport: serverTransport)
+        try await client.connect(transport: clientTransport)
+
+        let sampling = Task { try await server.requestSampling(messages: [.user("Hi")], maxTokens: 10) }
+        try #require(await eventually { await started.isSet })
+        sampling.cancel()
+
+        let result = await outcome(within: .seconds(30)) { try await sampling.value }
+        #expect(result.error is CancellationError, "got \(result)")
+        // The client got notifications/cancelled and cancelled its handler.
+        #expect(await eventually { await handlerCancelled.isSet })
+
+        await client.disconnect()
+        await server.stop()
+    }
+
+    @Test("Cancelling requestSampling sends notifications/cancelled for its request", .timeLimit(.minutes(1)))
+    @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
+    func testCancellingRequestSamplingSendsCancelledNotification() async throws {
+        let server = Server(name: "SamplingCancelServer", version: "1.0")
+        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        try await server.start(transport: serverEnd)
+        let peer = RawPeer(clientEnd)
+        try await peer.start()
+        try await peer.initialize(capabilities: #"{"sampling":{}}"#)
+
+        let sampling = Task { try await server.requestSampling(messages: [.user("Hi")], maxTokens: 10) }
+        let request = try #require(
+            await peer.first { $0.objectValue?["method"]?.stringValue == CreateSamplingMessage.name })
+        sampling.cancel()
+
+        let result = await outcome(within: .seconds(30)) { try await sampling.value }
+        #expect(result.error is CancellationError, "got \(result)")
+        let cancelled = try #require(
+            await peer.first { $0.objectValue?["method"]?.stringValue == CancelledNotification.name })
+        let params = cancelled.objectValue?["params"]?.objectValue
+        #expect(params?["requestId"] == request.objectValue?["id"])
+        #expect(params?["reason"] == "The server stopped waiting for the response")
+
+        await peer.stop()
+        await server.stop()
+    }
+
+    @Test("A request cancelled before it is sent is not sent", .timeLimit(.minutes(1)))
+    @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
+    func testCancelledRequestSamplingIsNotSent() async throws {
+        let server = Server(name: "SamplingCancelServer", version: "1.0")
+        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        try await server.start(transport: serverEnd)
+        let peer = RawPeer(clientEnd)
+        try await peer.start()
+        try await peer.initialize(capabilities: #"{"sampling":{}}"#)
+
+        let sampling = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await server.requestSampling(messages: [.user("Hi")], maxTokens: 10)
+        }
+        let result = await outcome(within: .seconds(30)) { try await sampling.value }
+        #expect(result.error is CancellationError, "got \(result)")
+
+        // Every message the server sent before this ping's answer has arrived.
+        try await peer.sync("after-cancel")
+        let methods = await peer.received.compactMap { $0.objectValue?["method"]?.stringValue }
+        #expect(!methods.contains(CreateSamplingMessage.name))
+        #expect(!methods.contains(CancelledNotification.name))
+
+        await peer.stop()
+        await server.stop()
+    }
 }
 
 @Suite("Sampling context inclusion cap", .timeLimit(.minutes(1)))

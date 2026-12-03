@@ -34,6 +34,10 @@ actor MockTransport: Transport {
 
     var shouldFailConnect = false
     var shouldFailSend = false
+    private(set) var disconnectCount = 0
+    private var shouldPauseSend = false
+    private var sendGate: CheckedContinuation<Void, any Swift.Error>?
+    var isSendPaused: Bool { sendGate != nil }
 
     init(logger: Logger = Logger(label: "mcp.test.transport")) {
         self.logger = logger
@@ -48,7 +52,12 @@ actor MockTransport: Transport {
     }
 
     public func disconnect() async {
+        disconnectCount += 1
         isConnected = false
+        if let gate = sendGate {
+            sendGate = nil
+            gate.resume(throwing: MCPError.connectionClosed)
+        }
         dataStreamContinuation.finish()
     }
 
@@ -56,6 +65,10 @@ actor MockTransport: Transport {
     private(set) var relatedRequestIDs: [ID?] = []
 
     public func send(_ message: Data, options: TransportSendOptions) async throws {
+        if shouldPauseSend {
+            shouldPauseSend = false
+            try await withCheckedThrowingContinuation { sendGate = $0 }
+        }
         if shouldFailSend {
             throw MCPError.transportError(POSIXError(.EIO))
         }
@@ -73,6 +86,10 @@ actor MockTransport: Transport {
 
     func setFailSend(_ shouldFail: Bool) {
         shouldFailSend = shouldFail
+    }
+
+    func setPauseSend(_ shouldPause: Bool) {
+        shouldPauseSend = shouldPause
     }
 
     func queue(data: Data) {
@@ -123,4 +140,39 @@ actor MockTransport: Transport {
     func clearMessages() {
         sentData.removeAll()
     }
+}
+
+/// Connects `client` over `transport` and answers its `initialize` request
+/// at the newest handshake revision, declaring `capabilities` for the server.
+func connectAnsweringInitialize(
+    _ client: Client, over transport: MockTransport, serverCapabilities capabilities: Server.Capabilities = .init()
+) async throws {
+    let answer = Task {
+        do {
+            try await transport.waitForSentMessages()
+            guard let data = await transport.sentData.first else {
+                throw MCPError.internalError("The client sent no initialize request")
+            }
+            let request = try JSONDecoder().decode(Request<Initialize>.self, from: data)
+            try await transport.queue(
+                response: Initialize.response(
+                    id: request.id,
+                    result: .init(
+                        protocolVersion: Version.latestHandshake, capabilities: capabilities,
+                        serverInfo: .init(name: "s", version: "1"), instructions: nil)))
+        } catch {
+            if !(error is CancellationError) { await transport.disconnect() }
+            throw error
+        }
+    }
+    do {
+        try await client.connect(transport: transport)
+    } catch {
+        answer.cancel()
+        if case .failure(let answerError) = await answer.result, !(answerError is CancellationError) {
+            throw answerError
+        }
+        throw error
+    }
+    try await answer.value
 }

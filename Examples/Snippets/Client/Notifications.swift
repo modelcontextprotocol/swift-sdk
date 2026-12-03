@@ -55,11 +55,16 @@ func watchNotes(_ client: Client) async throws -> Set<String> {
     }
     // resources/subscribe at 2025-11-25; a listen stream per URI at 2026-07-28.
     try await client.subscribeToResource(uri: "file:///notes.txt")
-    let subscribed = await client.subscribedResourceURIs  // 2026-07-28 streams only
+    let subscribed = await client.subscribedResourceURIs  // ["file:///notes.txt"]
     // ...
     try await client.unsubscribeFromResource(uri: "file:///notes.txt")
     // endsnippet
     return subscribed
+}
+
+/// Builds the subscription requests by hand, as a proxy that forwards them does.
+func subscriptionRequests(uri: String) -> (Request<ResourceSubscribe>, Request<ResourceUnsubscribe>) {
+    (ResourceSubscribe.request(.init(uri: uri)), ResourceUnsubscribe.request(.init(uri: uri)))
 }
 
 // MARK: - Logging
@@ -133,31 +138,24 @@ actor ProgressInbox {
 
 // MARK: - Batching
 
-/// Sends three tool calls in one JSON-RPC batch (2025-03-26 and earlier peers).
+/// Sends three tool calls in one JSON-RPC batch (peers at 2025-03-26).
 func callInBatch(_ client: Client) async throws -> [CallTool.Result] {
     // snippet: batch
-    // withBatch's closure is @Sendable, so collect the tasks in an actor.
-    let collected = TaskCollector<CallTool.Result>()
-    try await client.withBatch { batch in
+    let tasks = try await client.withBatch { batch in
+        var tasks: [Task<CallTool.Result, Error>] = []
         for word in ["one", "two", "three"] {
-            let task = try await batch.addRequest(
-                CallTool.request(.init(name: "echo", arguments: ["text": .string(word)])))
-            await collected.append(task)
+            tasks.append(try await batch.addRequest(
+                CallTool.request(.init(name: "echo", arguments: ["text": .string(word)]))))
         }
+        return tasks
     }
     // The batch is sent when the closure returns; await each result.
     var results: [CallTool.Result] = []
-    for task in await collected.tasks {
+    for task in tasks {
         results.append(try await task.value)
     }
     // endsnippet
     return results
-}
-
-/// Tasks collected inside a `withBatch` closure.
-actor TaskCollector<Output: Sendable> {
-    private(set) var tasks: [Task<Output, Error>] = []
-    func append(_ task: Task<Output, Error>) { tasks.append(task) }
 }
 
 // MARK: - Capabilities and extensions

@@ -58,49 +58,26 @@ struct CancellationTests {
         await client.disconnect()
     }
 
-    @Test("Client receives and processes CancelledNotification")
+    @Test("A notifications/cancelled naming a pending request fails it with CancellationError")
     func testClientReceivesCancellation() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
-
+        let transport = MockTransport()
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
-        let server = Server(
-            name: "TestServer",
-            version: "1.0",
-            capabilities: .init()
-        )
+        try await connectAnsweringInitialize(client, over: transport)
 
-        // Start server and connect client
-        try await server.start(transport: serverTransport)
-
-        // Register a slow ping handler (must be after start to override default)
-        let started = Flag()
-        await server.withMethodHandler(Ping.self) { _ in
-            await started.set()
-            try await Task.sleep(for: .seconds(5))
-            return Empty()
-        }
-        _ = try await client.connect(transport: clientTransport)
-
-        // Send a request using send
         let pingRequest = Ping.request()
         let context = try await client.send(pingRequest)
+        // Initialize + Initialized notification + Ping
+        try await transport.waitForSentMessages(count: 3)
 
-        // Server cancels the request while it's being awaited
-        #expect(await eventually { await started.isSet })
-        try await server.cancelRequest(pingRequest.id, reason: "Server cancelled")
+        // The peer cancels the request: the client stops waiting for it.
+        try await transport.queue(
+            notification: CancelledNotification.message(
+                .init(requestId: pingRequest.id, reason: "Server cancelled")))
 
-        // Try to get result - should throw CancellationError
-        do {
-            _ = try await context.value
-            Issue.record("Expected CancellationError but request succeeded")
-        } catch is CancellationError {
-            // Expected
-        } catch {
-            Issue.record("Expected CancellationError but got: \(error)")
-        }
+        let result = await outcome(within: .seconds(30)) { try await context.value }
+        #expect(result.error is CancellationError, "got \(result)")
 
         await client.disconnect()
-        await server.stop()
     }
 
     @Test("RequestContext structure")
@@ -640,6 +617,717 @@ struct CancellationTests {
         #expect(await peer.received.contains { $0.objectValue?["id"] == "x" } == false)
         await peer.stop()
         await server.stop()
+    }
+
+    @Test(
+        "Withdrawal sends notifications/cancelled before the awaiting handler resumes",
+        .timeLimit(.minutes(1)))
+    func testWithdrawalSendsBeforeHandlerResumes() async throws {
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let gated = GatedSendTransport(serverTransport, gatingMethod: CancelledNotification.name)
+        defer { Task { await gated.release() } }
+
+        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let elicitationStarted = Flag()
+        let handlerResumed = Flag()
+        let heldTask = TaskHolder<CreateElicitation.Result>()
+        await server.withMethodHandler(CallTool.self) { [weak server] _ in
+            guard let server else { throw MCPError.internalError("The server is gone") }
+            let elicitation = Task {
+                try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
+            }
+            await heldTask.hold(elicitation)
+            _ = try? await elicitation.value
+            await handlerResumed.set()
+            return CallTool.Result(content: [])
+        }
+
+        let client = Client(
+            name: "c", version: "1",
+            capabilities: .init(elicitation: .init()), configuration: .handshake)
+        await client.withElicitationHandler { _ in
+            await elicitationStarted.set()
+            try await Task.sleep(for: .seconds(60))
+            return CreateElicitation.Result(action: .decline)
+        }
+
+        try await server.start(transport: gated)
+        try await client.connect(transport: clientTransport)
+
+        let callContext = try await client.send(CallTool.request(.init(name: "confirm")))
+        try #require(await eventually {
+            guard await elicitationStarted.isSet else { return false }
+            return await heldTask.isHeld
+        })
+
+        await heldTask.cancel()
+        try #require(await eventually { await gated.isHeld })
+
+        // Round-trip a ping while notifications/cancelled is held at the gate:
+        // the handler must not resume and send the parent response yet.
+        try await client.ping()
+        #expect(await !handlerResumed.isSet)
+        let callID = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(callContext.requestID))
+        #expect(await !gated.hasResponse(forID: callID))
+
+        await gated.release()
+        _ = try await callContext.value
+        #expect(await handlerResumed.isSet)
+
+        let cancelIndex = try #require(await gated.firstIndex(method: CancelledNotification.name))
+        let responseIndex = try #require(await gated.firstResponseIndex(forID: callID))
+        #expect(cancelIndex < responseIndex)
+
+        await client.disconnect()
+        await server.stop()
+    }
+
+    @Test(
+        "Cancelling during an in-flight request send waits until the send finishes before sending notifications/cancelled",
+        .timeLimit(.minutes(1)))
+    func testWithdrawalWaitsForInFlightRequestSend() async throws {
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let gated = GatedSendTransport(serverTransport, gatingMethod: CreateElicitation.name)
+        defer { Task { await gated.release() } }
+
+        let server = Server(name: "s", version: "1")
+        let client = Client(
+            name: "c", version: "1",
+            capabilities: .init(elicitation: .init()), configuration: .handshake)
+        await client.withElicitationHandler { _ in
+            try await Task.sleep(for: .seconds(60))
+            return CreateElicitation.Result(action: .decline)
+        }
+
+        try await server.start(transport: gated)
+        try await client.connect(transport: clientTransport)
+
+        let elicitation = Task {
+            try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
+        }
+        try #require(await eventually { await gated.isHeld })
+
+        elicitation.cancel()
+        try #require(await eventually { await server.pendingWithdrawalCount == 1 })
+        #expect(await !gated.forwardedMethods.contains(CancelledNotification.name))
+
+        await gated.release()
+        let result = await outcome(within: .seconds(10)) { try await elicitation.value }
+        #expect(result.error is CancellationError, "got \(result)")
+        try #require(await eventually { await server.inFlightSendCount == 0 })
+
+        let requestIndex = try #require(await gated.firstIndex(method: CreateElicitation.name))
+        let cancelIndex = try #require(await gated.firstIndex(method: CancelledNotification.name))
+        #expect(requestIndex < cancelIndex)
+
+        let requestID = try #require(await gated.forwarded[requestIndex].objectValue?["id"])
+        let cancelledID = await gated.forwarded[cancelIndex].objectValue?["params"]?.objectValue?["requestId"]
+        #expect(cancelledID == requestID)
+
+        await client.disconnect()
+        await server.stop()
+    }
+
+    @Test(
+        "Cancelling during a failing in-flight request send sends no notifications/cancelled",
+        .timeLimit(.minutes(1)))
+    func testWithdrawalSkippedWhenInFlightRequestSendFails() async throws {
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let gated = GatedSendTransport(serverTransport, gatingMethod: CreateElicitation.name)
+        defer { Task { await gated.release() } }
+
+        let server = Server(name: "s", version: "1")
+        let client = Client(
+            name: "c", version: "1",
+            capabilities: .init(elicitation: .init()), configuration: .handshake)
+
+        try await server.start(transport: gated)
+        try await client.connect(transport: clientTransport)
+
+        let elicitation = Task {
+            try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
+        }
+        try #require(await eventually { await gated.isHeld })
+
+        elicitation.cancel()
+        try #require(await eventually { await server.pendingWithdrawalCount == 1 })
+        #expect(await !gated.forwardedMethods.contains(CancelledNotification.name))
+
+        await gated.release(throwing: MCPError.connectionClosed)
+        let result = await outcome(within: .seconds(10)) { try await elicitation.value }
+        #expect(result.error is CancellationError, "got \(result)")
+        try #require(await eventually { await server.inFlightSendCount == 0 })
+        #expect(await !gated.forwardedMethods.contains(CancelledNotification.name))
+
+        await client.disconnect()
+        await server.stop()
+    }
+
+    @Test(
+        "Server.stop() during a withdrawn in-flight send resumes the caller once and sends no cancellation",
+        .timeLimit(.minutes(1)))
+    func testStopDuringWithdrawnInFlightSend() async throws {
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let gated = GatedSendTransport(serverTransport, gatingMethod: CreateElicitation.name)
+        defer { Task { await gated.release() } }
+
+        let server = Server(name: "s", version: "1")
+        let client = Client(
+            name: "c", version: "1",
+            capabilities: .init(elicitation: .init()), configuration: .handshake)
+
+        try await server.start(transport: gated)
+        try await client.connect(transport: clientTransport)
+
+        let elicitation = Task {
+            try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
+        }
+        try #require(await eventually { await gated.isHeld })
+
+        elicitation.cancel()
+        try #require(await eventually { await server.pendingWithdrawalCount == 1 })
+
+        await server.stop()
+        let result = await outcome(within: .seconds(10)) { try await elicitation.value }
+        #expect(result.error is CancellationError, "got \(result)")
+
+        // Releasing the stuck send after stop() must neither send a cancellation nor double-resume.
+        await gated.release()
+        try #require(await eventually { await gated.completedGatedSendCount == 1 })
+        try #require(await eventually { await server.inFlightSendCount == 0 })
+        #expect(await !gated.forwardedMethods.contains(CancelledNotification.name))
+
+        await client.disconnect()
+    }
+
+    @Test(
+        "Cancelling between Server.send and registration never sends the request or a cancellation",
+        .timeLimit(.minutes(1)))
+    func testCancellationBetweenSendAndRegistrationSendsNothing() async throws {
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let recorder = RecordingTransport(serverTransport)
+        let server = Server(name: "s", version: "1")
+        let client = Client(
+            name: "c", version: "1",
+            capabilities: .init(elicitation: .init()), configuration: .handshake)
+
+        let registrationGate = AsyncGate()
+        defer { Task { await registrationGate.release() } }
+        await server.setBeforeRegisteringOutgoingRequest {
+            await registrationGate.wait()
+        }
+
+        try await server.start(transport: recorder)
+        try await client.connect(transport: clientTransport)
+
+        let elicitation = Task {
+            try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
+        }
+        // The task passed Task.checkCancellation(), called send(_:), inserted .unsent,
+        // and paused just before registering in pendingRequests.
+        try #require(await eventually { await registrationGate.isWaiting })
+        #expect(await server.unsentRequestCount == 1)
+
+        elicitation.cancel()
+        try #require(await eventually { await server.unsentRequestCount == 0 })
+
+        await registrationGate.release()
+        let result = await outcome(within: .seconds(10)) { try await elicitation.value }
+        #expect(result.error is CancellationError, "got \(result)")
+        try #require(await eventually { await server.inFlightSendCount == 0 })
+
+        let methods = await recorder.methods
+        #expect(!methods.contains(CreateElicitation.name))
+        #expect(!methods.contains(CancelledNotification.name))
+
+        await client.disconnect()
+        await server.stop()
+    }
+
+    @Test(
+        "Cancelling after the client has already answered returns the answer and sends no cancellation",
+        .timeLimit(.minutes(1)))
+    func testCancellationAfterClientAnsweredReturnsAnswerWithoutWithdrawal() async throws {
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let recorder = RecordingTransport(serverTransport)
+        let server = Server(name: "s", version: "1")
+        let client = Client(
+            name: "c", version: "1",
+            capabilities: .init(elicitation: .init()), configuration: .handshake)
+        let expected = CreateElicitation.Result(action: .accept, content: ["ok": .bool(true)])
+        await client.withElicitationHandler { _ in expected }
+
+        try await server.start(transport: recorder)
+        try await client.connect(transport: clientTransport)
+
+        let request = CreateElicitation.request(.form(.init(message: "Confirm?", requestedSchema: .init())))
+        let requestTask = try await server.send(request)
+        // Wait until the client has already answered and resolved requestTask.
+        let initialAnswer = try await requestTask.value
+        #expect(initialAnswer == expected)
+
+        // Now await the already-answered task from a cancelled task so onCancel invokes withdraw.
+        let beforeWithdrawals = await server.completedWithdrawalCount
+        let cancelledWait = Task<CreateElicitation.Result, Error> {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await server.result(
+                of: requestTask, withdrawing: request.id, relatedTo: nil, reason: "Too late")
+        }
+        let result = try await cancelledWait.value
+        #expect(result == expected)
+        try #require(await eventually { await server.completedWithdrawalCount > beforeWithdrawals })
+
+        let methods = await recorder.methods
+        #expect(methods.contains(CreateElicitation.name))
+        #expect(!methods.contains(CancelledNotification.name))
+
+        await client.disconnect()
+        await server.stop()
+    }
+
+    @Test("connectAnsweringInitialize surfaces responder errors and avoids disconnecting on cancel")
+    func testConnectAnsweringInitializeErrorHandling() async throws {
+        // 1. When client.connect fails early, answer is cancelled without issuing a duplicate disconnect.
+        let failingTransport = MockTransport()
+        await failingTransport.setFailConnect(true)
+        let handshakeClient = Client(name: "c", version: "1", configuration: .handshake)
+        await #expect(throws: MCPError.self) {
+            try await connectAnsweringInitialize(handshakeClient, over: failingTransport)
+        }
+        #expect(await failingTransport.disconnectCount == 1)
+
+        // 2. When the responder fails first (invalid first sent message fails decoding),
+        //    the underlying DecodingError is surfaced instead of MCPError.connectionClosed.
+        let badTransport = MockTransport()
+        try await badTransport.send(Data("not-json".utf8), options: .init())
+        let badClient = Client(name: "c", version: "1", configuration: .handshake)
+        do {
+            try await connectAnsweringInitialize(badClient, over: badTransport)
+            Issue.record("Expected responder DecodingError")
+        } catch is DecodingError {
+            // Expected: surfaced from answer instead of being masked by connectionClosed.
+        }
+        await badClient.disconnect()
+
+        // 3. When the caller cancels while initialize is pending, connectAnsweringInitialize
+        //    throws CancellationError and the cancelled responder does not add a second disconnect.
+        let cancelTransport = MockTransport()
+        await cancelTransport.setPauseSend(true)
+        let cancelClient = Client(name: "c", version: "1", configuration: .handshake)
+        let connectTask = Task {
+            try await connectAnsweringInitialize(cancelClient, over: cancelTransport)
+        }
+        try #require(await eventually { await cancelTransport.isSendPaused })
+        connectTask.cancel()
+        let cancelResult = await outcome(within: .seconds(5)) { try await connectTask.value }
+        #expect(cancelResult.error is CancellationError, "got \(cancelResult)")
+        // Only Client.connect's own cleanup disconnects once; the cancelled answer task does not.
+        #expect(await cancelTransport.disconnectCount == 1)
+    }
+
+    @Test(
+        "Deprecated Server.cancelRequest withdraws a pending server request and sends notifications/cancelled",
+        .timeLimit(.minutes(1)))
+    @available(*, deprecated, message: "Tests the deprecated Server.cancelRequest shim")
+    func testDeprecatedServerCancelRequest() async throws {
+        let server = Server(name: "s", version: "1")
+        // Before start, cancelRequest throws internalError as in 0.12.1.
+        await #expect(throws: MCPError.internalError("Server connection not initialized")) {
+            try await server.cancelRequest("not-connected", reason: "no connection")
+        }
+
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let recorder = RecordingTransport(serverTransport)
+        let client = Client(
+            name: "c", version: "1",
+            capabilities: .init(elicitation: .init()), configuration: .handshake)
+        let started = Flag()
+        let clientHandlerCancelled = Flag()
+        await client.withElicitationHandler { _ in
+            await started.set()
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch {
+                if error is CancellationError { await clientHandlerCancelled.set() }
+                throw error
+            }
+            return CreateElicitation.Result(action: .decline)
+        }
+
+        try await server.start(transport: recorder)
+        try await client.connect(transport: clientTransport)
+
+        // 1. Tracked pending server-to-client request: wait for initial send to complete so
+        //    cancelRequest deterministically exercises the post-send withdrawal branch.
+        let request = CreateElicitation.request(.form(.init(message: "Confirm?", requestedSchema: .init())))
+        let pendingTask = try await server.send(request)
+        try #require(await eventually { await started.isSet })
+        try #require(await eventually { await server.inFlightSendCount == 0 })
+
+        try await server.cancelRequest(request.id, reason: "No longer needed")
+        let pendingResult = await outcome(within: .seconds(10)) { try await pendingTask.value }
+        #expect(pendingResult.error is CancellationError, "got \(pendingResult)")
+        #expect(await eventually { await clientHandlerCancelled.isSet })
+
+        let sent = await recorder.sent
+        let matched = sent.first {
+            $0.objectValue?["method"] == .string(CancelledNotification.name)
+                && $0.objectValue?["params"]?.objectValue?["requestId"]
+                    == (try? JSONDecoder().decode(Value.self, from: JSONEncoder().encode(request.id)))
+        }
+        #expect(matched?.objectValue?["params"]?.objectValue?["reason"] == .string("No longer needed"))
+
+        // 2. Arbitrary untracked ID: sends notifications/cancelled on the connection as in 0.12.1.
+        try await server.cancelRequest("legacy-id", reason: "Legacy call")
+        let legacySent = await recorder.sent.first {
+            $0.objectValue?["method"] == .string(CancelledNotification.name)
+                && $0.objectValue?["params"]?.objectValue?["requestId"] == .string("legacy-id")
+        }
+        #expect(legacySent?.objectValue?["params"]?.objectValue?["reason"] == .string("Legacy call"))
+
+        await client.disconnect()
+        await server.stop()
+    }
+
+    @Test(
+        "Deprecated Server.cancelRequest handles unsent, sending, and already-withdrawn-while-sending phases",
+        .timeLimit(.minutes(1)))
+    @available(*, deprecated, message: "Tests the deprecated Server.cancelRequest shim")
+    func testDeprecatedServerCancelRequestInFlightPhases() async throws {
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let gated = GatedSendTransport(serverTransport, gatingMethod: CreateElicitation.name)
+        defer { Task { await gated.release() } }
+
+        let server = Server(name: "s", version: "1")
+        let client = Client(
+            name: "c", version: "1",
+            capabilities: .init(elicitation: .init()), configuration: .handshake)
+        await client.withElicitationHandler { _ in
+            try await Task.sleep(for: .seconds(60))
+            return CreateElicitation.Result(action: .decline)
+        }
+
+        try await server.start(transport: gated)
+        try await client.connect(transport: clientTransport)
+
+        // 1. .unsent phase: cancelRequest removes the unsent entry; neither request nor cancellation is sent.
+        let registrationGate = AsyncGate()
+        defer { Task { await registrationGate.release() } }
+        await server.setBeforeRegisteringOutgoingRequest {
+            await registrationGate.wait()
+        }
+        let unsentRequest = CreateElicitation.request(.form(.init(message: "Unsent?", requestedSchema: .init())))
+        let unsentTask = try await server.send(unsentRequest)
+        try #require(await eventually { await registrationGate.isWaiting })
+        #expect(await server.unsentRequestCount == 1)
+
+        try await server.cancelRequest(unsentRequest.id, reason: "before-registration")
+        #expect(await server.unsentRequestCount == 0)
+        await registrationGate.release()
+        let unsentResult = await outcome(within: .seconds(10)) { try await unsentTask.value }
+        #expect(unsentResult.error is CancellationError, "got \(unsentResult)")
+        try #require(await eventually { await server.inFlightSendCount == 0 })
+        #expect(await !gated.forwardedMethods.contains(CreateElicitation.name))
+        #expect(await !gated.forwardedMethods.contains(CancelledNotification.name))
+
+        // 2. .sending -> .withdrawnWhileSending: cancelRequest defers cancellation until send finishes.
+        await server.setBeforeRegisteringOutgoingRequest(nil)
+        let inFlightRequest = CreateElicitation.request(.form(.init(message: "In flight?", requestedSchema: .init())))
+        let inFlightTask = try await server.send(inFlightRequest)
+        try #require(await eventually { await gated.isHeld })
+
+        try await server.cancelRequest(inFlightRequest.id, reason: "first-cancel")
+        #expect(await server.pendingWithdrawalCount == 1)
+        #expect(await !gated.forwardedMethods.contains(CancelledNotification.name))
+
+        // 3. .withdrawnWhileSending: a second cancelRequest must not send a premature or duplicate cancellation.
+        try await server.cancelRequest(inFlightRequest.id, reason: "duplicate-cancel")
+        #expect(await server.pendingWithdrawalCount == 1)
+        #expect(await !gated.forwardedMethods.contains(CancelledNotification.name))
+
+        await gated.release()
+        let inFlightResult = await outcome(within: .seconds(10)) { try await inFlightTask.value }
+        #expect(inFlightResult.error is CancellationError, "got \(inFlightResult)")
+        try #require(await eventually { await server.inFlightSendCount == 0 })
+
+        let requestIndex = try #require(await gated.firstIndex(method: CreateElicitation.name))
+        let cancelIndex = try #require(await gated.firstIndex(method: CancelledNotification.name))
+        #expect(requestIndex < cancelIndex)
+
+        let cancellations = await gated.forwarded.filter {
+            $0.objectValue?["method"] == .string(CancelledNotification.name)
+        }
+        #expect(cancellations.count == 1)
+        let expectedID = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(inFlightRequest.id))
+        #expect(cancellations.first?.objectValue?["params"]?.objectValue?["requestId"] == expectedID)
+        #expect(cancellations.first?.objectValue?["params"]?.objectValue?["reason"] == .string("first-cancel"))
+
+        await client.disconnect()
+        await server.stop()
+    }
+
+    @Test(
+        "A stale failed send from a stopped run does not fail a restarted run's request with the same ID",
+        .timeLimit(.minutes(1)))
+    func testStaleFailedSendAfterRestartDoesNotFailNewRunRequest() async throws {
+        let server = Server(name: "s", version: "1")
+        let reusedID: ID = .string("reused-id")
+
+        // Run 1: pause the send on gated1, then stop() the server.
+        let (clientTransport1, serverTransport1) = await InMemoryTransport.createConnectedPair()
+        let gated1 = GatedSendTransport(serverTransport1, gatingMethod: CreateElicitation.name)
+        defer { Task { await gated1.release() } }
+        let client1 = Client(
+            name: "c1", version: "1",
+            capabilities: .init(elicitation: .init()), configuration: .handshake)
+        try await server.start(transport: gated1)
+        try await client1.connect(transport: clientTransport1)
+
+        let request1 = CreateElicitation.request(
+            id: reusedID, .form(.init(message: "Run 1", requestedSchema: .init())))
+        let task1 = try await server.send(request1)
+        try #require(await eventually { await gated1.isHeld })
+
+        await server.stop()
+        let result1 = await outcome(within: .seconds(10)) { try await task1.value }
+        #expect(result1.mcpError == .internalError("Server disconnected"))
+        await client1.disconnect()
+
+        // Run 2: restart the same server and send a new request reusing the same ID.
+        let (clientTransport2, serverTransport2) = await InMemoryTransport.createConnectedPair()
+        let client2 = Client(
+            name: "c2", version: "1",
+            capabilities: .init(elicitation: .init()), configuration: .handshake)
+        let run2Started = Flag()
+        let answerGate = AsyncGate()
+        defer { Task { await answerGate.release() } }
+        let expected = CreateElicitation.Result(action: .accept, content: ["run": .int(2)])
+        await client2.withElicitationHandler { _ in
+            await run2Started.set()
+            await answerGate.wait()
+            return expected
+        }
+        try await server.start(transport: serverTransport2)
+        try await client2.connect(transport: clientTransport2)
+
+        let request2 = CreateElicitation.request(
+            id: reusedID, .form(.init(message: "Run 2", requestedSchema: .init())))
+        let task2 = try await server.send(request2)
+        try #require(await eventually { await run2Started.isSet })
+
+        // Now fail the stale run-1 send: it must not remove or fail run 2's pending request.
+        await gated1.release(throwing: MCPError.connectionClosed)
+        try #require(await eventually { await gated1.completedGatedSendCount == 1 })
+        try #require(await eventually { await server.inFlightSendCount == 0 })
+
+        await answerGate.release()
+        let result2 = try await task2.value
+        #expect(result2 == expected)
+
+        await client2.disconnect()
+        await server.stop()
+    }
+
+    @Test(
+        "Deprecated Server.cancelRequest sends no cancellation if the request was answered while still sending",
+        .timeLimit(.minutes(1)))
+    @available(*, deprecated, message: "Tests the deprecated Server.cancelRequest shim")
+    func testDeprecatedServerCancelRequestAnsweredWhileSending() async throws {
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let postGate = PostSendGateTransport(serverTransport, gatingMethod: CreateElicitation.name)
+        defer { Task { await postGate.release() } }
+
+        let server = Server(name: "s", version: "1")
+        let client = Client(
+            name: "c", version: "1",
+            capabilities: .init(elicitation: .init()), configuration: .handshake)
+        let expected = CreateElicitation.Result(action: .accept, content: ["ok": .bool(true)])
+        await client.withElicitationHandler { _ in expected }
+
+        try await server.start(transport: postGate)
+        try await client.connect(transport: clientTransport)
+
+        // PostSendGateTransport forwards CreateElicitation to the client and then suspends
+        // before returning from send(), so the client answers while outgoingRequestPhases[id]
+        // is still .sending.
+        let request = CreateElicitation.request(.form(.init(message: "Confirm?", requestedSchema: .init())))
+        let pendingTask = try await server.send(request)
+        try #require(await eventually { await postGate.isHeld })
+        let answer = try await pendingTask.value
+        #expect(answer == expected)
+        #expect(await server.inFlightSendCount == 1)
+
+        // The request is already answered while its initial send is unwinding: cancelRequest
+        // must be a no-op and must not fall through to notify(_:).
+        try await server.cancelRequest(request.id, reason: "answered-while-sending")
+
+        await postGate.release()
+        try #require(await eventually { await server.inFlightSendCount == 0 })
+        #expect(await !postGate.forwardedMethods.contains(CancelledNotification.name))
+
+        await client.disconnect()
+        await server.stop()
+    }
+}
+
+/// Forwards the first outgoing send matching `gatingMethod` to `wrapped`, then
+/// pauses before returning from `send(_:options:)` until `release()` is called.
+private actor PostSendGateTransport: TransportWrapper {
+    nonisolated let wrapped: any Transport
+    private var gatingMethod: String?
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var released = false
+    private(set) var forwarded: [Value] = []
+
+    init(_ wrapped: any Transport, gatingMethod: String) {
+        self.wrapped = wrapped
+        self.gatingMethod = gatingMethod
+    }
+
+    var isHeld: Bool { continuation != nil }
+
+    func send(_ data: Data, options: TransportSendOptions) async throws {
+        let value = try? JSONDecoder().decode(Value.self, from: data)
+        if let value { forwarded.append(value) }
+        try await wrapped.send(data, options: options)
+        let method = value?.objectValue?["method"]?.stringValue
+        if let target = gatingMethod, method == target {
+            gatingMethod = nil
+            guard !released else { return }
+            await withCheckedContinuation { continuation = $0 }
+        }
+    }
+
+    func release() {
+        released = true
+        continuation?.resume()
+        continuation = nil
+    }
+
+    var forwardedMethods: [String] {
+        forwarded.map { $0.objectValue?["method"]?.stringValue ?? ($0.objectValue?["result"] != nil ? "result" : "?") }
+    }
+}
+
+private actor AsyncGate {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var isReleased = false
+    private(set) var isWaiting = false
+
+    func wait() async {
+        guard !isReleased else { return }
+        isWaiting = true
+        await withCheckedContinuation { continuation = $0 }
+    }
+
+    func release() {
+        isReleased = true
+        continuation?.resume()
+        continuation = nil
+    }
+}
+
+private actor TaskHolder<T: Sendable> {
+    private var task: Task<T, Error>?
+    func hold(_ task: Task<T, Error>) { self.task = task }
+    var isHeld: Bool { task != nil }
+    func cancel() { task?.cancel() }
+}
+
+/// Wraps a transport and pauses the first outgoing send for each method in
+/// `gatingMethods` before forwarding it to `wrapped`, until `release` is
+/// called. Records every message and its `TransportSendOptions` forwarded to
+/// `wrapped`, in order.
+actor GatedSendTransport: TransportWrapper {
+    private struct GateState {
+        var armed = true
+        var continuation: CheckedContinuation<Void, any Swift.Error>?
+        var releasedResult: Result<Void, any Swift.Error>?
+        var isHeld: Bool { continuation != nil }
+    }
+
+    nonisolated let wrapped: any Transport
+    private var gates: [String: GateState]
+    private(set) var completedGatedSendCount = 0
+    private(set) var forwarded: [Value] = []
+    private(set) var forwardedOptions: [TransportSendOptions] = []
+
+    init(_ wrapped: any Transport, gatingMethod: String) {
+        self.wrapped = wrapped
+        self.gates = [gatingMethod: GateState()]
+    }
+
+    init(_ wrapped: any Transport, gatingMethods: [String]) {
+        self.wrapped = wrapped
+        self.gates = Dictionary(uniqueKeysWithValues: gatingMethods.map { ($0, GateState()) })
+    }
+
+    var isHeld: Bool { gates.values.contains { $0.isHeld } }
+
+    func isHeld(method: String) -> Bool { gates[method]?.isHeld == true }
+
+    func send(_ data: Data, options: TransportSendOptions) async throws {
+        let value = try? JSONDecoder().decode(Value.self, from: data)
+        let method = value?.objectValue?["method"]?.stringValue
+        if let method, var state = gates[method], state.armed {
+            state.armed = false
+            gates[method] = state
+            defer { completedGatedSendCount += 1 }
+            if let result = state.releasedResult {
+                try result.get()
+            } else {
+                try await withCheckedThrowingContinuation { continuation in
+                    gates[method]?.continuation = continuation
+                }
+            }
+            if let value {
+                forwarded.append(value)
+                forwardedOptions.append(options)
+            }
+            try await wrapped.send(data, options: options)
+            return
+        }
+        if let value {
+            forwarded.append(value)
+            forwardedOptions.append(options)
+        }
+        try await wrapped.send(data, options: options)
+    }
+
+    func release(method: String, throwing error: (any Swift.Error)? = nil) {
+        let result: Result<Void, any Swift.Error> = error.map { .failure($0) } ?? .success(())
+        guard var state = gates[method] else { return }
+        state.releasedResult = result
+        let continuation = state.continuation
+        state.continuation = nil
+        gates[method] = state
+        continuation?.resume(with: result)
+    }
+
+    func release(throwing error: (any Swift.Error)? = nil) {
+        for method in Array(gates.keys) {
+            release(method: method, throwing: error)
+        }
+    }
+
+    var forwardedMethods: [String] {
+        forwarded.map { $0.objectValue?["method"]?.stringValue ?? ($0.objectValue?["result"] != nil ? "result" : "?") }
+    }
+
+    func firstIndex(method: String) -> Int? {
+        forwarded.firstIndex { $0.objectValue?["method"]?.stringValue == method }
+    }
+
+    func options(forMethod method: String) -> TransportSendOptions? {
+        firstIndex(method: method).map { forwardedOptions[$0] }
+    }
+
+    func firstResponseIndex(forID id: Value) -> Int? {
+        forwarded.firstIndex { $0.objectValue?["id"] == id && $0.objectValue?["result"] != nil }
+    }
+
+    func hasResponse(forID id: Value) -> Bool {
+        firstResponseIndex(forID: id) != nil
     }
 }
 

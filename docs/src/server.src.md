@@ -232,7 +232,7 @@ A client can ask to be told when a resource changes. The two eras use different 
 
 ## List-changed notifications
 
-A server whose tools, prompts or resources change at run time tells clients with `notifications/tools/list_changed`, `notifications/prompts/list_changed` or `notifications/resources/list_changed`. The SDK does not send them for you: call `notify` after each change. Declare `listChanged: true` on the matching capability.
+A server whose tools, prompts or resources change at run time tells clients with `notifications/tools/list_changed`, `notifications/prompts/list_changed` or `notifications/resources/list_changed`. The SDK does not send them for you: call `notify` after each change. Declare `listChanged: true` on the matching capability: the flag says the server sends the notification, not that the list changed.
 
 %include Examples/Snippets/Server/Notifications.swift list-changed
 

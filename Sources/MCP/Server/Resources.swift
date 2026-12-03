@@ -583,13 +583,18 @@ public enum ResourceSubscribe: Method {
     public struct Parameters: Hashable, Codable, Sendable {
         /// The URI of the resource to subscribe to.
         public let uri: String
+
+        /// Creates the parameters for the resource at `uri`.
+        public init(uri: String) {
+            self.uri = uri
+        }
     }
 
     public typealias Result = Empty
 }
 
 /// Sent from the client to request cancellation of resources/updated notifications from the server. This should follow a previous resources/subscribe request.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-06-18/schema#unsubscriberequest
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#subscriptions
 public enum ResourceUnsubscribe: Method {
     public static let name: String = "resources/unsubscribe"
 
@@ -597,6 +602,11 @@ public enum ResourceUnsubscribe: Method {
     public struct Parameters: Hashable, Codable, Sendable {
         /// The URI of the resource to unsubscribe from.
         public let uri: String
+
+        /// Creates the parameters for the resource at `uri`.
+        public init(uri: String) {
+            self.uri = uri
+        }
     }
 
     public typealias Result = Empty

@@ -167,7 +167,7 @@ nothing on handshake connections.
 |---|---|---|
 | `subscribeToResource(uri:)` | `resources/subscribe` | adds the URI to the background stream; returns after an acknowledgement that names it; no-op if already served; -32600 if the URI is not honored |
 | `unsubscribeFromResource(uri:)` | `resources/unsubscribe` | replaces the stream with one without the URI; no-op if not subscribed |
-| `subscribedResourceURIs` | empty | subscribed URIs the open stream serves |
+| `subscribedResourceURIs` | URIs whose `resources/subscribe` succeeded and were not unsubscribed on this connection | subscribed URIs the open stream serves |
 
 `disconnect()` cancels the background stream and fails waiting subscribe calls before closing the
 transport, and again afterwards for a call made while it was closing. After `disconnect()`,

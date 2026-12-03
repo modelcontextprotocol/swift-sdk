@@ -325,8 +325,9 @@ Type erasure: `AnyMethod` has `Value` parameters and result. `AnyRequest`, `AnyR
 decodes it as `Request<M>`. A decode failure becomes -32602 `Invalid params for <method>`. The
 round trip through JSON costs time; it keeps the handler table a plain `[String: RequestHandlerBox]`.
 
-Batches: the server accepts JSON-RPC batch arrays and answers with one array. The client sends
-batches with `withBatch(body:)`.
+Batches: the server accepts JSON-RPC batch arrays on stream transports and answers with one
+array; the HTTP server transports answer an array with 400. The client sends batches with
+`withBatch(isolation:body:)`.
 
 ### `Value`
 

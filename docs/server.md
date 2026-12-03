@@ -550,7 +550,7 @@ func resourceDidChange(_ uri: String, on server: Server) async throws {
 
 ## List-changed notifications
 
-A server whose tools, prompts or resources change at run time tells clients with `notifications/tools/list_changed`, `notifications/prompts/list_changed` or `notifications/resources/list_changed`. The SDK does not send them for you: call `notify` after each change. Declare `listChanged: true` on the matching capability.
+A server whose tools, prompts or resources change at run time tells clients with `notifications/tools/list_changed`, `notifications/prompts/list_changed` or `notifications/resources/list_changed`. The SDK does not send them for you: call `notify` after each change. Declare `listChanged: true` on the matching capability: the flag says the server sends the notification, not that the list changed.
 
 ```swift
 /// Tools that change at run time. Each change notifies the clients.

@@ -263,6 +263,79 @@ private func initializeSession(
     return sid
 }
 
+/// The JSON-RPC messages an SSE response delivers, in order.
+private actor SSEMessages {
+    private(set) var messages: [Value] = []
+    private(set) var firstEventID: String?
+    private(set) var isFinished = false
+    private var reader: Task<Void, Never>?
+
+    /// Starts reading `response`, which must be an SSE stream.
+    func read(_ response: HTTPResponse) {
+        guard case .stream(let stream, _) = response else { return }
+        reader = Task {
+            defer { self.markFinished() }
+            do {
+                for try await chunk in stream {
+                    for line in String(decoding: chunk, as: UTF8.self).split(separator: "\n") {
+                        if line.hasPrefix("id:") {
+                            self.recordEventID(line.dropFirst(3).trimmingCharacters(in: .whitespaces))
+                        } else if line.hasPrefix("data: ") {
+                            if let message = try? JSONDecoder().decode(Value.self, from: Data(line.dropFirst(6).utf8)) {
+                                self.append(message)
+                            }
+                        }
+                    }
+                }
+            } catch {}
+        }
+    }
+
+    private func recordEventID(_ id: String) {
+        if firstEventID == nil { firstEventID = id }
+    }
+
+    private func markFinished() { isFinished = true }
+
+    private func append(_ message: Value) { messages.append(message) }
+
+    /// The methods of the messages so far, `"result"` for a response.
+    var methods: [String] {
+        messages.map { $0.objectValue?["method"]?.stringValue ?? ($0.objectValue?["result"] != nil ? "result" : "?") }
+    }
+
+    func first(method: String) -> Value? {
+        messages.first { $0.objectValue?["method"]?.stringValue == method }
+    }
+
+    func stop() { reader?.cancel() }
+}
+
+/// A server whose `tools/call` handler asks for elicitation in an
+/// unstructured task, which keeps the handler's context, and returns once
+/// that task ends. The test cancels the task from outside the handler.
+private actor HeldElicitation {
+    private var task: Task<CreateElicitation.Result, Error>?
+
+    func hold(_ task: Task<CreateElicitation.Result, Error>) { self.task = task }
+    var isHeld: Bool { task != nil }
+    func cancel() { task?.cancel() }
+
+    static func makeServer(holding held: HeldElicitation) async -> Server {
+        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        await server.withMethodHandler(CallTool.self) { [weak server] _ in
+            guard let server else { throw MCPError.internalError("The server is gone") }
+            let elicitation = Task {
+                try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
+            }
+            await held.hold(elicitation)
+            _ = try? await elicitation.value
+            return CallTool.Result(content: [])
+        }
+        return server
+    }
+}
+
 // MARK: - StatefulHTTPServerTransport Tests
 
 @Suite("StatefulHTTPServerTransport Tests")
@@ -1247,6 +1320,463 @@ struct StatefulHTTPServerTransportTests {
         await server.stop()
     }
 
+    @Test(
+        "A request to the client withdrawn from outside its handler is cancelled on the handler's stream",
+        .timeLimit(.minutes(1)))
+    func testWithdrawalFollowsTheHandlersStream() async throws {
+        let transport = makeStatefulTransport()
+        let held = HeldElicitation()
+        let server = await HeldElicitation.makeServer(holding: held)
+        try await server.start(transport: transport)
+
+        let initialize =
+            #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"elicitation":{}},"clientInfo":{"name":"c","version":"1"}}}"#
+        let initResponse = await transport.handleRequest(makeStatefulPOSTRequest(body: Data(initialize.utf8)))
+        let sessionID = try #require(initResponse.headers[HTTPHeaderName.sessionID])
+        _ = try await firstMessage(of: initResponse) { $0.objectValue?["result"] != nil }
+        _ = await transport.handleRequest(
+            makeStatefulPOSTRequest(
+                body: Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8), sessionID: sessionID))
+
+        // An open GET stream: a withdrawal routed by no request goes there.
+        let standalone = SSEMessages()
+        await standalone.read(await transport.handleRequest(makeGETRequest(sessionID: sessionID)))
+        let call = SSEMessages()
+        let body = #"{"jsonrpc":"2.0","id":"call-1","method":"tools/call","params":{"name":"confirm"}}"#
+        await call.read(
+            await transport.handleRequest(makeStatefulPOSTRequest(body: Data(body.utf8), sessionID: sessionID)))
+        #expect(await eventually { await call.first(method: CreateElicitation.name) != nil })
+        let elicitationID = try #require(await call.first(method: CreateElicitation.name)?.objectValue?["id"])
+        #expect(await eventually { await held.isHeld })
+
+        // The test task handles no client request.
+        await held.cancel()
+        #expect(await eventually { await call.methods.contains("result") })
+        #expect(await call.methods == [CreateElicitation.name, CancelledNotification.name, "result"])
+        let cancelled = await call.first(method: CancelledNotification.name)
+        #expect(cancelled?.objectValue?["params"]?.objectValue?["requestId"] == elicitationID)
+        #expect(await standalone.first(method: CancelledNotification.name) == nil)
+
+        await call.stop()
+        await standalone.stop()
+        await server.stop()
+    }
+
+    @Test(
+        "Delayed withdrawal send finishes on the handler's stream before the parent response closes it",
+        .timeLimit(.minutes(1)))
+    func testDelayedWithdrawalPrecedesParentResponse() async throws {
+        let transport = makeStatefulTransport()
+        let gated = GatedSendTransport(transport, gatingMethod: CancelledNotification.name)
+        defer { Task { await gated.release() } }
+        let held = HeldElicitation()
+        let server = await HeldElicitation.makeServer(holding: held)
+        try await server.start(transport: gated)
+
+        let initialize =
+            #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"elicitation":{}},"clientInfo":{"name":"c","version":"1"}}}"#
+        let initResponse = await transport.handleRequest(makeStatefulPOSTRequest(body: Data(initialize.utf8)))
+        let sessionID = try #require(initResponse.headers[HTTPHeaderName.sessionID])
+        _ = try await firstMessage(of: initResponse) { $0.objectValue?["result"] != nil }
+        _ = await transport.handleRequest(
+            makeStatefulPOSTRequest(
+                body: Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8), sessionID: sessionID))
+
+        let standalone = SSEMessages()
+        await standalone.read(await transport.handleRequest(makeGETRequest(sessionID: sessionID)))
+        let call = SSEMessages()
+        let body = #"{"jsonrpc":"2.0","id":"call-1","method":"tools/call","params":{"name":"confirm"}}"#
+        await call.read(
+            await transport.handleRequest(makeStatefulPOSTRequest(body: Data(body.utf8), sessionID: sessionID)))
+        #expect(await eventually { await call.first(method: CreateElicitation.name) != nil })
+        let elicitationID = try #require(await call.first(method: CreateElicitation.name)?.objectValue?["id"])
+        #expect(await eventually { await held.isHeld })
+
+        await held.cancel()
+        try #require(await eventually { await gated.isHeld })
+
+        // A ping completes while notifications/cancelled is held at the gate:
+        // the tools/call handler must not have sent its result and closed the stream.
+        let pingBody = #"{"jsonrpc":"2.0","id":"sync-ping","method":"ping"}"#
+        let pingResponse = await transport.handleRequest(
+            makeStatefulPOSTRequest(body: Data(pingBody.utf8), sessionID: sessionID))
+        _ = try await firstMessage(of: pingResponse) { $0.objectValue?["id"] == .string("sync-ping") }
+        #expect(await call.methods == [CreateElicitation.name])
+
+        await gated.release()
+        #expect(await eventually { await call.methods.contains("result") })
+        #expect(await call.methods == [CreateElicitation.name, CancelledNotification.name, "result"])
+        let cancelled = await call.first(method: CancelledNotification.name)
+        #expect(cancelled?.objectValue?["params"]?.objectValue?["requestId"] == elicitationID)
+        #expect(await standalone.first(method: CancelledNotification.name) == nil)
+
+        await call.stop()
+        await standalone.stop()
+        await server.stop()
+    }
+
+    @Test(
+        "In-flight withdrawal from a tool handler preserves relatedRequestID and waits for the withdrawal send before resuming",
+        .timeLimit(.minutes(1)))
+    func testInFlightWithdrawalPreservesRelatedRequestIDAndWaitsBeforeResuming() async throws {
+        let transport = makeStatefulTransport()
+        let gated = GatedSendTransport(
+            transport, gatingMethods: [CreateElicitation.name, CancelledNotification.name])
+        defer { Task { await gated.release() } }
+
+        let held = HeldElicitation()
+        let handlerResumed = Flag()
+        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        await server.withMethodHandler(CallTool.self) { [weak server] _ in
+            guard let server else { throw MCPError.internalError("The server is gone") }
+            let elicitation = Task {
+                try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
+            }
+            await held.hold(elicitation)
+            _ = try? await elicitation.value
+            await handlerResumed.set()
+            return CallTool.Result(content: [])
+        }
+        try await server.start(transport: gated)
+
+        let initialize =
+            #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"elicitation":{}},"clientInfo":{"name":"c","version":"1"}}}"#
+        let initResponse = await transport.handleRequest(makeStatefulPOSTRequest(body: Data(initialize.utf8)))
+        let sessionID = try #require(initResponse.headers[HTTPHeaderName.sessionID])
+        _ = try await firstMessage(of: initResponse) { $0.objectValue?["result"] != nil }
+        _ = await transport.handleRequest(
+            makeStatefulPOSTRequest(
+                body: Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8), sessionID: sessionID))
+
+        let standalone = SSEMessages()
+        await standalone.read(await transport.handleRequest(makeGETRequest(sessionID: sessionID)))
+        let call = SSEMessages()
+        let body = #"{"jsonrpc":"2.0","id":"call-1","method":"tools/call","params":{"name":"confirm"}}"#
+        await call.read(
+            await transport.handleRequest(makeStatefulPOSTRequest(body: Data(body.utf8), sessionID: sessionID)))
+
+        try #require(await eventually { await gated.isHeld(method: CreateElicitation.name) })
+        try #require(await eventually { await held.isHeld })
+
+        // Cancel while the initial requestElicitation send is still in flight.
+        await held.cancel()
+        try #require(await eventually { await server.pendingWithdrawalCount == 1 })
+        #expect(await !gated.forwardedMethods.contains(CancelledNotification.name))
+        #expect(await !handlerResumed.isSet)
+
+        // Release the initial request send: the deferred withdrawal send begins and pauses at the second gate.
+        await gated.release(method: CreateElicitation.name)
+        try #require(await eventually { await gated.isHeld(method: CancelledNotification.name) })
+        #expect(await eventually { await call.first(method: CreateElicitation.name) != nil })
+        let elicitationID = try #require(await call.first(method: CreateElicitation.name)?.objectValue?["id"])
+
+        // While the deferred withdrawal send is held, the handler must not resume or send its result.
+        let pingBody = #"{"jsonrpc":"2.0","id":"sync-ping","method":"ping"}"#
+        let pingResponse = await transport.handleRequest(
+            makeStatefulPOSTRequest(body: Data(pingBody.utf8), sessionID: sessionID))
+        _ = try await firstMessage(of: pingResponse) { $0.objectValue?["id"] == .string("sync-ping") }
+        #expect(await !handlerResumed.isSet)
+        #expect(await call.methods == [CreateElicitation.name])
+
+        // Release the deferred withdrawal send: it carries the parent call's relatedRequestID,
+        // delivers on the call's stream, and only then does the handler resume and send its result.
+        await gated.release(method: CancelledNotification.name)
+        #expect(await eventually { await call.methods.contains("result") })
+        try #require(await eventually { await server.inFlightSendCount == 0 })
+        #expect(await handlerResumed.isSet)
+        #expect(await gated.options(forMethod: CancelledNotification.name)?.relatedRequestID == .string("call-1"))
+        #expect(await call.methods == [CreateElicitation.name, CancelledNotification.name, "result"])
+        let cancelled = await call.first(method: CancelledNotification.name)
+        #expect(cancelled?.objectValue?["params"]?.objectValue?["requestId"] == elicitationID)
+        #expect(await standalone.first(method: CancelledNotification.name) == nil)
+
+        await call.stop()
+        await standalone.stop()
+        await server.stop()
+    }
+
+    @Test(
+        "Deprecated Server.cancelRequest invoked outside a tool handler routes notifications/cancelled on the handler's stream",
+        .timeLimit(.minutes(1)))
+    @available(*, deprecated, message: "Tests the deprecated Server.cancelRequest shim")
+    func testDeprecatedServerCancelRequestPreservesOriginatingStream() async throws {
+        actor RequestIDBox {
+            private(set) var id: ID?
+            func set(_ id: ID) { self.id = id }
+        }
+
+        let transport = makeStatefulTransport()
+        let idBox = RequestIDBox()
+        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        await server.withMethodHandler(CallTool.self) { [weak server] _ in
+            guard let server else { throw MCPError.internalError("The server is gone") }
+            let request = CreateElicitation.request(.form(.init(message: "Confirm?", requestedSchema: .init())))
+            let pendingTask = try await server.send(request)
+            await idBox.set(request.id)
+            _ = try? await pendingTask.value
+            return CallTool.Result(content: [])
+        }
+        try await server.start(transport: transport)
+
+        let initialize =
+            #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"elicitation":{}},"clientInfo":{"name":"c","version":"1"}}}"#
+        let initResponse = await transport.handleRequest(makeStatefulPOSTRequest(body: Data(initialize.utf8)))
+        let sessionID = try #require(initResponse.headers[HTTPHeaderName.sessionID])
+        _ = try await firstMessage(of: initResponse) { $0.objectValue?["result"] != nil }
+        _ = await transport.handleRequest(
+            makeStatefulPOSTRequest(
+                body: Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8), sessionID: sessionID))
+
+        let standalone = SSEMessages()
+        await standalone.read(await transport.handleRequest(makeGETRequest(sessionID: sessionID)))
+        let call = SSEMessages()
+        let body = #"{"jsonrpc":"2.0","id":"call-1","method":"tools/call","params":{"name":"confirm"}}"#
+        await call.read(
+            await transport.handleRequest(makeStatefulPOSTRequest(body: Data(body.utf8), sessionID: sessionID)))
+        #expect(await eventually { await call.first(method: CreateElicitation.name) != nil })
+        let elicitationJSONID = try #require(await call.first(method: CreateElicitation.name)?.objectValue?["id"])
+        try #require(await eventually { await idBox.id != nil })
+        try #require(await eventually { await server.inFlightSendCount == 0 })
+        let elicitationID = try #require(await idBox.id)
+
+        // Invoked from a detached task with no handler context: must still route on call-1's stream.
+        try await Task.detached {
+            try await server.cancelRequest(elicitationID, reason: "outside-handler")
+        }.value
+
+        #expect(await eventually { await call.methods.contains("result") })
+        #expect(await call.methods == [CreateElicitation.name, CancelledNotification.name, "result"])
+        let cancelled = await call.first(method: CancelledNotification.name)
+        #expect(cancelled?.objectValue?["params"]?.objectValue?["requestId"] == elicitationJSONID)
+        #expect(await standalone.first(method: CancelledNotification.name) == nil)
+
+        await call.stop()
+        await standalone.stop()
+        await server.stop()
+    }
+
+    @Test(
+        "Deprecated Server.cancelRequest during an in-flight send preserves the originating stream route",
+        .timeLimit(.minutes(1)))
+    @available(*, deprecated, message: "Tests the deprecated Server.cancelRequest shim")
+    func testDeprecatedServerCancelRequestInFlightPreservesOriginatingStream() async throws {
+        actor RequestIDBox {
+            private(set) var id: ID?
+            func set(_ id: ID) { self.id = id }
+        }
+        actor MethodGateTransport: TransportWrapper {
+            nonisolated let wrapped: any Transport
+            private var gatingMethod: String?
+            private var continuation: CheckedContinuation<Void, Never>?
+            private var released = false
+
+            init(_ wrapped: any Transport, gatingMethod: String) {
+                self.wrapped = wrapped
+                self.gatingMethod = gatingMethod
+            }
+
+            var isHeld: Bool { continuation != nil }
+
+            func send(_ data: Data, options: TransportSendOptions) async throws {
+                let method = (try? JSONDecoder().decode(Value.self, from: data))?.objectValue?["method"]?.stringValue
+                if let target = gatingMethod, method == target {
+                    gatingMethod = nil
+                    if !released {
+                        await withCheckedContinuation { continuation = $0 }
+                    }
+                }
+                try await wrapped.send(data, options: options)
+            }
+
+            func release() {
+                released = true
+                continuation?.resume()
+                continuation = nil
+            }
+        }
+
+        let transport = makeStatefulTransport()
+        let gated = MethodGateTransport(transport, gatingMethod: CreateElicitation.name)
+        defer { Task { await gated.release() } }
+        let idBox = RequestIDBox()
+        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        await server.withMethodHandler(CallTool.self) { [weak server] _ in
+            guard let server else { throw MCPError.internalError("The server is gone") }
+            let request = CreateElicitation.request(.form(.init(message: "Confirm?", requestedSchema: .init())))
+            let pendingTask = try await server.send(request)
+            await idBox.set(request.id)
+            _ = try? await pendingTask.value
+            return CallTool.Result(content: [])
+        }
+        try await server.start(transport: gated)
+
+        let initialize =
+            #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"elicitation":{}},"clientInfo":{"name":"c","version":"1"}}}"#
+        let initResponse = await transport.handleRequest(makeStatefulPOSTRequest(body: Data(initialize.utf8)))
+        let sessionID = try #require(initResponse.headers[HTTPHeaderName.sessionID])
+        _ = try await firstMessage(of: initResponse) { $0.objectValue?["result"] != nil }
+        _ = await transport.handleRequest(
+            makeStatefulPOSTRequest(
+                body: Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8), sessionID: sessionID))
+
+        let standalone = SSEMessages()
+        await standalone.read(await transport.handleRequest(makeGETRequest(sessionID: sessionID)))
+        let call = SSEMessages()
+        let body = #"{"jsonrpc":"2.0","id":"call-1","method":"tools/call","params":{"name":"confirm"}}"#
+        await call.read(
+            await transport.handleRequest(makeStatefulPOSTRequest(body: Data(body.utf8), sessionID: sessionID)))
+        try #require(await eventually { await gated.isHeld })
+        try #require(await eventually { await idBox.id != nil })
+        let elicitationID = try #require(await idBox.id)
+
+        // Cancel while CreateElicitation is still in flight, from a detached task with no handler context:
+        // transitions to .withdrawnWhileSending and preserves the originating call-1 stream route.
+        try await Task.detached {
+            try await server.cancelRequest(elicitationID, reason: "in-flight-outside-handler")
+        }.value
+        #expect(await server.pendingWithdrawalCount == 1)
+        #expect(await call.first(method: CancelledNotification.name) == nil)
+        #expect(await standalone.first(method: CancelledNotification.name) == nil)
+
+        await gated.release()
+        #expect(await eventually { await call.methods.contains("result") })
+        #expect(await call.methods == [CreateElicitation.name, CancelledNotification.name, "result"])
+        let elicitationJSONID = try #require(await call.first(method: CreateElicitation.name)?.objectValue?["id"])
+        let cancelled = await call.first(method: CancelledNotification.name)
+        #expect(cancelled?.objectValue?["params"]?.objectValue?["requestId"] == elicitationJSONID)
+        #expect(cancelled?.objectValue?["params"]?.objectValue?["reason"] == .string("in-flight-outside-handler"))
+        #expect(await standalone.first(method: CancelledNotification.name) == nil)
+
+        await call.stop()
+        await standalone.stop()
+        await server.stop()
+    }
+
+    @Test(
+        "Parent-request cancellation routes the elicitation withdrawal to the standalone GET stream",
+        .timeLimit(.minutes(1)))
+    func testParentCancellationRoutesWithdrawalToGetStream() async throws {
+        let transport = makeStatefulTransport()
+        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let handlerCancelled = Flag()
+        await server.withMethodHandler(CallTool.self) { [weak server] _ in
+            guard let server else { throw MCPError.internalError("The server is gone") }
+            do {
+                _ = try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
+            } catch is CancellationError {
+                await handlerCancelled.set()
+                throw CancellationError()
+            }
+            return CallTool.Result(content: [])
+        }
+        try await server.start(transport: transport)
+
+        let initialize =
+            #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"elicitation":{}},"clientInfo":{"name":"c","version":"1"}}}"#
+        let initResponse = await transport.handleRequest(makeStatefulPOSTRequest(body: Data(initialize.utf8)))
+        let sessionID = try #require(initResponse.headers[HTTPHeaderName.sessionID])
+        _ = try await firstMessage(of: initResponse) { $0.objectValue?["result"] != nil }
+        _ = await transport.handleRequest(
+            makeStatefulPOSTRequest(
+                body: Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8), sessionID: sessionID))
+
+        let standalone = SSEMessages()
+        await standalone.read(await transport.handleRequest(makeGETRequest(sessionID: sessionID)))
+        let call = SSEMessages()
+        let body = #"{"jsonrpc":"2.0","id":"call-1","method":"tools/call","params":{"name":"confirm"}}"#
+        await call.read(
+            await transport.handleRequest(makeStatefulPOSTRequest(body: Data(body.utf8), sessionID: sessionID)))
+        #expect(await eventually { await call.first(method: CreateElicitation.name) != nil })
+        let elicitationID = try #require(await call.first(method: CreateElicitation.name)?.objectValue?["id"])
+
+        let cancelBody =
+            #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"call-1","reason":"User cancelled"}}"#
+        let cancelResponse = await transport.handleRequest(
+            makeStatefulPOSTRequest(body: Data(cancelBody.utf8), sessionID: sessionID))
+        #expect(cancelResponse.statusCode == 202)
+
+        #expect(await eventually { await handlerCancelled.isSet })
+        #expect(await eventually { await call.isFinished })
+        #expect(await eventually { await standalone.first(method: CancelledNotification.name) != nil })
+        #expect(await call.methods == [CreateElicitation.name])
+        let withdrawal = await standalone.first(method: CancelledNotification.name)
+        #expect(withdrawal?.objectValue?["params"]?.objectValue?["requestId"] == elicitationID)
+
+        await call.stop()
+        await standalone.stop()
+        await server.stop()
+    }
+
+    @Test(
+        "Parent-request cancellation stores the elicitation withdrawal for GET replay when no GET stream is open",
+        .timeLimit(.minutes(1)))
+    func testParentCancellationReplaysWithdrawalWithoutGetStream() async throws {
+        let transport = makeStatefulTransport()
+        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let handlerCancelled = Flag()
+        await server.withMethodHandler(CallTool.self) { [weak server] _ in
+            guard let server else { throw MCPError.internalError("The server is gone") }
+            do {
+                _ = try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
+            } catch is CancellationError {
+                await handlerCancelled.set()
+                throw CancellationError()
+            }
+            return CallTool.Result(content: [])
+        }
+        try await server.start(transport: transport)
+
+        let initialize =
+            #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"elicitation":{}},"clientInfo":{"name":"c","version":"1"}}}"#
+        let initResponse = await transport.handleRequest(makeStatefulPOSTRequest(body: Data(initialize.utf8)))
+        let sessionID = try #require(initResponse.headers[HTTPHeaderName.sessionID])
+        _ = try await firstMessage(of: initResponse) { $0.objectValue?["result"] != nil }
+        _ = await transport.handleRequest(
+            makeStatefulPOSTRequest(
+                body: Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8), sessionID: sessionID))
+
+        // Open a GET stream only long enough to obtain its priming event ID, then disconnect it.
+        let initialGet = SSEMessages()
+        await initialGet.read(await transport.handleRequest(makeGETRequest(sessionID: sessionID)))
+        #expect(await eventually { await initialGet.firstEventID != nil })
+        let primingID = try #require(await initialGet.firstEventID)
+        await initialGet.stop()
+        #expect(await eventually { await initialGet.isFinished })
+
+        let call = SSEMessages()
+        let body = #"{"jsonrpc":"2.0","id":"call-1","method":"tools/call","params":{"name":"confirm"}}"#
+        await call.read(
+            await transport.handleRequest(makeStatefulPOSTRequest(body: Data(body.utf8), sessionID: sessionID)))
+        #expect(await eventually { await call.first(method: CreateElicitation.name) != nil })
+        let elicitationID = try #require(await call.first(method: CreateElicitation.name)?.objectValue?["id"])
+
+        let cancelBody =
+            #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"call-1","reason":"User cancelled"}}"#
+        let cancelResponse = await transport.handleRequest(
+            makeStatefulPOSTRequest(body: Data(cancelBody.utf8), sessionID: sessionID))
+        #expect(cancelResponse.statusCode == 202)
+
+        #expect(await eventually { await handlerCancelled.isSet })
+        #expect(await eventually { await call.isFinished })
+        #expect(await eventually { await transport.storedEventIDs.contains { $0.hasPrefix("g_") } })
+        #expect(await initialGet.messages.isEmpty)
+        #expect(await call.methods == [CreateElicitation.name])
+
+        // Reconnect GET with Last-Event-ID and verify the withdrawal is replayed.
+        let resumedResponse = await transport.handleRequest(
+            makeGETRequest(sessionID: sessionID, lastEventID: primingID))
+        #expect(resumedResponse.statusCode == 200)
+        let resumed = SSEMessages()
+        await resumed.read(resumedResponse)
+        #expect(await eventually { await resumed.first(method: CancelledNotification.name) != nil })
+        let withdrawal = await resumed.first(method: CancelledNotification.name)
+        #expect(withdrawal?.objectValue?["params"]?.objectValue?["requestId"] == elicitationID)
+
+        await call.stop()
+        await resumed.stop()
+        await server.stop()
+    }
+
     @Test("A request with a result or an error is accepted and reaches the server only when it reads as a response")
     func testRequestWithAnswerReachesServerAsResponseOnly() async throws {
         let transport = makeStatefulTransport()
@@ -1921,6 +2451,132 @@ struct StatefulHTTPServerTransportTests {
 
 @Suite("StatelessHTTPServerTransport Tests")
 struct StatelessHTTPServerTransportTests {
+
+    @Test(
+        "A request to the client withdrawn from outside its handler is cancelled on the handler's stream",
+        .timeLimit(.minutes(1)))
+    func testWithdrawalFollowsTheHandlersStream() async throws {
+        let transport = makeStatelessTransport()
+        let held = HeldElicitation()
+        let server = await HeldElicitation.makeServer(holding: held)
+        try await server.start(transport: transport)
+
+        // A handshake tools/call, served without a session.
+        let call = SSEMessages()
+        let body = #"{"jsonrpc":"2.0","id":"call-1","method":"tools/call","params":{"name":"confirm"}}"#
+        let request = HTTPRequest(
+            method: "POST",
+            headers: ["Content-Type": "application/json", "Accept": "application/json, text/event-stream"],
+            body: Data(body.utf8))
+        await call.read(await transport.handleRequest(request))
+        #expect(await eventually { await call.first(method: CreateElicitation.name) != nil })
+        let elicitationID = try #require(await call.first(method: CreateElicitation.name)?.objectValue?["id"])
+        #expect(await eventually { await held.isHeld })
+
+        // The test task handles no client request: without the request's own
+        // route, the transport drops the withdrawal.
+        await held.cancel()
+        #expect(await eventually { await call.methods.contains("result") })
+        #expect(await call.methods == [CreateElicitation.name, CancelledNotification.name, "result"])
+        let cancelled = await call.first(method: CancelledNotification.name)
+        #expect(cancelled?.objectValue?["params"]?.objectValue?["requestId"] == elicitationID)
+
+        await call.stop()
+        await server.stop()
+    }
+
+    @Test(
+        "Delayed withdrawal send finishes on the handler's stream before the parent response closes it",
+        .timeLimit(.minutes(1)))
+    func testDelayedWithdrawalPrecedesParentResponse() async throws {
+        let transport = makeStatelessTransport()
+        let gated = GatedSendTransport(transport, gatingMethod: CancelledNotification.name)
+        defer { Task { await gated.release() } }
+        let held = HeldElicitation()
+        let server = await HeldElicitation.makeServer(holding: held)
+        try await server.start(transport: gated)
+
+        let call = SSEMessages()
+        let body = #"{"jsonrpc":"2.0","id":"call-1","method":"tools/call","params":{"name":"confirm"}}"#
+        let request = HTTPRequest(
+            method: "POST",
+            headers: ["Content-Type": "application/json", "Accept": "application/json, text/event-stream"],
+            body: Data(body.utf8))
+        await call.read(await transport.handleRequest(request))
+        #expect(await eventually { await call.first(method: CreateElicitation.name) != nil })
+        let elicitationID = try #require(await call.first(method: CreateElicitation.name)?.objectValue?["id"])
+        #expect(await eventually { await held.isHeld })
+
+        await held.cancel()
+        try #require(await eventually { await gated.isHeld })
+
+        // A ping completes while notifications/cancelled is held at the gate:
+        // the tools/call handler must not have sent its result and closed the exchange.
+        let pingRequest = HTTPRequest(
+            method: "POST",
+            headers: ["Content-Type": "application/json", "Accept": "application/json, text/event-stream"],
+            body: Data(#"{"jsonrpc":"2.0","id":"sync-ping","method":"ping"}"#.utf8))
+        let pingResponse = await transport.handleRequest(pingRequest)
+        #expect(pingResponse.statusCode == 200)
+        #expect(await call.methods == [CreateElicitation.name])
+
+        await gated.release()
+        #expect(await eventually { await call.methods.contains("result") })
+        #expect(await call.methods == [CreateElicitation.name, CancelledNotification.name, "result"])
+        let cancelled = await call.first(method: CancelledNotification.name)
+        #expect(cancelled?.objectValue?["params"]?.objectValue?["requestId"] == elicitationID)
+
+        await call.stop()
+        await server.stop()
+    }
+
+    @Test(
+        "Parent-request cancellation cancels the handler with CancellationError and drops the withdrawal cleanly",
+        .timeLimit(.minutes(1)))
+    func testParentCancellationCancelsHandlerAndDropsWithdrawal() async throws {
+        let transport = makeStatelessTransport()
+        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let handlerCancelled = Flag()
+        await server.withMethodHandler(CallTool.self) { [weak server] _ in
+            guard let server else { throw MCPError.internalError("The server is gone") }
+            do {
+                _ = try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
+            } catch is CancellationError {
+                await handlerCancelled.set()
+                throw CancellationError()
+            }
+            return CallTool.Result(content: [])
+        }
+        try await server.start(transport: transport)
+
+        let headers = [
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "Authorization": "Bearer test-token",
+        ]
+        let call = SSEMessages()
+        let body = #"{"jsonrpc":"2.0","id":"call-1","method":"tools/call","params":{"name":"confirm"}}"#
+        await call.read(await transport.handleRequest(HTTPRequest(method: "POST", headers: headers, body: Data(body.utf8))))
+        #expect(await eventually { await call.first(method: CreateElicitation.name) != nil })
+
+        let cancelBody =
+            #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"call-1","reason":"User cancelled"}}"#
+        let cancelResponse = await transport.handleRequest(
+            HTTPRequest(method: "POST", headers: headers, body: Data(cancelBody.utf8)))
+        #expect(cancelResponse.statusCode == 202)
+
+        #expect(await eventually { await handlerCancelled.isSet })
+        #expect(await eventually { await call.isFinished })
+        #expect(await call.methods == [CreateElicitation.name])
+
+        // The transport and server remain healthy after dropping the withdrawal.
+        let pingResponse = await transport.handleRequest(
+            HTTPRequest(method: "POST", headers: headers, body: Data(#"{"jsonrpc":"2.0","id":"after","method":"ping"}"#.utf8)))
+        #expect(pingResponse.statusCode == 200)
+
+        await call.stop()
+        await server.stop()
+    }
 
     // MARK: - Lifecycle
 

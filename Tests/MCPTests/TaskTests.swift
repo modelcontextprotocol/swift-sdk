@@ -159,6 +159,24 @@ struct TaskWireTests {
         #expect(v2.lastUpdatedAt == "x")
     }
 
+    @Test("A task decoded from the 2025-11-25 form equals the same task built in code")
+    func equalityIgnoresGeneration() throws {
+        let decodedV1 = try decoded(
+            TaskSnapshot.self,
+            #"{"taskId":"t","status":"working","createdAt":"2026-09-21T14:13:20Z","ttl":1000}"#)
+        let built = TaskSnapshot(
+            taskId: "t", status: .working, createdAt: "2026-09-21T14:13:20Z",
+            lastUpdatedAt: "2026-09-21T14:13:20Z", ttlMs: 1000)
+        #expect(decodedV1.generation == .v1)
+        #expect(built.generation == .v2)
+        #expect(decodedV1 == built)
+        #expect(decodedV1.hashValue == built.hashValue)
+        #expect(Set([decodedV1, built, built.shaped(as: .v1)]).count == 1)
+        // The form still selects the encoding.
+        #expect(try encoded(decodedV1).objectValue?["ttl"] == 1000)
+        #expect(try encoded(built).objectValue?["ttlMs"] == 1000)
+    }
+
     @Test("The result that creates a task: flat at 2026-07-28, nested at 2025-11-25")
     func createTaskResult() throws {
         let v2 = CallTool.Result.creating(record().snapshot(detailed: false))

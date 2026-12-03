@@ -147,7 +147,7 @@ let http = HTTPClientTransport(endpoint: URL(string: "http://localhost:8080/mcp"
 
 ### Strict mode
 
-With `strict: true`, `listTools`, `callTool`, `listPrompts`, `getPrompt`, `listResources`, `listResourceTemplates`, `readResource`, `subscribeToResource`, `unsubscribeFromResource` (2025-11-25 only), `setLoggingLevel` and both `complete` methods check `serverCapabilities` first. When the capability is missing they throw `MCPError.methodNotFound` without sending anything; before `connect` the detail is "Server capabilities not initialized". The default configuration sends the request and lets the server answer.
+With `strict: true`, `listTools`, `callTool`, `listPrompts`, `getPrompt`, `listResources`, `listResourceTemplates`, `readResource`, `subscribeToResource`, `unsubscribeFromResource` (2025-11-25 only), `setLoggingLevel` and both `complete` methods check `serverCapabilities` first. They throw `MCPError.methodNotFound` without sending anything when the capability is missing, and for resource subscriptions when `resources.subscribe` isn't `true`; before `connect` the detail is "Server capabilities not initialized". The default configuration sends the request and lets the server answer.
 
 ```swift
 let client = Client(
@@ -887,16 +887,16 @@ await client.onNotification(ResourceUpdatedNotification.self) { message in
 }
 // resources/subscribe at 2025-11-25; a listen stream per URI at 2026-07-28.
 try await client.subscribeToResource(uri: "file:///notes.txt")
-let subscribed = await client.subscribedResourceURIs  // 2026-07-28 streams only
+let subscribed = await client.subscribedResourceURIs  // ["file:///notes.txt"]
 // ...
 try await client.unsubscribeFromResource(uri: "file:///notes.txt")
 ```
 
 | | 2025-11-25 | 2026-07-28 |
 |---|---|---|
-| `subscribeToResource(uri:)` | Sends `resources/subscribe` | Adds the URI to the background listen stream and waits for the acknowledgement of a stream that names it; does nothing if the URI is already subscribed |
-| `unsubscribeFromResource(uri:)` | Sends `resources/unsubscribe` | Replaces the stream with one without the URI; updates may arrive until the replacement is acknowledged; does nothing if the URI is not subscribed |
-| `subscribedResourceURIs` | Always empty | The subscribed URIs the open stream serves |
+| `subscribeToResource(uri:)` | Sends `resources/subscribe` on every call, also for a subscribed URI | Adds the URI to the background listen stream and waits for the acknowledgement of a stream that names it; does nothing if the URI is already subscribed |
+| `unsubscribeFromResource(uri:)` | Sends `resources/unsubscribe` on every call, also for a URI that is not subscribed | Replaces the stream with one without the URI; updates may arrive until the replacement is acknowledged; does nothing if the URI is not subscribed |
+| `subscribedResourceURIs` | The URIs whose `resources/subscribe` succeeded and that were not unsubscribed; a failed `resources/unsubscribe` keeps its URI | The subscribed URIs the open stream serves |
 
 At 2026-07-28, `subscribeToResource` throws `invalidRequest("The server does not send updates for <uri>")` when the server's acknowledgement omits the URI, and the error that kept the stream from opening otherwise. When the server ends the stream, `subscribedResourceURIs` is empty until the client reopens it after the backoff delay; subscribing again reopens it at once. When the stream fails, the subscriptions are kept and the client reopens the stream for them; only a `subscribeToResource` call still waiting for its acknowledgement fails when that reopening fails. Cancelling the task that waits in `subscribeToResource` ends the call with `CancellationError` and drops the URI again when that call added it. After `disconnect()`, `subscribeToResource` throws.
 
@@ -974,28 +974,27 @@ let content = try await client.callTool(
 
 ## Batching
 
-`withBatch(body:)` sends several requests as one JSON-RPC array. `Batch.addRequest(_:)` returns a `Task` for each result; the batch is sent when the closure returns.
+`withBatch(isolation:body:)` sends several requests as one JSON-RPC array and returns the value of its closure. `Batch.addRequest(_:)` returns a `Task` for each result; the batch is sent when the closure returns. The closure runs on the caller's actor, so it can also assign to local variables. Await the tasks after `withBatch` returns: nothing is sent while the closure runs.
 
 ```swift
-// withBatch's closure is @Sendable, so collect the tasks in an actor.
-let collected = TaskCollector<CallTool.Result>()
-try await client.withBatch { batch in
+let tasks = try await client.withBatch { batch in
+    var tasks: [Task<CallTool.Result, Error>] = []
     for word in ["one", "two", "three"] {
-        let task = try await batch.addRequest(
-            CallTool.request(.init(name: "echo", arguments: ["text": .string(word)])))
-        await collected.append(task)
+        tasks.append(try await batch.addRequest(
+            CallTool.request(.init(name: "echo", arguments: ["text": .string(word)]))))
     }
+    return tasks
 }
 // The batch is sent when the closure returns; await each result.
 var results: [CallTool.Result] = []
-for task in await collected.tasks {
+for task in tasks {
     results.append(try await task.value)
 }
 ```
 
-JSON-RPC batching was removed from the specification in 2025-06-18. Use it only with peers that accept batches; an SDK server does. Each request gets what `send(_:)` adds: the 2026-07-28 `_meta` envelope, the header parameters and the multi round-trip loop. On a stateless connection the requests are sent one by one, because each 2026-07-28 request carries its own HTTP headers. A request cancelled with `cancelRequest(_:reason:)` before the batch is sent is left out. When the closure throws, the requests it added fail with the same error and nothing is sent.
+JSON-RPC batching is part of MCP 2025-03-26 only; 2025-06-18 removed it. Use it only with peers that accept batches: an SDK `Server` on a stream transport (stdio, network, in-memory) does, but the SDK's HTTP server transports answer a JSON array with HTTP 400. Each request gets what `send(_:)` adds: the 2026-07-28 `_meta` envelope, the header parameters and the multi round-trip loop. On a stateless connection the requests are sent one by one, because each 2026-07-28 request carries its own HTTP headers. A request cancelled with `cancelRequest(_:reason:)` before the batch is sent is left out. When the closure throws, the requests it added fail with the same error and nothing is sent.
 
-`withBatch` throws `internalError("Client connection not initialized")` when not connected. An empty batch sends nothing.
+`withBatch` throws `internalError("Client connection not initialized")` when not connected. An empty batch sends nothing. A `Batch` is valid only while the closure runs: `addRequest(_:)` throws `internalError` after `withBatch` returns.
 
 ## Capabilities and extensions
 

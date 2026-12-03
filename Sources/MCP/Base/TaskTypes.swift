@@ -27,6 +27,18 @@ enum TaskGeneration: Hashable, Sendable {
     case v2
 }
 
+/// Stores a value that takes no part in the equality and hash of the type
+/// that holds it.
+@propertyWrapper
+struct EqualityIgnored<Value: Sendable>: Hashable, Sendable {
+    var wrappedValue: Value
+
+    init(wrappedValue: Value) { self.wrappedValue = wrappedValue }
+
+    static func == (lhs: Self, rhs: Self) -> Bool { true }
+    func hash(into hasher: inout Hasher) {}
+}
+
 /// The state of a task.
 ///
 /// Open to values this SDK does not know, so a peer's new status does not
@@ -177,8 +189,9 @@ public struct TaskSnapshot: Hashable, Sendable {
     /// Metadata.
     public var _meta: Metadata?
 
-    /// The form the task is encoded in.
-    var generation: TaskGeneration
+    /// The form the task is encoded in. Not part of equality: it doesn't
+    /// change what the task is.
+    @EqualityIgnored var generation: TaskGeneration
 
     /// Creates a task in its 2026-07-28 form.
     public init(

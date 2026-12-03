@@ -493,3 +493,48 @@ struct ResultTypeAndCacheTests {
         #expect(ResultType.complete.rawValue == "complete")
     }
 }
+
+@Suite("Icon Tests")
+struct IconTests {
+    @Test("An icon with an unknown theme decodes with no theme")
+    func unknownTheme() throws {
+        let icon = try decode(
+            Icon.self, ["src": "https://example.com/i.png", "sizes": ["48x48"], "theme": "high-contrast"])
+        #expect(icon == Icon(src: "https://example.com/i.png", sizes: ["48x48"]))
+        let encoded = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(icon))
+        #expect(encoded == ["src": "https://example.com/i.png", "sizes": ["48x48"]])
+    }
+
+    @Test("tools/list with an unknown icon theme decodes every tool")
+    func listWithUnknownTheme() throws {
+        let data = Data(
+            #"""
+            {"tools":[
+              {"name":"a","inputSchema":{"type":"object"},
+               "icons":[{"src":"https://example.com/a.png","theme":"high-contrast"}]},
+              {"name":"b","inputSchema":{"type":"object"},
+               "icons":[{"src":"https://example.com/b.png","theme":"dark"}]}
+            ]}
+            """#.utf8)
+        let result = try JSONDecoder().decode(ListTools.Result.self, from: data)
+        #expect(result.tools.map(\.name) == ["a", "b"])
+        #expect(result.tools.first?.icons == [Icon(src: "https://example.com/a.png")])
+        #expect(result.tools.last?.icons == [Icon(src: "https://example.com/b.png", theme: .dark)])
+    }
+
+    @Test("An icon theme that isn't a string fails")
+    func nonStringTheme() {
+        #expect(throws: DecodingError.self) {
+            try decode(Icon.self, ["src": "https://example.com/i.png", "theme": 1])
+        }
+    }
+
+    @Test("An icon encodes its theme")
+    func encodesTheme() throws {
+        let icon = Icon(src: "https://example.com/i.png", mimeType: "image/png", theme: .dark)
+        expectWire(
+            try Value(icon),
+            matches: ["src": "https://example.com/i.png", "mimeType": "image/png", "theme": "dark"])
+        expectWireLacks(try Value(Icon(src: "https://example.com/i.png")), "theme", "mimeType", "sizes")
+    }
+}

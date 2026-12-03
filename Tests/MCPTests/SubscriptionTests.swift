@@ -546,6 +546,78 @@ struct SubscriptionTests {
         #expect(await eventually { await server.openSubscriptionCount == 0 })
     }
 
+    @Test("subscribedResourceURIs lists handshake subscriptions until unsubscribe or disconnect")
+    func testHandshakeSubscribedResourceURIs() async throws {
+        let server = makeListenServer()
+        await server.withMethodHandler(ResourceSubscribe.self) { _ in Empty() }
+        await server.withMethodHandler(ResourceUnsubscribe.self) { _ in Empty() }
+        let client = try await connect(server, mode: .handshake)
+        defer { Task { await server.stop() } }
+
+        try await client.subscribeToResource(uri: "test://a")
+        #expect(await client.subscribedResourceURIs == ["test://a"])
+        try await client.unsubscribeFromResource(uri: "test://a")
+        #expect(await client.subscribedResourceURIs.isEmpty)
+
+        try await client.subscribeToResource(uri: "test://a")
+        #expect(await client.subscribedResourceURIs == ["test://a"])
+        await client.disconnect()
+        #expect(await client.subscribedResourceURIs.isEmpty)
+    }
+
+    @Test("Handshake subscriptions keep canonically equivalent URIs distinct")
+    func testHandshakeSubscriptionsMatchExactScalars() async throws {
+        let server = makeListenServer()
+        await server.withMethodHandler(ResourceSubscribe.self) { _ in Empty() }
+        await server.withMethodHandler(ResourceUnsubscribe.self) { _ in Empty() }
+        let client = try await connect(server, mode: .handshake)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        let precomposed = "test://caf\u{E9}"
+        let decomposed = "test://cafe\u{301}"
+        #expect(precomposed == decomposed)
+        #expect(!precomposed.isExactly(decomposed))
+
+        try await client.subscribeToResource(uri: precomposed)
+        try await client.subscribeToResource(uri: decomposed)
+        // Set<String> merges canonically equivalent spellings into one entry while both stay subscribed.
+        #expect(await client.subscribedResourceURIs.count == 1)
+        // Unsubscribing the decomposed spelling must leave the precomposed subscription listed.
+        try await client.unsubscribeFromResource(uri: decomposed)
+        let remaining = try #require(await client.subscribedResourceURIs.first)
+        #expect(await client.subscribedResourceURIs.count == 1)
+        #expect(remaining.isExactly(precomposed))
+
+        // Unsubscribing a non-matching canonical spelling again still leaves precomposed listed.
+        try await client.unsubscribeFromResource(uri: decomposed)
+        #expect(await client.subscribedResourceURIs.count == 1)
+
+        try await client.unsubscribeFromResource(uri: precomposed)
+        #expect(await client.subscribedResourceURIs.isEmpty)
+    }
+
+    @Test("A refused resources/subscribe isn't listed, and a refused resources/unsubscribe keeps its URI")
+    func testHandshakeRefusedSubscription() async throws {
+        let server = makeListenServer()
+        await server.withMethodHandler(ResourceSubscribe.self) { params in
+            guard params.uri == "test://a" else { throw MCPError.invalidParams("No resource at \(params.uri)") }
+            return Empty()
+        }
+        await server.withMethodHandler(ResourceUnsubscribe.self) { _ in
+            throw MCPError.internalError("Unsubscribe failed")
+        }
+        let client = try await connect(server, mode: .handshake)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        await #expect(throws: MCPError.self) { try await client.subscribeToResource(uri: "test://b") }
+        #expect(await client.subscribedResourceURIs.isEmpty)
+
+        try await client.subscribeToResource(uri: "test://a")
+        // The server still sends updates for a URI it failed to unsubscribe.
+        await #expect(throws: MCPError.self) { try await client.unsubscribeFromResource(uri: "test://a") }
+        #expect(await client.subscribedResourceURIs == ["test://a"])
+    }
+
     @Test("A replacement stream that fails to open leaves the working stream open")
     func testFailedReplacementKeepsStream() async throws {
         let server = makeListenServer()
@@ -856,6 +928,12 @@ struct SubscriptionTests {
         #expect(await eventually { await server.openSubscriptionCount == 0 })
         await #expect {
             _ = try await client.listen(.init(resourceSubscriptions: ["test://a", "test://b", "test://c"]))
+        } throws: { error in
+            (error as? MCPError)?.code == -32602
+        }
+        // The same limit applies to task IDs, separately.
+        await #expect {
+            _ = try await client.listen(.init(taskIds: ["t1", "t2", "t3"]))
         } throws: { error in
             (error as? MCPError)?.code == -32602
         }

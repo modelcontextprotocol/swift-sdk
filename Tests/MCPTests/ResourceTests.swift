@@ -158,6 +158,18 @@ struct ResourceTests {
         #expect(params.uri == "file://test.txt")
     }
 
+    @Test("resources/subscribe and resources/unsubscribe parameters encode as the uri alone")
+    func testSubscriptionParametersWire() throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let subscribe = try encoder.encode(ResourceSubscribe.Parameters(uri: "test://a"))
+        let unsubscribe = try encoder.encode(ResourceUnsubscribe.Parameters(uri: "test://a"))
+        #expect(String(decoding: subscribe, as: UTF8.self) == #"{"uri":"test://a"}"#)
+        #expect(String(decoding: unsubscribe, as: UTF8.self) == #"{"uri":"test://a"}"#)
+        let decoded = try JSONDecoder().decode(ResourceUnsubscribe.Parameters.self, from: unsubscribe)
+        #expect(decoded == ResourceUnsubscribe.Parameters(uri: "test://a"))
+    }
+
     @Test("ResourceUpdatedNotification parameters validation")
     func testResourceUpdatedNotification() throws {
         let params = ResourceUpdatedNotification.Parameters(uri: "file://test.txt")

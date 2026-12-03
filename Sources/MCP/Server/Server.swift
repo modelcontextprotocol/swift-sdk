@@ -51,8 +51,9 @@ public actor Server {
         /// streams are refused with -32600.
         public var maxSubscriptionStreams: Int
 
-        /// The most resource URIs one `subscriptions/listen` stream may name.
-        /// A stream that names more is refused with -32602.
+        /// The most resource URIs, and separately the most task IDs, that one
+        /// `subscriptions/listen` stream may name. A stream that names more
+        /// of either is refused with -32602.
         public var maxResourceSubscriptions: Int
 
         /// Creates a server configuration.
@@ -132,14 +133,37 @@ public actor Server {
 
     /// Server capabilities
     public struct Capabilities: Hashable, Codable, Sendable {
-        /// Resources capabilities
+        /// The `resources` capability: the server serves resources.
+        ///
+        /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#capabilities
         public struct Resources: Hashable, Codable, Sendable {
-            /// Whether the resource can be subscribed to
+            /// Whether the server sends `notifications/resources/updated` for
+            /// the resources a client subscribes to.
+            ///
+            /// With `true`, clients can call `resources/subscribe` (handshake)
+            /// or name resource URIs in a `subscriptions/listen` filter
+            /// (2026-07-28). With `nil` or `false`, the server does not
+            /// support subscriptions, and a listen stream honors no resource
+            /// URIs. Declaring the flag does not send anything: call
+            /// ``Server/notify(_:)`` when a resource changes.
             public var subscribe: Bool?
-            /// Whether the list of resources has changed
+            /// Whether the server sends `notifications/resources/list_changed`
+            /// when the list of resources changes.
+            ///
+            /// Declaring the flag does not send anything: call
+            /// ``Server/notify(_:)`` after each change. A
+            /// `subscriptions/listen` stream carries the notification only
+            /// when this is `true`; `nil` or `false` means the server does not
+            /// send it.
             public var listChanged: Bool?
 
             /// Creates the `resources` capability.
+            ///
+            /// - Parameters:
+            ///   - subscribe: Whether the server sends
+            ///     `notifications/resources/updated` for subscribed resources.
+            ///   - listChanged: Whether the server sends
+            ///     `notifications/resources/list_changed`.
             public init(
                 subscribe: Bool? = nil,
                 listChanged: Bool? = nil
@@ -149,23 +173,43 @@ public actor Server {
             }
         }
 
-        /// Tools capabilities
+        /// The `tools` capability: the server serves tools.
         public struct Tools: Hashable, Codable, Sendable {
-            /// Whether the server notifies clients when tools change
+            /// Whether the server sends `notifications/tools/list_changed`
+            /// when the list of tools changes.
+            ///
+            /// Declaring the flag does not send anything: call
+            /// ``Server/notify(_:)`` after each change. A
+            /// `subscriptions/listen` stream carries the notification only
+            /// when this is `true`; `nil` or `false` means the server does not
+            /// send it.
             public var listChanged: Bool?
 
             /// Creates the `tools` capability.
+            ///
+            /// - Parameter listChanged: Whether the server sends
+            ///   `notifications/tools/list_changed`.
             public init(listChanged: Bool? = nil) {
                 self.listChanged = listChanged
             }
         }
 
-        /// Prompts capabilities
+        /// The `prompts` capability: the server serves prompts.
         public struct Prompts: Hashable, Codable, Sendable {
-            /// Whether the server notifies clients when prompts change
+            /// Whether the server sends `notifications/prompts/list_changed`
+            /// when the list of prompts changes.
+            ///
+            /// Declaring the flag does not send anything: call
+            /// ``Server/notify(_:)`` after each change. A
+            /// `subscriptions/listen` stream carries the notification only
+            /// when this is `true`; `nil` or `false` means the server does not
+            /// send it.
             public var listChanged: Bool?
 
             /// Creates the `prompts` capability.
+            ///
+            /// - Parameter listChanged: Whether the server sends
+            ///   `notifications/prompts/list_changed`.
             public init(listChanged: Bool? = nil) {
                 self.listChanged = listChanged
             }
@@ -349,12 +393,30 @@ public actor Server {
     /// `notifications/tasks/status`, with when each task expires.
     private var notifiedTasks: [String: (status: TaskStatus, expiresAt: Date?)] = [:]
 
-    /// Pending requests sent to the client, awaiting responses
-    private var pendingRequests: [ID: AnyPendingRequest] = [:]
-    /// Requests to the client that `send` created but has not registered in
-    /// `pendingRequests` yet. Removing an id withdraws the request before it
-    /// is sent.
-    private var unsentRequests: Set<ID> = []
+    /// Pending requests sent to the client, awaiting responses, paired with the
+    /// originating client request ID so withdrawals and deprecated `cancelRequest`
+    /// route on the same stream.
+    private var pendingRequests: [ID: (pending: AnyPendingRequest, relatedRequestID: ID?)] = [:]
+    /// Lifecycle phase of a server-to-client request before its initial
+    /// `connection.send` completes. Keeping these phases in one map ensures
+    /// `send`, `withdraw`, and `stop()` stay consistent.
+    private enum OutgoingRequestPhase {
+        /// Created by `send(_:)` but not yet registered in `pendingRequests`.
+        case unsent
+        /// Initial `connection.send` is in flight; registered in
+        /// `pendingRequests` unless the client already answered before send returned.
+        case sending
+        /// Withdrawn while `connection.send` was in flight; its withdrawal
+        /// notification and caller resume wait until that send completes.
+        case withdrawnWhileSending(pending: AnyPendingRequest, relatedRequestID: ID?, reason: String?)
+    }
+    private var outgoingRequestPhases: [ID: OutgoingRequestPhase] = [:]
+    /// Server-to-client send tasks currently running their send or post-send cleanup (for tests).
+    private(set) var inFlightSendCount = 0
+    /// Completed `withdraw(_:relatedTo:reason:)` calls (for tests).
+    private(set) var completedWithdrawalCount = 0
+    /// Optional hook run before `send(_:)` registers a request (for tests).
+    private var beforeRegisteringOutgoingRequest: (@Sendable () async -> Void)?
     /// Incremented by ``stop()``. Work started for a connection that `stop()`
     /// ended carries the old value: a request received on it is not answered,
     /// and a request to its client that was not sent yet is not sent.
@@ -794,9 +856,15 @@ public actor Server {
         // fails when it would register.
         let pendingRequestsToCancel = self.pendingRequests
         self.pendingRequests = [:]
-        unsentRequests.removeAll()
-        for (_, request) in pendingRequestsToCancel {
-            request.resume(throwing: MCPError.internalError("Server disconnected"))
+        let phasesToCancel = self.outgoingRequestPhases
+        self.outgoingRequestPhases = [:]
+        for (_, entry) in pendingRequestsToCancel {
+            entry.pending.resume(throwing: MCPError.internalError("Server disconnected"))
+        }
+        for (_, phase) in phasesToCancel {
+            if case .withdrawnWhileSending(let pending, _, _) = phase {
+                pending.resume(throwing: CancellationError())
+            }
         }
 
         // The handshake belongs to the connection: after a restart the next
@@ -1584,16 +1652,57 @@ public actor Server {
     /// cancellation withdraws the request.
     private func ask<M: Method>(_ request: Request<M>) async throws -> M.Result {
         try Task.checkCancellation()
+        let relatedRequestID = Server.currentHandlerContext?.id
         let task = try send(request)
         do {
-            return try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: {
-                Task { await self.withdraw(request.id) }
-            }
+            return try await result(
+                of: task, withdrawing: request.id, relatedTo: relatedRequestID,
+                reason: "The request that needed this input was cancelled")
         } catch let error as MCPError where !Self.isConnectionFailure(error) {
             throw MCPError.internalError("The client failed \(request.method): \(error.localizedDescription)")
         }
+    }
+
+    /// Sends a request to the client and waits for its result. Cancelling the
+    /// caller withdraws the request: the client gets `notifications/cancelled`.
+    private func sendAndAwait<M: Method>(_ request: Request<M>, cancellationReason: String) async throws -> M.Result {
+        try Task.checkCancellation()
+        let relatedRequestID = Server.currentHandlerContext?.id
+        return try await result(
+            of: send(request), withdrawing: request.id, relatedTo: relatedRequestID, reason: cancellationReason)
+    }
+
+    /// Waits for the result of the request `id` names; cancelling the caller
+    /// withdraws the request. `relatedRequestID` is the client request the
+    /// request was sent for, as `send(_:)` routes it: the withdrawal takes the
+    /// same route, whichever task cancels the caller.
+    func result<R: Sendable>(
+        of task: Task<R, Error>, withdrawing id: ID, relatedTo relatedRequestID: ID?, reason: String
+    ) async throws -> R {
+        try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            Task { await self.withdraw(id, relatedTo: relatedRequestID, reason: reason) }
+        }
+    }
+
+    /// Withdrawn server-to-client requests waiting for their initial send to finish (for tests).
+    var pendingWithdrawalCount: Int {
+        outgoingRequestPhases.values.reduce(into: 0) { count, phase in
+            if case .withdrawnWhileSending = phase { count += 1 }
+        }
+    }
+
+    /// Server-to-client requests created by `send(_:)` and not yet registered (for tests).
+    var unsentRequestCount: Int {
+        outgoingRequestPhases.values.reduce(into: 0) { count, phase in
+            if case .unsent = phase { count += 1 }
+        }
+    }
+
+    /// Installs a test hook that runs just before `send(_:)` registers a request.
+    func setBeforeRegisteringOutgoingRequest(_ hook: (@Sendable () async -> Void)?) {
+        beforeRegisteringOutgoingRequest = hook
     }
 
     /// Whether `error` is the transport's, not the client's answer.
@@ -1604,17 +1713,47 @@ public actor Server {
         }
     }
 
-    /// Ends a bridged request whose carrier was cancelled, and tells the
-    /// client. A request not sent yet is not sent at all.
-    private func withdraw(_ id: ID) async {
-        guard let pending = removePendingResponse(id: id) else {
-            unsentRequests.remove(id)
+    /// The `reason` of the `notifications/cancelled` that withdraws a request
+    /// whose caller was cancelled.
+    private static let stoppedWaitingReason = "The server stopped waiting for the response"
+
+    /// Ends a request to the client whose caller was cancelled, and tells the
+    /// client. A request not sent yet is not sent at all; one whose initial
+    /// `connection.send` is still in flight is withdrawn once that send
+    /// finishes. The awaiting caller resumes only after the withdrawal send
+    /// returns, so a handler catching `CancellationError` cannot close the
+    /// parent stream first. The notification goes with `relatedRequestID`, the
+    /// route of the request it withdraws.
+    private func withdraw(_ id: ID, relatedTo relatedRequestID: ID?, reason: String) async {
+        defer { completedWithdrawalCount += 1 }
+        guard let pending = removePendingResponse(id: id)?.pending else {
+            if case .unsent = outgoingRequestPhases[id] {
+                outgoingRequestPhases.removeValue(forKey: id)
+            }
             return
         }
-        pending.resume(throwing: CancellationError())
-        try? await notify(
-            CancelledNotification.message(
-                .init(requestId: id, reason: "The request that needed this input was cancelled")))
+        if case .sending = outgoingRequestPhases[id] {
+            outgoingRequestPhases[id] = .withdrawnWhileSending(
+                pending: pending, relatedRequestID: relatedRequestID, reason: reason)
+            return
+        }
+        defer { pending.resume(throwing: CancellationError()) }
+        guard let connection else { return }
+        await sendWithdrawal(id: id, relatedTo: relatedRequestID, reason: reason, on: connection)
+    }
+
+    /// Sends `notifications/cancelled` for `id` on `connection`, logging any
+    /// send failure at debug level.
+    private func sendWithdrawal(
+        id: ID, relatedTo relatedRequestID: ID?, reason: String?, on connection: any Transport
+    ) async {
+        do {
+            let cancelled = CancelledNotification.message(.init(requestId: id, reason: reason))
+            try await connection.send(
+                encoder.encode(cancelled), options: TransportSendOptions(relatedRequestID: relatedRequestID))
+        } catch {
+            logger?.debug("Withdrawal not sent", metadata: ["requestId": "\(id)", "error": "\(error)"])
+        }
     }
 
     /// Register a notification handler
@@ -1884,7 +2023,7 @@ public actor Server {
     }
 
     /// Send a request to the client and return a Task for the response
-    private func send<M: Method>(_ request: Request<M>) throws -> Task<M.Result, Error> {
+    func send<M: Method>(_ request: Request<M>) throws -> Task<M.Result, Error> {
         guard let connection = connection else {
             throw MCPError.internalError("Server connection not initialized")
         }
@@ -1898,10 +2037,15 @@ public actor Server {
         let generation = connectionGeneration
         let warning = unassociatedRequestWarning(M.name)
 
-        unsentRequests.insert(request.id)
+        outgoingRequestPhases[request.id] = .unsent
+        inFlightSendCount += 1
         let requestTask = Task<M.Result, Error> {
             try await withCheckedThrowingContinuation { continuation in
                 Task {
+                    defer { self.inFlightSendCount -= 1 }
+                    if let hook = self.beforeRegisteringOutgoingRequest {
+                        await hook()
+                    }
                     if let warning {
                         self.logger?.warning("\(warning)", metadata: ["method": "\(M.name)"])
                     }
@@ -1913,7 +2057,7 @@ public actor Server {
                         continuation.resume(throwing: MCPError.internalError("Server disconnected"))
                         return
                     }
-                    guard self.unsentRequests.remove(request.id) != nil else {
+                    guard case .unsent = self.outgoingRequestPhases.removeValue(forKey: request.id) else {
                         // Withdrawn before it was registered.
                         continuation.resume(throwing: CancellationError())
                         return
@@ -1922,17 +2066,36 @@ public actor Server {
                     self.addPendingResponse(
                         id: request.id,
                         continuation: continuation,
-                        type: M.Result.self
+                        type: M.Result.self,
+                        relatedRequestID: relatedRequestID
                     )
+                    self.outgoingRequestPhases[request.id] = .sending
 
                     // Send the request
+                    let sendError: (any Swift.Error)?
                     do {
                         try await connection.send(
                             requestData, options: TransportSendOptions(relatedRequestID: relatedRequestID))
+                        sendError = nil
                     } catch {
+                        sendError = error
+                    }
+
+                    guard generation == self.connectionGeneration else { return }
+                    let phase = self.outgoingRequestPhases.removeValue(forKey: request.id)
+                    if case .withdrawnWhileSending(let pending, let withdrawalRelatedID, let reason) = phase {
+                        defer { pending.resume(throwing: CancellationError()) }
+                        if sendError == nil {
+                            await self.sendWithdrawal(
+                                id: request.id,
+                                relatedTo: withdrawalRelatedID,
+                                reason: reason,
+                                on: connection)
+                        }
+                    } else if let sendError {
                         // If send fails, remove pending response and resume with error
-                        if self.removePendingResponse(id: request.id) != nil {
-                            continuation.resume(throwing: error)
+                        if let pending = self.removePendingResponse(id: request.id)?.pending {
+                            pending.resume(throwing: sendError)
                         }
                     }
                 }
@@ -1993,21 +2156,23 @@ public actor Server {
     private func addPendingResponse<T: Sendable & Decodable>(
         id: ID,
         continuation: CheckedContinuation<T, Swift.Error>,
-        type: T.Type
+        type: T.Type,
+        relatedRequestID: ID? = nil
     ) {
-        pendingRequests[id] = AnyPendingRequest(
-            PendingRequest(continuation: continuation)
+        pendingRequests[id] = (
+            pending: AnyPendingRequest(PendingRequest(continuation: continuation)),
+            relatedRequestID: relatedRequestID
         )
     }
 
-    private func removePendingResponse(id: ID) -> AnyPendingRequest? {
+    private func removePendingResponse(id: ID) -> (pending: AnyPendingRequest, relatedRequestID: ID?)? {
         return pendingRequests.removeValue(forKey: id)
     }
 
     /// Fails the request `id` names, answered by a message that cannot be
     /// read; it would otherwise never complete.
     private func failPendingRequest(answeredBy id: ID) {
-        removePendingResponse(id: id)?.resume(
+        removePendingResponse(id: id)?.pending.resume(
             throwing: MCPError.internalError("The client sent an invalid response"))
     }
 
@@ -2038,6 +2203,16 @@ public actor Server {
     /// `toolChoice: .init(mode: .none)` on the last round to get a final
     /// answer.
     ///
+    /// Cancelling the task that awaits this method withdraws the request: the
+    /// client gets `notifications/cancelled`, and this throws
+    /// `CancellationError`. The notification takes the route of the request.
+    /// Over HTTP, after the client cancelled the request whose handler awaits
+    /// this method, that route is closed: ``StatefulHTTPServerTransport`` sends
+    /// it on the session's GET stream, or stores it for replay when none is
+    /// open, and ``StatelessHTTPServerTransport`` doesn't send it. When the
+    /// client has already answered, this returns the answer and sends no
+    /// `notifications/cancelled`.
+    ///
     /// - Parameters:
     ///   - messages: The conversation history to send to the LLM
     ///   - modelPreferences: Model selection preferences
@@ -2057,7 +2232,8 @@ public actor Server {
     ///   `includeContext` is not `none` and the client did not declare
     ///   `sampling.context`. ``MCPError/invalidParams(_:)`` when the messages
     ///   break the rules for tool uses and tool results. The SDK checks these
-    ///   before it sends the request.
+    ///   before it sends the request. `CancellationError` when the task that
+    ///   awaits this method is cancelled before the client answers.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/sampling
     @available(*, deprecated, message: "Sampling is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, call the API of an LLM provider from the server.")
     public func requestSampling(
@@ -2103,7 +2279,8 @@ public actor Server {
             throw MCPError.invalidParams(problem)
         }
 
-        return try await send(CreateSamplingMessage.request(params)).value
+        return try await sendAndAwait(
+            CreateSamplingMessage.request(params), cancellationReason: Self.stoppedWaitingReason)
     }
 
     // MARK: - Elicitation
@@ -2125,13 +2302,24 @@ public actor Server {
     /// server handles no client request, it is sent anyway, and the server logs
     /// one warning for each method.
     ///
+    /// Cancelling the task that awaits this method withdraws the request: the
+    /// client gets `notifications/cancelled`, and this throws
+    /// `CancellationError`. The notification takes the route of the request.
+    /// Over HTTP, after the client cancelled the request whose handler awaits
+    /// this method, that route is closed: ``StatefulHTTPServerTransport`` sends
+    /// it on the session's GET stream, or stores it for replay when none is
+    /// open, and ``StatelessHTTPServerTransport`` doesn't send it. When the
+    /// client has already answered, this returns the answer and sends no
+    /// `notifications/cancelled`.
+    ///
     /// - Parameters:
     ///   - message: The message to display to the user
     ///   - mode: The elicitation mode (form or url)
     ///   - requestedSchema: Optional JSON schema describing the expected response
     ///   - _meta: Optional request metadata
     /// - Returns: The elicitation result containing the action and optional content
-    /// - Throws: MCPError if the request fails
+    /// - Throws: MCPError if the request fails; `CancellationError` when the
+    ///   task that awaits this method is cancelled before the client answers.
     /// - SeeAlso: https://modelcontextprotocol.io/docs/concepts/elicitation
     public func requestElicitation(
         message: String,
@@ -2156,8 +2344,7 @@ public actor Server {
             )
         )
 
-        let result = try await send(request).value
-        return result
+        return try await sendAndAwait(request, cancellationReason: Self.stoppedWaitingReason)
     }
 
     /// Request user input from the client using URL-based elicitation
@@ -2170,13 +2357,24 @@ public actor Server {
     /// server handles no client request, it is sent anyway, and the server logs
     /// one warning for each method.
     ///
+    /// Cancelling the task that awaits this method withdraws the request: the
+    /// client gets `notifications/cancelled`, and this throws
+    /// `CancellationError`. The notification takes the route of the request.
+    /// Over HTTP, after the client cancelled the request whose handler awaits
+    /// this method, that route is closed: ``StatefulHTTPServerTransport`` sends
+    /// it on the session's GET stream, or stores it for replay when none is
+    /// open, and ``StatelessHTTPServerTransport`` doesn't send it. When the
+    /// client has already answered, this returns the answer and sends no
+    /// `notifications/cancelled`.
+    ///
     /// - Parameters:
     ///   - message: The message to display to the user
     ///   - url: The URL to direct the user to
     ///   - elicitationId: Unique identifier for this elicitation
     ///   - _meta: Optional request metadata
     /// - Returns: The elicitation result containing the action and optional content
-    /// - Throws: MCPError if the request fails
+    /// - Throws: MCPError if the request fails; `CancellationError` when the
+    ///   task that awaits this method is cancelled before the client answers.
     /// - SeeAlso: https://modelcontextprotocol.io/docs/concepts/elicitation
     public func requestElicitation(
         message: String,
@@ -2201,8 +2399,7 @@ public actor Server {
             )
         )
 
-        let result = try await send(request).value
-        return result
+        return try await sendAndAwait(request, cancellationReason: Self.stoppedWaitingReason)
     }
 
     // MARK: - Logging
@@ -2268,8 +2465,20 @@ public actor Server {
     /// The client must have declared the `roots` capability and registered
     /// a roots handler for this to work.
     ///
+    /// Cancelling the task that awaits this method withdraws the request: the
+    /// client gets `notifications/cancelled`, and this throws
+    /// `CancellationError`. The notification takes the route of the request.
+    /// Over HTTP, after the client cancelled the request whose handler awaits
+    /// this method, that route is closed: ``StatefulHTTPServerTransport`` sends
+    /// it on the session's GET stream, or stores it for replay when none is
+    /// open, and ``StatelessHTTPServerTransport`` doesn't send it. When the
+    /// client has already answered, this returns the answer and sends no
+    /// `notifications/cancelled`.
+    ///
     /// - Returns: Array of Root objects representing accessible directories/files
-    /// - Throws: MCPError if the client doesn't support roots or request fails
+    /// - Throws: MCPError if the client doesn't support roots or request fails;
+    ///   `CancellationError` when the task that awaits this method is
+    ///   cancelled before the client answers.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/roots
     @available(*, deprecated, message: "Roots is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, pass directories or files in tool arguments, resource URIs or server configuration.")
     public func listRoots() async throws -> [Root] {
@@ -2280,7 +2489,7 @@ public actor Server {
         try validateClientCapability(\.roots, "Roots")
 
         let request = ListRoots.request()
-        let result = try await send(request).value
+        let result = try await sendAndAwait(request, cancellationReason: Self.stoppedWaitingReason)
         return result.roots
     }
 
@@ -2969,7 +3178,7 @@ public actor Server {
     }
 
     private func handleResponse(_ response: Response<AnyMethod>) async {
-        if let pendingRequest = self.removePendingResponse(id: response.id) {
+        if let pendingRequest = self.removePendingResponse(id: response.id)?.pending {
             switch response.result {
             case .success(let value):
                 pendingRequest.resume(returning: value)
@@ -3230,27 +3439,52 @@ public actor Server {
         }
     }
 
-    /// Cancel a request by sending a CancelledNotification to the client.
+    /// Cancels an in-progress request to the client by sending `notifications/cancelled`.
     ///
-    /// This is used when the server needs to cancel an in-progress request it made to the client
-    /// (e.g., a sampling request).
-    ///
-    /// According to the MCP specification, cancellation is advisory:
-    /// - The client SHOULD stop processing and free resources
-    /// - The client MAY ignore the cancellation if the request is unknown, already completed,
-    ///   or cannot be cancelled
-    /// - The server SHOULD ignore any response that arrives after cancellation
+    /// If `requestID` matches a pending server-to-client request, that request is
+    /// withdrawn so its awaiting caller throws `CancellationError`: a request not
+    /// yet sent is dropped without sending `notifications/cancelled`, one whose
+    /// initial send is in flight defers the notification until that send finishes
+    /// (logging any deferred send error at debug level rather than throwing it
+    /// here), and calls for a request already deferred or already answered while
+    /// its initial send is still unwinding are no-ops. Tracked withdrawals take
+    /// the originating request's route. For any other ID, `notifications/cancelled`
+    /// is sent as a notification on the connection.
     ///
     /// - Parameters:
-    ///   - requestID: The ID of the request to cancel
-    ///   - reason: An optional human-readable reason for the cancellation
-    /// - Throws: MCPError if the notification cannot be sent
+    ///   - requestID: The ID of the request to cancel.
+    ///   - reason: An optional human-readable reason for the cancellation.
+    /// - Throws: ``MCPError/internalError(_:)`` if the server is not connected,
+    ///   or the transport error if an immediate notification send fails.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation
+    @available(*, deprecated, message: "Cancel the task awaiting requestSampling, requestElicitation, or listRoots instead")
     public func cancelRequest(_ requestID: ID, reason: String? = nil) async throws {
-        // Send cancellation notification to client
-        let notification = CancelledNotification.message(
-            .init(requestId: requestID, reason: reason)
-        )
+        guard let connection else {
+            throw MCPError.internalError("Server connection not initialized")
+        }
+        if let (pending, relatedRequestID) = removePendingResponse(id: requestID) {
+            if case .sending = outgoingRequestPhases[requestID] {
+                outgoingRequestPhases[requestID] = .withdrawnWhileSending(
+                    pending: pending, relatedRequestID: relatedRequestID, reason: reason)
+                return
+            }
+            defer { pending.resume(throwing: CancellationError()) }
+            let cancelled = CancelledNotification.message(.init(requestId: requestID, reason: reason))
+            try await connection.send(
+                encoder.encode(cancelled),
+                options: TransportSendOptions(relatedRequestID: relatedRequestID))
+            return
+        }
+        switch outgoingRequestPhases[requestID] {
+        case .unsent:
+            outgoingRequestPhases.removeValue(forKey: requestID)
+            return
+        case .sending, .withdrawnWhileSending:
+            return
+        case nil:
+            break
+        }
+        let notification = CancelledNotification.message(.init(requestId: requestID, reason: reason))
         try await notify(notification)
     }
 }
