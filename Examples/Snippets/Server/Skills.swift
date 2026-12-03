@@ -15,7 +15,7 @@ func makeSkillsServer(directory: URL) async throws -> Server {
         // Checks the skill and computes its entry; throws for an invalid one.
         skills.append(try SkillPackage(path: entry.lastPathComponent, directory: entry))
     }
-    await server.withSkills(InMemorySkillCatalog(skills))
+    await server.serveSkills(from: InMemorySkillCatalog(skills))
     return server
 }
 // endsnippet

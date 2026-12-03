@@ -12,7 +12,7 @@ func makeWeatherAppServer() async throws -> Server {
         uri: "ui://weather/dashboard.html", name: "dashboard", title: "Weather dashboard",
         html: "<!DOCTYPE html><html><body><div id=\"weather\"></div></body></html>",
         ui: UIResourceMetadata(csp: .init(connectDomains: ["https://api.weather.example"]), prefersBorder: true))
-    await server.withAppResources([dashboard])
+    await server.serveAppResources([dashboard])
 
     var weather = Tool(
         name: "get_weather", description: "Current weather for a city",
@@ -23,8 +23,8 @@ func makeWeatherAppServer() async throws -> Server {
     refresh.ui = UIToolMetadata(resourceURI: dashboard.uri, visibility: [.app])
     let tools = [weather, refresh]
 
-    await server.withMethodHandler(ListTools.self) { _ in .init(tools: tools) }
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: ListTools.self) { _, _ in .init(tools: tools) }
+    await server.setHandler(for: CallTool.self) { params, _ in
         let city = params.arguments?["city"]?.stringValue ?? "Cupertino"
         // The text is for hosts without views; the view reads the structure.
         return .init(

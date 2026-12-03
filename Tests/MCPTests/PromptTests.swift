@@ -546,7 +546,7 @@ struct PromptIntegrationTests {
         )
 
         // Register list prompts handler
-        await server.withMethodHandler(ListPrompts.self) { _ in
+        await server.setHandler(for: ListPrompts.self) { _, _ in
             ListPrompts.Result(prompts: [])
         }
 
@@ -601,7 +601,7 @@ struct PromptIntegrationTests {
         ]
 
         // Register list prompts handler
-        await server.withMethodHandler(ListPrompts.self) { _ in
+        await server.setHandler(for: ListPrompts.self) { _, _ in
             ListPrompts.Result(prompts: expectedPrompts, nextCursor: "page2")
         }
 
@@ -640,7 +640,7 @@ struct PromptIntegrationTests {
         ]
 
         // Register get prompt handler
-        await server.withMethodHandler(GetPrompt.self) { params in
+        await server.setHandler(for: GetPrompt.self) { params, _ in
             #expect(params.name == "interview")
             #expect(params.arguments?["position"] == "Software Engineer")
 
@@ -690,7 +690,7 @@ struct PromptIntegrationTests {
         ]
 
         // Register get prompt handler
-        await server.withMethodHandler(GetPrompt.self) { params in
+        await server.setHandler(for: GetPrompt.self) { params, _ in
             #expect(params.name == "design_review")
 
             return GetPrompt.Result(
@@ -741,7 +741,7 @@ struct PromptIntegrationTests {
         ]
 
         // Register get prompt handler
-        await server.withMethodHandler(GetPrompt.self) { _ in
+        await server.setHandler(for: GetPrompt.self) { _, _ in
             GetPrompt.Result(
                 description: "Code review prompt",
                 messages: expectedMessages
@@ -778,7 +778,7 @@ struct PromptIntegrationTests {
         )
 
         // Register list prompts handler with pagination
-        await server.withMethodHandler(ListPrompts.self) { params in
+        await server.setHandler(for: ListPrompts.self) { params, _ in
             if let cursor = params.cursor {
                 #expect(cursor == "page2")
                 return ListPrompts.Result(
@@ -868,7 +868,7 @@ struct PromptIntegrationTests {
         )
 
         // Register list prompts handler
-        await server.withMethodHandler(ListPrompts.self) { _ in
+        await server.setHandler(for: ListPrompts.self) { _, _ in
             ListPrompts.Result(
                 prompts: [
                     Prompt(name: "test", description: "Test prompt")
@@ -938,7 +938,7 @@ struct PromptIntegrationTests {
         )
 
         // Register list prompts handler anyway
-        await server.withMethodHandler(ListPrompts.self) { _ in
+        await server.setHandler(for: ListPrompts.self) { _, _ in
             ListPrompts.Result(
                 prompts: [
                     Prompt(name: "non_strict_test", description: "Non-strict test prompt")

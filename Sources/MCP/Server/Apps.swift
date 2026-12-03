@@ -1,6 +1,6 @@
 import Foundation
 
-// MCP Apps (SEP-1865) on the server: the views that `withAppResources`
+// MCP Apps (SEP-1865) on the server: the views that `serveAppResources`
 // serves. The wire types are in Base/AppTypes.swift.
 
 /// A view that a server serves: an HTML document at a `ui://` URI, with its
@@ -90,7 +90,7 @@ public struct UIResource: Hashable, Sendable {
     }
 }
 
-/// The views of ``Server/withAppResources(_:listInResources:)``, held in
+/// The views of ``Server/serveAppResources(_:listsInResources:)``, held in
 /// memory.
 struct AppResourceCatalog: Sendable {
     private let resources: [UIResource]
@@ -125,13 +125,13 @@ struct AppResourceCatalog: Sendable {
 }
 
 extension Server {
-    /// Serves the views `resources` (SEP-1865).
+    /// Serves the views `resources` (SEP-1865); a later call replaces them.
     ///
     /// The server declares the `io.modelcontextprotocol/ui` extension and the
     /// `resources` capability. A `resources/read` of a view is answered
     /// before the application's handler; other URIs, including other
     /// `ui://` URIs, go to the application's handler. With
-    /// `listInResources`, `resources/list` includes the views: the first page
+    /// `listsInResources`, `resources/list` includes the views: the first page
     /// is the application handler's first page and the views' first page,
     /// and the cursors are the server's own. Without it, hosts find the views
     /// only through the tools' ``Tool/ui``. A later view with the URI of an
@@ -143,11 +143,7 @@ extension Server {
     ///
     /// Give each tool that renders a view a ``Tool/ui`` with the view's URI,
     /// and results with meaningful `content` for hosts without views.
-    ///
-    /// Call it before the server starts.
-    @discardableResult
-    public func withAppResources(_ resources: [UIResource], listInResources: Bool = true) -> Self {
-        installAppResources(AppResourceCatalog(resources), listInResources: listInResources)
-        return self
+    public func serveAppResources(_ resources: [UIResource], listsInResources: Bool = true) {
+        installAppResources(AppResourceCatalog(resources), listInResources: listsInResources)
     }
 }

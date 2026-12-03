@@ -54,8 +54,8 @@ func makeServer() async -> Server {
     let echo = Tool(
         name: "echo", description: "Returns its input",
         inputSchema: ["type": "object", "properties": ["text": ["type": "string"]], "required": ["text"]])
-    await server.withMethodHandler(ListTools.self) { _ in .init(tools: [echo]) }
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: ListTools.self) { _, _ in .init(tools: [echo]) }
+    await server.setHandler(for: CallTool.self) { params, _ in
         guard params.name == echo.name, let text = params.arguments?["text"]?.stringValue else {
             throw MCPError.invalidParams("echo needs a string argument \"text\"")
         }

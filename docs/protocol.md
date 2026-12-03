@@ -150,7 +150,7 @@ Handlers do not parse `_meta`. They read `Server.currentHandlerContext`, a task-
 | `httpContext` | the originating `HTTPRequest` on HTTP server transports | same |
 
 ```swift
-await server.withMethodHandler(CallTool.self) { params in
+await server.setHandler(for: CallTool.self) { params, _ in
     let context = Server.currentHandlerContext
     let version = context?.protocolVersion ?? "unknown"
     let caller = context?.clientInfo?.name ?? "anonymous"
@@ -599,7 +599,7 @@ A transport that wraps another one, to log or count messages, adopts `TransportW
 - MCP gives no ordering between messages on different HTTP streams.
 
 ```swift
-await server.withMethodHandler(CallTool.self) { params in
+await server.setHandler(for: CallTool.self) { params, _ in
     // Task-locals do not flow into detached tasks: capture first.
     let context = Server.currentHandlerContext
     let userAgent = await Task.detached {
@@ -654,7 +654,7 @@ try await server.notify(ToolListChangedNotification.message())
 By default any caller may listen to any list change and resource URI. To restrict streams per caller, set an authorizer: it runs before the acknowledgement with the requested filter and the caller's `HandlerContext` (including `httpContext`), and returns the filter to serve or throws an `MCPError` to refuse the stream:
 
 ```swift
-await server.withSubscriptionAuthorizer { filter, context in
+await server.setSubscriptionAuthorizer { filter, context in
     var allowed = filter
     allowed.resourceSubscriptions = filter.resourceSubscriptions?.filter { $0.hasPrefix("public://") }
     return allowed
@@ -983,7 +983,7 @@ A server must accept only tokens issued for itself and must not forward client t
 - The SDK never forwards a token. Do not copy the `Authorization` header into calls to other services; get a separate token for them.
 
 ```swift
-await server.withMethodHandler(CallTool.self) { params in
+await server.setHandler(for: CallTool.self) { params, _ in
     // The pipeline has already validated the token for this request.
     guard let authorization = Server.currentHandlerContext?.httpContext?.value(forHeader: "Authorization"),
         let claims = verifyToken(String(authorization.dropFirst("Bearer ".count)))
@@ -1064,7 +1064,7 @@ On the server, `notifications/cancelled` cancels the handler's task. Over `State
 To cancel, keep the request id: `startToolCall(name:arguments:meta:)` and `send(_:)` return a `RequestHandle` that has it.
 
 ```swift
-await server.withMethodHandler(CallTool.self) { params in
+await server.setHandler(for: CallTool.self) { params, _ in
     didStart.yield()
     do {
         try await Task.sleep(for: .seconds(30))  // throws when the request is cancelled
@@ -1113,7 +1113,7 @@ The server answers `ping` with an empty result. `Server` has no method to ping t
 A requester asks for progress by putting a `progressToken` in the request's `_meta`. The handler reads it from its parameters and sends `notifications/progress` with the same token. `progress` should increase; `total` and `message` are optional.
 
 ```swift
-await server.withMethodHandler(CallTool.self) { params in
+await server.setHandler(for: CallTool.self) { params, _ in
     if let token = params.meta?.progressToken {
         for step in 1...3 {
             try await server.notify(
@@ -1166,7 +1166,7 @@ The 2026-07-28 code policy reserves -32020 to -32099 for the specification and l
 Throw the specific case from a handler:
 
 ```swift
-await server.withMethodHandler(ReadResource.self) { params in
+await server.setHandler(for: ReadResource.self) { params, _ in
     guard params.uri == "file:///README.md" else {
         throw MCPError.resourceNotFound(uri: params.uri)  // -32602, data.uri
     }

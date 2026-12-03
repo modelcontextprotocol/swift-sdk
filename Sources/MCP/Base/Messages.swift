@@ -249,16 +249,10 @@ extension AnyRequest {
     }
 }
 
-/// A box for request handlers that can be type-erased
-class RequestHandlerBox: @unchecked Sendable {
-    func callAsFunction(_ request: AnyRequest) async throws -> AnyResponse {
-        fatalError("Must override")
-    }
-}
-
-/// A typed request handler that can be used to handle requests of a specific type
-final class TypedRequestHandler<M: Method>: RequestHandlerBox, @unchecked Sendable {
-    private let _handle: @Sendable (Request<M>) async throws -> Response<M>
+/// A type-erased request handler that decodes a concrete method request, invokes the handler
+/// with its context, and encodes the response back to ``AnyResponse``.
+struct RequestHandlerBox<Context: Sendable>: Sendable {
+    private let _call: @Sendable (AnyRequest, Context) async throws -> AnyResponse
 
     /// Where decoding failed, without Swift type names or debug text: the
     /// peer sees the path of the member and the kind of problem only.
@@ -283,34 +277,37 @@ final class TypedRequestHandler<M: Method>: RequestHandlerBox, @unchecked Sendab
         }
     }
 
-    init(_ handler: @escaping @Sendable (Request<M>) async throws -> Response<M>) {
-        self._handle = handler
-        super.init()
+    init<M: Method>(
+        _ handler: @escaping @Sendable (Request<M>, Context) async throws -> Response<M>
+    ) {
+        self._call = { request, context in
+            let encoder = JSONEncoder()
+            let decoder = JSONDecoder()
+
+            // Create a concrete request from the type-erased one.
+            let data = try encoder.encode(request)
+            let typedRequest: Request<M>
+            do {
+                typedRequest = try decoder.decode(Request<M>.self, from: data)
+            } catch {
+                throw MCPError.invalidParams("Invalid params for \(M.name)\(Self.problem(in: error))")
+            }
+
+            // Handle with concrete type
+            let response = try await handler(typedRequest, context)
+
+            // Convert result to AnyMethod response
+            switch response.result {
+            case .success(let result):
+                return Response(id: response.id, result: try Value(encoding: result))
+            case .failure(let error):
+                return Response(id: response.id, error: error)
+            }
+        }
     }
 
-    override func callAsFunction(_ request: AnyRequest) async throws -> AnyResponse {
-        let encoder = JSONEncoder()
-        let decoder = JSONDecoder()
-
-        // Create a concrete request from the type-erased one.
-        let data = try encoder.encode(request)
-        let request: Request<M>
-        do {
-            request = try decoder.decode(Request<M>.self, from: data)
-        } catch {
-            throw MCPError.invalidParams("Invalid params for \(M.name)\(Self.problem(in: error))")
-        }
-
-        // Handle with concrete type
-        let response = try await _handle(request)
-
-        // Convert result to AnyMethod response
-        switch response.result {
-        case .success(let result):
-            return Response(id: response.id, result: try Value(encoding: result))
-        case .failure(let error):
-            return Response(id: response.id, error: error)
-        }
+    func callAsFunction(_ request: AnyRequest, context: Context) async throws -> AnyResponse {
+        try await _call(request, context)
     }
 }
 
@@ -555,27 +552,37 @@ extension Notification {
     }
 }
 
-/// A box for notification handlers that can be type-erased
-class NotificationHandlerBox: @unchecked Sendable {
-    func callAsFunction(_ notification: Message<AnyNotification>) async throws {}
-}
+/// A notification handler added with ``Server/addNotificationHandler(for:_:)``.
+public struct NotificationHandlerRegistration: Sendable {
+    private let _remove: @Sendable () async -> Void
 
-/// A typed notification handler that can be used to handle notifications of a specific type
-final class TypedNotificationHandler<N: Notification>: NotificationHandlerBox,
-    @unchecked Sendable
-{
-    private let _handle: @Sendable (Message<N>) async throws -> Void
-
-    init(_ handler: @escaping @Sendable (Message<N>) async throws -> Void) {
-        self._handle = handler
-        super.init()
+    init(remove: @escaping @Sendable () async -> Void) {
+        self._remove = remove
     }
 
-    override func callAsFunction(_ notification: Message<AnyNotification>) async throws {
-        // Create a concrete notification from the type-erased one
-        let data = try JSONEncoder().encode(notification)
-        let typedNotification = try JSONDecoder().decode(Message<N>.self, from: data)
+    /// Removes the handler; later notifications no longer reach it. Removing twice does nothing.
+    public func remove() async {
+        await _remove()
+    }
+}
 
-        try await _handle(typedNotification)
+/// A type-erased notification handler.
+struct NotificationHandlerBox: Sendable {
+    private let _call: @Sendable (Message<AnyNotification>) async throws -> Void
+
+    init<N: Notification>(
+        _ handler: @escaping @Sendable (Message<N>) async throws -> Void
+    ) {
+        self._call = { notification in
+            // Create a concrete notification from the type-erased one
+            let data = try JSONEncoder().encode(notification)
+            let typedNotification = try JSONDecoder().decode(Message<N>.self, from: data)
+
+            try await handler(typedNotification)
+        }
+    }
+
+    func callAsFunction(_ notification: Message<AnyNotification>) async throws {
+        try await _call(notification)
     }
 }

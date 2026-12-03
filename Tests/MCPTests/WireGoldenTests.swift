@@ -9,10 +9,10 @@ struct WireGoldenTests {
         let server = Server(
             name: "golden", version: "1.0.0",
             capabilities: .init(resources: .init(), tools: .init()))
-        await server.withMethodHandler(ReadResource.self) { params in
+        await server.setHandler(for: ReadResource.self) { params, _ in
             throw MCPError.resourceNotFound(uri: params.uri)
         }
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [Tool(name: "t", description: nil, inputSchema: ["type": "object"])])
         }
         return server
@@ -64,7 +64,7 @@ struct WireGoldenTests {
     func testMetaPassthrough() async throws {
         let server = await makeServer()
         let seen = MetaRecorder()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             await seen.record(params.meta)
             return .init(content: [])
         }
@@ -99,7 +99,7 @@ struct WireGoldenTests {
     @Test("resources/read sends a binary item as base64 in blob")
     func testBinaryResource() async throws {
         let server = Server(name: "golden", version: "1.0.0", capabilities: .init(resources: .init()))
-        await server.withMethodHandler(ReadResource.self) { _ in
+        await server.setHandler(for: ReadResource.self) { _, _ in
             .init(contents: [.binary(Data([0xFF, 0xFE, 0xFD, 0x00]), uri: "file:///b.bin")])
         }
         let wire = WireExchange(server: server)
@@ -121,7 +121,7 @@ struct WireGoldenTests {
     @Test("tools/call sends image bytes as base64 data")
     func testImageContent() async throws {
         let server = Server(name: "golden", version: "1.0.0", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             .init(content: [.image(Data([0x89, 0x50, 0x4E, 0x47]), mimeType: "image/png")])
         }
         let wire = WireExchange(server: server)
@@ -155,11 +155,11 @@ struct DataURLStringTests {
         let server = Server(
             name: "s", version: "1", capabilities: .init(resources: .init(), tools: .init()))
         let seen = StringRecorder()
-        await server.withMethodHandler(ReadResource.self) { params in
+        await server.setHandler(for: ReadResource.self) { params, _ in
             await seen.record(params.uri)
             return .init(contents: [.text("x", uri: params.uri)])
         }
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             .init(content: [.text(text: "data:,hello")])
         }
         let wire = WireExchange(server: server)
@@ -186,7 +186,7 @@ struct DataURLStringTests {
     private func expectEcho(_ string: String, sourceLocation: SourceLocation = #_sourceLocation) async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         let seen = ValueRecorder()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             await seen.record(params.arguments?["blob"])
             let text = params.arguments?["blob"]?.stringValue ?? ""
             return .init(content: [.text(text: text)], structuredContent: ["blob": .string(text)])
@@ -224,7 +224,7 @@ struct DataURLStringTests {
     func testClientKeepsDataURLStrings() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             .init(content: [.text(text: "data:,hello")], structuredContent: .string("data:,hi"))
         }
         try await server.start(transport: serverTransport)

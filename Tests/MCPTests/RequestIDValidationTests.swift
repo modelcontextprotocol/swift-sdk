@@ -38,7 +38,7 @@ private let invalidVersions = [
 
 private func makeServer() async -> Server {
     let server = Server(name: "ids", version: "1.0", capabilities: .init(tools: .init()))
-    await server.withMethodHandler(ListTools.self) { _ in .init(tools: []) }
+    await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
     return server
 }
 

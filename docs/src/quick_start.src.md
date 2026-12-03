@@ -40,8 +40,8 @@ until standard input closes
 
 %include Examples/hello-server/main.swift hello-server
 
-- `withMethodHandler(_:handler:)` registers one handler per method type. The
-  handler receives the decoded parameters and returns the result.
+- `setHandler(for:_:)` registers one handler per method type. The
+  handler receives the decoded parameters and request context and returns the result.
 - Throwing an `MCPError` sends a JSON-RPC error. A tool failure that the model
   should see is a result with `isError: true` instead; see [server.md](server.md#errors-and-iserror).
 - `start(transport:)` connects the transport and returns. The server handles

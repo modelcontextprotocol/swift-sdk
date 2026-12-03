@@ -31,7 +31,7 @@ func makeDynamicServer() async -> (Server, ToolCatalog) {
         // listChanged: true, or listen streams do not carry tool changes.
         capabilities: .init(tools: .init(listChanged: true)))
     let catalog = ToolCatalog(server: server)
-    await server.withMethodHandler(ListTools.self) { _ in
+    await server.setHandler(for: ListTools.self) { _, _ in
         ListTools.Result(tools: await catalog.all)
     }
     return (server, catalog)

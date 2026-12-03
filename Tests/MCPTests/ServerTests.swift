@@ -403,7 +403,7 @@ struct ServerDefaultHandlerTests {
         weak var weakClient: Client?
         do {
             let server = Server(name: "s", version: "1", capabilities: .init(logging: .init(), tools: .init()))
-            await server.withMethodHandler(ListTools.self) { _ in .init(tools: []) }
+            await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
             let (clientTransport, serverTransport) = InMemoryTransport.makePair()
             try await server.start(transport: serverTransport)
             let client = Client(name: "c", version: "1", configuration: .handshake)
@@ -427,7 +427,7 @@ struct ServerDefaultHandlerTests {
     func startKeepsHandlers() async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         let pinged = AsyncStream<Void>.makeStream()
-        await server.withMethodHandler(Ping.self) { _ in
+        await server.setHandler(for: Ping.self) { _, _ in
             pinged.continuation.yield()
             return Empty()
         }
@@ -448,7 +448,7 @@ struct ServerDefaultHandlerTests {
     @available(*, deprecated, message: "Tests the deprecated logging API (SEP-2577)")
     func setLevelFilters() async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(logging: .init(), tools: .init()))
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             try await server.log(level: .debug, data: "hidden")
             try await server.log(level: .warning, data: "shown")
             return .init(content: [])
@@ -493,9 +493,9 @@ struct ServerDefaultHandlerTests {
     func handlersMatchMethodNamesExactly() async throws {
         #expect(KelvinRun.name == KelvinSignRun.name, "the names must be canonically equivalent")
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(KelvinRun.self) { _ in Empty() }
+        await server.setHandler(for: KelvinRun.self) { _, _ in Empty() }
         let notes = AsyncStream<String>.makeStream()
-        await server.onNotification(KelvinNote.self) { message in notes.continuation.yield(message.params.tag) }
+        await server.addNotificationHandler(for: KelvinNote.self) { message in notes.continuation.yield(message.params.tag) }
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(name: "c", version: "1", configuration: .handshake)
@@ -548,7 +548,7 @@ struct ServerLifecycleTests {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         let (started, startedSink) = AsyncStream<Void>.makeStream()
         let (ended, endedSink) = AsyncStream<Bool>.makeStream()
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             startedSink.yield()
             do {
                 try await Task.sleep(for: .seconds(30))
@@ -582,7 +582,7 @@ struct ServerLifecycleTests {
     func restartServesNewHandshake() async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         let (contexts, sink) = AsyncStream<Server.HandlerContext?>.makeStream()
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             sink.yield(Server.currentHandlerContext)
             return .init(tools: [])
         }
@@ -614,7 +614,7 @@ struct ServerLifecycleTests {
     @Test("a request received before stop() is not answered on the next connection")
     func staleRequestNotAnsweredAfterRestart() async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             .init(content: [.text(text: params.name)])
         }
         let first = ContextGatedTransport()
@@ -650,7 +650,7 @@ struct ServerLifecycleTests {
         let server = Server(
             name: "s", version: "1", capabilities: .init(tools: .init()), configuration: .strict)
         let (started, startedSink) = AsyncStream<Void>.makeStream()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             if params.name == "slow" {
                 startedSink.yield()
                 try await Task.sleep(for: .seconds(30))
@@ -1259,7 +1259,7 @@ struct ServerCompletionTests {
         let handlerEntered = Flag()
         let handlerCancelled = Flag()
         let (releaseHandlerStream, releaseHandler) = AsyncStream<Void>.makeStream()
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             await handlerEntered.set()
             await withTaskCancellationHandler {
                 for await _ in releaseHandlerStream { break }
@@ -1327,7 +1327,7 @@ struct ServerCompletionTests {
             capabilities: .init(tools: .init()),
             configuration: .strict
         )
-        await server.withMethodHandler(ListTools.self) { _ in .init(tools: []) }
+        await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
 
         // Run 1: complete a handshake over InMemoryTransport, then close the client end.
         let (clientTransport1, serverTransport1) = InMemoryTransport.makePair()

@@ -26,7 +26,7 @@ private actor Calls {
 private func makeServer(_ calls: Calls, configuration: Server.Configuration = .default) async -> Server {
     let server = Server(
         name: "gated", version: "1", capabilities: .init(tools: .init()), configuration: configuration)
-    await server.withMethodHandler(CallTool.self) { _ in
+    await server.setHandler(for: CallTool.self) { _, _ in
         await calls.record(Server.currentHandlerContext?.clientInfo?.name)
         return .init(content: [])
     }
@@ -413,7 +413,7 @@ struct StatefulStatelessBoundaryTests {
     @Test("An empty _meta version on a session reaches the server and is -32602")
     func emptyMetaVersion() async throws {
         let server = Server(name: "empty", version: "1", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(ListTools.self) { _ in .init(tools: []) }
+        await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
         let transport = StatefulHTTPServerTransport(validators: [])
         try await server.start(transport: transport)
         defer { Task { await server.stop() } }
@@ -656,7 +656,7 @@ struct StatelessTransportExchangeTests {
     func cancellationStopsHandler() async throws {
         let observed = CancellationObserved()
         let server = Server(name: "cancel", version: "1", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             await observed.started()
             do {
                 try await Task.sleep(for: .seconds(30))

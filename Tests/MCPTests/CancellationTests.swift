@@ -22,7 +22,7 @@ struct CancellationTests {
 
         let pingRequest = Ping.request()
         let received = Flag()
-        await server.onNotification(CancelledNotification.self) { message in
+        await server.addNotificationHandler(for: CancelledNotification.self) { message in
             if message.params.requestID == pingRequest.id { await received.set() }
         }
 
@@ -122,11 +122,11 @@ struct CancellationTests {
         )
 
         // Register a tool handler
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [Tool(name: "testTool", description: "A test tool", inputSchema: .object([:]))])
         }
 
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             return .init(content: [.text(text: "Result for \(params.name)")], isError: false)
         }
 
@@ -161,12 +161,12 @@ struct CancellationTests {
         )
 
         // Register a tool handler that takes time
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [Tool(name: "slowTool", description: "A slow tool", inputSchema: .object([:]))])
         }
 
         let started = Flag()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             await started.set()
             try await Task.sleep(for: .seconds(5))
             return .init(content: [.text(text: "Should not reach here")], isError: false)
@@ -213,7 +213,7 @@ struct CancellationTests {
 
         // Register a slow handler (must be after start to override default)
         let started = Flag()
-        await server.withMethodHandler(Ping.self) { _ in
+        await server.setHandler(for: Ping.self) { _, _ in
             await started.set()
             try await Task.sleep(for: .seconds(10))
             return Empty()
@@ -248,12 +248,12 @@ struct CancellationTests {
     func testCancellationBeforeHandlerRegistration() async throws {
         let transport = GatedContextTransport(gating: .string("call-1"))
         let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             CallTool.Result(content: [.text(text: "ran", annotations: nil, meta: nil)])
         }
         try await server.start(transport: transport)
         // Registered after the server's own handler, so it runs after it.
-        await server.onNotification(CancelledNotification.self) { _ in
+        await server.addNotificationHandler(for: CancelledNotification.self) { _ in
             transport.note("cancellation handled")
         }
 
@@ -286,7 +286,7 @@ struct CancellationTests {
     func testCancellationOfQueuedBatchRequest() async throws {
         let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
         let gate = BatchGate()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             await gate.ran(params.name)
             if params.name == "first" {
                 // The batch runs its items one after another: "second" waits for this.
@@ -343,7 +343,7 @@ struct CancellationTests {
     func testDuplicateInFlightIDIsRefused(stateless: Bool) async throws {
         let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
         let gate = BatchGate()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             await gate.ran(params.name)
             _ = await eventually { await gate.isOpen }
             return CallTool.Result(content: [.text(text: params.name, annotations: nil, meta: nil)])
@@ -378,7 +378,7 @@ struct CancellationTests {
     func testFailedRefusalIsLogged() async throws {
         let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
         let gate = BatchGate()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             await gate.ran(params.name)
             _ = await eventually { await gate.isOpen }
             return CallTool.Result(content: [.text(text: params.name, annotations: nil, meta: nil)])
@@ -447,7 +447,7 @@ struct CancellationTests {
         let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
         let started = BatchGate()
         let cancelled = BatchGate()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             await started.ran(params.name)
             do {
                 try await Task.sleep(for: .seconds(30))
@@ -482,7 +482,7 @@ struct CancellationTests {
     func testDuplicateIDsInBatchAreRefused() async throws {
         let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
         let gate = BatchGate()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             await gate.ran(params.name)
             if params.name == "first" {
                 _ = await eventually { await gate.isOpen }
@@ -516,7 +516,7 @@ struct CancellationTests {
         let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
         let started = Flag()
         let swallowed = Flag()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             await started.set()
             do {
                 try await Task.sleep(for: .seconds(30))
@@ -546,7 +546,7 @@ struct CancellationTests {
     func testSwallowedCancellationInBatchAddsNoReply() async throws {
         let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
         let gate = BatchGate()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             await gate.ran(params.name)
             if params.name == "swallow" {
                 do {
@@ -579,7 +579,7 @@ struct CancellationTests {
         let gate = BatchGate()
         let cancelled = BatchGate()
         let firstReturned = Flag()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             await gate.ran(params.name)
             do {
                 try await Task.sleep(for: .seconds(30))
@@ -631,7 +631,7 @@ struct CancellationTests {
         let elicitationStarted = Flag()
         let handlerResumed = Flag()
         let heldTask = TaskHolder<CreateElicitation.Result>()
-        await server.withMethodHandler(CallTool.self) { [weak server] _ in
+        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
             guard let server else { throw MCPError.internalError("The server is gone") }
             let elicitation = Task {
                 try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())

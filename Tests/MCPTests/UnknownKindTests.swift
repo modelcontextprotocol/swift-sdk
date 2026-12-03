@@ -64,7 +64,7 @@ struct UnknownKindTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         let body: Value = ["type": "hologram", "uri": "holo://1"]
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             .init(content: [.unknown(type: "hologram", body)])
         }
         try await server.start(transport: serverTransport)
@@ -161,7 +161,7 @@ struct UnknownKindTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         let body: Value = ["type": "hologram", "src": "data:,hi"]
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             .init(content: [.unknown(type: "hologram", body)])
         }
         try await server.start(transport: serverTransport)

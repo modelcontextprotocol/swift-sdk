@@ -1108,7 +1108,7 @@ struct SamplingContextInclusionCapTests {
     ) async throws -> [Sampling.ContextInclusion?] {
         let handshake = configuration.protocolMode == .handshake
         let server = Server(name: "CapTestServer", version: "1.0", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { [weak server] params in
+        await server.setHandler(for: CallTool.self) { [weak server] params, _ in
             if handshake {
                 guard let server else { throw MCPError.internalError("gone") }
                 _ = try await server.requestSampling(

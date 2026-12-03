@@ -109,7 +109,7 @@ func callTool(
 /// answers the input request; for `initialize` clients the server sends
 /// `elicitation/create` itself and calls the handler again.
 func registerConfirmTool(on server: Server) async {
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, _ in
         guard let answer = params.inputResponses?["confirm"]?.elicitation else {
             return .inputRequired(["confirm": .elicitation(message: "Delete the file?")])
         }

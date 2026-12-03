@@ -6,14 +6,14 @@ import MCP
 /// The HelloServer example's server, without a transport.
 func makeGreetServer() async -> Server {
     let server = Server(name: "hello-server", version: "1.0.0", capabilities: .init(tools: .init()))
-    await server.withMethodHandler(ListTools.self) { _ in
+    await server.setHandler(for: ListTools.self) { _, _ in
         ListTools.Result(tools: [
             Tool(
                 name: "greet", description: "Greets someone by name",
                 inputSchema: ["type": "object", "properties": ["name": ["type": "string"]]])
         ])
     }
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, _ in
         let name = params.arguments?["name"]?.stringValue ?? "world"
         return CallTool.Result(content: [.text(text: "Hello, \(name)!")])
     }

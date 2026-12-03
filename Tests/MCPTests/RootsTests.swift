@@ -381,7 +381,7 @@ struct RootsTests {
 
         // Register notification handler on server
         let didReceive = Flag()
-        await server.onNotification(RootsListChangedNotification.self) { _ in
+        await server.addNotificationHandler(for: RootsListChangedNotification.self) { _ in
             await didReceive.set()
         }
 

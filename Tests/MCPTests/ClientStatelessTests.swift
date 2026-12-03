@@ -15,7 +15,7 @@ private func makeStatelessServer(
         name: "discoverable", version: "3.1.4", instructions: "Hello",
         capabilities: .init(logging: .init(), tools: .init()),
         configuration: .init(protocolVersions: versions))
-    await server.withMethodHandler(ListTools.self) { _ in
+    await server.setHandler(for: ListTools.self) { _, _ in
         let context = Server.currentHandlerContext
         let summary =
             "\(context?.isStateless ?? false)|\(context?.clientInfo?.name ?? "-")|\(context?.logLevel?.rawValue ?? "-")"
@@ -222,7 +222,7 @@ struct ClientToolHeaderCacheTests {
         let server = Server(
             name: "headers", version: "1", capabilities: .init(tools: .init()),
             configuration: .init(protocolVersions: Version.stateless + Version.handshake))
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             let name = await listing.next()
             return .init(tools: [
                 Tool(
@@ -300,7 +300,7 @@ struct ClientCustomTransportHeaderTests {
         let server = Server(
             name: "headers", version: "1", capabilities: .init(tools: .init()),
             configuration: .init(protocolVersions: Version.stateless + Version.handshake))
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [
                 Tool(
                     name: "route", description: nil,
@@ -314,7 +314,7 @@ struct ClientCustomTransportHeaderTests {
                     ])
             ])
         }
-        await server.withMethodHandler(CallTool.self) { _ in .init(content: []) }
+        await server.setHandler(for: CallTool.self) { _, _ in .init(content: []) }
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let transport = HeaderForwardingTransport(clientTransport)

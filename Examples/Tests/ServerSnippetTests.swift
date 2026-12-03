@@ -100,7 +100,7 @@ struct ServerSnippetTests {
         // Stateless tools/list leaves the invalid tool out; handshake lists it.
         for (mode, count) in [(Client.ProtocolMode.handshake, 2), (.automatic, 1)] {
             let server = Server(name: "headers", version: "1.0", capabilities: .init(tools: .init()))
-            await server.withMethodHandler(ListTools.self) { _ in .init(tools: [queryTool, invalid]) }
+            await server.setHandler(for: ListTools.self) { _, _ in .init(tools: [queryTool, invalid]) }
             let client = try await connect(server, mode: mode)
             #expect(try await client.listTools().tools.count == count)
             await client.disconnect()
@@ -211,7 +211,7 @@ struct ServerSnippetTests {
     @available(*, deprecated, message: "Tests the deprecated roots and sampling APIs (SEP-2577)")
     func multiRoundTripSeveral(mode: Client.ProtocolMode) async throws {
         let server = Server(name: "workspace", version: "1.0", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { summarizeWorkspace($0) }
+        await server.setHandler(for: CallTool.self) { params, _ in summarizeWorkspace(params) }
         let client = try await connect(
             server, mode: mode, capabilities: .init(sampling: .init(), roots: .init())
         ) { client in
@@ -227,7 +227,7 @@ struct ServerSnippetTests {
     func multiRoundTripSamplingTools(mode: Client.ProtocolMode) async throws {
         for maxRounds in [4, 1] {
             let server = Server(name: "travel", version: "1.0", capabilities: .init(tools: .init()))
-            await server.withMethodHandler(CallTool.self) { try adviseTravel($0, maxRounds: maxRounds) }
+            await server.setHandler(for: CallTool.self) { params, _ in try adviseTravel(params, maxRounds: maxRounds) }
             let choices = Inbox<String>()
             let client = try await connect(
                 server, mode: mode, capabilities: .init(sampling: .init(tools: .init()))
@@ -270,7 +270,7 @@ struct ServerSnippetTests {
         #expect(await code { _ = try await client.callTool(name: "deploy") } == -32021)
 
         let checked = Server(name: "checked", version: "1.0", capabilities: .init(tools: .init()))
-        await checked.withMethodHandler(CallTool.self) { _ in confirmation("Proceed?") }
+        await checked.setHandler(for: CallTool.self) { _, _ in confirmation("Proceed?") }
         let other = try await connect(checked, mode: .automatic)
         defer { Task { await other.disconnect(); await checked.stop() } }
         #expect(try await other.callTool(name: "x").isError)
@@ -427,7 +427,7 @@ struct ServerSnippetTests {
     @Test("Handler context reports the era", arguments: eras)
     func handlerContext(mode: Client.ProtocolMode) async throws {
         let server = makeServer()
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             .init(content: [.text(text: describeCaller())])
         }
         let client = try await connect(server, mode: mode)
@@ -535,11 +535,11 @@ struct ServerSnippetTests {
 
         let jobs = TaskManager()
         let server = Server(name: "jobs", version: "1", capabilities: .init(tools: .init()))
-        await server.withTasks(jobs)
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.serveTasks(with: jobs)
+        await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [Tool(name: "export", description: nil, inputSchema: [:], execution: .init(taskSupport: .required))])
         }
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             try await startExternalJob(params.name, manager: jobs) { name, done in
                 Task { await done("\(name) exported") }
             }
@@ -627,7 +627,7 @@ struct SkillSnippetTests {
         #expect(refunds.skill.uri == "skill://acme/billing/refunds/SKILL.md")
 
         let server = Server(name: "reports", version: "1", capabilities: .init(resources: .init()))
-        await server.withSkills(DailyReportSkill())
+        await server.serveSkills(from: DailyReportSkill())
         let client = try await connect(server, mode: mode)
         #expect(try await client.listAllSkills().isEmpty)
         let entry = try await client.getSkill(uri: DailyReportSkill.uri)

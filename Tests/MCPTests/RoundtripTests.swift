@@ -44,7 +44,7 @@ struct RoundtripTests {
                 tools: .init()
             )
         )
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             return ListTools.Result(tools: [
                 Tool(
                     name: "add",
@@ -55,7 +55,7 @@ struct RoundtripTests {
                     ])
             ])
         }
-        await server.withMethodHandler(CallTool.self) { request in
+        await server.setHandler(for: CallTool.self) { request, _ in
             guard request.name == "add" else {
                 return CallTool.Result(content: [.text(text: "Invalid tool name")], isError: true)
             }
@@ -71,7 +71,7 @@ struct RoundtripTests {
         }
 
         // Add resource handlers to server
-        await server.withMethodHandler(ListResources.self) { _ in
+        await server.setHandler(for: ListResources.self) { _, _ in
             return ListResources.Result(resources: [
                 Resource(
                     name: "Example Text",
@@ -88,7 +88,7 @@ struct RoundtripTests {
             ])
         }
 
-        await server.withMethodHandler(ReadResource.self) { request in
+        await server.setHandler(for: ReadResource.self) { request, _ in
             guard request.uri == "test://example.txt" else {
                 return ReadResource.Result(contents: [.text("Resource not found", uri: request.uri)]
                 )

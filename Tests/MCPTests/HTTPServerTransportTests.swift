@@ -323,7 +323,7 @@ private actor HeldElicitation {
 
     static func makeServer(holding held: HeldElicitation) async -> Server {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { [weak server] _ in
+        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
             guard let server else { throw MCPError.internalError("The server is gone") }
             let elicitation = Task {
                 try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
@@ -1424,7 +1424,7 @@ struct StatefulHTTPServerTransportTests {
         let held = HeldElicitation()
         let handlerResumed = Flag()
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { [weak server] _ in
+        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
             guard let server else { throw MCPError.internalError("The server is gone") }
             let elicitation = Task {
                 try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
@@ -1499,7 +1499,7 @@ struct StatefulHTTPServerTransportTests {
         let transport = makeStatefulTransport()
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         let handlerCancelled = Flag()
-        await server.withMethodHandler(CallTool.self) { [weak server] _ in
+        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
             guard let server else { throw MCPError.internalError("The server is gone") }
             do {
                 _ = try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
@@ -1554,7 +1554,7 @@ struct StatefulHTTPServerTransportTests {
         let transport = makeStatefulTransport()
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         let handlerCancelled = Flag()
-        await server.withMethodHandler(CallTool.self) { [weak server] _ in
+        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
             guard let server else { throw MCPError.internalError("The server is gone") }
             do {
                 _ = try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
@@ -2406,7 +2406,7 @@ struct StatelessHTTPServerTransportTests {
         let transport = makeStatelessTransport()
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         let handlerCancelled = Flag()
-        await server.withMethodHandler(CallTool.self) { [weak server] _ in
+        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
             guard let server else { throw MCPError.internalError("The server is gone") }
             do {
                 _ = try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
@@ -2887,7 +2887,7 @@ struct ServerHandlerContextTests {
         let transport = makeStatelessTransport()
         let server = Server(name: "TestServer", version: "1.0")
 
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             let ctx = Server.currentHandlerContext
             await captured.record(
                 auth: ctx?.httpContext?.value(forHeader: "Authorization"),
@@ -2937,7 +2937,7 @@ struct ServerHandlerContextTests {
             name: "TestServer", version: "1.0",
             capabilities: .init(logging: .init(), tools: .init())
         )
-        await server.withMethodHandler(CallTool.self) { [weak server] _ in
+        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
             try await server?.log(level: .info, data: "from-handler")
             return CallTool.Result(content: [.text(text: "ok")])
         }
@@ -2959,7 +2959,7 @@ struct ServerHandlerContextTests {
     func testHandlerRequestsCarryRelatedRequestID() async throws {
         let transport = MockTransport()
         let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { [weak server] _ in
+        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
             _ = try await server?.listRoots()
             return CallTool.Result(content: [.text(text: "ok", annotations: nil, meta: nil)])
         }
@@ -2994,7 +2994,7 @@ struct ServerHandlerContextTests {
         try await server.start(transport: transport)
 
         // Override the Ping handler so we can observe the task-local during dispatch.
-        await server.withMethodHandler(Ping.self) { _ in
+        await server.setHandler(for: Ping.self) { _, _ in
             await captured.set(Server.currentHandlerContext?.httpContext)
             return Empty()
         }

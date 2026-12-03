@@ -255,7 +255,7 @@ struct HandlerContextTests {
         let receivedLogs = CapturedValue<LogMessageNotification.Parameters>()
         let receivedURL = CapturedValue<String>()
 
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             let context = try #require(Server.currentHandlerContext)
             #expect(context.method == CallTool.name)
             try await context.notify(ResourceListChangedNotification.message())
@@ -354,7 +354,7 @@ struct HandlerContextTests {
         )
 
         let logLevels = Mutex<[LogLevel]>([])
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             let context = try #require(Server.currentHandlerContext)
             #expect(context.isStateless)
             #expect(context.logLevel == .warning)
@@ -446,7 +446,7 @@ struct HandlerContextTests {
             version: "1.0",
             capabilities: .init(logging: .init(), resources: .init(listChanged: true), tools: .init())
         )
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             let context = try #require(Server.currentHandlerContext)
             await captured.set(context)
             return .init(content: [.text(text: "done")])
@@ -508,7 +508,7 @@ struct HandlerContextTests {
                 version: "1.0",
                 capabilities: .init(logging: .init(), resources: .init(listChanged: true), tools: .init())
             )
-            await server.withMethodHandler(CallTool.self) { _ in
+            await server.setHandler(for: CallTool.self) { _, _ in
                 let context = try #require(Server.currentHandlerContext)
                 await captured.set(context)
                 return .init(content: [.text(text: "stdio-done")])
@@ -550,7 +550,7 @@ struct HandlerContextTests {
             version: "1.0",
             capabilities: .init(logging: .init(), resources: .init(listChanged: true), tools: .init())
         )
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             let context = try #require(Server.currentHandlerContext)
             await captured.set(context)
             return .init(content: [.text(text: "http-done")])
@@ -639,7 +639,7 @@ struct HandlerContextTests {
             version: "1.0",
             capabilities: .init(logging: .init(), resources: .init(listChanged: true), tools: .init())
         )
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             let context = try #require(Server.currentHandlerContext)
             await captured.set(context)
             return .init(content: [.text(text: "stateless-done")])
@@ -694,7 +694,7 @@ struct HandlerContextTests {
             version: "1.0",
             capabilities: .init(logging: .init(), resources: .init(listChanged: true), tools: .init())
         )
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             let context = try #require(Server.currentHandlerContext)
             Task.detached {
                 await releaseDetached.wait()
@@ -744,7 +744,7 @@ struct HandlerContextTests {
             version: "1.0",
             capabilities: .init(logging: .init(), resources: .init(listChanged: true), tools: .init())
         )
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             let context = try #require(Server.currentHandlerContext)
             let cancelledGate = TestGate()
 
@@ -802,7 +802,7 @@ struct HandlerContextTests {
             version: "1.0",
             capabilities: .init(tools: .init())
         )
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             let context = try #require(Server.currentHandlerContext)
             let started = TestGate()
             let spammer = Task.detached {
@@ -869,13 +869,13 @@ struct HandlerContextTests {
             version: "1.0",
             capabilities: .init(tools: .init())
         )
-        await server.withTasks(manager)
+        await server.serveTasks(with: manager)
 
         let allowTaskWork = TestGate()
         let taskContextCapture = CapturedValue<TaskContext>()
         let handlerContextFinishedInTask = CapturedValue<Bool>()
 
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [
                 Tool(
                     name: "work",
@@ -892,7 +892,7 @@ struct HandlerContextTests {
             ])
         }
 
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             let context = try #require(Server.currentHandlerContext)
             switch params.name {
             case "work":
@@ -991,7 +991,7 @@ struct HandlerContextTests {
 
         // 2. Cancel a task and assert reportProgress throws requestFinished afterwards.
         let cancelledTaskCapture = CapturedValue<TaskContext>()
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             let context = try #require(Server.currentHandlerContext)
             return try await context.runAsTask { task in
                 await cancelledTaskCapture.set(task)
@@ -1034,8 +1034,8 @@ struct HandlerContextTests {
             version: "1.0",
             capabilities: .init(tools: .init())
         )
-        await server.withTasks(manager)
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.serveTasks(with: manager)
+        await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [
                 Tool(
                     name: "auth",
@@ -1045,7 +1045,7 @@ struct HandlerContextTests {
                 )
             ])
         }
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             let context = try #require(Server.currentHandlerContext)
             return try await context.runAsTask { task in
                 let result = try await task.requestElicitation(
@@ -1079,5 +1079,106 @@ struct HandlerContextTests {
         let result = try await client.callTool(name: "auth")
         #expect(result.content == [.text(text: "accept")])
         #expect(await receivedURL.get() == "https://example.com/oauth")
+    }
+
+    @Test("setHandler replaces defaults before and after start, and defaults do not overwrite app handlers")
+    func setHandlerReplacesDefaults() async throws {
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let server = Server(
+            name: "override-server",
+            version: "1.0",
+            capabilities: .init(tools: .init())
+        )
+        let customInitCalled = Flag()
+        let customPingCount = Counter()
+        let customGetTaskCalled = Flag()
+
+        // App handler registered before start is NOT replaced by start's defaults.
+        await server.setHandler(for: Initialize.self) { params, context in
+            #expect(context.method == Initialize.name)
+            await customInitCalled.set()
+            return Initialize.Result(
+                protocolVersion: params.protocolVersion,
+                capabilities: .init(tools: .init()),
+                serverInfo: .init(name: "custom-init", version: "9.9")
+            )
+        }
+        await server.setHandler(for: GetTask.self) { params, _ in
+            await customGetTaskCalled.set()
+            return TaskSnapshot(
+                taskID: params.taskID,
+                status: .completed,
+                createdAt: "2026-01-01T00:00:00Z",
+                lastUpdatedAt: "2026-01-01T00:00:00Z"
+            )
+        }
+        // serveTasks installs defaults only where no app handler exists.
+        await server.serveTasks()
+
+        #expect(await !server.isRunning)
+        try await server.start(transport: serverTransport)
+        defer { Task { await server.stop() } }
+        #expect(await server.isRunning)
+
+        // App handler registered AFTER start replaces start's default Ping handler.
+        await server.setHandler(for: Ping.self) { _, context in
+            #expect(context.method == Ping.name)
+            await customPingCount.increment()
+            return Empty()
+        }
+
+        let client = Client(name: "client", version: "1.0", configuration: .handshake)
+        let initResult = try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect() } }
+
+        #expect(await customInitCalled.isSet)
+        #expect(initResult.serverInfo?.name == "custom-init")
+
+        try await client.ping()
+        #expect(await customPingCount.value == 1)
+
+        let task = try await client.send(GetTask.request(.init(taskID: "custom-1"))).value
+        #expect(await customGetTaskCalled.isSet)
+        #expect(task.taskID == "custom-1")
+
+        await server.stop()
+        #expect(await !server.isRunning)
+    }
+
+    @Test("addNotificationHandler runs handlers in order and remove() unregisters idempotently")
+    func addNotificationHandlerOrderAndRemoval() async throws {
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let server = Server(name: "notif-server", version: "1.0")
+
+        let log = Mutex<[String]>([])
+        let first = await server.addNotificationHandler(for: RootsListChangedNotification.self) { _ in
+            log.withLock { $0.append("first") }
+        }
+        let second = await server.addNotificationHandler(for: RootsListChangedNotification.self) { _ in
+            log.withLock { $0.append("second") }
+        }
+
+        try await server.start(transport: serverTransport)
+        defer { Task { await server.stop() } }
+
+        let client = Client(name: "notif-client", version: "1.0", configuration: .handshake)
+        _ = try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect() } }
+
+        try await client.notify(RootsListChangedNotification.message())
+        #expect(await eventually { log.withLock { $0 } == ["first", "second"] })
+
+        // Remove first; calling remove() twice is a no-op.
+        await first.remove()
+        await first.remove()
+
+        try await client.notify(RootsListChangedNotification.message())
+        #expect(await eventually { log.withLock { $0 } == ["first", "second", "second"] })
+
+        // Remove second; further notifications invoke neither.
+        await second.remove()
+        try await client.notify(RootsListChangedNotification.message())
+        try await client.ping()
+        #expect(log.withLock { $0 } == ["first", "second", "second"])
     }
 }

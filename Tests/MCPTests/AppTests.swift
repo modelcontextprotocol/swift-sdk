@@ -273,24 +273,24 @@ struct AppServerTests {
     ) async throws -> WireExchange {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         if let appResources {
-            await server.withMethodHandler(ListResources.self) { params in
+            await server.setHandler(for: ListResources.self) { params, _ in
                 let start = Int(params.cursor ?? "0") ?? 0
                 let end = min(appResources.count, start + 1)
                 return .init(
                     resources: Array(appResources[start..<end]), nextCursor: end < appResources.count ? "\(end)" : nil)
             }
-            await server.withMethodHandler(ReadResource.self) { params in
+            await server.setHandler(for: ReadResource.self) { params, _ in
                 guard params.uri == "ui://dynamic" else { throw MCPError.resourceNotFound(uri: params.uri) }
                 return .init(contents: [.text("<html>dynamic</html>", uri: params.uri, mimeType: UIResource.mimeType)])
             }
         }
         if skills {
-            await server.withSkills(
-                InMemorySkillCatalog([
+            await server.serveSkills(
+                from: InMemorySkillCatalog([
                     try SkillPackage(path: "pdf", files: ["SKILL.md": Data("---\nname: pdf\ndescription: d\n---\n".utf8)])
                 ]))
         }
-        await server.withAppResources(views, listInResources: listInResources)
+        await server.serveAppResources(views, listsInResources: listInResources)
         let wire = WireExchange(server: server)
         try await wire.start()
         return wire
@@ -454,14 +454,14 @@ struct AppServerTests {
         let server = Server(
             name: "s", version: "1", capabilities: .init(tools: .init()),
             configuration: .init(cacheHints: [ListResources.name: .init(timeToLive: .milliseconds(7200), scope: .public)]))
-        await server.withMethodHandler(ListResources.self) { _ in
+        await server.setHandler(for: ListResources.self) { _, _ in
             .init(
                 resources: [Resource(name: "one", uri: "app://1")],
                 timeToLive: application,
                 cacheScope: applicationScope)
         }
-        await server.withSkills(HintedSkillCatalog(timeToLive: skills, cacheScope: skillsScope))
-        await server.withAppResources([try view()])
+        await server.serveSkills(from: HintedSkillCatalog(timeToLive: skills, cacheScope: skillsScope))
+        await server.serveAppResources([try view()])
         let wire = WireExchange(server: server)
         try await wire.start()
         defer { Task { await wire.stop() } }
@@ -481,11 +481,11 @@ struct AppServerTests {
         let server = Server(
             name: "s", version: "1", capabilities: .init(tools: .init()),
             configuration: .init(cacheHints: hint.map { [ListResources.name: $0] } ?? [:]))
-        await server.withMethodHandler(ListResources.self) { _ in
+        await server.setHandler(for: ListResources.self) { _, _ in
             .init(resources: [Resource(name: "one", uri: "app://1")])
         }
-        await server.withSkills(HintedSkillCatalog(timeToLive: .milliseconds(3600), cacheScope: .public))
-        await server.withAppResources([try view()], listInResources: false)
+        await server.serveSkills(from: HintedSkillCatalog(timeToLive: .milliseconds(3600), cacheScope: .public))
+        await server.serveAppResources([try view()], listsInResources: false)
         let wire = WireExchange(server: server)
         try await wire.start()
         defer { Task { await wire.stop() } }
@@ -506,15 +506,15 @@ struct AppServerTests {
         #expect(skill.objectValue?["contents"]?.arrayValue?.count == 1)
     }
 
-    @Test("A second withAppResources replaces the views; the views stay before the skills", arguments: [true, false])
+    @Test("A second serveAppResources replaces the views; the views stay before the skills", arguments: [true, false])
     func replaced(listSecond: Bool) async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
-        await server.withAppResources([try view("ui://old")])
-        await server.withSkills(
-            InMemorySkillCatalog([
+        await server.serveAppResources([try view("ui://old")])
+        await server.serveSkills(
+            from: InMemorySkillCatalog([
                 try SkillPackage(path: "pdf", files: ["SKILL.md": Data("---\nname: pdf\ndescription: d\n---\n".utf8)])
             ]))
-        await server.withAppResources([try view("ui://new", html: "new")], listInResources: listSecond)
+        await server.serveAppResources([try view("ui://new", html: "new")], listsInResources: listSecond)
         let wire = WireExchange(server: server)
         try await wire.start()
         defer { Task { await wire.stop() } }
@@ -534,7 +534,7 @@ struct AppClientTests {
     ) async throws -> (Client, Server) {
         let server = Server(name: "s", version: "1", capabilities: .init(resources: .init(), tools: .init()))
         await customize(server)
-        if !views.isEmpty { await server.withAppResources(views) }
+        if !views.isEmpty { await server.serveAppResources(views) }
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(name: "c", version: "1", capabilities: capabilities, configuration: configuration)
@@ -562,13 +562,13 @@ struct AppClientTests {
     /// A server whose read has no meta and whose listing has `listed`, over
     /// two pages.
     private func listingOnlyServer(_ server: Server, listed: UIResourceMetadata, content: UIResourceMetadata? = nil) async {
-        await server.withMethodHandler(ListResources.self) { params in
+        await server.setHandler(for: ListResources.self) { params, _ in
             var entry = Resource(name: "v", uri: "ui://v", mimeType: UIResource.mimeType)
             entry.ui = listed
             return params.cursor == nil
                 ? .init(resources: [Resource(name: "x", uri: "app://x")], nextCursor: "2") : .init(resources: [entry])
         }
-        await server.withMethodHandler(ReadResource.self) { params in
+        await server.setHandler(for: ReadResource.self) { params, _ in
             var item = Resource.Content.text("<html></html>", uri: params.uri, mimeType: "text/html; profile=mcp-app")
             item.ui = content
             return .init(contents: [item])
@@ -602,7 +602,7 @@ struct AppClientTests {
     func listingFails() async throws {
         let (client, server) = try await connect { server in
             await listingOnlyServer(server, listed: weatherMeta)
-            await server.withMethodHandler(ListResources.self) { _ in throw MCPError.internalError("no listing") }
+            await server.setHandler(for: ListResources.self) { _, _ in throw MCPError.internalError("no listing") }
         }
         defer { Task { await client.disconnect(); await server.stop() } }
         let view = try await client.readAppResource(uri: "ui://v")
@@ -616,7 +616,7 @@ struct AppClientTests {
         for (ui, expected) in [(Value.int(5), UIResourceMetadata?.none), (.null, weatherMeta)] {
             let (client, server) = try await connect { server in
                 await listingOnlyServer(server, listed: weatherMeta)
-                await server.withMethodHandler(ReadResource.self) { params in
+                await server.setHandler(for: ReadResource.self) { params, _ in
                     var item = Resource.Content.text("<html></html>", uri: params.uri, mimeType: UIResource.mimeType)
                     item.meta = Metadata(fields: ["ui": ui])
                     return .init(contents: [item])
@@ -636,7 +636,7 @@ struct AppClientTests {
     @Test("Errors: not a ui:// URI, no content for the URI, another MIME type, no HTML")
     func errors() async throws {
         let (client, server) = try await connect { server in
-            await server.withMethodHandler(ReadResource.self) { params in
+            await server.setHandler(for: ReadResource.self) { params, _ in
                 switch params.uri {
                 case "ui://other": return .init(contents: [.text("x", uri: "ui://elsewhere", mimeType: UIResource.mimeType)])
                 case "ui://plain": return .init(contents: [.text("x", uri: params.uri, mimeType: "text/html")])
@@ -674,7 +674,7 @@ struct AppClientTests {
         item["mimeType"] = .string(UIResource.mimeType)
         let reply: Value = ["contents": [.object(item)]]
         let (client, server) = try await connect { server in
-            await server.withMethodHandler(RawResult<ReadResource>.self) { _ in reply }
+            await server.setHandler(for: RawResult<ReadResource>.self) { _, _ in reply }
         }
         defer { Task { await client.disconnect(); await server.stop() } }
         do {
@@ -689,7 +689,7 @@ struct AppClientTests {
     @Test("A blob that is not UTF-8 is invalidContent")
     func blobNotUTF8() async throws {
         let (client, server) = try await connect { server in
-            await server.withMethodHandler(ReadResource.self) { params in
+            await server.setHandler(for: ReadResource.self) { params, _ in
                 .init(contents: [.binary(Data([0xC3, 0x28]), uri: params.uri, mimeType: UIResource.mimeType)])
             }
         }
@@ -726,14 +726,14 @@ struct AppClientTests {
         let (client, server) = try await connect(
             configuration: handshake ? .handshake : .default, capabilities: capabilities
         ) { server in
-            await server.withMethodHandler(ListTools.self) { _ in
+            await server.setHandler(for: ListTools.self) { _, _ in
                 var tool = Tool(name: "weather", description: "Weather", inputSchema: ["type": "object"])
                 if Server.currentHandlerContext?.clientUISettings?.supports() == true {
                     tool.ui = UIToolMetadata(resourceURI: dashboardURI)
                 }
                 return .init(tools: [tool])
             }
-            await server.withMethodHandler(CallTool.self) { _ in .init(content: [.text(text: "sunny")]) }
+            await server.setHandler(for: CallTool.self) { _, _ in .init(content: [.text(text: "sunny")]) }
         }
         defer { Task { await client.disconnect(); await server.stop() } }
         #expect(try await client.listTools().tools.first?.ui?.resourceURI == dashboardURI)

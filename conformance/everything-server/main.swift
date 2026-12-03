@@ -67,12 +67,12 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
         )
     )
 
-    await server.withTasks(conformanceTasks)
-    await server.withSkills(conformanceSkills)
-    await server.withAppResources(conformanceApps)
+    await server.serveTasks(with: conformanceTasks)
+    await server.serveSkills(from: conformanceSkills)
+    await server.serveAppResources(conformanceApps)
 
     // Tools
-    await server.withMethodHandler(ListTools.self) { _ in
+    await server.setHandler(for: ListTools.self) { _, _ in
         let dynamic = await state.dynamicToolListed
         let listed: [Tool] = [
             Tool(name: "test_simple_text", description: "Tests simple text content response", inputSchema: .object(["type": "object", "properties": [:]])),
@@ -132,7 +132,7 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
         return .init(tools: listed + inputRequiredTools + taskTools + appTools + (dynamic ? [Tool(name: "test_dynamic_tool", description: "Listed after test_trigger_tool_change", inputSchema: .object(["type": "object", "properties": [:]]))] : []))
     }
 
-    await server.withMethodHandler(CallTool.self) { [weak server, transport] params in
+    await server.setHandler(for: CallTool.self) { [weak server, transport] params, _ in
         if let result = try callInputRequiredTool(params) { return result }
         if let result = try await callTaskTool(params) { return result }
         if let result = callAppTool(params) { return result }
@@ -418,7 +418,7 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
     }
 
     // Resources
-    await server.withMethodHandler(ListResources.self) { _ in
+    await server.setHandler(for: ListResources.self) { _, _ in
         .init(resources: [
             Resource(name: "Static Text Resource", uri: "test://static-text", description: "A simple static text resource", mimeType: "text/plain"),
             Resource(name: "Static Binary Resource", uri: "test://static-binary", description: "A simple static binary resource", mimeType: "application/octet-stream"),
@@ -426,13 +426,13 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
         ])
     }
 
-    await server.withMethodHandler(ListResourceTemplates.self) { _ in
+    await server.setHandler(for: ListResourceTemplates.self) { _, _ in
         .init(templates: [
             Resource.Template(uriTemplate: "test://template/{id}/data", name: "Template Resource", description: "A resource template with URI parameters", mimeType: "text/plain"),
         ])
     }
 
-    await server.withMethodHandler(ReadResource.self) { params in
+    await server.setHandler(for: ReadResource.self) { params, _ in
         switch params.uri {
         case "test://static-text":
             return .init(contents: [.text("This is static text content for testing.", uri: params.uri, mimeType: "text/plain")])
@@ -451,18 +451,18 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
         }
     }
 
-    await server.withMethodHandler(SubscribeToResource.self) { params in
+    await server.setHandler(for: SubscribeToResource.self) { params, _ in
         await state.subscribe(to: params.uri)
         return Empty()
     }
 
-    await server.withMethodHandler(UnsubscribeFromResource.self) { params in
+    await server.setHandler(for: UnsubscribeFromResource.self) { params, _ in
         await state.unsubscribe(from: params.uri)
         return Empty()
     }
 
     // Prompts
-    await server.withMethodHandler(ListPrompts.self) { _ in
+    await server.setHandler(for: ListPrompts.self) { _, _ in
         let dynamic = await state.dynamicPromptListed
         let listed: [Prompt] = [
             Prompt(name: "test_simple_prompt", description: "A simple prompt without arguments"),
@@ -473,7 +473,7 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
         return .init(prompts: listed + [inputRequiredPrompt] + (dynamic ? [Prompt(name: "test_dynamic_prompt", description: "Listed after test_trigger_prompt_change")] : []))
     }
 
-    await server.withMethodHandler(GetPrompt.self) { params in
+    await server.setHandler(for: GetPrompt.self) { params, _ in
         switch params.name {
         case inputRequiredPrompt.name:
             return getInputRequiredPrompt(params)
@@ -499,13 +499,13 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
         }
     }
 
-    await server.withMethodHandler(SetLoggingLevel.self) { _ in
+    await server.setHandler(for: SetLoggingLevel.self) { _, _ in
         // Accept any logging level (debug, info, notice, warning, error, critical, alert, emergency)
         // For conformance testing, we just accept it without doing anything
         return Empty()
     }
 
-    await server.withMethodHandler(Complete.self) { _ in
+    await server.setHandler(for: Complete.self) { _, _ in
         return .init(completion: .init(values: []))
     }
 

@@ -273,7 +273,7 @@ public actor InMemoryTaskStore: TaskStore {
 
 /// Runs tasks and keeps their state (SEP-1686, SEP-2663).
 ///
-/// Pass one manager to ``Server/withTasks(_:)`` of every ``Server`` that
+/// Pass one manager to ``Server/serveTasks(with:)`` of every ``Server`` that
 /// serves the same clients: a stateful HTTP server creates one `Server` per
 /// session, and a 2025-11-25 client may read its task from a new session.
 ///
@@ -1103,7 +1103,7 @@ extension Server.HandlerContext {
     /// Runs `body` as a task when the client can use one, and inline otherwise.
     ///
     /// Call it from a `tools/call` handler of a server set up with
-    /// ``Server/withTasks(_:)``, and return its result. A task is created
+    /// ``Server/serveTasks(with:)``, and return its result. A task is created
     /// when the client declared the `io.modelcontextprotocol/tasks` extension
     /// (2026-07-28) or asked for one with `task` (2025-11-25); the result
     /// then describes the task, and `body` runs on after the handler

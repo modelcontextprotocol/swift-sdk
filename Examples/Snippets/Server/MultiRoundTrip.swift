@@ -5,7 +5,7 @@ import MCP
 
 // snippet: mrtr-handler
 func registerDeployTool(on server: Server) async {
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, _ in
         guard params.name == "deploy" else {
             throw MCPError.invalidParams("Unknown tool: \(params.name)")
         }
@@ -108,7 +108,7 @@ func currentWeather(in city: String) -> String {
 /// `tools/call` (SEP-2260). 2025-11-25 and earlier only: at 2026-07-28 this
 /// call throws -32600; return input requests instead.
 func registerCleanTool(on server: Server) async {
-    await server.withMethodHandler(CallTool.self) { [weak server] _ in
+    await server.setHandler(for: CallTool.self) { [weak server] _, _ in
         guard let server else { throw MCPError.internalError("Server is gone") }
         let answer = try await server.requestElicitation(
             message: "Clean the workspace?",
@@ -123,7 +123,7 @@ func registerCleanTool(on server: Server) async {
 /// Reports the client's roots while it handles `roots`, from the cache.
 @available(*, deprecated, message: "Uses the deprecated roots API (SEP-2577)")
 func registerRootsTool(on server: Server, roots: RootsCache) async {
-    await server.withMethodHandler(CallTool.self) { [weak server] _ in
+    await server.setHandler(for: CallTool.self) { [weak server] _, _ in
         guard let server else { throw MCPError.internalError("Server is gone") }
         let current = try await roots.roots(of: server)
         return CallTool.Result(content: [.text(text: "\(current.count) roots")])
@@ -155,7 +155,7 @@ actor RootsCache {
 }
 
 func watchRoots(on server: Server, cache: RootsCache) async {
-    await server.onNotification(RootsListChangedNotification.self) { _ in
+    await server.addNotificationHandler(for: RootsListChangedNotification.self) { _ in
         await cache.invalidate()
     }
 }

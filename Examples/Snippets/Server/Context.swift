@@ -55,7 +55,7 @@ func clientSupportsAudit() -> Bool {
 
 // snippet: pagination
 func registerPagedTools(on server: Server, tools: [Tool], pageSize: Int = 50) async {
-    await server.withMethodHandler(ListTools.self) { params in
+    await server.setHandler(for: ListTools.self) { params, _ in
         // The cursor is opaque to clients. Here it is the index of the next tool.
         let start = params.cursor.map { Int($0) ?? -1 } ?? 0
         guard (0...tools.count).contains(start) else {

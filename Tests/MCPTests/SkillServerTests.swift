@@ -292,22 +292,22 @@ struct SkillServerTests {
     ) async throws -> WireExchange {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         if let appResources {
-            await server.withMethodHandler(ListResources.self) { params in
+            await server.setHandler(for: ListResources.self) { params, _ in
                 let start = Int(params.cursor ?? "0") ?? 0
                 let end = min(appResources.count, start + appPageSize)
                 return .init(
                     resources: Array(appResources[start..<end]), nextCursor: end < appResources.count ? "\(end)" : nil)
             }
-            await server.withMethodHandler(ReadResource.self) { params in
+            await server.setHandler(for: ReadResource.self) { params, _ in
                 guard params.uri == "app://doc" else { throw MCPError.resourceNotFound(uri: params.uri) }
                 return .init(contents: [.text("doc", uri: params.uri)])
             }
         }
-        await server.withSkills(
-            InMemorySkillCatalog([
+        await server.serveSkills(
+            from: InMemorySkillCatalog([
                 try package("pdf", ["references/FORMS.md": data("forms")]), try package("acme/refunds"),
             ]),
-            listInResources: listInResources)
+            listsInResources: listInResources)
         let wire = WireExchange(server: server)
         try await wire.start()
         return wire
@@ -430,12 +430,12 @@ struct SkillServerTests {
     @Test("resources/list: a paged catalog follows the application's last page")
     func compositePaged() async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(resources: .init()))
-        await server.withMethodHandler(ListResources.self) { params in
+        await server.setHandler(for: ListResources.self) { params, _ in
             params.cursor == nil
                 ? .init(resources: [Resource(name: "one", uri: "app://1")], nextCursor: "next")
                 : .init(resources: [Resource(name: "two", uri: "app://2")])
         }
-        await server.withSkills(InMemorySkillCatalog([try package("a"), try package("b")], pageSize: 1))
+        await server.serveSkills(from: InMemorySkillCatalog([try package("a"), try package("b")], pageSize: 1))
         let wire = WireExchange(server: server)
         try await wire.start()
         defer { Task { await wire.stop() } }

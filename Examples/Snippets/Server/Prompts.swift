@@ -14,10 +14,10 @@ let reviewPrompt = Prompt(
     ])
 
 func registerPrompts(on server: Server) async {
-    await server.withMethodHandler(ListPrompts.self) { _ in
+    await server.setHandler(for: ListPrompts.self) { _, _ in
         ListPrompts.Result(prompts: [reviewPrompt])
     }
-    await server.withMethodHandler(GetPrompt.self) { params in
+    await server.setHandler(for: GetPrompt.self) { params, _ in
         guard params.name == reviewPrompt.name else {
             throw MCPError.invalidParams("Unknown prompt: \(params.name)")
         }

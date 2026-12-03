@@ -179,7 +179,7 @@ struct SubscriptionTests {
     func testStopRefusesPendingListen() async throws {
         let gate = Gate()
         let server = makeListenServer()
-        await server.withSubscriptionAuthorizer { filter, _ in
+        await server.setSubscriptionAuthorizer { filter, _ in
             await gate.wait()
             return filter
         }
@@ -409,7 +409,7 @@ struct SubscriptionTests {
                     status: .working, createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10)))
         }
         let server = makeListenServer()
-        await server.withTasks(manager)
+        await server.serveTasks(with: manager)
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(
@@ -599,8 +599,8 @@ struct SubscriptionTests {
     @Test("subscribedResourceURIs lists handshake subscriptions until unsubscribe or disconnect")
     func testHandshakeSubscribedResourceURIs() async throws {
         let server = makeListenServer()
-        await server.withMethodHandler(SubscribeToResource.self) { _ in Empty() }
-        await server.withMethodHandler(UnsubscribeFromResource.self) { _ in Empty() }
+        await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+        await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
         let client = try await connect(server, mode: .handshake)
         defer { Task { await server.stop() } }
 
@@ -618,8 +618,8 @@ struct SubscriptionTests {
     @Test("Handshake subscriptions keep canonically equivalent URIs distinct")
     func testHandshakeSubscriptionsMatchExactScalars() async throws {
         let server = makeListenServer()
-        await server.withMethodHandler(SubscribeToResource.self) { _ in Empty() }
-        await server.withMethodHandler(UnsubscribeFromResource.self) { _ in Empty() }
+        await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+        await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
         let client = try await connect(server, mode: .handshake)
         defer { Task { await client.disconnect(); await server.stop() } }
 
@@ -649,11 +649,11 @@ struct SubscriptionTests {
     @Test("A refused resources/subscribe isn't listed, and a refused resources/unsubscribe keeps its URI")
     func testHandshakeRefusedSubscription() async throws {
         let server = makeListenServer()
-        await server.withMethodHandler(SubscribeToResource.self) { params in
+        await server.setHandler(for: SubscribeToResource.self) { params, _ in
             guard params.uri == "test://a" else { throw MCPError.invalidParams("No resource at \(params.uri)") }
             return Empty()
         }
-        await server.withMethodHandler(UnsubscribeFromResource.self) { _ in
+        await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in
             throw MCPError.internalError("Unsubscribe failed")
         }
         let client = try await connect(server, mode: .handshake)
@@ -671,7 +671,7 @@ struct SubscriptionTests {
     @Test("A replacement stream that fails to open leaves the working stream open")
     func testFailedReplacementKeepsStream() async throws {
         let server = makeListenServer()
-        await server.withSubscriptionAuthorizer { filter, _ in
+        await server.setSubscriptionAuthorizer { filter, _ in
             if filter.promptsListChanged { throw MCPError.invalidRequest("no prompts") }
             return filter
         }
@@ -994,7 +994,7 @@ struct SubscriptionTests {
     @Test("The subscription authorizer narrows the filter with the caller's context")
     func testAuthorizerNarrows() async throws {
         let server = makeListenServer()
-        await server.withSubscriptionAuthorizer { filter, context in
+        await server.setSubscriptionAuthorizer { filter, context in
             var narrowed = filter
             narrowed.resourceSubscriptions = filter.resourceSubscriptions?.filter { $0.hasPrefix("public://") }
             #expect(context.isStateless)

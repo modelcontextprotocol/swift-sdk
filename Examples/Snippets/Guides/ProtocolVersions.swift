@@ -38,7 +38,7 @@ let recentOnly = Server.Configuration(
 // snippet: versions-handler-era
 /// A tool that reports how its request was served.
 func registerEraTool(on server: Server) async {
-    await server.withMethodHandler(CallTool.self) { _ in
+    await server.setHandler(for: CallTool.self) { _, _ in
         let context = Server.currentHandlerContext
         let era = context?.isStateless == true ? "stateless" : "handshake"
         let text = "\(context?.protocolVersion ?? "unknown") (\(era))"

@@ -667,7 +667,7 @@ public actor Client {
     private var notificationHandlers: [ExactString: [NotificationHandlerBox]] = [:]
     /// Method handlers for server-to-client requests, by method name
     /// (`ExactString`, as above).
-    private var methodHandlers: [ExactString: RequestHandlerBox] = [:]
+    private var methodHandlers: [ExactString: RequestHandlerBox<Void>] = [:]
     /// The task for the message handling loop
     private var task: Task<Void, Never>?
     /// Changes on every connect, disconnect and close of the connection. A
@@ -1218,7 +1218,7 @@ public actor Client {
         _ type: N.Type,
         handler: @escaping @Sendable (Message<N>) async throws -> Void
     ) async -> Self {
-        notificationHandlers[ExactString(N.name), default: []].append(TypedNotificationHandler(handler))
+        notificationHandlers[ExactString(N.name), default: []].append(NotificationHandlerBox(handler))
         if Self.listChangeMethods.contains(N.name) {
             refreshNotificationStream()
         }
@@ -1238,7 +1238,7 @@ public actor Client {
         _ type: M.Type,
         handler: @escaping @Sendable (M.Parameters) async throws -> M.Result
     ) -> Self {
-        methodHandlers[ExactString(M.name)] = TypedRequestHandler { [weak self] (request: Request<M>) -> Response<M> in
+        methodHandlers[ExactString(M.name)] = RequestHandlerBox { [weak self] (request: Request<M>, _: Void) -> Response<M> in
             var params = request.params
             if let sampling = params as? CreateSamplingMessage.Parameters {
                 try await self?.checkSamplingRequest(sampling)
@@ -1395,7 +1395,7 @@ public actor Client {
     func fulfillInputRequests(_ requests: [String: InputRequest]) async throws
         -> [String: InputResponse]
     {
-        var calls: [(String, InputRequest, RequestHandlerBox, AnyRequest)] = []
+        var calls: [(String, InputRequest, RequestHandlerBox<Void>, AnyRequest)] = []
         for (key, request) in requests {
             guard let handler = methodHandlers[ExactString(request.method)] else {
                 throw MCPError.methodNotFound("No handler registered for \(request.method)")
@@ -1405,7 +1405,7 @@ public actor Client {
         return try await withThrowingTaskGroup(of: (String, InputResponse).self) { group in
             for (key, request, handler, anyRequest) in calls {
                 group.addTask {
-                    let response = try await handler(anyRequest)
+                    let response = try await handler(anyRequest, context: ())
                     switch response.result {
                     case .success(let value):
                         return (key, try InputResponse(method: request.method, result: value))
@@ -3245,7 +3245,7 @@ public actor Client {
         }
 
         do {
-            let response = try await handler(request)
+            let response = try await handler(request, context: ())
             // A cancelled request is not answered.
             guard !Task.isCancelled else { return }
             try await send(response, on: transport)

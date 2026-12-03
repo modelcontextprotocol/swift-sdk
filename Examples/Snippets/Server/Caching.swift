@@ -18,7 +18,7 @@ func makeCachingServer() -> Server {
 
 // snippet: cache-result
 func registerCachedRead(on server: Server) async {
-    await server.withMethodHandler(ReadResource.self) { params in
+    await server.setHandler(for: ReadResource.self) { params, _ in
         // Hints on the result win over the configuration.
         ReadResource.Result(
             contents: [.text("v1", uri: params.uri)],

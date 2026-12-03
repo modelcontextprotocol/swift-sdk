@@ -68,7 +68,7 @@ let server = Server(
     version: "1.0.0",
     capabilities: .init(tools: .init()))
 
-await server.withMethodHandler(ListTools.self) { _ in
+await server.setHandler(for: ListTools.self) { _, _ in
     ListTools.Result(tools: [
         Tool(
             name: "greet",
@@ -81,7 +81,7 @@ await server.withMethodHandler(ListTools.self) { _ in
     ])
 }
 
-await server.withMethodHandler(CallTool.self) { params in
+await server.setHandler(for: CallTool.self) { params, _ in
     guard params.name == "greet" else {
         throw MCPError.invalidParams("Unknown tool: \(params.name)")
     }

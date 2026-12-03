@@ -225,7 +225,7 @@ struct LoggingTests {
         let state = TestState()
 
         // Register handler for setLoggingLevel on server
-        await server.withMethodHandler(SetLoggingLevel.self) { params in
+        await server.setHandler(for: SetLoggingLevel.self) { params, _ in
             await state.setLevel(params.level)
             return Empty()
         }

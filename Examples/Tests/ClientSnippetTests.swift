@@ -70,12 +70,12 @@ private func makeDemoServer(
         name: "demo", version: "1.0", capabilities: capabilities, configuration: configuration)
 
     // Two pages of tools.
-    await server.withMethodHandler(ListTools.self) { params in
+    await server.setHandler(for: ListTools.self) { params, _ in
         params.cursor == nil
             ? .init(tools: Array(demoTools.prefix(4)), nextCursor: "page-2")
             : .init(tools: Array(demoTools.dropFirst(4)))
     }
-    await server.withMethodHandler(CallTool.self) { [server] params in
+    await server.setHandler(for: CallTool.self) { [server] params, _ in
         let responses = params.inputResponses ?? [:]
         switch params.name {
         case "echo":
@@ -140,35 +140,35 @@ private func makeDemoServer(
             throw MCPError.invalidParams("Unknown tool \(params.name)")
         }
     }
-    await server.withMethodHandler(ListPrompts.self) { _ in
+    await server.setHandler(for: ListPrompts.self) { _, _ in
         .init(prompts: [
             Prompt(name: "greeting", arguments: [.init(name: "name", isRequired: true)]),
             Prompt(name: "review", arguments: [.init(name: "language")]),
         ])
     }
-    await server.withMethodHandler(GetPrompt.self) { params in
+    await server.setHandler(for: GetPrompt.self) { params, _ in
         .init(
             description: "A greeting",
             messages: [.user(.text(text: "Hello, \(params.arguments?["name"] ?? "you")"))])
     }
-    await server.withMethodHandler(ListResources.self) { _ in
+    await server.setHandler(for: ListResources.self) { _, _ in
         .init(resources: [Resource(name: "notes", uri: "file:///notes.txt", mimeType: "text/plain")])
     }
-    await server.withMethodHandler(ListResourceTemplates.self) { _ in
+    await server.setHandler(for: ListResourceTemplates.self) { _, _ in
         .init(templates: [Resource.Template(uriTemplate: "file:///logs/{date}", name: "logs")])
     }
-    await server.withMethodHandler(ReadResource.self) { params in
+    await server.setHandler(for: ReadResource.self) { params, _ in
         guard params.uri == "file:///notes.txt" else { throw MCPError.resourceNotFound(uri: params.uri) }
         return .init(contents: [.text("Buy milk", uri: params.uri)])
     }
-    await server.withMethodHandler(Complete.self) { params in
+    await server.setHandler(for: Complete.self) { params, _ in
         let languages = ["swift", "python", "go"]
         return .init(completion: .init(values: languages.filter { $0.hasPrefix(params.argument.value) }))
     }
     // Methods that exist only before 2026-07-28.
-    await server.withMethodHandler(SetLoggingLevel.self) { _ in Empty() }
-    await server.withMethodHandler(SubscribeToResource.self) { _ in Empty() }
-    await server.withMethodHandler(UnsubscribeFromResource.self) { _ in Empty() }
+    await server.setHandler(for: SetLoggingLevel.self) { _, _ in Empty() }
+    await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+    await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
     return server
 }
 
@@ -318,7 +318,7 @@ struct ClientSnippetTests {
     func rootsHandshake() async throws {
         let server = await makeDemoServer(configuration: .init(protocolVersions: Version.handshake))
         let changed = Flag()
-        await server.onNotification(RootsListChangedNotification.self) { _ in await changed.set() }
+        await server.addNotificationHandler(for: RootsListChangedNotification.self) { _ in await changed.set() }
         let workspace = Workspace()
         let client = try await connectWithRoots(transport: try await start(server), workspace: workspace)
         #expect(await eventually { await changed.isSet })
@@ -370,7 +370,7 @@ struct ClientSnippetTests {
             "mode": "url", "elicitationId": "calendar", "url": "https://example.com/connect",
             "message": "Sign in", "_meta": [:],
         ]]]
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             throw MCPError.serverError(code: -32042, message: "Connect your calendar", data: data)
         }
         let client = try await connectWithElicitation(transport: try await start(server))
@@ -560,7 +560,7 @@ struct ClientSkillSnippetTests {
     @Test("A skill loaded and its template read", arguments: bothEras)
     func refunds(mode: Client.ProtocolMode) async throws {
         let server = Server(name: "billing", version: "1", capabilities: .init(resources: .init()))
-        await server.withSkills(InMemorySkillCatalog([try makeRefundsSkill()]))
+        await server.serveSkills(from: InMemorySkillCatalog([try makeRefundsSkill()]))
         let client = Client(name: "test", version: "1.0", configuration: .init(protocolMode: mode))
         try await client.connect(transport: try await start(server))
         let answer = try #require(try await answerRefund(client))
@@ -578,14 +578,14 @@ struct ClientAppSnippetTests {
         let view = try UIResource(
             uri: "ui://weather/view", name: "view", html: "<html>view</html>",
             ui: UIResourceMetadata(prefersBorder: true))
-        await server.withAppResources([view])
+        await server.serveAppResources([view])
         var shown = Tool(name: "show", description: "Shows", inputSchema: ["type": "object"])
         shown.ui = UIToolMetadata(resourceURI: view.uri)
         var hidden = Tool(name: "hidden", description: "For the view", inputSchema: ["type": "object"])
         hidden.ui = UIToolMetadata(resourceURI: view.uri, visibility: [.app])
         let plain = Tool(name: "plain", description: "Text only", inputSchema: ["type": "object"])
         let tools = [shown, hidden, plain]
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             // The host declares the extension in both eras.
             .init(tools: Server.currentHandlerContext?.clientUISettings == UIExtensionSettings() ? tools : [])
         }

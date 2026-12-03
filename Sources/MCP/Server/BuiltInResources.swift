@@ -2,8 +2,8 @@ import Foundation
 
 // Resources that the server answers itself, before the application's
 // `resources/read` and `resources/list` handlers: the views of
-// `withAppResources(_:listInResources:)` and the skill files of
-// `withSkills(_:listInResources:)`.
+// `serveAppResources(_:listsInResources:)` and the skill files of
+// `serveSkills(from:listsInResources:)`.
 
 /// A source of resources that the server answers before the application's
 /// handlers.
@@ -53,7 +53,10 @@ extension Server {
     /// them is; a page without a hint, such as the views', counts with
     /// `cacheHint`, the hint that the server adds to a result without one.
     static func builtInResources(
-        _ request: Request<AnyMethod>, sources: [BuiltInResourceSource], applicationList: RequestHandlerBox?,
+        _ request: Request<AnyMethod>,
+        context: HandlerContext,
+        sources: [BuiltInResourceSource],
+        applicationList: RequestHandlerBox<HandlerContext>?,
         cacheHint: CacheHint
     ) async throws -> Response<AnyMethod>? {
         let params = request.params.objectValue ?? [:]
@@ -90,7 +93,8 @@ extension Server {
             forwarded["cursor"] = cursor.map(Value.string)
             let response = try await application(
                 Request<AnyMethod>(
-                    id: request.id, method: request.method, params: .object(forwarded), meta: request.meta))
+                    id: request.id, method: request.method, params: .object(forwarded), meta: request.meta),
+                context: context)
             guard case .success(let value) = response.result, let object = value.objectValue else { return response }
             resources += object["resources"]?.arrayValue ?? []
             meta = object["_meta"]

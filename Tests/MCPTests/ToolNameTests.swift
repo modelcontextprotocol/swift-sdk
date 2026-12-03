@@ -113,7 +113,7 @@ struct ToolNameWarningTests {
             logger: Logger(label: "test") { _ in log })
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         let names = listed
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: names.map { Tool(name: $0, description: nil, inputSchema: ["type": "object"]) })
         }
         try await server.start(transport: serverEnd)
@@ -138,7 +138,7 @@ struct ToolNameWarningTests {
         let log = CapturingLogHandler()
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         let names = listed
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: names.map { Tool(name: $0, description: nil, inputSchema: ["type": "object"]) })
         }
         // At 2026-07-28, or over a second `initialize` after the restart.

@@ -446,7 +446,7 @@ struct TransportWrapperForwardingTests {
             let transport = StatefulHTTPServerTransport()
             let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
             let captured = CapturedAuthorization()
-            await server.withMethodHandler(CallTool.self) { _ in
+            await server.setHandler(for: CallTool.self) { _, _ in
                 await captured.set(Server.currentHandlerContext?.httpContext?.value(forHeader: "Authorization"))
                 return CallTool.Result(content: [.text(text: "ok")])
             }
@@ -477,7 +477,7 @@ struct TransportWrapperForwardingTests {
             // transport is sessionless.
             let server = Server(
                 name: "s", version: "1", capabilities: .init(tools: .init()), configuration: .init(isStrict: true))
-            await server.withMethodHandler(ListTools.self) { _ in
+            await server.setHandler(for: ListTools.self) { _, _ in
                 .init(tools: [Tool(name: "t", description: nil, inputSchema: ["type": "object"])])
             }
             try await server.start(transport: PassThrough(transport))

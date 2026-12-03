@@ -57,7 +57,7 @@ private func connect(
     _ catalog: some SkillCatalog, declare: Bool = true, configuration: Client.Configuration = .default
 ) async throws -> (Client, Server) {
     let server = Server(name: "s", version: "1", capabilities: .init(resources: .init()))
-    if declare { await server.withSkills(catalog) }
+    if declare { await server.serveSkills(from: catalog) }
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     let client = Client(name: "c", version: "1", configuration: configuration)
@@ -327,8 +327,8 @@ struct SkillClientTests {
         ] as [(Value, String)])
     func malformedContentItem(body: Value, key: String) async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(resources: .init()))
-        await server.withSkills(UnreadableCatalog(base: InMemorySkillCatalog([try pdfPackage()])))
-        await server.withMethodHandler(RawResult<ReadResource>.self) { params in
+        await server.serveSkills(from: UnreadableCatalog(base: InMemorySkillCatalog([try pdfPackage()])))
+        await server.setHandler(for: RawResult<ReadResource>.self) { params, _ in
             var item = body.objectValue ?? [:]
             item["uri"] = .string(params.uri)
             return ["contents": [.object(item)]]

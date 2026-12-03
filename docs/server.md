@@ -110,7 +110,7 @@ let weatherTool = Tool(
     annotations: .init(readOnlyHint: true, openWorldHint: true))
 
 func registerToolList(on server: Server) async {
-    await server.withMethodHandler(ListTools.self) { _ in
+    await server.setHandler(for: ListTools.self) { _, _ in
         ListTools.Result(tools: [weatherTool, forecastTool, queryTool])
     }
 }
@@ -137,7 +137,7 @@ The MIME type is `text/plain` for an empty media type, and keeps `;charset=` onl
 
 ```swift
 func registerToolCall(on server: Server) async {
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, _ in
         switch params.name {
         case "get_weather":
             guard let city = params.arguments?["city"]?.stringValue else {
@@ -316,10 +316,10 @@ func registerGenerableTool(on server: Server) async throws {
         arguments: ForecastQuery.self,
         output: DailyForecast.self)
 
-    await server.withMethodHandler(ListTools.self) { _ in
+    await server.setHandler(for: ListTools.self) { _, _ in
         ListTools.Result(tools: [forecast])
     }
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, _ in
         switch params.name {
         case forecast.name:
             // Arguments that do not match answer -32602. Check @Guide
@@ -373,10 +373,10 @@ func registerUVIndexTool(on server: Server) async throws {
     // The same tool serves a local LanguageModelSession and MCP clients.
     let definition = try MCP.Tool(uvIndex, annotations: .init(readOnlyHint: true))
 
-    await server.withMethodHandler(ListTools.self) { _ in
+    await server.setHandler(for: ListTools.self) { _, _ in
         ListTools.Result(tools: [definition])
     }
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, _ in
         guard params.name == uvIndex.name else {
             throw MCPError.invalidParams("Unknown tool: \(params.name)")
         }
@@ -404,10 +404,10 @@ let reviewPrompt = Prompt(
     ])
 
 func registerPrompts(on server: Server) async {
-    await server.withMethodHandler(ListPrompts.self) { _ in
+    await server.setHandler(for: ListPrompts.self) { _, _ in
         ListPrompts.Result(prompts: [reviewPrompt])
     }
-    await server.withMethodHandler(GetPrompt.self) { params in
+    await server.setHandler(for: GetPrompt.self) { params, _ in
         guard params.name == reviewPrompt.name else {
             throw MCPError.invalidParams("Unknown prompt: \(params.name)")
         }
@@ -459,18 +459,18 @@ A resource is data identified by a URI that the client can read, such as a file 
 
 ```swift
 func registerResources(on server: Server) async {
-    await server.withMethodHandler(ListResources.self) { _ in
+    await server.setHandler(for: ListResources.self) { _, _ in
         ListResources.Result(resources: [
             Resource(name: "readme", uri: "file:///project/README.md", title: "README", mimeType: "text/markdown"),
             Resource(name: "logo", uri: "file:///project/logo.png", mimeType: "image/png", size: 4),
         ])
     }
-    await server.withMethodHandler(ListResourceTemplates.self) { _ in
+    await server.setHandler(for: ListResourceTemplates.self) { _, _ in
         ListResourceTemplates.Result(templates: [
             Resource.Template(uriTemplate: "file:///project/{path}", name: "project-file", mimeType: "text/plain")
         ])
     }
-    await server.withMethodHandler(ReadResource.self) { params in
+    await server.setHandler(for: ReadResource.self) { params, _ in
         switch params.uri {
         case "file:///project/README.md":
             return ReadResource.Result(contents: [
@@ -522,11 +522,11 @@ actor WatchedResources {
 func registerSubscriptions(on server: Server, watched: WatchedResources) async {
     // 2025-11-25 and earlier. At 2026-07-28 these methods answer -32601 and
     // clients use subscriptions/listen, which the SDK serves.
-    await server.withMethodHandler(SubscribeToResource.self) { params in
+    await server.setHandler(for: SubscribeToResource.self) { params, _ in
         await watched.add(params.uri)
         return Empty()
     }
-    await server.withMethodHandler(UnsubscribeFromResource.self) { params in
+    await server.setHandler(for: UnsubscribeFromResource.self) { params, _ in
         await watched.remove(params.uri)
         return Empty()
     }
@@ -581,7 +581,7 @@ func makeDynamicServer() async -> (Server, ToolCatalog) {
         // listChanged: true, or listen streams do not carry tool changes.
         capabilities: .init(tools: .init(listChanged: true)))
     let catalog = ToolCatalog(server: server)
-    await server.withMethodHandler(ListTools.self) { _ in
+    await server.setHandler(for: ListTools.self) { _, _ in
         ListTools.Result(tools: await catalog.all)
     }
     return (server, catalog)
@@ -621,7 +621,7 @@ A `tools/call`, `prompts/get` or `resources/read` handler sometimes needs input 
 
 ```swift
 func registerDeployTool(on server: Server) async {
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, _ in
         guard params.name == "deploy" else {
             throw MCPError.invalidParams("Unknown tool: \(params.name)")
         }
@@ -873,21 +873,21 @@ A task lets a tool call outlive its request: the server answers at once with a t
 | Tool error (`isError`) | The task fails | The task completes |
 | Listing | `tasks/list`, with a principal | None |
 
-One handler serves both. Set the server up with `withTasks(_:)`, declare each tool's `execution.taskSupport` in `tools/list`, and return `runAsTask` from the `tools/call` handler:
+One handler serves both. Set the server up with `serveTasks(with:)`, declare each tool's `execution.taskSupport` in `tools/list`, and return `runAsTask` from the `tools/call` handler:
 
 ```swift
 /// A server whose `report` tool runs as a task when the client can use one.
 func makeReportServer(tasks: TaskManager = TaskManager()) async -> Server {
     let server = Server(name: "reports", version: "1.0.0", capabilities: .init(tools: .init()))
-    await server.withTasks(tasks)
-    await server.withMethodHandler(ListTools.self) { _ in
+    await server.serveTasks(with: tasks)
+    await server.setHandler(for: ListTools.self) { _, _ in
         .init(tools: [
             Tool(
                 name: "report", description: "Builds a report", inputSchema: ["type": "object"],
                 execution: .init(taskSupport: .optional))
         ])
     }
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, _ in
         guard params.name == "report" else { throw MCPError.invalidParams("Unknown tool: \(params.name)") }
         return try await Server.runAsTask { task in
             await task.setStatusMessage("Collecting data")
@@ -999,7 +999,7 @@ At 2025-11-25 the server that created a task sends `notifications/tasks/status` 
 
 ## Skills
 
-A skill is a directory of files with a `SKILL.md` at its root, whose YAML frontmatter has a `name` and a `description` ([Agent Skills](https://agentskills.io/specification)). The skills extension (SEP-2640) serves each file as a resource, at `skill://<skill-path>/<file-path>`, and lists the skills with `skills/list`. `withSkills(_:)` serves a catalog of them:
+A skill is a directory of files with a `SKILL.md` at its root, whose YAML frontmatter has a `name` and a `description` ([Agent Skills](https://agentskills.io/specification)). The skills extension (SEP-2640) serves each file as a resource, at `skill://<skill-path>/<file-path>`, and lists the skills with `skills/list`. `serveSkills(from:)` serves a catalog of them:
 
 ```swift
 /// A server that serves the skills in `directory`, one subdirectory each:
@@ -1013,7 +1013,7 @@ func makeSkillsServer(directory: URL) async throws -> Server {
         // Checks the skill and computes its entry; throws for an invalid one.
         skills.append(try SkillPackage(path: entry.lastPathComponent, directory: entry))
     }
-    await server.withSkills(InMemorySkillCatalog(skills))
+    await server.serveSkills(from: InMemorySkillCatalog(skills))
     return server
 }
 ```
@@ -1023,7 +1023,7 @@ The server then:
 - declares `extensions["io.modelcontextprotocol/skills"]`, with `directoryRead` when the catalog reads directories, and the `resources` capability;
 - answers `skills/list`, `skills/get` (-32602 for a URI that is not a skill) and `resources/directory/read` (-32602 for a URI that is not a directory);
 - answers `resources/read` of a skill file from the catalog, before your `resources/read` handler, which serves your other resources and never sees a skill file: an access check in your handler does not cover skills. Check access in the catalog, whose methods run with `Server.currentHandlerContext` set, or refuse the client in the hooks of `start(transport:initializeHook:statelessRequestHook:)`;
-- adds the skills' `SKILL.md` to `resources/list`, with the name and description of their frontmatter: the first page is your handler's first page and the catalog's first page, so a client that reads one page sees both; later pages continue your listing, then the catalog's. The cursors are the server's; your handler sees its own. Pass `listInResources: false` to leave `resources/list` to your handler.
+- adds the skills' `SKILL.md` to `resources/list`, with the name and description of their frontmatter: the first page is your handler's first page and the catalog's first page, so a client that reads one page sees both; later pages continue your listing, then the catalog's. The cursors are the server's; your handler sees its own. Pass `listsInResources: false` to leave `resources/list` to your handler.
 
 At 2026-07-28 `skills/list` and `skills/get` carry [cache hints](#cacheable-results), and a client that calls them on a server that does not declare the extension gets -32601. At handshake revisions the same methods are served when the extension is declared.
 
@@ -1065,7 +1065,7 @@ Creating a package checks the skill and throws `SkillPackage.ValidationError` fo
 
 The package computes the entry: every file with the SHA-256 and length of its bytes, `SKILL.md` first, and the frontmatter as JSON. The frontmatter is read as YAML 1.2 with the core schema, as the other implementations read it: `yes` and `2024-01-01` stay strings. Read from a directory, files whose names start with `.` are skipped, and so are links that lead out of the directory or to a file under such a name inside it. Files are sent as `text` when they are UTF-8 with a textual MIME type, chosen from the extension, and as `blob` otherwise.
 
-`InMemorySkillCatalog` serves packages, 100 to a page, and reads every directory of the namespace: each skill's root and subdirectories, and the prefixes of the paths, such as `skill://acme`. Of packages with the same skill URI, the last one is served. A cursor it did not issue, or past the end, is -32602. After `replaceSkills(with:)`, send a `ResourceListChangedNotification`, and declare `resources: .init(listChanged: true)`, as the snippet above does: `withSkills` declares `resources` without it, and listen streams carry the notification only when it is declared.
+`InMemorySkillCatalog` serves packages, 100 to a page, and reads every directory of the namespace: each skill's root and subdirectories, and the prefixes of the paths, such as `skill://acme`. Of packages with the same skill URI, the last one is served. A cursor it did not issue, or past the end, is -32602. After `replaceSkills(with:)`, send a `ResourceListChangedNotification`, and declare `resources: .init(listChanged: true)`, as the snippet above does: `serveSkills` declares `resources` without it, and listen streams carry the notification only when it is declared.
 
 ### Custom catalogs
 
@@ -1127,7 +1127,7 @@ func route(_ request: HTTPRequest, card: ServerCardResponder, mcp: StatelessHTTP
 
 ## MCP Apps
 
-MCP Apps (SEP-1865) lets a tool show its results in an interactive HTML view, which the host renders in a sandboxed frame. A view is a resource with a `ui://` URI and the MIME type `text/html;profile=mcp-app`; a tool refers to it in `_meta.ui`. The SDK follows the `io.modelcontextprotocol/ui` extension at `ext-apps` `v2.0.4` (`7af9a75d`). `withAppResources(_:)` serves the views:
+MCP Apps (SEP-1865) lets a tool show its results in an interactive HTML view, which the host renders in a sandboxed frame. A view is a resource with a `ui://` URI and the MIME type `text/html;profile=mcp-app`; a tool refers to it in `_meta.ui`. The SDK follows the `io.modelcontextprotocol/ui` extension at `ext-apps` `v2.0.4` (`7af9a75d`). `serveAppResources(_:)` serves the views:
 
 ```swift
 /// A weather tool whose results a view renders, and a tool that only the view
@@ -1138,7 +1138,7 @@ func makeWeatherAppServer() async throws -> Server {
         uri: "ui://weather/dashboard.html", name: "dashboard", title: "Weather dashboard",
         html: "<!DOCTYPE html><html><body><div id=\"weather\"></div></body></html>",
         ui: UIResourceMetadata(csp: .init(connectDomains: ["https://api.weather.example"]), prefersBorder: true))
-    await server.withAppResources([dashboard])
+    await server.serveAppResources([dashboard])
 
     var weather = Tool(
         name: "get_weather", description: "Current weather for a city",
@@ -1149,8 +1149,8 @@ func makeWeatherAppServer() async throws -> Server {
     refresh.ui = UIToolMetadata(resourceURI: dashboard.uri, visibility: [.app])
     let tools = [weather, refresh]
 
-    await server.withMethodHandler(ListTools.self) { _ in .init(tools: tools) }
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: ListTools.self) { _, _ in .init(tools: tools) }
+    await server.setHandler(for: CallTool.self) { params, _ in
         let city = params.arguments?["city"]?.stringValue ?? "Cupertino"
         // The text is for hosts without views; the view reads the structure.
         return .init(
@@ -1165,9 +1165,9 @@ The server then:
 
 - declares `extensions["io.modelcontextprotocol/ui"]` and the `resources` capability;
 - answers `resources/read` of a view before your `resources/read` handler, with the HTML as `text` (or base64 `blob` for `.blob`) and `_meta.ui` on the content item. Other URIs, also other `ui://` URIs, go to your handler, so you can serve views that change;
-- adds the views to `resources/list` with `_meta.ui` on the entry, so a host can review the metadata before it reads a view. The first page is your handler's first page and the views' first page, as for [skills](#skills). At 2026-07-28 a merged page has the shortest `timeToLive` of its pages and is `.private` when any of them is; a page without hints, such as the views', counts with the [cache hint](#cacheable-results) of `resources/list`. Pass `listInResources: false` to leave them out; hosts then find them through the tools.
+- adds the views to `resources/list` with `_meta.ui` on the entry, so a host can review the metadata before it reads a view. The first page is your handler's first page and the views' first page, as for [skills](#skills). At 2026-07-28 a merged page has the shortest `timeToLive` of its pages and is `.private` when any of them is; a page without hints, such as the views', counts with the [cache hint](#cacheable-results) of `resources/list`. Pass `listsInResources: false` to leave them out; hosts then find them through the tools.
 
-`UIResource(uri:name:title:description:html:ui:)` throws `UIResource.ValidationError` for a URI that does not start with `ui://` in lowercase. A later view with the URI of an earlier one replaces it. Call `withAppResources` again to replace the views, then send a `ResourceListChangedNotification`, and declare `resources: .init(listChanged: true)` when you create the server: `withAppResources` declares `resources` without it, and listen streams carry the notification only when it is declared.
+`UIResource(uri:name:title:description:html:ui:)` throws `UIResource.ValidationError` for a URI that does not start with `ui://` in lowercase. A later view with the URI of an earlier one replaces it. Call `serveAppResources` again to replace the views, then send a `ResourceListChangedNotification`, and declare `resources: .init(listChanged: true)` when you create the server: `serveAppResources` declares `resources` without it, and listen streams carry the notification only when it is declared.
 
 `UIResourceMetadata` is the view's configuration:
 
@@ -1202,7 +1202,7 @@ Handshake clients accept requests from the server. `Server` has methods for them
 /// `tools/call` (SEP-2260). 2025-11-25 and earlier only: at 2026-07-28 this
 /// call throws -32600; return input requests instead.
 func registerCleanTool(on server: Server) async {
-    await server.withMethodHandler(CallTool.self) { [weak server] _ in
+    await server.setHandler(for: CallTool.self) { [weak server] _, _ in
         guard let server else { throw MCPError.internalError("Server is gone") }
         let answer = try await server.requestElicitation(
             message: "Clean the workspace?",
@@ -1227,7 +1227,7 @@ func registerCleanTool(on server: Server) async {
 /// Reports the client's roots while it handles `roots`, from the cache.
 @available(*, deprecated, message: "Uses the deprecated roots API (SEP-2577)")
 func registerRootsTool(on server: Server, roots: RootsCache) async {
-    await server.withMethodHandler(CallTool.self) { [weak server] _ in
+    await server.setHandler(for: CallTool.self) { [weak server] _, _ in
         guard let server else { throw MCPError.internalError("Server is gone") }
         let current = try await roots.roots(of: server)
         return CallTool.Result(content: [.text(text: "\(current.count) roots")])
@@ -1259,7 +1259,7 @@ actor RootsCache {
 }
 
 func watchRoots(on server: Server, cache: RootsCache) async {
-    await server.onNotification(RootsListChangedNotification.self) { _ in
+    await server.addNotificationHandler(for: RootsListChangedNotification.self) { _ in
         await cache.invalidate()
     }
 }
@@ -1294,7 +1294,7 @@ A handler sets its own hints on the result; they win over the configuration:
 
 ```swift
 func registerCachedRead(on server: Server) async {
-    await server.withMethodHandler(ReadResource.self) { params in
+    await server.setHandler(for: ReadResource.self) { params, _ in
         // Hints on the result win over the configuration.
         ReadResource.Result(
             contents: [.text("v1", uri: params.uri)],
@@ -1317,7 +1317,7 @@ A server can suggest values for prompt arguments and resource template variables
 func registerCompletions(on server: Server) async {
     let languages = ["go", "python", "rust", "swift", "typescript"]
     let files = ["README.md", "Package.swift", "Sources/App/main.swift"]
-    await server.withMethodHandler(Complete.self) { params in
+    await server.setHandler(for: Complete.self) { params, _ in
         let prefix = params.argument.value.lowercased()
         let candidates: [String]
         switch params.reference {
@@ -1363,7 +1363,7 @@ func makeLoggingServer() async -> Server {
         name: "deployer", version: "1.0.0",
         capabilities: .init(logging: .init(), tools: .init()))
     // The server keeps its handlers: a strong capture would keep it alive.
-    await server.withMethodHandler(CallTool.self) { [weak server] _ in
+    await server.setHandler(for: CallTool.self) { [weak server] _, _ in
         guard let server else { return .init(content: [.text(text: "Server stopped")], isError: true) }
         try await server.log(level: .info, logger: "deploy", data: ["message": "starting"])
         try await server.log(level: .error, logger: "deploy", data: ["message": "failed"])
@@ -1440,8 +1440,8 @@ The SDK does not infer capabilities from the handlers you register. Declare them
 | `resources` | `resources/list`, `resources/templates/list`, `resources/read` | `listChanged`, `subscribe` |
 | `completions` | `completion/complete` | |
 | `logging` | `logging/setLevel` (handshake) | |
-| `tasks` (2025-11-25) | `tasks/get`, `tasks/result`, `tasks/cancel`, `tasks/list` | derived by `withTasks(_:)`; see [Tasks](#tasks) |
-| `extensions["io.modelcontextprotocol/skills"]` | `skills/list`, `skills/get`, `resources/directory/read` | set by `withSkills(_:)`; see [Skills](#skills) |
+| `tasks` (2025-11-25) | `tasks/get`, `tasks/result`, `tasks/cancel`, `tasks/list` | derived by `serveTasks(with:)`; see [Tasks](#tasks) |
+| `extensions["io.modelcontextprotocol/skills"]` | `skills/list`, `skills/get`, `resources/directory/read` | set by `serveSkills(from:)`; see [Skills](#skills) |
 
 At 2026-07-28 the SDK answers -32601 for the methods of an undeclared capability, and listen streams honor only the declared `listChanged` and `subscribe` options. At handshake a registered handler runs whether or not the capability is declared, so declare every capability you implement.
 
@@ -1472,7 +1472,7 @@ func clientSupportsAudit() -> Bool {
 
 ```swift
 func registerPagedTools(on server: Server, tools: [Tool], pageSize: Int = 50) async {
-    await server.withMethodHandler(ListTools.self) { params in
+    await server.setHandler(for: ListTools.self) { params, _ in
         // The cursor is opaque to clients. Here it is the index of the next tool.
         let start = params.cursor.map { Int($0) ?? -1 } ?? 0
         guard (0...tools.count).contains(start) else {
@@ -1532,8 +1532,8 @@ The server answers with the requested version if it is a handshake revision in `
 
 `start` registers method handlers for `initialize`, `ping`, `server/discover`, `subscriptions/listen` and, with the `logging` capability, `logging/setLevel`, and adds a notification handler for `notifications/cancelled`. A handler of yours for one of these methods is kept, whether you registered it before or after `start`. Replace a built-in handler only on purpose, as in [protocol_versions.md](protocol_versions.md#stateless-only); a `SetLoggingLevel` handler of yours means `log` no longer knows the level.
 
-- `withMethodHandler(_:handler:)` keeps one handler per method. A second registration for the same method replaces the first.
-- `onNotification(_:handler:)` adds a handler; several handlers for one notification all run. Errors they throw are logged.
+- `setHandler(for:_:)` keeps one handler per method. A second registration for the same method replaces the first.
+- `addNotificationHandler(for:_:)` adds a handler; several handlers for one notification all run. Errors they throw are logged.
 - Register handlers before `start`, so that the first request finds them. Registering later works too.
 - Each request runs in its own task, so handlers run concurrently. The `Server` actor serializes only its own state; protect yours with an actor.
 

@@ -468,7 +468,7 @@ struct ToolTests {
     @Test("A tool result with a non-base64 image fails with ResultDecodingError")
     func clientRefusesInvalidImage() async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(RawResult<CallTool>.self) { _ in
+        await server.setHandler(for: RawResult<CallTool>.self) { _, _ in
             ["content": [["type": "image", "data": "%%%", "mimeType": "image/png"]]]
         }
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
@@ -618,7 +618,7 @@ struct ToolTests {
 
         let anyRequest = try JSONDecoder().decode(AnyRequest.self, from: jsonData)
 
-        let handler = TypedRequestHandler<ListTools> { request in
+        let handler = RequestHandlerBox<Void> { (request: Request<ListTools>, _: Void) -> Response<ListTools> in
             #expect(request.method == ListTools.name)
             #expect(request.id == 1)
             #expect(request.params.cursor == nil)
@@ -631,7 +631,7 @@ struct ToolTests {
             return ListTools.response(id: request.id, result: ListTools.Result(tools: [testTool]))
         }
 
-        let response = try await handler(anyRequest)
+        let response = try await handler(anyRequest, context: ())
 
         if case .success(let value) = response.result {
             let encoder = JSONEncoder()

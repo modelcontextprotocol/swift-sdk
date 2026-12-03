@@ -67,7 +67,7 @@ private struct Connection {
     @available(*, deprecated, message: "Uses the deprecated roots and sampling APIs (SEP-2577)")
     private func register() async {
         let gate = gate, late = late
-        await server.withMethodHandler(CallTool.self) { [weak server] params in
+        await server.setHandler(for: CallTool.self) { [weak server] params, _ in
             guard let server else { throw MCPError.internalError("gone") }
             switch params.name {
             case "sample":

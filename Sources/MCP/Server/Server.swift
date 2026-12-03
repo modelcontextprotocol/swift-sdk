@@ -289,7 +289,7 @@ public actor Server {
         /// The `tasks` capability of protocol 2025-11-25 (SEP-1686): which
         /// task methods the server serves and which requests it runs as tasks.
         ///
-        /// ``Server/withTasks(_:)`` sets it for 2025-11-25 clients; at
+        /// ``Server/serveTasks(with:)`` sets it for 2025-11-25 clients; at
         /// 2026-07-28 tasks are the `io.modelcontextprotocol/tasks` extension.
         public struct Tasks: Hashable, Codable, Sendable {
             /// The requests that may run as tasks.
@@ -409,15 +409,17 @@ public actor Server {
 
     /// Request handlers, by method name. A request selects one only by the
     /// same code points: `ExactString` keys.
-    private var methodHandlers: [ExactString: RequestHandlerBox] = [:]
+    private var methodHandlers: [ExactString: RequestHandlerBox<HandlerContext>] = [:]
     /// The methods whose handler is the SDK's default, which `start` may
-    /// replace; a handler registered with `withMethodHandler` is never replaced.
+    /// replace; a handler registered with `setHandler(for:_:)` is never replaced.
     private var defaultHandlerMethods: Set<ExactString> = []
     /// The level of the last `logging/setLevel` on this connection; `nil`
     /// before one, when every message is sent.
     private var clientLogLevel: LogLevel?
     /// Notification handlers, by method name (`ExactString`, as requests).
-    private var notificationHandlers: [ExactString: [NotificationHandlerBox]] = [:]
+    private var notificationHandlers: [ExactString: [(id: Int, box: NotificationHandlerBox)]] = [:]
+    /// Next unique registration token for notification handlers.
+    private var nextNotificationHandlerID = 0
     /// Whether the built-in `notifications/cancelled` handler is registered:
     /// once per server, not on every `start`.
     private var registeredCancellationHandler = false
@@ -438,12 +440,12 @@ public actor Server {
     /// Tool names logged as invalid or duplicate (SEP-986).
     private var toolNameWarnings = ToolNameWarnings()
 
-    /// Runs and keeps tasks; set by ``withTasks(_:)``.
+    /// Runs and keeps tasks; set by ``serveTasks(with:)``.
     private var taskManager: TaskManager?
 
     /// The resources the server answers before the application's handlers;
-    /// set by ``withAppResources(_:listInResources:)`` and
-    /// ``withSkills(_:listInResources:)``.
+    /// set by ``serveAppResources(_:listsInResources:)`` and
+    /// ``serveSkills(from:listsInResources:)``.
     private var builtInResourceSources: [BuiltInResourceSource] = []
     /// This server's observer of `taskManager`'s changes.
     private var taskObserver: Int?
@@ -588,7 +590,7 @@ public actor Server {
     /// `start` adds the SDK's handlers for `initialize`, `ping`,
     /// `logging/setLevel` (with the `logging` capability),
     /// `subscriptions/listen` and `server/discover`, except where a handler
-    /// registered with ``withMethodHandler(_:handler:)`` exists: that one is
+    /// registered with ``setHandler(for:_:)`` exists: that one is
     /// kept. An application `Initialize` handler therefore replaces the SDK's
     /// handshake: `initializeHook` and version negotiation do not run, and the
     /// server neither records the client's info and capabilities nor counts
@@ -1048,9 +1050,13 @@ public actor Server {
     /// ```
     @TaskLocal public static var currentHandlerContext: HandlerContext? = nil
 
+    /// Whether the server currently has an active run started by `start`.
+    var isRunning: Bool { loopOutcome == nil }
+
     // MARK: - Registration
 
-    /// Register a method handler
+    /// Sets the handler of `method`'s requests, replacing any handler for it, the SDK's
+    /// default included.
     ///
     /// Handlers for `tools/call`, `prompts/get` and `resources/read` may
     /// return an input-required result (SEP-2322), made with
@@ -1064,36 +1070,47 @@ public actor Server {
     /// replaces the SDK's, whether registered before or after
     /// ``start(transport:initializeHook:statelessRequestHook:)``. For
     /// `Initialize`, the `initializeHook` passed to `start` then does not run.
+    public func setHandler<M: Method>(
+        for method: M.Type,
+        _ handler: @escaping @Sendable (M.Parameters, HandlerContext) async throws -> M.Result
+    ) {
+        let roundTrips = MRTR.carriers.contains(M.name)
+        methodHandlers[ExactString(M.name)] = RequestHandlerBox {
+            [weak self] (request: Request<M>, context: HandlerContext) -> Response<M> in
+            guard roundTrips, let self else {
+                return Response(id: request.id, result: try await handler(request.params, context))
+            }
+            let result = try await self.serveRoundTrips(
+                M.self, request.params, context: context, handler: handler)
+            return Response(id: request.id, result: result)
+        }
+        defaultHandlerMethods.remove(ExactString(M.name))
+    }
+
+    /// Replaced by ``setHandler(for:_:)``.
+    @available(*, unavailable, message: "Use setHandler(for:_:); the handler takes (parameters, context)")
     @discardableResult
     public func withMethodHandler<M: Method>(
         _ type: M.Type,
         handler: @escaping @Sendable (M.Parameters) async throws -> M.Result
     ) -> Self {
-        let roundTrips = MRTR.carriers.contains(M.name)
-        methodHandlers[ExactString(M.name)] = TypedRequestHandler { [weak self] (request: Request<M>) -> Response<M> in
-            guard roundTrips, let self else {
-                return Response(id: request.id, result: try await handler(request.params))
-            }
-            let result = try await self.serveRoundTrips(M.self, request.params, handler: handler)
-            return Response(id: request.id, result: result)
-        }
-        defaultHandlerMethods.remove(ExactString(M.name))
-        return self
+        fatalError()
     }
 
     /// Registers a default handler unless the application registered one.
     private func registerDefault<M: Method>(
-        _ type: M.Type, handler: @escaping @Sendable (M.Parameters) async throws -> M.Result
+        _ type: M.Type,
+        handler: @escaping @Sendable (M.Parameters, HandlerContext) async throws -> M.Result
     ) {
         let name = ExactString(M.name)
         guard methodHandlers[name] == nil || defaultHandlerMethods.contains(name) else { return }
-        withMethodHandler(type, handler: handler)
+        setHandler(for: type, handler)
         defaultHandlerMethods.insert(name)
     }
 
     // MARK: - Tasks (SEP-1686, SEP-2663)
 
-    /// Serves tasks with `manager`.
+    /// Serves tasks with `manager` (SEP-1686, SEP-2663). Call it before `start(transport:)`.
     ///
     /// The server then answers the task methods of each protocol version it
     /// serves, and declares tasks to clients: at 2026-07-28 the
@@ -1104,30 +1121,29 @@ public actor Server {
     ///
     /// Servers that serve the same clients, such as the per-session servers
     /// of a stateful HTTP transport, should share one manager.
-    @discardableResult
-    public func withTasks(_ manager: TaskManager = TaskManager()) -> Self {
+    public func serveTasks(with manager: TaskManager = TaskManager()) {
+        precondition(!isRunning, "Call serveTasks(with:) before start(transport:)")
         taskManager = manager
-        registerDefault(GetTask.self) { [weak self] params in
+        registerDefault(GetTask.self) { [weak self] params, _ in
             guard let self else { throw MCPError.internalError("Server is gone") }
             return try await self.serveGetTask(params)
         }
-        registerDefault(UpdateTask.self) { [weak self] params in
+        registerDefault(UpdateTask.self) { [weak self] params, _ in
             guard let self else { throw MCPError.internalError("Server is gone") }
             return try await self.serveUpdateTask(params)
         }
-        registerDefault(CancelTask.self) { [weak self] params in
+        registerDefault(CancelTask.self) { [weak self] params, _ in
             guard let self else { throw MCPError.internalError("Server is gone") }
             return try await self.serveCancelTask(params)
         }
-        registerDefault(GetTaskPayload.self) { [weak self] params in
+        registerDefault(GetTaskPayload.self) { [weak self] params, _ in
             guard let self else { throw MCPError.internalError("Server is gone") }
             return try await self.serveTaskPayload(params)
         }
-        registerDefault(ListTasks.self) { [weak self] params in
+        registerDefault(ListTasks.self) { [weak self] params, _ in
             guard let self else { throw MCPError.internalError("Server is gone") }
             return try await self.serveListTasks(params)
         }
-        return self
     }
 
     /// The manager, the caller and the task generation of a task request.
@@ -1427,17 +1443,17 @@ public actor Server {
         var extensions = capabilities.extensions ?? [:]
         extensions[ExtensionID.skills] = SkillsExtensionSettings(directoryRead: catalog.supportsDirectoryRead ? true : nil).value
         capabilities.extensions = extensions
-        registerDefault(ListSkills.self) { params in
+        registerDefault(ListSkills.self) { params, _ in
             try await catalog.listSkills(cursor: params.cursor)
         }
-        registerDefault(GetSkill.self) { params in
+        registerDefault(GetSkill.self) { params, _ in
             guard let skill = try await catalog.skill(uri: params.uri) else {
                 throw MCPError.invalidParams("Not a skill: \(MCPRequestHeaders.sanitized(params.uri))")
             }
             return GetSkill.Result(skill: skill)
         }
         if catalog.supportsDirectoryRead {
-            registerDefault(ReadResourceDirectory.self) { params in
+            registerDefault(ReadResourceDirectory.self) { params, _ in
                 guard let result = try await catalog.readDirectory(uri: params.uri, cursor: params.cursor) else {
                     throw MCPError.invalidParams("Not a directory: \(MCPRequestHeaders.sanitized(params.uri))")
                 }
@@ -1464,10 +1480,10 @@ public actor Server {
         builtInResourceSources = builtInResourceSources.installing(source)
         if capabilities.resources == nil { capabilities.resources = .init() }
         // Built-in resources are read before these; they answer for the rest.
-        registerDefault(ReadResource.self) { params in
+        registerDefault(ReadResource.self) { params, _ in
             throw MCPError.resourceNotFound(uri: params.uri)
         }
-        registerDefault(ListResources.self) { _ in ListResources.Result(resources: []) }
+        registerDefault(ListResources.self) { _, _ in ListResources.Result(resources: []) }
     }
 
     // MARK: - Multi round-trip requests (SEP-2322)
@@ -1476,12 +1492,12 @@ public actor Server {
     /// `requestState` at 2026-07-28, and fulfills input requests itself for
     /// earlier clients.
     private nonisolated func serveRoundTrips<M: Method>(
-        _: M.Type, _ params: M.Parameters,
-        handler: @Sendable (M.Parameters) async throws -> M.Result
+        _: M.Type, _ params: M.Parameters, context: HandlerContext,
+        handler: @Sendable (M.Parameters, HandlerContext) async throws -> M.Result
     ) async throws -> M.Result {
-        guard let context = Server.currentHandlerContext,
-            var params = params as? any InputRespondingParameters
-        else { return try await handler(params) }
+        guard var params = params as? any InputRespondingParameters else {
+            return try await handler(params, context)
+        }
 
         // Computed once: the arguments do not change between rounds.
         let original = params
@@ -1535,7 +1551,7 @@ public actor Server {
         var stateOnlyDelay = MRTR.stateOnlyInitialDelay
         while true {
             try Task.checkCancellation()
-            let result = try await handler(params as! M.Parameters)
+            let result = try await handler(params as! M.Parameters, context)
             guard var asking = result as? any InputRequiringResult else { return result }
             if asking.isInputRequired, asking.hasContent {
                 await logger?.error("Handler returned both content and input requests", metadata: ["method": "\(M.name)"])
@@ -1782,14 +1798,39 @@ public actor Server {
         }
     }
 
-    /// Register a notification handler
+    /// Adds a handler for `notification`; handlers of one notification run in the order added.
+    @discardableResult
+    public func addNotificationHandler<N: Notification>(
+        for notification: N.Type,
+        _ handler: @escaping @Sendable (Message<N>) async throws -> Void
+    ) -> NotificationHandlerRegistration {
+        let key = ExactString(N.name)
+        nextNotificationHandlerID += 1
+        let id = nextNotificationHandlerID
+        notificationHandlers[key, default: []].append((id: id, box: NotificationHandlerBox(handler)))
+        return NotificationHandlerRegistration { [weak self] in
+            await self?.removeNotificationHandler(for: key, id: id)
+        }
+    }
+
+    private func removeNotificationHandler(for key: ExactString, id: Int) {
+        guard var entries = notificationHandlers[key] else { return }
+        entries.removeAll { $0.id == id }
+        if entries.isEmpty {
+            notificationHandlers.removeValue(forKey: key)
+        } else {
+            notificationHandlers[key] = entries
+        }
+    }
+
+    /// Replaced by ``addNotificationHandler(for:_:)``.
+    @available(*, unavailable, message: "Use addNotificationHandler(for:_:), which returns a registration")
     @discardableResult
     public func onNotification<N: Notification>(
         _ type: N.Type,
         handler: @escaping @Sendable (Message<N>) async throws -> Void
     ) -> Self {
-        notificationHandlers[ExactString(N.name), default: []].append(TypedNotificationHandler(handler))
-        return self
+        fatalError()
     }
 
     // MARK: - Sending
@@ -2123,21 +2164,20 @@ public actor Server {
     private var subscriptionAuthorizer:
         (@Sendable (SubscriptionFilter, HandlerContext) async throws -> SubscriptionFilter)?
 
-    /// Sets a check that runs for each `subscriptions/listen` stream
-    /// (2026-07-28) with the requested filter and the caller's context,
-    /// before the server acknowledges it. Return the filter to serve, for
-    /// example without the resource URIs the caller may not read, or throw
-    /// an `MCPError` to refuse the stream.
+    /// Sets the check that narrows or refuses each `subscriptions/listen` stream.
+    ///
+    /// Runs for each `subscriptions/listen` stream (2026-07-28) with the requested filter and
+    /// the caller's context, before the server acknowledges it. Return the filter to serve, for
+    /// example without the resource URIs the caller may not read, or throw an `MCPError` to
+    /// refuse the stream.
     ///
     /// Without one, any caller can listen to every list change and to any
     /// resource URI, and ``notify(_:)`` reaches every caller's matching
     /// stream.
-    @discardableResult
-    public func withSubscriptionAuthorizer(
+    public func setSubscriptionAuthorizer(
         _ authorize: @escaping @Sendable (SubscriptionFilter, HandlerContext) async throws -> SubscriptionFilter
-    ) -> Self {
+    ) {
         subscriptionAuthorizer = authorize
-        return self
     }
 
     /// The most events buffered for a listen stream; older ones are dropped.
@@ -3177,12 +3217,12 @@ public actor Server {
                     var response = try await Server.$currentHandlerContext.withValue(context) {
                         if !resourceSources.isEmpty,
                             let served = try await Self.builtInResources(
-                                request, sources: resourceSources, applicationList: applicationList,
-                                cacheHint: cacheHint)
+                                request, context: context, sources: resourceSources,
+                                applicationList: applicationList, cacheHint: cacheHint)
                         {
                             return served
                         }
-                        return try await handler(request)
+                        return try await handler(request, context: context)
                     }
                     if request.method == ListTools.name {
                         await self.warnAboutToolNames(in: response)
@@ -3384,7 +3424,7 @@ public actor Server {
     }
 
     private static func listTools(
-        _ handler: RequestHandlerBox, context: HandlerContext, request: Request<AnyMethod>
+        _ handler: RequestHandlerBox<HandlerContext>, context: HandlerContext, request: Request<AnyMethod>
     ) async throws -> [String: ToolInfo]? {
         var tools: [String: ToolInfo] = [:]
         var cursor: String?
@@ -3395,7 +3435,7 @@ public actor Server {
             let list = Request<AnyMethod>(
                 id: request.id, method: ListTools.name, params: .object(params), meta: request.meta)
             let response = try? await Server.$currentHandlerContext.withValue(context) {
-                try await handler(list)
+                try await handler(list, context: context)
             }
             try Task.checkCancellation()
             guard case .success(let result)? = response?.result else { return nil }
@@ -3480,9 +3520,9 @@ public actor Server {
         guard let handlers = notificationHandlers[ExactString(message.method)] else { return }
 
         // Convert notification parameters to concrete type and call handlers
-        for handler in handlers {
+        for entry in handlers {
             do {
-                try await handler(message)
+                try await entry.box(message)
             } catch {
                 logger?.error(
                     "Error handling notification",
@@ -3575,7 +3615,7 @@ public actor Server {
         // keep every started server alive.
 
         // Initialize
-        registerDefault(Initialize.self) { [weak self] params in
+        registerDefault(Initialize.self) { [weak self] params, _ in
             guard let self else { throw MCPError.internalError("Server is gone") }
             // Behind a sessionless transport every client sends its own
             // `initialize`; the server keeps no per-client state.
@@ -3622,11 +3662,11 @@ public actor Server {
         }
 
         // Ping
-        registerDefault(Ping.self) { _ in return Empty() }
+        registerDefault(Ping.self) { _, _ in return Empty() }
 
         // Log level (handshake connections; 2026-07-28 sets it per request)
         if capabilities.logging != nil {
-            registerDefault(SetLoggingLevel.self) { [weak self] params in
+            registerDefault(SetLoggingLevel.self) { [weak self] params, _ in
                 guard let self else { throw MCPError.internalError("Server is gone") }
                 await self.setClientLogLevel(params.level)
                 return Empty()
@@ -3634,18 +3674,18 @@ public actor Server {
         }
 
         // Notification streams (2026-07-28 and later)
-        registerDefault(OpenSubscriptionStream.self) { [weak self] params in
+        registerDefault(OpenSubscriptionStream.self) { [weak self] params, _ in
             guard let self else { throw MCPError.internalError("Server is gone") }
             return try await self.serveListen(params)
         }
 
         // Discovery (2026-07-28 and later)
-        registerDefault(DiscoverServer.self) { [weak self] _ in
+        registerDefault(DiscoverServer.self) { [weak self] _, context in
             guard let self else { throw MCPError.internalError("Server is gone") }
             return DiscoverServer.Result(
                 supportedVersions: await self.configuration.protocolVersions,
                 capabilities: await self.advertisedCapabilities(
-                    for: Server.currentHandlerContext?.protocolVersion ?? Version.stateless[0]),
+                    for: context.protocolVersion ?? Version.stateless[0]),
                 instructions: self.instructions
             )
         }
@@ -3720,7 +3760,7 @@ public actor Server {
     }
 
     private func registerCancellationHandler() {
-        onNotification(CancelledNotification.self) { [weak self] message in
+        addNotificationHandler(for: CancelledNotification.self) { [weak self] message in
             guard let self else { return }
 
             let requestID = message.params.requestID

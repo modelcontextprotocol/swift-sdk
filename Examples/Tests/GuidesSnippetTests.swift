@@ -98,7 +98,7 @@ struct GuidesSnippetTests {
     ])
     func serverRequestsAllowed(mode: Client.ProtocolMode, expected: String) async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             .init(content: [.text(text: "\(canSendServerRequests())")])
         }
         let client = try await connectInMemory(to: server, mode: mode)
@@ -269,7 +269,7 @@ struct GuidesSnippetTests {
     @Test("Migrated servers and clients")
     func migratedEndpoints() async throws {
         let server = makeHandshakeOnlyServer()
-        await server.withMethodHandler(ListTools.self) { _ in .init(tools: []) }
+        await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = makeHandshakeClient()
@@ -459,7 +459,7 @@ struct GuidesSnippetTests {
     @Test("A slow call times out")
     func timeout() async throws {
         let server = Server(name: "slow", version: "1", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             try await Task.sleep(for: .seconds(30))
             return .init(content: [])
         }
@@ -521,7 +521,7 @@ struct GuidesSnippetTests {
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func serverRequestAtStateless() async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { [weak server] _ in
+        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
             _ = try await server?.requestSampling(messages: [], maxTokens: 10)
             return .init(content: [])
         }
@@ -600,7 +600,7 @@ struct GuidesSnippetTests {
     ])
     func cacheHints(mode: Client.ProtocolMode, filled: Bool) async throws {
         let server = await makeCalculatorServer()
-        await server.withMethodHandler(ListTools.self) { _ in .init(tools: []) }
+        await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
         let client = try await connectInMemory(to: server, mode: mode)
         let result = try await client.listTools()
         #expect((result.timeToLive == .zero) == filled)

@@ -7,15 +7,15 @@ import MCP
 /// A server whose `report` tool runs as a task when the client can use one.
 func makeReportServer(tasks: TaskManager = TaskManager()) async -> Server {
     let server = Server(name: "reports", version: "1.0.0", capabilities: .init(tools: .init()))
-    await server.withTasks(tasks)
-    await server.withMethodHandler(ListTools.self) { _ in
+    await server.serveTasks(with: tasks)
+    await server.setHandler(for: ListTools.self) { _, _ in
         .init(tools: [
             Tool(
                 name: "report", description: "Builds a report", inputSchema: ["type": "object"],
                 execution: .init(taskSupport: .optional))
         ])
     }
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, _ in
         guard params.name == "report" else { throw MCPError.invalidParams("Unknown tool: \(params.name)") }
         return try await Server.runAsTask { task in
             await task.setStatusMessage("Collecting data")

@@ -195,7 +195,7 @@ func protectedTransport() -> StatefulHTTPServerTransport {
 /// Reads the bearer token in a handler, to act on behalf of the user.
 func registerUserAwareTool(on server: Server) async {
     // snippet: security-session-binding
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, _ in
         // The pipeline has already validated the token for this request.
         guard let authorization = Server.currentHandlerContext?.httpContext?.value(forHeader: "Authorization"),
             let claims = verifyToken(String(authorization.dropFirst("Bearer ".count)))

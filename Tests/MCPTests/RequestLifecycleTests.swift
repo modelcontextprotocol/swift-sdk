@@ -29,10 +29,10 @@ private func makeServer(configuration: Server.Configuration = .default) async ->
     let server = Server(
         name: "fixes", version: "1.0",
         capabilities: .init(logging: .init(), tools: .init()), configuration: configuration)
-    await server.withMethodHandler(ListTools.self) { _ in
+    await server.setHandler(for: ListTools.self) { _, _ in
         .init(tools: [Tool(name: "era", description: nil, inputSchema: ["type": "object"])])
     }
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, _ in
         switch params.name {
         case "log":
             try await server.log(level: .info, data: "hello")
@@ -209,7 +209,7 @@ struct RequestLifecycleTests {
     @Test("A response waits only for progress of its own token, not of a canonically equivalent one")
     func progressTokensMatchExactly() async throws {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { [weak server] params in
+        await server.setHandler(for: CallTool.self) { [weak server] params, _ in
             if params.name == "b", let token = params.meta?.progressToken {
                 try await server?.notify(ProgressNotification.message(.init(progressToken: token, progress: 1)))
             }
@@ -326,7 +326,7 @@ struct RequestLifecycleTests {
         let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
         let retried = Flag()
         let retryCancelled = Flag()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             guard params.inputResponses != nil else {
                 return .inputRequired(["ok": .elicitation(message: "Proceed?")])
             }
@@ -1204,11 +1204,11 @@ struct BatchTests {
     /// `greeting` prompt, the ones the `withBatch` doc examples use.
     private func connectDocExampleServer() async throws -> (Client, Server) {
         let server = Server(name: "s", version: "1", capabilities: .init(prompts: .init(), tools: .init()))
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             let n = params.arguments?["n"]?.intValue ?? 0
             return .init(content: [.text(text: "\(n * n)")])
         }
-        await server.withMethodHandler(GetPrompt.self) { _ in
+        await server.setHandler(for: GetPrompt.self) { _, _ in
             .init(description: "A greeting", messages: [.user("Hello")])
         }
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
@@ -1567,7 +1567,7 @@ struct ServerReplyTests {
             name: "strict", version: "1", capabilities: .init(tools: .init()), configuration: .strict)
         let started = Flag()
         let cancelled = Flag()
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             await started.set()
             do {
                 try await Task.sleep(for: .seconds(30))

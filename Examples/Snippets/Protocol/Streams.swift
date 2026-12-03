@@ -10,7 +10,7 @@ func listenForToolChanges() async throws -> SubscriptionFilter {
         name: "example", version: "1.0.0",
         capabilities: .init(tools: .init(listChanged: true)))
     // endsnippet
-    await server.withMethodHandler(ListTools.self) { _ in .init(tools: []) }
+    await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
     let client = Client(name: "example-client", version: "1.0.0")
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
@@ -47,7 +47,7 @@ func listenToPublicResources() async throws -> [String] {
         name: "example", version: "1.0.0",
         capabilities: .init(resources: .init(subscribe: true)))
     // snippet: listen-authorizer
-    await server.withSubscriptionAuthorizer { filter, context in
+    await server.setSubscriptionAuthorizer { filter, context in
         var allowed = filter
         allowed.resourceSubscriptions = filter.resourceSubscriptions?.filter { $0.hasPrefix("public://") }
         return allowed

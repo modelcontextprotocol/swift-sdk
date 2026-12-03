@@ -1,11 +1,11 @@
 import Foundation
 
 // Serving skills (SEP-2640): the catalog a server consults, the packages an
-// in-memory catalog holds, and `Server.withSkills`.
+// in-memory catalog holds, and `Server.serveSkills`.
 
-/// The skills a server serves.
+/// A source of skills for a server (SEP-2640).
 ///
-/// ``Server/withSkills(_:listInResources:)`` answers `skills/list`,
+/// ``Server/serveSkills(from:listsInResources:)`` answers `skills/list`,
 /// `skills/get` and, when ``supportsDirectoryRead`` is true,
 /// `resources/directory/read` from the catalog, and consults it for
 /// `resources/read` before the application's handler. ``InMemorySkillCatalog``
@@ -339,7 +339,7 @@ public struct SkillPackage: Sendable {
 /// as `skill://acme` for `acme/billing/refunds`. After ``replaceSkills(with:)``
 /// changes the catalog, send a `ResourceListChangedNotification`, and declare
 /// `resources: .init(listChanged: true)` when you create the server:
-/// ``Server/withSkills(_:listInResources:)`` declares `resources` without it.
+/// ``Server/serveSkills(from:listsInResources:)`` declares `resources` without it.
 public actor InMemorySkillCatalog: SkillCatalog {
     /// Directory reads are answered.
     public nonisolated var supportsDirectoryRead: Bool { true }
@@ -451,7 +451,7 @@ public actor InMemorySkillCatalog: SkillCatalog {
 // MARK: - Server
 
 extension Server {
-    /// Serves the skills of `catalog` (SEP-2640).
+    /// Serves the skills of `catalog` (SEP-2640). Call it before `start(transport:)`.
     ///
     /// The server declares the `io.modelcontextprotocol/skills` extension,
     /// with `directoryRead` when the catalog supports it, and the `resources`
@@ -462,15 +462,14 @@ extension Server {
     /// cover skill files. Check access in the catalog, whose methods run with
     /// ``Server/currentHandlerContext`` set, or refuse the client with the
     /// hooks of ``Server/start(transport:initializeHook:statelessRequestHook:)``.
-    /// With `listInResources`, `resources/list` includes the skills'
+    /// With `listsInResources`, `resources/list` includes the skills'
     /// `SKILL.md` resources: the first page is the application handler's
     /// first page and the skills' first page, so a client that reads one
     /// page sees both; the cursors are the server's own.
     ///
     /// Call it before the server starts.
-    @discardableResult
-    public func withSkills(_ catalog: some SkillCatalog, listInResources: Bool = true) -> Self {
-        installSkills(catalog, listInResources: listInResources)
-        return self
+    public func serveSkills(from catalog: some SkillCatalog, listsInResources: Bool = true) {
+        precondition(!isRunning, "Call serveSkills(from:listsInResources:) before start(transport:)")
+        installSkills(catalog, listInResources: listsInResources)
     }
 }

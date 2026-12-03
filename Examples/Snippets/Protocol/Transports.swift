@@ -60,7 +60,7 @@ func connectOverHTTP(endpoint: URL) async throws -> Client {
 /// Builds a server. Each HTTP session gets its own instance.
 @Sendable func makeHTTPServer() async -> Server {
     let server = Server(name: "example", version: "1.0.0", capabilities: .init(tools: .init()))
-    await server.withMethodHandler(ListTools.self) { _ in .init(tools: []) }
+    await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
     return server
 }
 
@@ -245,7 +245,7 @@ actor StreamTransport: Transport {
 /// Registers a handler that hands its context to detached work.
 func registerDetachedWork(on server: Server) async {
     // snippet: transport-task-local
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, _ in
         // Task-locals do not flow into detached tasks: capture first.
         let context = Server.currentHandlerContext
         let userAgent = await Task.detached {

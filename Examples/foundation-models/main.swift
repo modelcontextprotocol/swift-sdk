@@ -264,14 +264,14 @@ import MCP
                 version: "1.0.0",
                 capabilities: .init(tools: .init()))
 
-            await server.withMethodHandler(ListTools.self) { _ in
+            await server.setHandler(for: ListTools.self) { _, _ in
                 ListTools.Result(tools: definitions)
             }
 
             let addTask = self.addTask
             let completeTask = self.completeTask
             let listTasks = self.listTasks
-            await server.withMethodHandler(CallTool.self) { params in
+            await server.setHandler(for: CallTool.self) { params, _ in
                 switch params.name {
                 case addTask.name:
                     return try await addTask.call(params)

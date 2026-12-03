@@ -696,7 +696,7 @@ struct ElicitationIntegrationTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "ElicitationCancelServer", version: "1.0", capabilities: .init(tools: .init()))
         let toolCancelled = Flag()
-        await server.withMethodHandler(CallTool.self) { [weak server] _ in
+        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
             guard let server else { throw MCPError.internalError("The server is gone") }
             do {
                 _ = try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())

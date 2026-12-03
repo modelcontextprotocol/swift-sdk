@@ -83,7 +83,7 @@ can be registered and also called directly:
 
 func makeCalculatorServer() async -> Server {
     let server = Server(name: "calculator", version: "1.0.0", capabilities: .init(tools: .init()))
-    await server.withMethodHandler(CallTool.self, handler: addNumbers)
+    await server.setHandler(for: CallTool.self) { params, _ in try await addNumbers(params) }
     return server
 }
 ```

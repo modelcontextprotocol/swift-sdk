@@ -218,7 +218,7 @@ struct RequestHeadersTests {
 
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "deep", version: "1", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [Tool(name: "deep", description: nil, inputSchema: schema)])
         }
         try await server.start(transport: serverTransport)
@@ -282,7 +282,7 @@ struct RepeatedRequestHeaderTests {
     /// that serves it.
     private func post(_ headers: [String: String]) async throws -> HTTPResponse {
         let server = Server(name: "headers", version: "1", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(ListTools.self) { _ in .init(tools: []) }
+        await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
         let transport = StatelessHTTPServerTransport()
         try await server.start(transport: transport)
         var all = ["Content-Type": "application/json", "Accept": "application/json"]
@@ -367,8 +367,8 @@ struct HeaderFieldLineTests {
         let route = Tool(
             name: "route", description: nil,
             inputSchema: ["type": "object", "properties": ["region": ["type": "string", "x-mcp-header": "Region"]]])
-        await server.withMethodHandler(ListTools.self) { _ in .init(tools: [route]) }
-        await server.withMethodHandler(CallTool.self) { params in .init(content: [.text(text: params.name)]) }
+        await server.setHandler(for: ListTools.self) { _, _ in .init(tools: [route]) }
+        await server.setHandler(for: CallTool.self) { params, _ in .init(content: [.text(text: params.name)]) }
         let transport = StatelessHTTPServerTransport()
         try await server.start(transport: transport)
         let response = await transport.handleRequest(

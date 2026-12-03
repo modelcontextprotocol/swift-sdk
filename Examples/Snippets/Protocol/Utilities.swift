@@ -8,7 +8,7 @@ func cancelSlowCall(protocolMode: Client.ProtocolMode = .handshake) async throws
     let (started, didStart) = AsyncStream<Void>.makeStream()
     let (outcomes, outcome) = AsyncStream<String>.makeStream()
     // snippet: cancellation-server
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, _ in
         didStart.yield()
         do {
             try await Task.sleep(for: .seconds(30))  // throws when the request is cancelled
@@ -59,7 +59,7 @@ func pingServer(_ client: Client) async throws {
 func reportProgress() async throws -> [String] {
     let server = Server(name: "example", version: "1.0.0", capabilities: .init(tools: .init()))
     // snippet: progress-server
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, _ in
         if let token = params.meta?.progressToken {
             for step in 1...3 {
                 try await server.notify(
@@ -95,7 +95,7 @@ func reportProgress() async throws -> [String] {
 /// A resource handler that reports a missing URI.
 func registerResourceNotFound(on server: Server) async {
     // snippet: errors-server
-    await server.withMethodHandler(ReadResource.self) { params in
+    await server.setHandler(for: ReadResource.self) { params, _ in
         guard params.uri == "file:///README.md" else {
             throw MCPError.resourceNotFound(uri: params.uri)  // -32602, data.uri
         }

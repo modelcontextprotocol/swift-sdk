@@ -19,7 +19,7 @@ let weatherTool = Tool(
     annotations: .init(readOnlyHint: true, openWorldHint: true))
 
 func registerToolList(on server: Server) async {
-    await server.withMethodHandler(ListTools.self) { _ in
+    await server.setHandler(for: ListTools.self) { _, _ in
         ListTools.Result(tools: [weatherTool, forecastTool, queryTool])
     }
 }
@@ -27,7 +27,7 @@ func registerToolList(on server: Server) async {
 
 // snippet: tools-call
 func registerToolCall(on server: Server) async {
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, _ in
         switch params.name {
         case "get_weather":
             guard let city = params.arguments?["city"]?.stringValue else {

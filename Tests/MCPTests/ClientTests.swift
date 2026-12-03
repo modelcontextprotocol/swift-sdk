@@ -779,7 +779,7 @@ struct ClientTests {
     func strictStatelessSubscriptionRefused() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "s", version: "1", capabilities: .init(resources: .init(subscribe: false)))
-        await server.withMethodHandler(ListResources.self) { _ in .init(resources: []) }
+        await server.setHandler(for: ListResources.self) { _, _ in .init(resources: []) }
         try await server.start(transport: serverTransport)
         let recording = RecordingTransport(clientTransport)
         let client = Client(name: "c", version: "1", configuration: Client.Configuration(isStrict: true))
@@ -915,7 +915,7 @@ struct ClientUndecodableResponseTests {
     func malformedResult() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = Server(name: "s", version: "1", capabilities: .init())
-        await server.withMethodHandler(ServerResult.self) { _ in ["count": "not a number"] }
+        await server.setHandler(for: ServerResult.self) { _, _ in ["count": "not a number"] }
         try await server.start(transport: serverTransport)
 
         let client = Client(name: "c", version: "1")

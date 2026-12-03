@@ -66,7 +66,7 @@ private func modelAnswer(_ params: CreateSamplingMessage.Parameters) -> CreateSa
 private func makeServer(configuration: Server.Configuration = .default) async -> Server {
     let server = Server(
         name: "sampler", version: "1.0", capabilities: .init(tools: .init()), configuration: configuration)
-    await server.withMethodHandler(CallTool.self) { [weak server] params in
+    await server.setHandler(for: CallTool.self) { [weak server] params, _ in
         guard let server else { throw MCPError.internalError("gone") }
         switch params.name {
         case "direct":

@@ -290,7 +290,7 @@ struct CompletionTests {
         )
 
         // Register handler for complete on server
-        await server.withMethodHandler(Complete.self) { params in
+        await server.setHandler(for: Complete.self) { params, _ in
             #expect(params.argument.name == "language")
             #expect(params.argument.value == "py")
 
@@ -343,7 +343,7 @@ struct CompletionTests {
         )
 
         // Register handler for complete on server
-        await server.withMethodHandler(Complete.self) { params in
+        await server.setHandler(for: Complete.self) { params, _ in
             #expect(params.argument.name == "path")
             #expect(params.argument.value == "/usr/")
 
@@ -393,7 +393,7 @@ struct CompletionTests {
         )
 
         // Register handler for complete on server
-        await server.withMethodHandler(Complete.self) { params in
+        await server.setHandler(for: Complete.self) { params, _ in
             #expect(params.argument.name == "framework")
             #expect(params.argument.value == "fla")
             #expect(params.context != nil)
@@ -471,7 +471,7 @@ struct CompletionTests {
         )
 
         // Register handler that returns empty results
-        await server.withMethodHandler(Complete.self) { _ in
+        await server.setHandler(for: Complete.self) { _, _ in
             return .init(
                 completion: .init(
                     values: [],
@@ -511,7 +511,7 @@ struct CompletionTests {
         )
 
         // Register handler that returns 100 items
-        await server.withMethodHandler(Complete.self) { _ in
+        await server.setHandler(for: Complete.self) { _, _ in
             let values = (1...100).map { "value\($0)" }
             return .init(
                 completion: .init(
@@ -554,7 +554,7 @@ struct CompletionTests {
         )
 
         // Register handler that implements fuzzy matching
-        await server.withMethodHandler(Complete.self) { params in
+        await server.setHandler(for: Complete.self) { params, _ in
             let input = params.argument.value.lowercased()
             let allLanguages = ["python", "perl", "php", "pascal", "prolog", "javascript", "java"]
 
@@ -613,7 +613,7 @@ struct CompletionTests {
             capabilities: .init(completions: .init())
         )
 
-        await server.withMethodHandler(Complete.self) { params in
+        await server.setHandler(for: Complete.self) { params, _ in
             #expect(params.argument.name == "framework")
             #expect(params.argument.value == "fla")
             #expect(params.context?.arguments["language"] == "python")
@@ -652,7 +652,7 @@ struct CompletionTests {
         )
 
         let expectedMeta = Metadata(fields: ["k": .string("v")])
-        await server.withMethodHandler(Complete.self) { _ in
+        await server.setHandler(for: Complete.self) { _, _ in
             Complete.Result(
                 completion: .init(values: ["swift"], total: 1, hasMore: false),
                 meta: expectedMeta

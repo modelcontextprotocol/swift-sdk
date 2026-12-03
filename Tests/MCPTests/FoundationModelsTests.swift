@@ -1482,8 +1482,8 @@ import Testing
 
             let (clientTransport, serverTransport) = InMemoryTransport.makePair()
             let server = Server(name: "test", version: "1.0", capabilities: .init(tools: .init()))
-            await server.withMethodHandler(ListTools.self) { _ in .init(tools: tools) }
-            await server.withMethodHandler(CallTool.self) { params in
+            await server.setHandler(for: ListTools.self) { _, _ in .init(tools: tools) }
+            await server.setHandler(for: CallTool.self) { params, _ in
                 switch params.name {
                 case weather.name:
                     return try await weather.call(params)
@@ -1553,7 +1553,7 @@ import Testing
                 let counter = PageCounter()
                 let (ct, st) = InMemoryTransport.makePair()
                 let server = Server(name: "test", version: "1.0", capabilities: .init(tools: .init()))
-                await server.withMethodHandler(ListTools.self) { params in
+                await server.setHandler(for: ListTools.self) { params, _ in
                     _ = await counter.record(params.cursor)
                     if params.cursor == nil {
                         return .init(tools: [toolA], nextCursor: "page2")
@@ -1575,7 +1575,7 @@ import Testing
                 let counter = PageCounter()
                 let (ct, st) = InMemoryTransport.makePair()
                 let server = Server(name: "test", version: "1.0", capabilities: .init(tools: .init()))
-                await server.withMethodHandler(ListTools.self) { params in
+                await server.setHandler(for: ListTools.self) { params, _ in
                     _ = await counter.record(params.cursor)
                     return .init(tools: [toolA], nextCursor: "same")
                 }
@@ -1594,7 +1594,7 @@ import Testing
                 let counter = PageCounter()
                 let (ct, st) = InMemoryTransport.makePair()
                 let server = Server(name: "test", version: "1.0", capabilities: .init(tools: .init()))
-                await server.withMethodHandler(ListTools.self) { params in
+                await server.setHandler(for: ListTools.self) { params, _ in
                     let n = await counter.record(params.cursor)
                     return .init(tools: [MCP.Tool(name: "t\(n)", description: nil, inputSchema: schema)], nextCursor: "c\(n)")
                 }

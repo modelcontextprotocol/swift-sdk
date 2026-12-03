@@ -15,7 +15,7 @@ private func makeRoundTripServer(
         name: "mrtr", version: "1.0",
         capabilities: .init(prompts: .init(), resources: .init(), tools: .init()),
         requestStateProtection: protection)
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, _ in
         await calls.increment()
         let responses = params.inputResponses ?? [:]
         switch params.name {
@@ -46,13 +46,13 @@ private func makeRoundTripServer(
             throw MCPError.invalidParams("Unknown tool \(params.name)")
         }
     }
-    await server.withMethodHandler(GetPrompt.self) { params in
+    await server.setHandler(for: GetPrompt.self) { params, _ in
         guard let topic = params.inputResponses?["topic"]?.elicitation?.content?["topic"]?.stringValue else {
             return .inputRequired(["topic": .elicitation(message: "Topic?")])
         }
         return .init(messages: [.user(.text(text: "About \(topic)"))])
     }
-    await server.withMethodHandler(ReadResource.self) { params in
+    await server.setHandler(for: ReadResource.self) { params, _ in
         guard params.inputResponses?["ok"]?.elicitation?.action == .accept else {
             return .inputRequired(["ok": .elicitation(message: "Read \(params.uri)?")])
         }
@@ -444,7 +444,7 @@ struct MultiRoundTripTests {
     /// A server whose `speak` tool asks for an elicitation of an unknown mode.
     private func makeUnknownModeServer() async -> Server {
         let server = Server(name: "mrtr", version: "1.0", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             if params.inputResponses?["voice"] != nil {
                 return .init(content: [.text(text: "answered", annotations: nil, meta: nil)])
             }
@@ -501,7 +501,7 @@ struct MultiRoundTripTests {
         let server = Server(name: "mrtr", version: "1.0", capabilities: .init(tools: .init()))
         let request: Value = ["taskId": "t1", "src": "data:,hi"]
         let response: Value = ["approved": true, "note": "data:,ok"]
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             guard let answer = params.inputResponses?["approve"] else {
                 return .inputRequired(["approve": .unknown(method: Approve.name, params: request)])
             }
@@ -528,7 +528,7 @@ struct MultiRoundTripTests {
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testDataURLStringsInKnownKinds(mode: Client.ProtocolMode) async throws {
         let server = Server(name: "mrtr", version: "1.0", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             guard let sampled = params.inputResponses?["model"]?.sampling else {
                 return .inputRequired(["model": .sampling(.init(messages: [.user(.text("data:,hello"))], maxTokens: 10))])
             }
@@ -693,7 +693,7 @@ struct MultiRoundTripTests {
     @available(*, deprecated, message: "Uses the deprecated roots and sampling APIs (SEP-2577)")
     func testInputRequestLimit() async throws {
         let server = Server(name: "many", version: "1.0", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             var requests: [String: InputRequest] = [:]
             for index in 0..<17 { requests["e\(index)"] = .elicitation(message: "Q\(index)?") }
             return .inputRequired(requests, requestState: "s")
@@ -780,7 +780,7 @@ struct MultiRoundTripTests {
     func testBridgeBackoff() async throws {
         let calls = Counter()
         let server = Server(name: "poll", version: "1.0", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             await calls.increment()
             if await calls.value < 3 { return .inputRequired(requestState: "working") }
             return .init(content: [.text(text: "done")])
@@ -993,7 +993,7 @@ private actor AskProgress {
 private func makeLateAskingServer() async -> (Server, AskProgress) {
     let progress = AskProgress()
     let server = Server(name: "late", version: "1.0", capabilities: .init(tools: .init()))
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, _ in
         if params.inputResponses != nil {
             return .init(content: [.text(text: "answered", annotations: nil, meta: nil)])
         }

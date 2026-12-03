@@ -323,9 +323,10 @@ public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
 - `ID` is a string or an integer. `ID.random` is the default for new requests.
 
 Type erasure: `AnyMethod` has `Value` parameters and result. `AnyRequest`, `AnyResponse` and
-`AnyMessage` are the erased envelopes. `TypedRequestHandler<M>` re-encodes an `AnyRequest` and
-decodes it as `Request<M>`. A decode failure becomes -32602 `Invalid params for <method>`. The
-round trip through JSON costs time; it keeps the handler table a plain `[String: RequestHandlerBox]`.
+`AnyMessage` are the erased envelopes. `RequestHandlerBox<Context>` re-encodes an `AnyRequest` and
+decodes `Request<M>`, then encodes the result back into `Value`. On a rare control-plane call the
+round trip through JSON costs time; it keeps the handler table a plain
+`[ExactString: RequestHandlerBox<Context>]`.
 
 Batches: the server accepts JSON-RPC batch arrays on stream transports and answers with one
 array; the HTTP server transports answer an array with 400. The client sends batches with
@@ -494,25 +495,28 @@ responses.
 ## Handler registration
 
 ```swift
-await server.withMethodHandler(ListTools.self) { _ in
+await server.setHandler(for: ListTools.self) { _, _ in
     ListTools.Result(tools: [Tool(name: "greet", description: "Greets", inputSchema: ["type": "object"])])
 }
-await server.onNotification(RootsListChangedNotification.self) { _ in }
+let registration = await server.addNotificationHandler(for: RootsListChangedNotification.self) { _ in }
 ```
 
-- `withMethodHandler(_:handler:)` stores one handler per method name. A second registration
-  replaces the first. It returns `Self` for chaining.
-- `onNotification(_:handler:)` appends. Every handler for a method runs, in order. Errors are
-  logged.
-- `start(transport:initializeHook:statelessRequestHook:)` registers the built-in handlers for
-  `initialize`, `ping`, `subscriptions/listen` and `server/discover`. They replace handlers
-  registered for those methods before `start`.
-- For `tools/call`, `prompts/get` and `resources/read`, `withMethodHandler` wraps the handler in
-  the MRTR boundary ([mrtr.md](mrtr.md)).
-- The client registers handlers for server-to-client requests the same way:
-  `withSamplingHandler`, `withElicitationHandler`, `withRootsHandler` are shorthands for
-  `withMethodHandler`. The MRTR client loop uses the same handlers.
-- A client's list-changed `onNotification` registration can open a listen stream at 2026-07-28
+- `setHandler(for:_:)` stores one handler per method name, taking `(M.Parameters, HandlerContext)`
+  and returning `Void`. A second registration replaces the first, including any SDK default.
+- `addNotificationHandler(for:_:)` appends and returns a `NotificationHandlerRegistration` whose
+  `remove()` unregisters the handler. Every handler for a method runs, in order. Errors are logged.
+- Built-in feature registration uses `serveTasks(with:)`, `serveSkills(from:listsInResources:)`,
+  `serveAppResources(_:listsInResources:)`, and `setSubscriptionAuthorizer(_:)`. `serveTasks` and
+  `serveSkills` are called before `start`; `serveAppResources` can be called again to replace views.
+- `start(transport:initializeHook:statelessRequestHook:)` registers the built-in default handlers for
+  `initialize`, `ping`, `logging/setLevel`, `subscriptions/listen`, and `server/discover` only when
+  no application handler is registered for that method; a later `setHandler(for:_:)` replaces them.
+- For `tools/call`, `prompts/get` and `resources/read`, `setHandler(for:_:)` wraps the handler in
+  the MRTR boundary ([mrtr.md](mrtr.md)), passing the request's `HandlerContext` on each round.
+- The client registers handlers for server-to-client requests with `withMethodHandler` (reshaped to
+  `setHandler(for:_:)` next); `withSamplingHandler`, `withElicitationHandler`, and
+  `withRootsHandler` are shorthands. The MRTR client loop uses the same handlers.
+- A client's list-changed notification registration can open a listen stream at 2026-07-28
   ([subscriptions.md](subscriptions.md)).
 
 Registration is by method, not by tool. There is no tool registry, so a feature that needs a

@@ -8,11 +8,11 @@ func makeLifecycleServer(configuration: Server.Configuration = .default) async -
         name: "example", version: "1.0.0",
         capabilities: .init(tools: .init()),
         configuration: configuration)
-    await server.withMethodHandler(ListTools.self) { _ in
+    await server.setHandler(for: ListTools.self) { _, _ in
         .init(tools: [Tool(name: "whoami", description: "Describe the caller", inputSchema: ["type": "object"])])
     }
     // snippet: lifecycle-handler-context
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, _ in
         let context = Server.currentHandlerContext
         let version = context?.protocolVersion ?? "unknown"
         let caller = context?.clientInfo?.name ?? "anonymous"
