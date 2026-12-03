@@ -14,7 +14,7 @@ func answerRefund(_ client: Client) async throws -> String? {
         // Reads SKILL.md, and checks its size, digest and frontmatter.
         let skill = try await client.loadSkill(entry)
         // Read when needed, and verified the same way.
-        let template = try await skill.read("examples/email.md")
+        let template = try await skill.read(path: "examples/email.md")
         return skill.content + "\n" + String(decoding: template, as: UTF8.self)
     } catch let error as SkillVerificationError {
         // Not what the listing promised, or the skill changed since: the

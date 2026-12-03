@@ -22,7 +22,7 @@ func listenForToolChanges() async throws -> SubscriptionFilter {
         change.yield()  // refetch with listTools()
     }
     let subscription = try await client.listen(
-        .init(toolsListChanged: true, promptsListChanged: true))
+        for: .init(toolsListChanged: true, promptsListChanged: true))
     // The server does not declare prompts.listChanged, so only tools is honored.
     print(subscription.notifications)
     // endsnippet
@@ -59,7 +59,7 @@ func listenToPublicResources() async throws -> [String] {
     let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
     try await server.start(transport: serverTransport)
     try await client.connect(transport: clientTransport)
-    let subscription = try await client.listen(.init(resourceSubscriptions: ["public://a", "private://b"]))
+    let subscription = try await client.listen(for: .init(resourceSubscriptions: ["public://a", "private://b"]))
     await subscription.cancel()
     await client.disconnect()
     await server.stop()

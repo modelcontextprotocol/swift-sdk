@@ -104,7 +104,7 @@ struct ClientStatelessTests {
     func testPinnedStatelessFails() async throws {
         let server = await makeStatelessServer(versions: Version.handshake)
         await #expect(throws: MCPError.self) {
-            _ = try await connectClient(server, mode: .stateless(Version.v2026_07_28))
+            _ = try await connectClient(server, mode: .stateless(version: Version.v2026_07_28))
         }
         await server.stop()
     }

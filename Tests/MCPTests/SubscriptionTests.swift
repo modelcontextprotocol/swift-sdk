@@ -98,7 +98,7 @@ struct SubscriptionTests {
         defer { Task { await client.disconnect(); await server.stop() } }
 
         let subscription = try await client.listen(
-            .init(
+            for: .init(
                 toolsListChanged: true, promptsListChanged: true, resourcesListChanged: true,
                 resourceSubscriptions: ["test://a"]))
         #expect(subscription.notifications == SubscriptionFilter(toolsListChanged: true))
@@ -123,7 +123,7 @@ struct SubscriptionTests {
         }
 
         let subscription = try await client.listen(
-            .init(toolsListChanged: true, resourceSubscriptions: ["test://watched"]))
+            for: .init(toolsListChanged: true, resourceSubscriptions: ["test://watched"]))
         try await server.notify(PromptListChangedNotification.message())
         try await server.notify(ResourceUpdatedNotification.message(.init(uri: "test://other")))
         try await server.notify(ResourceUpdatedNotification.message(.init(uri: "test://watched")))
@@ -144,11 +144,11 @@ struct SubscriptionTests {
         let client = try await connect(server)
         defer { Task { await client.disconnect(); await server.stop() } }
 
-        let subscription = try await client.listen(.init(toolsListChanged: true))
+        let subscription = try await client.listen(for: .init(toolsListChanged: true))
         #expect(await server.openSubscriptionCount == 1)
         await subscription.cancel()
         #expect(await eventually { await server.openSubscriptionCount == 0 })
-        await #expect(throws: CancellationError.self) { try await subscription.finished() }
+        await #expect(throws: CancellationError.self) { try await subscription.waitUntilFinished() }
     }
 
     @Test("closeSubscriptions ends streams with the listen result")
@@ -157,9 +157,9 @@ struct SubscriptionTests {
         let client = try await connect(server)
         defer { Task { await client.disconnect(); await server.stop() } }
 
-        let subscription = try await client.listen(.init(toolsListChanged: true))
+        let subscription = try await client.listen(for: .init(toolsListChanged: true))
         await server.closeSubscriptions()
-        try await subscription.finished()
+        try await subscription.waitUntilFinished()
         #expect(await server.openSubscriptionCount == 0)
     }
 
@@ -169,9 +169,9 @@ struct SubscriptionTests {
         let client = try await connect(server)
         defer { Task { await client.disconnect() } }
 
-        let subscription = try await client.listen(.init(toolsListChanged: true))
+        let subscription = try await client.listen(for: .init(toolsListChanged: true))
         await server.stop()
-        try await within(.seconds(2)) { try await subscription.finished() }
+        try await within(.seconds(2)) { try await subscription.waitUntilFinished() }
         #expect(await server.openSubscriptionCount == 0)
     }
 
@@ -290,7 +290,7 @@ struct SubscriptionTests {
         let client = try await connect(server, mode: .handshake)
         defer { Task { await client.disconnect(); await server.stop() } }
 
-        await #expect(throws: MCPError.self) { try await client.listen(.init(toolsListChanged: true)) }
+        await #expect(throws: MCPError.self) { try await client.listen(for: .init(toolsListChanged: true)) }
     }
 
     @Test("List changes are sent on the connection only to handshake sessions")
@@ -376,7 +376,7 @@ struct SubscriptionTests {
 
         let (precomposed, decomposed) = ("file:///caf\u{E9}", "file:///cafe\u{301}")
         let subscription = try await client.listen(
-            .init(resourceSubscriptions: [precomposed, decomposed], taskIDs: [signTask, kelvinTask]))
+            for: .init(resourceSubscriptions: [precomposed, decomposed], taskIDs: [signTask, kelvinTask]))
         let honoredURIs = try #require(subscription.notifications.resourceSubscriptions)
         #expect(honoredURIs.map(ExactString.init) == [ExactString(precomposed), ExactString(decomposed)])
         let honoredTasks = try #require(subscription.notifications.taskIDs)
@@ -917,28 +917,28 @@ struct SubscriptionTests {
         let client = try await connect(server)
         defer { Task { await client.disconnect(); await server.stop() } }
 
-        let first = try await client.listen(.init(resourceSubscriptions: ["test://a", "test://a", "test://b"]))
+        let first = try await client.listen(for: .init(resourceSubscriptions: ["test://a", "test://a", "test://b"]))
         #expect(first.notifications.resourceSubscriptions == ["test://a", "test://b"])
         await #expect {
-            _ = try await client.listen(.init(toolsListChanged: true))
+            _ = try await client.listen(for: .init(toolsListChanged: true))
         } throws: { error in
             (error as? MCPError)?.code == -32600
         }
         await first.cancel()
         #expect(await eventually { await server.openSubscriptionCount == 0 })
         await #expect {
-            _ = try await client.listen(.init(resourceSubscriptions: ["test://a", "test://b", "test://c"]))
+            _ = try await client.listen(for: .init(resourceSubscriptions: ["test://a", "test://b", "test://c"]))
         } throws: { error in
             (error as? MCPError)?.code == -32602
         }
         // The same limit applies to task IDs, separately.
         await #expect {
-            _ = try await client.listen(.init(taskIDs: ["t1", "t2", "t3"]))
+            _ = try await client.listen(for: .init(taskIDs: ["t1", "t2", "t3"]))
         } throws: { error in
             (error as? MCPError)?.code == -32602
         }
         let long = "test://" + String(repeating: "x", count: Server.maxSubscriptionURILength)
-        await #expect(throws: MCPError.self) { _ = try await client.listen(.init(resourceSubscriptions: [long])) }
+        await #expect(throws: MCPError.self) { _ = try await client.listen(for: .init(resourceSubscriptions: [long])) }
     }
 
     @Test("The subscription authorizer narrows the filter with the caller's context")
@@ -953,7 +953,7 @@ struct SubscriptionTests {
         let client = try await connect(server)
         defer { Task { await client.disconnect(); await server.stop() } }
 
-        let subscription = try await client.listen(.init(resourceSubscriptions: ["public://a", "private://b"]))
+        let subscription = try await client.listen(for: .init(resourceSubscriptions: ["public://a", "private://b"]))
         #expect(subscription.notifications.resourceSubscriptions == ["public://a"])
         await #expect(throws: MCPError.self) { try await client.subscribeToResource(uri: "private://c") }
         await subscription.cancel()
@@ -969,7 +969,7 @@ struct SubscriptionTests {
         await first.onNotification(ResourceUpdatedNotification.self) { message in
             await inbox.add(message.params.uri, message.meta?.subscriptionID)
         }
-        let subscription = try await first.listen(.init(resourceSubscriptions: ["test://a"]))
+        let subscription = try await first.listen(for: .init(resourceSubscriptions: ["test://a"]))
         try await server.notify(ResourceUpdatedNotification.message(.init(uri: "test://a")), to: { _ in false })
         try await server.notify(ResourceUpdatedNotification.message(.init(uri: "test://a")), to: { $0.clientInfo?.name == "probe" })
         #expect(await eventually { await inbox.received.count == 1 })

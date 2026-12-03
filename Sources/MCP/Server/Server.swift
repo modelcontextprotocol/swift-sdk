@@ -2363,7 +2363,7 @@ public actor Server {
     /// - SeeAlso: https://modelcontextprotocol.io/docs/concepts/elicitation
     public func requestElicitation(
         message: String,
-        requestedSchema: Elicitation.RequestSchema,
+        requestedSchema: Elicitation.RequestedSchema,
         mode: Elicitation.Mode? = nil,
         meta: Metadata? = nil
     ) async throws -> CreateElicitation.Result {

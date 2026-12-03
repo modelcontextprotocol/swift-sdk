@@ -81,7 +81,7 @@ struct RequestLifecycleTests {
 
         for _ in 0..<20 {
             let context = try await client.send(Ping.request())
-            try await client.cancelRequest(context.requestID)
+            try await client.cancelRequest(context.id)
             await #expect(throws: CancellationError.self) { _ = try await context.value }
         }
         // Every cancellation follows its request on the wire.
@@ -254,7 +254,7 @@ struct RequestLifecycleTests {
         try await server.start(transport: serverEnd)
         let client = Client(name: "c", version: "1", configuration: .handshake)
         let finished = Flag()
-        let gate = AsyncStream<RequestContext<CallTool.Result>>.makeStream()
+        let gate = AsyncStream<RequestHandle<CallTool.Result>>.makeStream()
         await client.onNotification(LogMessageNotification.self) { _ in
             for await call in gate.stream {
                 _ = try await call.value
@@ -349,7 +349,7 @@ struct RequestLifecycleTests {
 
         let context = try await client.send(CallTool.request(.init(name: "slow")))
         #expect(await eventually { await retried.isSet })
-        try await client.cancelRequest(context.requestID)
+        try await client.cancelRequest(context.id)
         await #expect(throws: (any Error).self) { _ = try await context.value }
         #expect(await eventually { await retryCancelled.isSet })
         // A second cancellation would go out before this later request.
@@ -593,7 +593,7 @@ struct ServerToClientLimitTests {
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func concurrencyLimit() async throws {
         var configuration = Client.Configuration.handshake
-        configuration.maxConcurrentServerRequests = 2
+        configuration.maximumConcurrentServerRequests = 2
         let (client, serverEnd, incoming) = try await connected(configuration: configuration)
         var replies = incoming
         let running = Counter()
@@ -627,7 +627,7 @@ struct ServerToClientLimitTests {
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func cancelledHandlerKeepsSlot() async throws {
         var configuration = Client.Configuration.handshake
-        configuration.maxConcurrentServerRequests = 1
+        configuration.maximumConcurrentServerRequests = 1
         let (client, serverEnd, incoming) = try await connected(configuration: configuration)
         var replies = incoming
         let running = Counter()
@@ -657,7 +657,7 @@ struct ServerToClientLimitTests {
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func reconnectKeepsDrainingSlot() async throws {
         var configuration = Client.Configuration.handshake
-        configuration.maxConcurrentServerRequests = 1
+        configuration.maximumConcurrentServerRequests = 1
         let (client, firstEnd, _) = try await connected(configuration: configuration)
         let running = Counter()
         let (release, open) = AsyncStream<Void>.makeStream()
@@ -688,7 +688,7 @@ struct ServerToClientLimitTests {
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func pingWhileBusy() async throws {
         var configuration = Client.Configuration.handshake
-        configuration.maxConcurrentServerRequests = 1
+        configuration.maximumConcurrentServerRequests = 1
         let (client, serverEnd, incoming) = try await connected(configuration: configuration)
         var replies = incoming
         let (release, open) = AsyncStream<Void>.makeStream()
@@ -780,7 +780,7 @@ struct ServerToClientLimitTests {
     @Test("Backlog-full refusal flood against a stalled peer caps in-flight sends")
     func backlogRefusalFloodBounded() async throws {
         var configuration = Client.Configuration.handshake
-        configuration.maxConcurrentServerRequests = 1
+        configuration.maximumConcurrentServerRequests = 1
         let (client, stalling, serverEnd, _) = try await connectedStalling(configuration: configuration)
         let drained = Flag()
         await client.onNotification(LogMessageNotification.self) { _ in await drained.set() }
@@ -1099,11 +1099,11 @@ struct BatchTests {
         try await client.connect(transport: clientEnd)
         #expect(await client.isStateless)
 
-        var era: Task<CallTool.Result, Error>?
-        var confirm: Task<CallTool.Result, Error>?
+        var era: RequestHandle<CallTool.Result>?
+        var confirm: RequestHandle<CallTool.Result>?
         try await client.withBatch { batch in
-            era = try await batch.addRequest(CallTool.request(.init(name: "era")))
-            confirm = try await batch.addRequest(CallTool.request(.init(name: "confirm")))
+            era = try await batch.add(CallTool.request(.init(name: "era")))
+            confirm = try await batch.add(CallTool.request(.init(name: "confirm")))
         }
         #expect(text(try await #require(era).value) == "stateless")
         #expect(text(try await #require(confirm).value) == "confirmed")
@@ -1121,10 +1121,10 @@ struct BatchTests {
         let client = Client(name: "c", version: "1", configuration: .handshake)
         try await client.connect(transport: recorder)
 
-        var tasks: [Task<CallTool.Result, Error>] = []
+        var tasks: [RequestHandle<CallTool.Result>] = []
         try await client.withBatch { batch in
             for _ in 0..<3 {
-                tasks.append(try await batch.addRequest(CallTool.request(.init(name: "era"))))
+                tasks.append(try await batch.add(CallTool.request(.init(name: "era"))))
             }
         }
         for task in tasks {
@@ -1145,10 +1145,10 @@ struct BatchTests {
         let client = Client(name: "c", version: "1", configuration: .handshake)
         try await client.connect(transport: clientEnd)
 
-        var added: Task<CallTool.Result, Error>?
+        var added: RequestHandle<CallTool.Result>?
         await #expect(throws: Stop.self) {
             try await client.withBatch { batch in
-                added = try await batch.addRequest(CallTool.request(.init(name: "era")))
+                added = try await batch.add(CallTool.request(.init(name: "era")))
                 throw Stop()
             }
         }
@@ -1179,11 +1179,11 @@ struct BatchTests {
 
         await transport.setFailSend(true)
 
-        var added: [Task<Ping.Result, Error>] = []
+        var added: [RequestHandle<Ping.Result>] = []
         await #expect(throws: MCPError.self) {
             try await client.withBatch { batch in
-                added.append(try await batch.addRequest(Ping.request()))
-                added.append(try await batch.addRequest(Ping.request()))
+                added.append(try await batch.add(Ping.request()))
+                added.append(try await batch.add(Ping.request()))
             }
         }
 
@@ -1236,9 +1236,9 @@ struct BatchTests {
 
         // Example 1
         let tasks = try await client.withBatch { batch in
-            var tasks: [Task<CallTool.Result, Error>] = []
+            var tasks: [RequestHandle<CallTool.Result>] = []
             for i in 0..<10 {
-                tasks.append(try await batch.addRequest(
+                tasks.append(try await batch.add(
                     CallTool.request(.init(name: "square", arguments: ["n": .int(i)]))))
             }
             return tasks
@@ -1252,11 +1252,11 @@ struct BatchTests {
         }
 
         // Example 2
-        var pingTask: Task<Ping.Result, Error>?
-        var promptTask: Task<GetPrompt.Result, Error>?
+        var pingTask: RequestHandle<Ping.Result>?
+        var promptTask: RequestHandle<GetPrompt.Result>?
         try await client.withBatch { batch in
-            pingTask = try await batch.addRequest(Ping.request())
-            promptTask = try await batch.addRequest(GetPrompt.request(.init(name: "greeting")))
+            pingTask = try await batch.add(Ping.request())
+            promptTask = try await batch.add(GetPrompt.request(.init(name: "greeting")))
         }
         _ = try await pingTask?.value
         if let prompt = try await promptTask?.value {
@@ -1287,8 +1287,8 @@ struct BatchTests {
 
         let tasks = try await client.withBatch { batch in
             [
-                try await batch.addRequest(CallTool.request(.init(name: "era"))),
-                try await batch.addRequest(CallTool.request(.init(name: "era"))),
+                try await batch.add(CallTool.request(.init(name: "era"))),
+                try await batch.add(CallTool.request(.init(name: "era"))),
             ]
         }
         #expect(tasks.count == 2)
@@ -1303,9 +1303,9 @@ struct BatchTests {
     func discardedBodyValue() async throws {
         let (client, transport) = try await connectMockClient()
 
-        // The body returns the task; without `_ =` this compiles with no
+        // The body returns the handle; without `_ =` this compiles with no
         // "result unused" warning.
-        try await client.withBatch { try await $0.addRequest(Ping.request()) }
+        try await client.withBatch { try await $0.add(Ping.request()) }
 
         // initialize, notifications/initialized, and the batch
         #expect(await transport.sentData.count == 3)
@@ -1316,13 +1316,13 @@ struct BatchTests {
 
     /// Adds requests to a batch from its own isolation.
     private actor BatchCaller {
-        private(set) var added: [Task<Ping.Result, Error>] = []
+        private(set) var added: [RequestHandle<Ping.Result>] = []
 
         func addPings(_ count: Int, to client: Client) async throws {
             try await client.withBatch { batch in
                 for _ in 0..<count {
                     // No `await` on `added`: the body is isolated to this actor.
-                    added.append(try await batch.addRequest(Ping.request()))
+                    added.append(try await batch.add(Ping.request()))
                 }
             }
         }
@@ -1355,10 +1355,10 @@ struct BatchTests {
         // Bounded, so a request that is registered but never sent fails the
         // test instead of hanging it.
         let late = await outcome(within: .seconds(5)) {
-            try await escaped.addRequest(Ping.request()).value
+            try await escaped.add(Ping.request()).value
         }
         #expect(!late.didTimeOut, "A request added after withBatch returned never completed")
-        #expect(late.mcpError == .internalError("Batch.addRequest(_:) was called after withBatch returned"))
+        #expect(late.mcpError == .internalError("Batch.add(_:) was called after withBatch returned"))
         // initialize and notifications/initialized only.
         #expect(await transport.sentMessages.count == 2)
         await client.disconnect()
@@ -1377,8 +1377,8 @@ struct BatchTests {
             await client.disconnect()
             await server.stop()
         }
-        await #expect(throws: MCPError.internalError("Batch.addRequest(_:) was called after withBatch returned")) {
-            _ = try await escaped.addRequest(Ping.request())
+        await #expect(throws: MCPError.internalError("Batch.add(_:) was called after withBatch returned")) {
+            _ = try await escaped.add(Ping.request())
         }
     }
 
@@ -1393,11 +1393,11 @@ struct BatchTests {
         try await client.connect(transport: recorder)
 
         let tasks = try await client.withBatch { batch in
-            try await withThrowingTaskGroup(of: Task<CallTool.Result, Error>.self) { group in
+            try await withThrowingTaskGroup(of: RequestHandle<CallTool.Result>.self) { group in
                 for _ in 0..<4 {
-                    group.addTask { try await batch.addRequest(CallTool.request(.init(name: "era"))) }
+                    group.addTask { try await batch.add(CallTool.request(.init(name: "era"))) }
                 }
-                var tasks: [Task<CallTool.Result, Error>] = []
+                var tasks: [RequestHandle<CallTool.Result>] = []
                 for try await task in group { tasks.append(task) }
                 return tasks
             }
@@ -1426,10 +1426,10 @@ struct BatchTests {
         let client = Client(name: "c", version: "1", configuration: .handshake)
         try await client.connect(transport: firstRecorder)
 
-        var added: Task<Ping.Result, Error>?
+        var added: RequestHandle<Ping.Result>?
         await #expect(throws: MCPError.connectionClosed) {
             try await client.withBatch { batch in
-                added = try await batch.addRequest(Ping.request())
+                added = try await batch.add(Ping.request())
                 // Reconnect while the batch body is still open, then return normally.
                 try await client.connect(transport: secondRecorder)
             }
@@ -1445,6 +1445,52 @@ struct BatchTests {
         await client.disconnect()
         await firstServer.stop()
         await secondServer.stop()
+    }
+
+    @Test("Batch.add returns a RequestHandle whose value resolves and cancelling its waiter cancels the request")
+    func batchAddReturnsRequestHandleAndCancels() async throws {
+        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        try await serverEnd.connect()
+        var incoming = await serverEnd.receive().makeAsyncIterator()
+        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let connecting = Task { try await client.connect(transport: clientEnd) }
+        let initialize = try JSONDecoder().decode(Value.self, from: try #require(await incoming.next()))
+        let initID = try #require(initialize.objectValue?["id"])
+        let initResult = Initialize.Result(
+            protocolVersion: Version.v2025_11_25, capabilities: .init(tools: .init()),
+            serverInfo: .init(name: "s", version: "1"), instructions: nil)
+        try await serverEnd.send(
+            try JSONEncoder().encode(["jsonrpc": "2.0", "id": initID, "result": try Value(initResult)] as Value))
+        _ = try await connecting.value
+        _ = try await incoming.next()  // notifications/initialized
+
+        let fastRequest = Ping.request()
+        let slowRequest = CallTool.request(.init(name: "slow"))
+        let (fast, slow): (RequestHandle<Ping.Result>, RequestHandle<CallTool.Result>) = try await client.withBatch {
+            batch in
+            let fast = try await batch.add(fastRequest)
+            let slow = try await batch.add(slowRequest)
+            return (fast, slow)
+        }
+        #expect(fast.id == fastRequest.id)
+        #expect(slow.id == slowRequest.id)
+
+        let batchMessage = try JSONDecoder().decode(Value.self, from: try #require(await incoming.next()))
+        let batchItems = try #require(batchMessage.arrayValue)
+        #expect(batchItems.count == 2)
+        let slowWireID = try #require(batchItems.last?.objectValue?["id"])
+
+        try await serverEnd.send(try JSONEncoder().encode(Ping.response(id: fastRequest.id)))
+        #expect(try await fast.value == Empty())
+
+        let waiter = Task { try await slow.value }
+        waiter.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await waiter.value }
+
+        let cancel = try JSONDecoder().decode(Value.self, from: try #require(await incoming.next()))
+        #expect(cancel.objectValue?["method"] == "notifications/cancelled")
+        #expect(cancel.objectValue?["params"]?.objectValue?["requestId"] == slowWireID)
+        await client.disconnect()
     }
 }
 
@@ -1538,7 +1584,7 @@ struct ServerReplyTests {
         #expect(await client.isStateless)
         let context = try await client.startToolCall(name: "slow")
         #expect(await eventually { await started.isSet })
-        try await client.cancelRequest(context.requestID)
+        try await client.cancelRequest(context.id)
         #expect(await eventually { await cancelled.isSet })
         await client.disconnect()
         await server.stop()

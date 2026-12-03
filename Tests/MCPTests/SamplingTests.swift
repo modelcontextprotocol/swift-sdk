@@ -551,7 +551,7 @@ struct SamplingIntegrationTests {
         let client = Client(
             name: "SamplingTestClient",
             version: "1.0",
-            configuration: .init(protocolMode: .handshake, maxContextInclusion: allServers)
+            configuration: .init(protocolMode: .handshake, maximumContextInclusion: allServers)
         )
 
         // Register sampling handler on client to respond to server's request
@@ -1151,21 +1151,21 @@ struct SamplingContextInclusionCapTests {
 
     @Test("The default cap is none")
     func defaultCap() {
-        #expect(Client.Configuration().maxContextInclusion == Sampling.ContextInclusion.none)
-        #expect(Client.Configuration.default.maxContextInclusion == Sampling.ContextInclusion.none)
-        #expect(Client.Configuration.strict.maxContextInclusion == Sampling.ContextInclusion.none)
+        #expect(Client.Configuration().maximumContextInclusion == Sampling.ContextInclusion.none)
+        #expect(Client.Configuration.default.maximumContextInclusion == Sampling.ContextInclusion.none)
+        #expect(Client.Configuration.strict.maximumContextInclusion == Sampling.ContextInclusion.none)
     }
 
     @Test("The cap is saved with the configuration, and a missing key is none")
     func configurationCoding() throws {
-        let configuration = Client.Configuration(maxContextInclusion: thisServer)
+        let configuration = Client.Configuration(maximumContextInclusion: thisServer)
         let json = try #require(
             JSONSerialization.jsonObject(with: JSONEncoder().encode(configuration)) as? [String: Any])
         #expect(json["maxContextInclusion"] as? String == "thisServer")
         #expect(try JSONDecoder().decode(Client.Configuration.self, from: JSONEncoder().encode(configuration)) == configuration)
 
         let saved = try JSONDecoder().decode(Client.Configuration.self, from: Data(#"{"strict":true}"#.utf8))
-        #expect(saved.maxContextInclusion == Sampling.ContextInclusion.none)
+        #expect(saved.maximumContextInclusion == Sampling.ContextInclusion.none)
     }
 
     @Test(
@@ -1189,7 +1189,7 @@ struct SamplingContextInclusionCapTests {
         row: (cap: Sampling.ContextInclusion?, requested: Sampling.ContextInclusion, expected: Sampling.ContextInclusion)
     ) async throws {
         var configuration = Client.Configuration(protocolMode: mode)
-        if let cap = row.cap { configuration.maxContextInclusion = cap }
+        if let cap = row.cap { configuration.maximumContextInclusion = cap }
         let seen = try await seenByHandler(configuration: configuration, requested: row.requested)
         #expect(seen == [row.expected])
     }

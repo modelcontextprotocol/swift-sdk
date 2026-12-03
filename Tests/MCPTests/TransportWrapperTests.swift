@@ -389,7 +389,7 @@ struct TransportWrapperForwardingTests {
 
             let call = try await client.startToolCall(name: "slow", arguments: [:])
             #expect(await eventually { WrappedServerProtocol.state.requests(to: host).contains { $0.method == CallTool.name } })
-            try await client.cancelRequest(call.requestID, reason: "test")
+            try await client.cancelRequest(call.id, reason: "test")
 
             await #expect(throws: CancellationError.self) { _ = try await call.value }
             #expect(await eventually { WrappedServerProtocol.state.stoppedMethods(of: host) == [CallTool.name] })

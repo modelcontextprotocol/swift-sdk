@@ -445,14 +445,14 @@ struct Battery: Sendable {
         }
 
         await check("cancel-then-continue") {
-            let context = try await client.startToolCall(
+            let handle = try await client.startToolCall(
                 name: "test_tool_with_progress", arguments: nil,
                 meta: Metadata(progressToken: .string("interop-cancel")))
             try await Task.sleep(nanoseconds: 20_000_000)
-            try await client.cancelRequest(context.requestID, reason: "interop cancel")
+            try await client.cancelRequest(handle.id, reason: "interop cancel")
             let outcome: String
             do {
-                _ = try await withTimeout(5) { try await context.value }
+                _ = try await withTimeout(5) { try await handle.value }
                 outcome = "completed before the cancel"
             } catch let failure as Failure {
                 throw Failure("cancelled call did not settle: \(failure)")
@@ -571,7 +571,7 @@ func withTimeout<T: Sendable>(_ seconds: Double, _ body: @escaping @Sendable () 
 }
 
 /// A plausible answer for every field of an elicitation form.
-func answer(_ schema: Elicitation.RequestSchema) -> [String: Value] {
+func answer(_ schema: Elicitation.RequestedSchema) -> [String: Value] {
     var content: [String: Value] = [:]
     for (name, property) in schema.properties {
         let object = property.objectValue ?? [:]
@@ -628,7 +628,7 @@ extension Battery {
             guard let task = created.task else { throw Failure("no task: \(kinds(created.content))") }
             await ids.add(task.taskID)
             try require(task.status == .working, "status \(task.status)")
-            let result = try await client.task(task).result()
+            let result = try await client.taskHandle(for: task).result()
             try require(text(result.content).contains("Computed interop"), text(result.content))
             return "\(task.status) -> \(text(result.content))"
         }
@@ -671,11 +671,11 @@ extension Battery {
             ).value
             guard let task = created.task else { throw Failure("no task") }
             await ids.add(task.taskID)
-            try await client.cancelTask(task.taskID)
-            let status = try await client.getTask(task.taskID).status
+            try await client.cancelTask(id: task.taskID)
+            let status = try await client.getTask(id: task.taskID).status
             try require(status == .cancelled, "status \(status)")
             do {
-                _ = try await client.task(task).result()
+                _ = try await client.taskHandle(for: task).result()
                 throw Failure("the cancelled task returned a result")
             } catch is TaskCancelledError {
                 return "cancelled"
@@ -794,7 +794,7 @@ func makeClient(_ options: Options, _ counters: Counters, tasks: Bool = false, a
     let mode: Client.ProtocolMode =
         switch options.era {
         case "handshake": .handshake
-        case "stateless": .stateless(Version.v2026_07_28)
+        case "stateless": .stateless(version: Version.v2026_07_28)
         default: .automatic
         }
     var capabilities = Client.Capabilities(

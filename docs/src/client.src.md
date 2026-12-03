@@ -30,13 +30,13 @@ This guide covers the `Client` actor: connecting at either protocol era, calling
 
 | Setting | Default | Effect |
 |---|---|---|
-| `strict` | `false` | Check the server's capabilities before sending. See [Strict mode](#strict-mode). |
+| `isStrict` | `false` | Check the server's capabilities before sending. See [Strict mode](#strict-mode). |
 | `protocolMode` | `.automatic` | How `connect` opens the connection. See [Protocol modes](#protocol-modes). |
 | `logLevel` | `nil` | The lowest log level requested in the `_meta` of each 2026-07-28 request. See [Logging](#logging). |
 | `discoveryTimeout` | 10 seconds | How long `.automatic` waits for the answer to `server/discover` before it sends `initialize`. `nil` waits indefinitely. Time `HTTPClientTransport` spends authorizing the request, such as a user signing in, does not count. |
 | `multiRoundTrip` | `.init()` (enabled, 10 rounds) | How input-required results are answered. See [Multi round-trip requests](#multi-round-trip-requests). |
 
-`Client.Configuration.default` and `.strict` are the default configuration with `strict` off and on.
+`Client.Configuration.default` and `.strict` are the default configuration with `isStrict` off and on.
 
 ### Protocol modes
 
@@ -44,7 +44,7 @@ This guide covers the `Client` actor: connecting at either protocol era, calling
 |---|---|---|
 | `.automatic` (default) | `server/discover` at `Version.stateless[0]` (2026-07-28) | 2026-07-28 when the server serves it; otherwise falls back to `initialize`. |
 | `.handshake` | `initialize` with `Version.latestHandshake` (2025-11-25), then `notifications/initialized` | The version the server returns, if it is in `Version.handshake`; otherwise an error. |
-| `.stateless(version)` | `server/discover` at `version` | `version`, or an error. Never retries with another version and never falls back. |
+| `.stateless(version: version)` | `server/discover` at `version` | `version`, or an error. Never retries with another version and never falls back. |
 
 `.automatic` falls back to `initialize` when:
 
@@ -54,7 +54,7 @@ This guide covers the `Client` actor: connecting at either protocol era, calling
 - `HTTPClientTransport` reports HTTP 400, 404 or 405 without a JSON-RPC error for the request: how a server that serves only the handshake refuses a request without a session;
 - no answer arrives within `discoveryTimeout`. A late answer is ignored. The timeout starts again when the request's authorization ends.
 
-On -32022, `.automatic` first retries once with the first stateless version in the server's `data.supported` list (servers list versions newest first). `.stateless(version)` never retries: it connects at `version` or throws. Other transport errors are rethrown, so the caller can retry: authorization failures, 401 and 403 after the authorization attempts, 408, 429, 5xx, `transportError` and errors that are not `MCPError`, such as a `URLError`. Other requests and `connect` as a whole have no timeout.
+On -32022, `.automatic` first retries once with the first stateless version in the server's `data.supported` list (servers list versions newest first). `.stateless(version: version)` never retries: it connects at `version` or throws. Other transport errors are rethrown, so the caller can retry: authorization failures, 401 and 403 after the authorization attempts, 408, 429, 5xx, `transportError` and errors that are not `MCPError`, such as a `URLError`. Other requests and `connect` as a whole have no timeout.
 
 %include Examples/Snippets/Client/Client.swift connect-automatic
 
@@ -99,7 +99,7 @@ When `isStateless` is `true`:
 
 ### Strict mode
 
-With `strict: true`, `listTools`, `callTool`, `listPrompts`, `getPrompt`, `listResources`, `listResourceTemplates`, `readResource`, `subscribeToResource`, `unsubscribeFromResource` (2025-11-25 only), `setLoggingLevel` and both `complete` methods check `serverCapabilities` first. They throw `MCPError.methodNotFound` without sending anything when the capability is missing, and for resource subscriptions when `resources.subscribe` isn't `true`; before `connect` the detail is "Server capabilities not initialized". The default configuration sends the request and lets the server answer.
+With `isStrict: true`, `listTools`, `callTool`, `listPrompts`, `getPrompt`, `listResources`, `listResourceTemplates`, `readResource`, `subscribeToResource`, `unsubscribeFromResource` (2025-11-25 only), `setLoggingLevel` and both `complete` methods check `serverCapabilities` first. They throw `MCPError.methodNotFound` without sending anything when the capability is missing, and for resource subscriptions when `resources.subscribe` isn't `true`; before `connect` the detail is "Server capabilities not initialized". The default configuration sends the request and lets the server answer.
 
 %include Examples/Snippets/Client/Client.swift strict
 
@@ -115,7 +115,7 @@ A connected client must be disconnected. Its receive loop and inbound queue keep
 
 | Error | Cause |
 |---|---|
-| `unsupportedProtocolVersion` (-32022) | `.stateless(version)` and the server does not serve `version`. `data.supported` lists what it serves. |
+| `unsupportedProtocolVersion` (-32022) | `.stateless(version: version)` and the server does not serve `version`. `data.supported` lists what it serves. |
 | `internalError("Server's protocol version is not supported: <version>")` | The server answered `initialize` with a version that is not in `Version.handshake`, with `.handshake` or after the `.automatic` fallback. The client does not send `notifications/initialized` and disconnects. |
 | `internalError("Client connection not initialized")` | A method was called before `connect` or after `disconnect`. |
 | `transportError`, `connectionClosed`, `internalError` of an HTTP status | The transport failed. `.automatic` rethrows the error of `server/discover` unless it is an HTTP 400, 404 or 405 refusal. |
@@ -126,7 +126,7 @@ A connected client must be disconnected. Its receive loop and inbound queue keep
 
 %include Examples/Snippets/Client/Tools.swift list-tools
 
-`callTool(name:arguments:meta:)` returns the `CallTool.Result`: `content`, `structuredContent`, `isError` and `meta`. `startToolCall(name:arguments:meta:)` returns at once with a `RequestContext`, for cancellation; see [Cancellation and progress](#cancellation-and-progress).
+`callTool(name:arguments:meta:)` returns the `CallTool.Result`: `content`, `structuredContent`, `isError` and `meta`. `startToolCall(name:arguments:meta:)` returns at once with a `RequestHandle`, for cancellation; see [Cancellation and progress](#cancellation-and-progress).
 
 %include Examples/Snippets/Client/Tools.swift call-tool
 
@@ -197,7 +197,7 @@ Resources: `listResources(cursor:)`, `listResourceTemplates(cursor:)` and `readR
 
 %include Examples/Snippets/Client/Tools.swift resources
 
-Completions: `complete(promptName:argumentName:argumentValue:context:)` and `complete(resourceURI:argumentName:argumentValue:context:)` return a `Complete.Result.Completion` with up to 100 `values`, an optional `total` and `hasMore`. `context` passes arguments already resolved.
+Completions: `complete(promptName:argumentName:argumentValue:resolvedArguments:)` and `complete(resourceURI:argumentName:argumentValue:resolvedArguments:)` return a `Complete.Result`, whose `completion` has up to 100 `values`, an optional `total` and `hasMore`. `resolvedArguments` passes arguments already resolved.
 
 %include Examples/Snippets/Client/Tools.swift completions
 
@@ -252,7 +252,7 @@ The client checks each sampling request before the handler runs. It answers with
 
 At 2026-07-28 the call that received the input request fails with that error. The client does not refuse an `includeContext` it did not declare `context` for: it can ignore the field.
 
-`Configuration.maxContextInclusion` caps `includeContext`. When a server asks for a higher level, the client lowers it to the cap before the handler runs, at both eras. The default is `.none`, so a handler never sees a request to share context from other MCP servers unless the app raises the cap. A request without `includeContext` is not changed.
+`Configuration.maximumContextInclusion` caps `includeContext`. When a server asks for a higher level, the client lowers it to the cap before the handler runs, at both eras. The default is `.none`, so a handler never sees a request to share context from other MCP servers unless the app raises the cap. A request without `includeContext` is not changed.
 
 The two eras differ as for [Roots](#roots): `sampling/createMessage` from the server at 2025-11-25, a `sampling/createMessage` input request at 2026-07-28, the same handler for both. The errors are the same, with `sampling/createMessage` as the method.
 
@@ -260,7 +260,7 @@ The two eras differ as for [Roots](#roots): `sampling/createMessage` from the se
 
 Elicitation lets the server ask the user for input. There are two modes:
 
-- Form: the server sends a message and a flat JSON Schema (`Elicitation.RequestSchema`). The client shows a form and returns the content.
+- Form: the server sends a message and a flat JSON Schema (`Elicitation.RequestedSchema`). The client shows a form and returns the content.
 - URL: the server sends a URL for the user to open, for example a sign-in page. The client asks for consent and opens it. The content never passes through the client.
 
 Declare the modes in `Client.Capabilities.Elicitation`. `Elicitation()` declares form only; pass `url: .init()` for URL mode. When a peer sends an empty `elicitation` object, it decodes as form only.
@@ -292,19 +292,19 @@ By default `send(_:)`, and so `callTool`, `getPrompt` and `readResource`, run th
 
 - Input requests in one result run concurrently through the handlers registered with `withElicitationHandler`, `withSamplingHandler` and `withRootsHandler`.
 - A result with `requestState` and no input requests means the server is not done. The client waits 50 ms before retrying, doubling up to 250 ms, and resets the delay after a round with input requests.
-- The loop stops with an error after `maxRounds` retries, and before any handler runs when a result carries more than `maxInputRequests` input requests.
+- The loop stops with an error after `maximumRounds` retries, and before any handler runs when a result carries more than `maximumInputRequests` input requests.
 
 The same handlers answer both eras. At 2025-11-25 an SDK server sends the input requests to the client itself, so the client code does not change:
 
 %include Examples/Snippets/Client/MultiRoundTrip.swift mrtr-auto
 
-`Client.Configuration.MultiRoundTrip`:
+`Client.Configuration.MultiRoundTripOptions`:
 
 | Field | Default | Effect |
 |---|---|---|
 | `isEnabled` | `true` | When `false`, `send(_:)` returns input-required results, and `callTool`, `getPrompt` and `readResource` throw `invalidRequest("<method> requires input; enable Configuration.multiRoundTrip or use send(_:)")`. |
-| `maxRounds` | `10` | The most retries before `internalError("<method>: the server asked for input more than <n> times")`. |
-| `maxInputRequests` | `16` | The most input requests in one result; more fail the call with `internalError("<method>: the server asked for <n> inputs at once, more than <max>")` before any handler runs. |
+| `maximumRounds` | `10` | The most retries before `internalError("<method>: the server asked for input more than <n> times")`. |
+| `maximumInputRequests` | `16` | The most input requests in one result; more fail the call with `internalError("<method>: the server asked for <n> inputs at once, more than <max>")` before any handler runs. |
 
 ### Manual loop
 
@@ -316,7 +316,7 @@ Keep the method, name and arguments unchanged between rounds. An SDK server seal
 
 ### Cancelling a round trip
 
-`cancelRequest(_:reason:)` with the `requestID` of the first request cancels the round in flight and stops the loop: running elicitation, sampling and roots handlers are cancelled, a wait between state-only rounds ends, and no further round is sent. Between rounds, nothing is sent to the server. The exchange is registered when `send(_:)` returns, so a cancellation right after it is not lost. `disconnect()` stops every exchange the same way. See [Cancellation and progress](#cancellation-and-progress).
+`cancelRequest(_:reason:)` with the `id` of the first request cancels the round in flight and stops the loop: running elicitation, sampling and roots handlers are cancelled, a wait between state-only rounds ends, and no further round is sent. Between rounds, nothing is sent to the server. The exchange is registered when `send(_:)` returns, so a cancellation right after it is not lost. `disconnect()` stops every exchange the same way. See [Cancellation and progress](#cancellation-and-progress).
 
 ### Round-trip errors
 
@@ -325,7 +325,7 @@ Keep the method, name and arguments unchanged between rounds. An SDK server seal
 | `methodNotFound` "No handler registered for `<method>`" | An input request has no handler. Thrown by the client; the request is not retried. |
 | `missingRequiredClientCapabilities` (-32021) | The client did not declare the capability an input request needs. `data.requiredCapabilities` lists it. |
 | `invalidParams` (-32602) "Invalid or expired requestState" | `requestState` was changed, or the server no longer accepts it. |
-| `internalError` (-32603) | A server handler returned both content and input requests, `maxRounds` was exceeded, or a result carried more than `maxInputRequests` input requests. From an SDK server at 2025-11-25: a client handler failed one of the server's input requests. |
+| `internalError` (-32603) | A server handler returned both content and input requests, `maximumRounds` was exceeded, or a result carried more than `maximumInputRequests` input requests. From an SDK server at 2025-11-25: a client handler failed one of the server's input requests. |
 | `invalidRequest` (-32600) "... requires input ..." | The loop is disabled and a convenience method got an input-required result. |
 
 ## Tasks
@@ -350,16 +350,16 @@ When a handler throws, or the Swift task that calls `callTool` is cancelled, the
 
 ### Following a task
 
-`startToolCall` returns the result that creates the task as is; `client.task(_:)` gives a `TaskHandle` to follow it, and `client.task(id:)` one for a task known by its id, for example after a restart:
+`startToolCall` returns the result that creates the task as is; `client.taskHandle(for:)` gives a `TaskHandle` to follow it, and `client.taskHandle(id:)` one for a task known by its id, for example after a restart:
 
 %include Examples/Snippets/Client/Tasks.swift client-task-handle
 
 | Call | Method | Revisions |
 |---|---|---|
-| `getTask(_:)`, `TaskHandle.snapshot()` | `tasks/get` | both; at 2026-07-28 the snapshot carries `result`, `error` or `inputRequests` |
-| `updateTask(_:inputResponses:)`, `TaskHandle.update(_:)` | `tasks/update` | 2026-07-28 |
-| `cancelTask(_:)`, `TaskHandle.cancel()` | `tasks/cancel` | both; returns the cancelled task at 2025-11-25, `nil` at 2026-07-28 |
-| `taskResult(_:)` | `tasks/result` | 2025-11-25 |
+| `getTask(id:)`, `TaskHandle.snapshot()` | `tasks/get` | both; at 2026-07-28 the snapshot carries `result`, `error` or `inputRequests` |
+| `updateTask(id:inputResponses:)`, `TaskHandle.update(inputResponses:)` | `tasks/update` | 2026-07-28 |
+| `cancelTask(id:)`, `TaskHandle.cancel()` | `tasks/cancel` | both; returns the cancelled task at 2025-11-25, `nil` at 2026-07-28 |
+| `waitForTaskResult(id:)` | `tasks/result` | 2025-11-25 |
 | `listTasks(cursor:)` | `tasks/list` | 2025-11-25, when the server declares `tasks.list` |
 | `TaskHandle.result()` | the loop `callTool` runs | both |
 
@@ -380,11 +380,11 @@ A server that declares the skills extension (SEP-2640) serves skills: directorie
 
 Each throws -32601 without a request when the server does not declare the extension (`serverSkills` is `nil`), or `directoryRead` for directory reads.
 
-`loadSkill` reads the skill's `SKILL.md`, and nothing else, then checks it against the entry: its length against `size`, its SHA-256 against `digest`, and its YAML frontmatter, field by field, against the entry's `frontmatter`. The `LoadedSkill` it returns holds the entry and the verified content. `read(_:)` resolves a path against the skill's root, fetches the file and verifies it the same way; a file the entry does not list, or a path that leaves the skill, is refused without a request. For a dynamic skill, `read(uri:)` refuses a URI outside the root, or with a `.` or `..` segment (`%2e%2e` too). `directory(_:)` lists a directory from the entry. Nothing is fetched on connection or on listing.
+`loadSkill` reads the skill's `SKILL.md`, and nothing else, then checks it against the entry: its length against `size`, its SHA-256 against `digest`, and its YAML frontmatter, field by field, against the entry's `frontmatter`. The `LoadedSkill` it returns holds the entry and the verified content. `read(path:)` resolves a path against the skill's root, fetches the file and verifies it the same way; a file the entry does not list, or a path that leaves the skill, is refused without a request. For a dynamic skill, `read(uri:)` refuses a URI outside the root, or with a `.` or `..` segment (`%2e%2e` too). `contents(ofDirectory:)` lists a directory from the entry. Nothing is fetched on connection or on listing.
 
 `SkillVerificationError.reason` says what failed: `sizeMismatch`, `digestMismatch`, `frontmatterMismatch`, `unlistedFile`, `invalidEntry` (no valid `resources`, or a manifest without the `SKILL.md`, with a file outside the skill's root or with a negative size), `dynamicSkill`, `tooLarge` or `unreadable`. A digest or size mismatch can also mean the skill changed since the listing: get the current entry with `getSkill(uri:)` and load again.
 
-| `Client.SkillLoading` | Default | Effect |
+| `Client.SkillLoadingOptions` | Default | Effect |
 |---|---|---|
 | `allowsDynamic` | `false` | Load skills whose `resources` is `dynamic`. Their content has no digests; reads count against 16 MiB |
 | `acceptsYAML11Frontmatter` | `false` | Also accept frontmatter that matches when read as YAML 1.1, from a server that used PyYAML |
@@ -424,9 +424,9 @@ The SDK does not render views and does not implement the View-Host bridge (`ui/*
 
 Handlers do not run on the client's receive loop, so they may await requests on the same client. Notification handlers run one at a time, in arrival order; a slow one delays later notifications, so start a `Task` for long work. Notifications wait for their handler in a queue without a size limit, so a handler that does not return keeps every later notification, and the responses that wait for their progress, in memory. Responses do not wait for them, with one exception: a request with a progress token is answered after the progress notifications for that token that arrived before its response were handled. For a request sent from a notification handler the result comes first, and its progress after the handler returns. So a notification handler must not await a request with a progress token that was sent outside a notification handler: when its progress notifications are queued behind the handler, its response waits for them and the handler waits forever. Start a `Task` for that wait instead. Log notifications are not ordered with results.
 
-At 2025-11-25 each roots, sampling or elicitation request from the server runs in its own task. At most `Configuration.maxConcurrentServerRequests` (4) run at once; up to 64 more wait, and further ones are refused with -32603. A request whose id is already in progress is refused with -32600. When the server sends `notifications/cancelled` for one, its task is cancelled, or it is dropped while it waits, and no response is sent; a cancelled handler keeps its place in the limit until it returns. A `ping` from the server is answered at once, outside the limit. At 2026-07-28 the server cannot send requests: the client answers them with -32601; these handlers run in the task of the request that received the input-required result.
+At 2025-11-25 each roots, sampling or elicitation request from the server runs in its own task. At most `Configuration.maximumConcurrentServerRequests` (4) run at once; up to 64 more wait, and further ones are refused with -32603. A request whose id is already in progress is refused with -32600. When the server sends `notifications/cancelled` for one, its task is cancelled, or it is dropped while it waits, and no response is sent; a cancelled handler keeps its place in the limit until it returns. A `ping` from the server is answered at once, outside the limit. At 2026-07-28 the server cannot send requests: the client answers them with -32601; these handlers run in the task of the request that received the input-required result.
 
-Cancelling the task that awaits `RequestContext.value`, or a convenience method such as `callTool`, cancels the request, as `cancelRequest(_:reason:)` does.
+Cancelling the task that awaits `RequestHandle.value`, or a convenience method such as `callTool`, cancels the request, as `cancelRequest(_:reason:)` does.
 
 ### List changes
 
@@ -443,14 +443,14 @@ At 2026-07-28 the client keeps one background listen stream for the list kinds t
 
 ### Listening by hand
 
-`listen(_:)` opens a `subscriptions/listen` stream (SEP-2575) and returns once the server acknowledges it with `notifications/subscriptions/acknowledged`:
+`listen(for:)` opens a `subscriptions/listen` stream (SEP-2575) and returns once the server acknowledges it with `notifications/subscriptions/acknowledged`:
 
 %include Examples/Snippets/Client/Notifications.swift listen
 
 - `Subscription.notifications` is the filter the server honored. An SDK server honors list kinds whose `listChanged` it declared, and resource URIs when it declared `resources.subscribe`.
 - Notifications on the stream go to the `onNotification` handlers. Each carries the stream's id in `_meta["io.modelcontextprotocol/subscriptionId"]` (`message.meta?.subscriptionID`), which equals `Subscription.id`.
 - `cancel()` closes the stream: over `HTTPClientTransport` it closes the HTTP response stream; on other transports it sends `notifications/cancelled`.
-- `finished()` returns when the server ends the stream and throws when it fails or is cancelled.
+- `waitUntilFinished()` returns when the server ends the stream and throws when it fails or is cancelled.
 - At 2025-11-25 `listen` throws `invalidRequest` (-32600).
 
 ### Resource subscriptions
@@ -484,14 +484,14 @@ At 2026-07-28 log notifications belong to the request that caused them. Set `log
 
 ### Cancellation
 
-`send(_:)` and `startToolCall(name:arguments:meta:)` return a `RequestContext` with the `requestID` and the result (`value`). `cancelRequest(_:reason:)` cancels the request:
+`send(_:)` and `startToolCall(name:arguments:meta:)` return a `RequestHandle` with the `id` and the result (`value`). `cancelRequest(_:reason:)` cancels the request:
 
 %include Examples/Snippets/Client/Notifications.swift cancel
 
 - The pending `value` throws `CancellationError`, and a response that arrives later is ignored.
 - The client sends `notifications/cancelled` with the id and reason. At 2026-07-28 over `HTTPClientTransport` it closes the request's HTTP stream instead, which cancels the request on the server.
 - Cancellation is advisory: the server may have finished already.
-- In a multi round-trip exchange, pass the first `requestID`; the client cancels the current round.
+- In a multi round-trip exchange, pass the first `id`; the client cancels the current round.
 - The request is registered before `send` returns, so `cancelRequest` always ends `value`. A request cancelled before the transport sent it is not sent, and no notification is sent for it. The notification never overtakes its request.
 
 A `notifications/cancelled` from the server stops the handler of the server-to-client request with that id. When there is no such request, it ends the matching pending request with `CancellationError`.
@@ -506,13 +506,13 @@ To receive progress for a request, put a progress token in its `_meta` and handl
 
 ## Batching
 
-`withBatch(isolation:body:)` sends several requests as one JSON-RPC array and returns the value of its closure. `Batch.addRequest(_:)` returns a `Task` for each result; the batch is sent when the closure returns. The closure runs on the caller's actor, so it can also assign to local variables. Await the tasks after `withBatch` returns: nothing is sent while the closure runs.
+`withBatch(isolation:body:)` sends several requests as one JSON-RPC array and returns the value of its closure. `Batch.add(_:)` returns a `RequestHandle` for each result; the batch is sent when the closure returns. The closure runs on the caller's actor, so it can also assign to local variables. Await each handle's `value` after `withBatch` returns: nothing is sent while the closure runs.
 
 %include Examples/Snippets/Client/Notifications.swift batch
 
 JSON-RPC batching is part of MCP 2025-03-26 only; 2025-06-18 removed it. Use it only with peers that accept batches: an SDK `Server` on a stream transport (stdio, network, in-memory) does, but the SDK's HTTP server transports answer a JSON array with HTTP 400. Each request gets what `send(_:)` adds: the 2026-07-28 `_meta` envelope, the header parameters and the multi round-trip loop. On a stateless connection the requests are sent one by one, because each 2026-07-28 request carries its own HTTP headers. A request cancelled with `cancelRequest(_:reason:)` before the batch is sent is left out. When the closure throws, the requests it added fail with the same error and nothing is sent.
 
-`withBatch` throws `internalError("Client connection not initialized")` when not connected. An empty batch sends nothing. A `Batch` is valid only while the closure runs: `addRequest(_:)` throws `internalError` after `withBatch` returns.
+`withBatch` throws `internalError("Client connection not initialized")` when not connected. An empty batch sends nothing. A `Batch` is valid only while the closure runs: `add(_:)` throws `internalError` after `withBatch` returns.
 
 ## Capabilities and extensions
 
@@ -541,7 +541,7 @@ The server's capabilities and extensions are in `serverCapabilities` after `conn
 
 Requests throw `MCPError` for protocol errors, `CancellationError` for cancelled requests, and other errors from the transport or from decoding. `MCPError.code` and `MCPError.data` are the JSON-RPC `code` and `data` members.
 
-If a peer result does not decode as the expected type, catch `ResponseDecodingError`. This is a local decoding error, separate from `MCPError`. It applies to client requests, server-to-client requests, `Client.taskResult(_:)`, and `TaskHandle.result()`. Its `expectedType`, `rawResult` and `underlyingError` show what failed; its printed description leaves out the raw result. `TaskSnapshot.callToolResult` keeps its optional behavior and returns `nil` for a malformed result. For a direct method request, define a `Method` whose `Result` is `Value` to accept the raw result instead.
+If a peer result does not decode as the expected type, catch `ResponseDecodingError`. This is a local decoding error, separate from `MCPError`. It applies to client requests, server-to-client requests, `Client.waitForTaskResult(id:)`, and `TaskHandle.result()`. Its `expectedType`, `rawResult` and `underlyingError` show what failed; its printed description leaves out the raw result. `TaskSnapshot.callToolResult` keeps its optional behavior and returns `nil` for a malformed result. For a direct method request, define a `Method` whose `Result` is `Value` to accept the raw result instead.
 
 %include Examples/Snippets/Client/Notifications.swift errors
 

@@ -34,7 +34,7 @@ func listenForChanges(_ client: Client) async throws -> SubscriptionFilter {
         print("changed: \(message.params.uri)")
     }
     let subscription = try await client.listen(
-        .init(toolsListChanged: true, resourceSubscriptions: ["file:///notes.txt"]))
+        for: .init(toolsListChanged: true, resourceSubscriptions: ["file:///notes.txt"]))
 
     // What the server agreed to send; kinds it does not support are absent.
     let honored = subscription.notifications
@@ -95,18 +95,18 @@ actor LogInbox {
 func cancelLongCall(_ client: Client, timeout: Duration = .seconds(5)) async throws -> Bool {
     // snippet: cancel
     var cancelled = false
-    let context = try await client.startToolCall(
+    let handle = try await client.startToolCall(
         name: "slow", arguments: ["seconds": 30])
 
     // Give up after `timeout`, for example. A Stop button works the same way.
     let timer = Task {
         try await Task.sleep(for: timeout)
-        try await client.cancelRequest(context.requestID, reason: "Timed out")
+        try await client.cancelRequest(handle.id, reason: "Timed out")
     }
     defer { timer.cancel() }
 
     do {
-        _ = try await context.value
+        _ = try await handle.value
     } catch is CancellationError {
         cancelled = true  // a response that arrives later is ignored
     }
@@ -141,18 +141,18 @@ actor ProgressInbox {
 /// Sends three tool calls in one JSON-RPC batch (peers at 2025-03-26).
 func callInBatch(_ client: Client) async throws -> [CallTool.Result] {
     // snippet: batch
-    let tasks = try await client.withBatch { batch in
-        var tasks: [Task<CallTool.Result, Error>] = []
+    let handles = try await client.withBatch { batch in
+        var handles: [RequestHandle<CallTool.Result>] = []
         for word in ["one", "two", "three"] {
-            tasks.append(try await batch.addRequest(
+            handles.append(try await batch.add(
                 CallTool.request(.init(name: "echo", arguments: ["text": .string(word)]))))
         }
-        return tasks
+        return handles
     }
     // The batch is sent when the closure returns; await each result.
     var results: [CallTool.Result] = []
-    for task in tasks {
-        results.append(try await task.value)
+    for handle in handles {
+        results.append(try await handle.value)
     }
     // endsnippet
     return results

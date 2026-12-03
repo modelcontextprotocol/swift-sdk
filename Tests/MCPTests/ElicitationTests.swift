@@ -1,5 +1,6 @@
 import Testing
 
+import struct Foundation.Data
 import class Foundation.JSONDecoder
 import class Foundation.JSONEncoder
 
@@ -13,7 +14,7 @@ struct ElicitationTests {
         encoder.outputFormatting = [.sortedKeys]
         let decoder = JSONDecoder()
 
-        let schema = Elicitation.RequestSchema(
+        let schema = Elicitation.RequestedSchema(
             title: "Contact Information",
             description: "Used to follow up after onboarding",
             properties: [
@@ -41,13 +42,23 @@ struct ElicitationTests {
                     "default": false,
                 ],
             ],
-            required: ["name", "email"]
+            requiredProperties: ["name", "email"]
         )
 
         let data = try encoder.encode(schema)
-        let decoded = try decoder.decode(Elicitation.RequestSchema.self, from: data)
+        let decoded = try decoder.decode(Elicitation.RequestedSchema.self, from: data)
 
         #expect(decoded == schema)
+    }
+
+    @Test("RequestedSchema.requiredProperties encodes under the wire key required")
+    func testRequestedSchemaRequiredWireKey() throws {
+        let schema = Elicitation.RequestedSchema(requiredProperties: ["a"])
+        let wire = try wireString(schema)
+        #expect(wire == #"{"properties":{},"required":["a"],"type":"object"}"#)
+        let decoded = try JSONDecoder().decode(Elicitation.RequestedSchema.self, from: Data(wire.utf8))
+        #expect(decoded == schema)
+        #expect(decoded.requiredProperties == ["a"])
     }
 
     @Test("Enumeration support")
@@ -78,7 +89,7 @@ struct ElicitationTests {
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
 
-        let schema = Elicitation.RequestSchema(
+        let schema = Elicitation.RequestedSchema(
             properties: [
                 "username": [
                     "type": "string",
@@ -86,7 +97,7 @@ struct ElicitationTests {
                     "maxLength": 39,
                 ]
             ],
-            required: ["username"]
+            requiredProperties: ["username"]
         )
 
         let parameters = CreateElicitation.Parameters.form(
@@ -284,13 +295,13 @@ struct ElicitationIntegrationTests {
         try await client.connect(transport: clientTransport)
 
         // Server requests elicitation with form parameters
-        let schema = Elicitation.RequestSchema(
+        let schema = Elicitation.RequestedSchema(
             title: "User Details",
             properties: [
                 "email": ["type": "string", "format": "email"],
                 "name": ["type": "string", "minLength": 2]
             ],
-            required: ["email"]
+            requiredProperties: ["email"]
         )
 
         let result = try await server.requestElicitation(
@@ -546,7 +557,7 @@ struct ElicitationIntegrationTests {
 
     @Test("Complex schema validation")
     func testComplexSchemaValidation() async throws {
-        let schema = Elicitation.RequestSchema(
+        let schema = Elicitation.RequestedSchema(
             title: "User Profile",
             description: "Complete user profile information",
             properties: [
@@ -573,7 +584,7 @@ struct ElicitationIntegrationTests {
                     ]
                 ]
             ],
-            required: ["username", "email"]
+            requiredProperties: ["username", "email"]
         )
 
         let encoder = JSONEncoder()
@@ -581,7 +592,7 @@ struct ElicitationIntegrationTests {
         let decoder = JSONDecoder()
 
         let data = try encoder.encode(schema)
-        let decoded = try decoder.decode(Elicitation.RequestSchema.self, from: data)
+        let decoded = try decoder.decode(Elicitation.RequestedSchema.self, from: data)
 
         #expect(decoded == schema)
     }
@@ -715,7 +726,7 @@ struct ElicitationIntegrationTests {
 
         let context = try await client.send(CallTool.request(.init(name: "confirm")))
         try #require(await eventually { await started.isSet })
-        try await client.cancelRequest(context.requestID, reason: "The user closed the chat")
+        try await client.cancelRequest(context.id, reason: "The user closed the chat")
 
         // The server cancels the tool's handler, which withdraws its elicitation.
         #expect(await eventually { await toolCancelled.isSet })

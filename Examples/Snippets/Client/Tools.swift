@@ -134,7 +134,8 @@ func readNotes(_ client: Client) async throws -> String? {
 func completeLanguage(_ client: Client) async throws -> [String] {
     // snippet: completions
     let completion = try await client.complete(
-        promptName: "review", argumentName: "language", argumentValue: "sw")
+        promptName: "review", argumentName: "language", argumentValue: "sw"
+    ).completion
     print(completion.values, completion.hasMore ?? false)
     // endsnippet
     return completion.values

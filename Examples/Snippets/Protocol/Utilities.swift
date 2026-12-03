@@ -31,7 +31,7 @@ func cancelSlowCall(protocolMode: Client.ProtocolMode = .handshake) async throws
     for await _ in started { break }
     var clientResult = "completed"
     // snippet: cancellation-cancel
-    try await client.cancelRequest(call.requestID, reason: "User cancelled")
+    try await client.cancelRequest(call.id, reason: "User cancelled")
     do {
         _ = try await call.value
     } catch is CancellationError {

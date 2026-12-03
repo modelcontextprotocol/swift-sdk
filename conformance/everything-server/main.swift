@@ -262,12 +262,12 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
 
             let elicitationResult = try await server?.requestElicitation(
                 message: message,
-                requestedSchema: Elicitation.RequestSchema(
+                requestedSchema: Elicitation.RequestedSchema(
                     properties: [
                         "username": .object(["type": .string("string")]),
                         "email": .object(["type": .string("string")])
                     ],
-                    required: ["username", "email"]
+                    requiredProperties: ["username", "email"]
                 )
             )
 
@@ -279,7 +279,7 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             // Test elicitation with default values (SEP-1034)
             let elicitationResult = try await server?.requestElicitation(
                 message: "Please provide the following information:",
-                requestedSchema: Elicitation.RequestSchema(
+                requestedSchema: Elicitation.RequestedSchema(
                     properties: [
                         "name": .object([
                             "type": .string("string"),
@@ -314,7 +314,7 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             // Test elicitation with enum variants (SEP-1330)
             let elicitationResult = try await server?.requestElicitation(
                 message: "Select options for enum testing:",
-                requestedSchema: Elicitation.RequestSchema(
+                requestedSchema: Elicitation.RequestedSchema(
                     properties: [
                         // 1. Untitled single-select
                         "untitledSingle": .object([
@@ -367,7 +367,7 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             // Tool for client-side elicitation defaults test
             let elicitationResult = try await server?.requestElicitation(
                 message: "Please provide your information (defaults available):",
-                requestedSchema: Elicitation.RequestSchema(
+                requestedSchema: Elicitation.RequestedSchema(
                     properties: [
                         "name": .object([
                             "type": .string("string"),

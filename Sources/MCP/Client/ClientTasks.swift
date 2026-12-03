@@ -21,47 +21,48 @@ public struct TaskCancelledError: Swift.Error, Hashable, Sendable, CustomStringC
 
 /// A task the server runs for this client, to follow it to its result.
 ///
-/// Get one from ``Client/task(_:)`` for the task a result created, or
-/// ``Client/task(id:)`` for a task known by its identifier.
+/// Get one from ``Client/taskHandle(for:)`` for the task a result created, or
+/// ``Client/taskHandle(id:)`` for a task known by its identifier.
 public struct TaskHandle: Sendable {
     /// The task's identifier.
     public let id: String
-    /// The task as last seen by this handle, if any.
-    public let initial: TaskSnapshot?
+    /// The snapshot the handle was created from, or `nil` when created by
+    /// ``Client/taskHandle(id:)``.
+    public let initialSnapshot: TaskSnapshot?
 
     private let client: Client
 
-    init(id: String, initial: TaskSnapshot?, client: Client) {
+    init(id: String, initialSnapshot: TaskSnapshot?, client: Client) {
         self.id = id
-        self.initial = initial
+        self.initialSnapshot = initialSnapshot
         self.client = client
     }
 
     /// Reads the task's state (`tasks/get`).
     public func snapshot() async throws -> TaskSnapshot {
-        try await client.getTask(id)
+        try await client.getTask(id: id)
     }
 
     /// Answers some or all of the task's input requests (`tasks/update`,
     /// 2026-07-28).
-    public func update(_ inputResponses: [String: InputResponse]) async throws {
-        try await client.updateTask(id, inputResponses: inputResponses)
+    public func update(inputResponses: [String: InputResponse]) async throws {
+        try await client.updateTask(id: id, inputResponses: inputResponses)
     }
 
     /// Asks the server to cancel the task (`tasks/cancel`).
     public func cancel() async throws {
-        _ = try await client.cancelTask(id)
+        _ = try await client.cancelTask(id: id)
     }
 
     /// Waits for the task to finish and returns the result of its tool call.
     ///
     /// Polls the task at the interval the server suggests, within the
-    /// bounds of ``Client/Configuration/Tasks``, and answers its input
+    /// bounds of ``Client/Configuration/TaskOptions``, and answers its input
     /// requests with the client's registered handlers. When a handler
     /// throws, the task is cancelled and the error rethrown; cancelling the
     /// calling Swift task also cancels the task on the server. A
     /// ``MCPError/connectionClosed`` or ``MCPError/transportError(_:)`` is
-    /// rethrown without cancelling the task, so ``Client/task(id:)`` can
+    /// rethrown without cancelling the task, so ``Client/taskHandle(id:)`` can
     /// drive it again.
     ///
     /// - Returns: The result of the tool call, which may report a tool error
@@ -77,26 +78,26 @@ public struct TaskHandle: Sendable {
 extension Client {
     /// A handle on the task that `snapshot` describes, for example the
     /// `task` of a `tools/call` result.
-    public nonisolated func task(_ snapshot: TaskSnapshot) -> TaskHandle {
-        TaskHandle(id: snapshot.taskID, initial: snapshot, client: self)
+    public nonisolated func taskHandle(for snapshot: TaskSnapshot) -> TaskHandle {
+        TaskHandle(id: snapshot.taskID, initialSnapshot: snapshot, client: self)
     }
 
     /// A handle on the task with identifier `id`, for example one created
     /// before the client restarted.
-    public nonisolated func task(id: String) -> TaskHandle {
-        TaskHandle(id: id, initial: nil, client: self)
+    public nonisolated func taskHandle(id: String) -> TaskHandle {
+        TaskHandle(id: id, initialSnapshot: nil, client: self)
     }
 
     /// Reads a task's state (`tasks/get`). At 2026-07-28 it carries the
     /// outcome, or the input the task waits for.
-    public func getTask(_ id: String) async throws -> TaskSnapshot {
+    public func getTask(id: String) async throws -> TaskSnapshot {
         try validateTasks(GetTask.name)
         return try await send(GetTask.request(.init(taskID: id))).value
     }
 
     /// Answers some or all of a task's input requests, keyed as the task's
     /// `inputRequests` are (`tasks/update`, 2026-07-28).
-    public func updateTask(_ id: String, inputResponses: [String: InputResponse]) async throws {
+    public func updateTask(id: String, inputResponses: [String: InputResponse]) async throws {
         try validateTasks(UpdateTask.name)
         _ = try await send(UpdateTask.request(.init(taskID: id, inputResponses: inputResponses))).value
     }
@@ -107,7 +108,7 @@ extension Client {
     ///
     /// - Throws: The error the tool call failed with, or
     ///   ``ResponseDecodingError`` when its result does not decode.
-    public func taskResult(_ id: String) async throws -> CallTool.Result {
+    public func waitForTaskResult(id: String) async throws -> CallTool.Result {
         try validateTasks(GetTaskPayload.name)
         let payload = try await send(GetTaskPayload.request(.init(taskID: id))).value
         return try decodeResponseResult(payload, as: CallTool.Result.self)
@@ -123,17 +124,17 @@ extension Client {
     /// Asks the server to cancel a task (`tasks/cancel`).
     ///
     /// - Returns: The cancelled task at 2025-11-25; `nil` at 2026-07-28,
-    ///   where the server only acknowledges and ``getTask(_:)`` reads the
+    ///   where the server only acknowledges and ``getTask(id:)`` reads the
     ///   new state.
     @discardableResult
-    public func cancelTask(_ id: String) async throws -> TaskSnapshot? {
+    public func cancelTask(id: String) async throws -> TaskSnapshot? {
         try validateTasks(CancelTask.name)
         return try await send(CancelTask.request(.init(taskID: id))).value.task
     }
 
     /// In strict mode, throws -32601 when the server did not declare tasks.
     private func validateTasks(_ method: String) throws {
-        guard configuration.strict else { return }
+        guard configuration.isStrict else { return }
         let declared =
             serverCapabilities?.extensions?[ExtensionID.tasks] != nil || serverCapabilities?.tasks != nil
         guard declared else { throw MCPError.methodNotFound("\(method): the server does not declare tasks") }
@@ -143,15 +144,15 @@ extension Client {
     func drive(_ handle: TaskHandle) async throws -> CallTool.Result {
         defer { endDriving(handle.id) }
         let options = configuration.tasks ?? .init()
-        let maxInputRequests = configuration.multiRoundTrip.maxInputRequests
+        let maxInputRequests = configuration.multiRoundTrip.maximumInputRequests
         let isV1 = negotiatedProtocolVersion.map { Version.profile(for: $0).usesTaskAugmentation } ?? false
         var snapshot: TaskSnapshot
         // At 2026-07-28 the create result carries no outcome or input
         // requests: only a working task can be driven from it.
-        if let initial = handle.initial, isV1 || initial.status == .working {
+        if let initial = handle.initialSnapshot, isV1 || initial.status == .working {
             snapshot = initial
         } else {
-            snapshot = try await getTask(handle.id)
+            snapshot = try await getTask(id: handle.id)
         }
         var answered: Set<String> = []
         while true {
@@ -163,12 +164,12 @@ extension Client {
                     throw TaskCancelledError(taskID: handle.id, statusMessage: snapshot.statusMessage)
                 case let status where status.isTerminal || status == .inputRequired:
                     do {
-                        return try await taskResult(handle.id)
+                        return try await waitForTaskResult(id: handle.id)
                     } catch let error as MCPError where snapshot.status.isTerminal {
                         throw error
                     } catch let error as MCPError {
                         // The task may have ended meanwhile: cancelled has no result.
-                        if let now = try? await getTask(handle.id), now.status.isTerminal {
+                        if let now = try? await getTask(id: handle.id), now.status.isTerminal {
                             if now.status == .cancelled {
                                 throw TaskCancelledError(taskID: handle.id, statusMessage: now.statusMessage)
                             }
@@ -185,7 +186,7 @@ extension Client {
                 }
                 do {
                     try await waitForTask(handle.id, timeout: options.pollInterval(suggested: snapshot.pollInterval))
-                    snapshot = try await getTask(handle.id)
+                    snapshot = try await getTask(id: handle.id)
                 } catch {
                     abandon(handle.id, after: error)
                     throw error
@@ -216,12 +217,12 @@ extension Client {
                             "Task \(handle.id) asked for \(pending.count) inputs at once, more than \(maxInputRequests)")
                     }
                     let responses = try await fulfillInputRequests(pending)
-                    try await updateTask(handle.id, inputResponses: responses)
+                    try await updateTask(id: handle.id, inputResponses: responses)
                     answered.formUnion(responses.keys)
                 } else {
                     try await waitForTask(handle.id, timeout: options.pollInterval(suggested: snapshot.pollInterval))
                 }
-                snapshot = try await getTask(handle.id)
+                snapshot = try await getTask(id: handle.id)
             } catch {
                 abandon(handle.id, after: error)
                 throw error
@@ -230,12 +231,12 @@ extension Client {
     }
 
     /// Tells the server, best effort, that the client gives up on a task. A
-    /// failed connection leaves the task running, for ``task(id:)`` to drive
-    /// again.
+    /// failed connection leaves the task running, for ``taskHandle(id:)`` to
+    /// drive again.
     private func abandon(_ id: String, after error: any Error) {
         switch error as? MCPError {
         case .connectionClosed?, .transportError?: return
-        default: Task { try? await self.cancelTask(id) }
+        default: Task { try? await self.cancelTask(id: id) }
         }
     }
 }

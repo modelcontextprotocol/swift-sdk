@@ -31,7 +31,7 @@ func runSkillsLoadingScenario(_ args: [String]) async throws {
     for skill in try await client.listAllSkills() {
         do {
             let loaded = try await client.loadSkill(skill)
-            _ = try await loaded.read("references/FORMS.md")
+            _ = try await loaded.read(path: "references/FORMS.md")
         } catch let error as SkillVerificationError {
             var stderr = StandardError()
             print("refused \(skill.uri): \(error)", to: &stderr)

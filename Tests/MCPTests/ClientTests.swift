@@ -296,12 +296,12 @@ struct ClientTests {
 
         let request1 = Ping.request()
         let request2 = Ping.request()
-        var resultTask1: Task<Ping.Result, Swift.Error>?
-        var resultTask2: Task<Ping.Result, Swift.Error>?
+        var resultTask1: RequestHandle<Ping.Result>?
+        var resultTask2: RequestHandle<Ping.Result>?
 
         try await client.withBatch { batch in
-            resultTask1 = try await batch.addRequest(request1)
-            resultTask2 = try await batch.addRequest(request2)
+            resultTask1 = try await batch.add(request1)
+            resultTask2 = try await batch.add(request2)
         }
 
         // Check if batch message was sent (after initialize and initialized notification)
@@ -376,11 +376,11 @@ struct ClientTests {
         let request1 = Ping.request()  // Success
         let request2 = Ping.request()  // Error
 
-        var resultTasks: [Task<Ping.Result, Swift.Error>] = []
+        var resultTasks: [RequestHandle<Ping.Result>] = []
 
         try await client.withBatch { batch in
-            resultTasks.append(try await batch.addRequest(request1))
-            resultTasks.append(try await batch.addRequest(request2))
+            resultTasks.append(try await batch.add(request1))
+            resultTasks.append(try await batch.add(request2))
         }
 
         // Check if batch message was sent (after initialize and initialized notification)
@@ -781,7 +781,7 @@ struct ClientTests {
         await server.withMethodHandler(ListResources.self) { _ in .init(resources: []) }
         try await server.start(transport: serverTransport)
         let recording = RecordingTransport(clientTransport)
-        let client = Client(name: "c", version: "1", configuration: Client.Configuration(strict: true))
+        let client = Client(name: "c", version: "1", configuration: Client.Configuration(isStrict: true))
         try await client.connect(transport: recording)
         #expect(await client.isStateless)
 
@@ -801,6 +801,34 @@ struct ClientTests {
 
         await client.disconnect()
         await server.stop()
+    }
+
+    @Test("Client.Configuration(isStrict: true) encodes strict: true")
+    func testStrictConfigurationWireKey() throws {
+        let configuration = Client.Configuration(isStrict: true)
+        let wire = try wireString(configuration)
+        #expect(wire.contains(#""strict":true"#))
+        let decoded = try JSONDecoder().decode(Client.Configuration.self, from: Data(wire.utf8))
+        #expect(decoded == configuration)
+        #expect(decoded.isStrict)
+    }
+
+    @Test("ProtocolMode.stateless(version:) preserves its saved wire form")
+    func testProtocolModeStatelessWireForm() throws {
+        let mode = Client.ProtocolMode.stateless(version: "2026-07-28")
+        let wire = try wireString(mode)
+        #expect(wire == #"{"stateless":{"_0":"2026-07-28"}}"#)
+        let decoded = try JSONDecoder().decode(Client.ProtocolMode.self, from: Data(wire.utf8))
+        #expect(decoded == mode)
+    }
+
+    @Test("Client.Capabilities.Elicitation(form: nil, url: .init()) encodes as {\"url\":{}}")
+    func testElicitationURLModeCapabilityWireForm() throws {
+        let capability = Client.Capabilities.Elicitation(form: nil, url: Client.Capabilities.Elicitation.URLMode())
+        let wire = try wireString(capability)
+        #expect(wire == #"{"url":{}}"#)
+        let decoded = try JSONDecoder().decode(Client.Capabilities.Elicitation.self, from: Data(wire.utf8))
+        #expect(decoded == capability)
     }
 }
 

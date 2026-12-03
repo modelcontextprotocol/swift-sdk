@@ -21,7 +21,7 @@ func makeReportServer(tasks: TaskManager = TaskManager()) async -> Server {
             await task.setStatusMessage("Collecting data")
             let answer = try await task.elicit(
                 message: "Include drafts?",
-                requestedSchema: .init(properties: ["drafts": ["type": "boolean"]], required: ["drafts"]))
+                requestedSchema: .init(properties: ["drafts": ["type": "boolean"]], requiredProperties: ["drafts"]))
             try await task.reportProgress(1, total: 1)
             let drafts = answer.action == .accept && answer.content?["drafts"]?.boolValue == true
             return CallTool.Result(content: [.text(text: drafts ? "Report with drafts" : "Report")])

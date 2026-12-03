@@ -108,7 +108,7 @@ func connectToHandshakeOnlyServer() async throws -> [String] {
     // snippet: lifecycle-unsupported-version
     let client = Client(
         name: "example-client", version: "1.0.0",
-        configuration: .init(protocolMode: .stateless(Version.v2026_07_28)))
+        configuration: .init(protocolMode: .stateless(version: Version.v2026_07_28)))
     do {
         try await client.connect(transport: clientTransport)
     } catch let MCPError.unsupportedProtocolVersion(supported, requested) {

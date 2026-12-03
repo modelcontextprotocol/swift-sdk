@@ -39,7 +39,7 @@ public enum InputRequest: Hashable, Sendable, Codable {   // {"method", "params"
     case elicitation(CreateElicitation.Parameters)
     case sampling(CreateSamplingMessage.Parameters)
     case listRoots
-    public static func elicitation(message: String, requestedSchema: Elicitation.RequestSchema = .init()) -> InputRequest
+    public static func elicitation(message: String, requestedSchema: Elicitation.RequestedSchema = .init()) -> InputRequest
 }
 
 public enum InputResponse: Hashable, Sendable, Codable {  // the plain result
@@ -135,8 +135,8 @@ when a handler returns an input-required result to a pre-2026 session.
 `Client.send(_:)` for a carrier with `Configuration.multiRoundTrip.isEnabled` (default `true`):
 
 1. Send the request. While the result is `input_required`:
-2. Count the round. More than `maxRounds` (default 10) → -32603.
-3. More than `maxInputRequests` (default 16) input requests → -32603 before any handler runs.
+2. Count the round. More than `maximumRounds` (default 10) → -32603.
+3. More than `maximumInputRequests` (default 16) input requests → -32603 before any handler runs.
    With input requests: run the registered handlers for their methods concurrently. A missing
    handler throws -32601. A handler error fails the call.
 4. Without input requests (state only, or neither): sleep 50 ms, doubling up to 250 ms. The

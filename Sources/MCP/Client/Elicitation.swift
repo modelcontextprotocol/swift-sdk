@@ -6,7 +6,7 @@ import Foundation
 /// The schema subset mirrors the 2025-11-25 revision of the specification.
 public enum Elicitation {
     /// Schema describing the expected response content.
-    public struct RequestSchema: Hashable, Codable, Sendable {
+    public struct RequestedSchema: Hashable, Codable, Sendable {
         /// Supported top-level types. Currently limited to objects.
         ///
         /// Frozen: no case is added in 1.x (the root of a requested schema is an object).
@@ -22,7 +22,15 @@ public enum Elicitation {
         /// Raw JSON Schema fragments describing the requested fields.
         public var properties: [String: Value]
         /// List of required field keys.
-        public var required: [String]?
+        public var requiredProperties: [String]?
+
+        /// Renamed to ``requiredProperties``.
+        @available(*, unavailable, renamed: "requiredProperties")
+        public var required: [String]? {
+            get { fatalError() }
+            set { fatalError() }
+        }
+
         /// Top-level schema type. Defaults to `object`.
         public var type: SchemaType
 
@@ -31,20 +39,38 @@ public enum Elicitation {
             title: String? = nil,
             description: String? = nil,
             properties: [String: Value] = [:],
-            required: [String]? = nil,
+            requiredProperties: [String]? = nil,
             type: SchemaType = .object
         ) {
             self.title = title
             self.description = description
             self.properties = properties
-            self.required = required
+            self.requiredProperties = requiredProperties
             self.type = type
         }
 
+        /// Replaced by ``init(title:description:properties:requiredProperties:type:)``.
+        @available(*, unavailable, renamed: "init(title:description:properties:requiredProperties:type:)")
+        public init(
+            title: String? = nil,
+            description: String? = nil,
+            properties: [String: Value] = [:],
+            required: [String]? = nil,
+            type: String = "object"
+        ) {
+            fatalError()
+        }
+
         private enum CodingKeys: String, CodingKey {
-            case title, description, properties, required, type
+            case title, description, properties
+            case requiredProperties = "required"
+            case type
         }
     }
+
+    /// Renamed to ``RequestedSchema``.
+    @available(*, unavailable, renamed: "RequestedSchema")
+    public typealias RequestSchema = RequestedSchema
 
     /// Elicitation mode indicating how user input is collected.
     ///
@@ -74,9 +100,9 @@ public enum CreateElicitation: Method {
     /// No other case is added in 1.x: a kind from a later revision is ``unknown(mode:_:)``.
     public enum Parameters: Hashable, Sendable {
         /// Form-based elicitation parameters
-        case form(FormParameters)
+        case form(Form)
         /// URL-based elicitation parameters
-        case url(URLParameters)
+        case url(URLMode)
         /// A mode the SDK does not know, from a later revision: the mode and the
         /// whole `params` as received.
         /// It encodes back to the same JSON value, except that a number is read
@@ -86,13 +112,13 @@ public enum CreateElicitation: Method {
         case unknown(mode: Elicitation.Mode, Value)
 
         /// Parameters for form-based elicitation
-        public struct FormParameters: Hashable, Codable, Sendable {
+        public struct Form: Hashable, Codable, Sendable {
             /// Message displayed to the user describing the request
             public var message: String
             /// Elicitation mode (optional for backward compatibility, defaults to form)
             public var mode: Elicitation.Mode?
             /// Schema describing the expected response content (required per spec)
-            public var requestedSchema: Elicitation.RequestSchema
+            public var requestedSchema: Elicitation.RequestedSchema
             /// Optional metadata
             public var meta: Metadata?
 
@@ -109,7 +135,7 @@ public enum CreateElicitation: Method {
             public init(
                 message: String,
                 mode: Elicitation.Mode? = nil,
-                requestedSchema: Elicitation.RequestSchema = .init(),
+                requestedSchema: Elicitation.RequestedSchema = .init(),
                 meta: Metadata? = nil
             ) {
                 self.message = message
@@ -124,8 +150,12 @@ public enum CreateElicitation: Method {
             }
         }
 
+        /// Renamed to ``Form``.
+        @available(*, unavailable, renamed: "Form")
+        public typealias FormParameters = Form
+
         /// Parameters for URL-based elicitation
-        public struct URLParameters: Hashable, Codable, Sendable {
+        public struct URLMode: Hashable, Codable, Sendable {
             /// Message displayed to the user describing the request
             public var message: String
             /// Elicitation mode (always "url")
@@ -183,6 +213,10 @@ public enum CreateElicitation: Method {
                 case meta = "_meta"
             }
         }
+
+        /// Renamed to ``URLMode``.
+        @available(*, unavailable, renamed: "URLMode")
+        public typealias URLParameters = URLMode
     }
 
     /// The result of `elicitation/create`.
@@ -269,7 +303,7 @@ extension CreateElicitation.Parameters: Codable {
             let url = try container.decode(String.self, forKey: .url)
             let elicitationID = try container.decode(String.self, forKey: .elicitationID)
             let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
-            self = .url(URLParameters(
+            self = .url(URLMode(
                 message: message,
                 url: url,
                 elicitationID: elicitationID,
@@ -278,9 +312,9 @@ extension CreateElicitation.Parameters: Codable {
             // Form mode (default for backward compatibility)
             let message = try container.decode(String.self, forKey: .message)
             let requestedSchema = try container.decode(
-                Elicitation.RequestSchema.self, forKey: .requestedSchema)
+                Elicitation.RequestedSchema.self, forKey: .requestedSchema)
             let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
-            self = .form(FormParameters(
+            self = .form(Form(
                 message: message,
                 mode: mode,
                 requestedSchema: requestedSchema,

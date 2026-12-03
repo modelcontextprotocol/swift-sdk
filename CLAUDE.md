@@ -77,7 +77,7 @@ scripts/ci-linux.sh fuzz
   traps on a late delegate answer.
   This is opt-in — wired in via an `OAuthAuthorizer` passed to `HTTPClientTransport`.
 - `Utilities/` holds cross-cutting concerns used by both Client and Server: `Cancellation`,
-  `Progress`, `Ping`, and `RequestContext` (the client's handle on a pending request: id and
+  `Progress`, `Ping`, and `RequestHandle` (the client's handle on a pending request: id and
   task). Handler context is `Server.currentHandlerContext` (task-local).
 
 **`Sources/MCP/Client/Client.swift`** — `Client` is an `actor`. Owns the transport, drives
@@ -127,8 +127,8 @@ notifications as SSE. Route with `HTTPRequest.statelessProtocolVersion`; the sta
 transport answers such requests with -32022 (handshake versions only).
 
 Client: `Client.Configuration.protocolMode` (`.automatic` default, `.handshake`,
-`.stateless(v)`); `.automatic` retries once on -32022 and falls back to `initialize` on
-other MCP errors; `.stateless(v)` never retries. Tests that exercise the handshake pin
+`.stateless(version: v)`); `.automatic` retries once on -32022 and falls back to `initialize` on
+other MCP errors; `.stateless(version: v)` never retries. Tests that exercise the handshake pin
 `.handshake` (`Tests/MCPTests/Helpers/HandshakeConfiguration.swift`). `send` stamps the `_meta` envelope when
 `isStateless`. Request lifecycle: `register` puts a `ResponseSlot` in `pendingRequests` before
 `send` returns and `transmit` sends from a task (`unsentRequests`); `withBatch(isolation:body:)`
@@ -139,8 +139,8 @@ progress notifications of its own request (`progressTokens`, `parkedResponses`; 
 from a notification handler never wait, via the `isHandlingNotification` task-local). The
 client handles `notifications/cancelled` and the listen acknowledgement itself in the receive
 loop (`handleBuiltIn`). Server-to-client requests run in `incomingRequests` tasks, at most
-`maxConcurrentServerRequests` at once (64 more queued), refused at 2026-07-28 and for a
-duplicate id. Cancelling the task that awaits `RequestContext.value` cancels the request. `HTTPClientTransport` takes `MCP-Protocol-Version` from the message `_meta`,
+`maximumConcurrentServerRequests` at once (64 more queued), refused at 2026-07-28 and for a
+duplicate id. Cancelling the task that awaits `RequestHandle.value` cancels the request. `HTTPClientTransport` takes `MCP-Protocol-Version` from the message `_meta`,
 delivers JSON-RPC error bodies of non-2xx replies, and `didNegotiate(protocolVersion:)` at
 2026-07-28 drops the session and GET stream. `Client` and `Server` reach transport features only
 through `Transport` hooks (`didNegotiate`, `abandonRequest`, `authorizationEnd`, `prepare`,
@@ -165,7 +165,7 @@ resource-updated notifications on the connection only for initialize sessions).
 `maxSubscriptionStreams` / `maxResourceSubscriptions` cap streams and URIs.
 `StatelessHTTPServerTransport` restores the client id in `subscriptionId`, cancels a request
 whose SSE consumer goes away, refuses listen without SSE (406) and sends `: keep-alive`
-comments. `Client.listen(_:)` returns a `Subscription`; the client keeps one background
+comments. `Client.listen(for:)` returns a `Subscription`; the client keeps one background
 stream (`refreshNotificationStream`) for list-changed handlers and `subscribeToResource` URIs,
 replaced after the successor's ack and reopened with backoff when it fails.
 

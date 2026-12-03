@@ -50,7 +50,7 @@ func connectStatelessOnly(transport: any Transport) async throws -> Client {
     // snippet: connect-stateless
     let client = Client(
         name: "my-client", version: "1.0.0",
-        configuration: .init(protocolMode: .stateless(Version.v2026_07_28)))
+        configuration: .init(protocolMode: .stateless(version: Version.v2026_07_28)))
     do {
         try await client.connect(transport: transport)
     } catch let error as MCPError {

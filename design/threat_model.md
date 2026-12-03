@@ -82,11 +82,11 @@ framework does. `Examples/http-server` shows a body limit (4 MiB) and a session 
 
 ## Client side
 
-**Server-to-client requests.** At most `maxConcurrentServerRequests` (4) run at once and 64 more
+**Server-to-client requests.** At most `maximumConcurrentServerRequests` (4) run at once and 64 more
 are queued; the rest, a duplicate in-flight id, and any such request at 2026-07-28 are refused.
 `cancelRequest` and `disconnect` cancel them.
 
-**Multi round-trip.** At most `maxRounds` (10) rounds and `maxInputRequests` (16) input requests per
+**Multi round-trip.** At most `maximumRounds` (10) rounds and `maximumInputRequests` (16) input requests per
 round. Cancelling the call cancels the round in progress.
 
 **HTTP responses.** An SSE line longer than 16 MiB fails the stream, and an `application/json`

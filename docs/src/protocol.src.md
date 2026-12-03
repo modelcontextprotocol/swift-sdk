@@ -47,7 +47,7 @@ At 2026-07-28 there is no handshake. A client may send `server/discover` to lear
 |---|---|
 | `.automatic` (default) | `server/discover` at `Version.stateless[0]`. On -32022 it retries once with the first version in `data.supported` that is in `Version.stateless`. Falls back to `initialize` (see below). |
 | `.handshake` | `initialize` with `Version.latestHandshake`. |
-| `.stateless(v)` | `server/discover` at `v`. No retry and no fallback: when the server does not serve `v`, the -32022 error is thrown. |
+| `.stateless(version: v)` | `server/discover` at `v`. No retry and no fallback: when the server does not serve `v`, the -32022 error is thrown. |
 
 `.automatic` falls back to `initialize` when:
 
@@ -403,7 +403,7 @@ By default any caller may listen to any list change and resource URI. To restric
 
 ### Listening from the client
 
-`Client.listen(_:)` sends the request, waits for the acknowledgement and returns a `Subscription`. Notifications on the stream go to the handlers registered with `onNotification`; register them first.
+`Client.listen(for:)` sends the request, waits for the acknowledgement and returns a `Subscription`. Notifications on the stream go to the handlers registered with `onNotification`; register them first.
 
 %include Examples/Snippets/Protocol/Streams.swift listen-client
 
@@ -412,7 +412,7 @@ By default any caller may listen to any list change and resource URI. To restric
 - `id`: the listen request id, equal to the `subscriptionId` on its messages.
 - `notifications`: the honored filter.
 - `cancel()`: closes the stream.
-- `finished()`: returns when the server ends the stream gracefully; throws when it fails or is cancelled.
+- `waitUntilFinished()`: returns when the server ends the stream gracefully; throws when it fails or is cancelled.
 
 %include Examples/Snippets/Protocol/Streams.swift listen-cancel
 
@@ -647,7 +647,7 @@ On the client, `cancelRequest(_:reason:)` fails the pending request with `Cancel
 
 On the server, `notifications/cancelled` cancels the handler's task. Over `StatelessHTTPServerTransport`, the transport does the same when the client closes an SSE reply: it injects `notifications/cancelled` for the request's internal id. A `notifications/cancelled` POSTed to that transport is honored when its `Authorization` header matches the request's ([Stateless HTTP server](#stateless-http-server)); the request's HTTP response then ends with 202 Accepted, or with the end of its SSE stream, and carries no JSON-RPC response. A handler stops when it reaches a cancellation point (`Task.sleep`, `Task.checkCancellation()`, a cancellable `await`). Once its request is cancelled, the server sends nothing for it, whether the handler throws or returns.
 
-To cancel, keep the request id: `startToolCall(name:arguments:meta:)` and `send(_:)` return a `RequestContext` that has it.
+To cancel, keep the request id: `startToolCall(name:arguments:meta:)` and `send(_:)` return a `RequestHandle` that has it.
 
 %include Examples/Snippets/Protocol/Utilities.swift cancellation-server
 
@@ -660,7 +660,7 @@ Details:
 - In a multi round-trip exchange, `cancelRequest` with the first request id cancels the current round.
 - Over stateless HTTP the transport cancels a handler only after its reply has become an SSE stream, which happens when the handler sends a notification for the request and the client accepts SSE. A reply still pending as a JSON body is not cancelled when the client goes away; the handler runs to completion and the response is discarded.
 - The server withdraws its own requests to the client (sampling, elicitation, roots) when the task that awaits them is cancelled: it sends `notifications/cancelled` on the route of the request. After the client cancelled the request whose handler awaits them, the HTTP server transports have closed that route: `StatefulHTTPServerTransport` sends the notification on the session's GET stream, or stores it for replay when none is open, and `StatelessHTTPServerTransport` doesn't send it. These requests exist only on handshake connections.
-- `RequestContext.value` throws `CancellationError` after a cancellation; `MCPError` is not used.
+- `RequestHandle.value` throws `CancellationError` after a cancellation; `MCPError` is not used.
 
 ### Ping
 

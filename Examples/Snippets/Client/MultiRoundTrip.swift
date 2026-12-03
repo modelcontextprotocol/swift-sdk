@@ -11,7 +11,7 @@ func deployWithConfirmation(transport: any Transport, mode: Client.ProtocolMode)
     let client = Client(
         name: "my-client", version: "1.0.0",
         capabilities: .init(elicitation: .init()),
-        configuration: .init(protocolMode: mode, multiRoundTrip: .init(maxRounds: 5)))
+        configuration: .init(protocolMode: mode, multiRoundTrip: .init(maximumRounds: 5)))
 
     // This handler answers elicitation/create sent by a 2025-11-25 server and
     // the elicitation input requests of a 2026-07-28 input-required result.

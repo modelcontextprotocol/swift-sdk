@@ -97,7 +97,7 @@ func callTool(
     let request = try await client.startToolCall(name: name)
     let timer = Task {
         try await Task.sleep(for: limit)
-        try await client.cancelRequest(request.requestID, reason: "Timed out after \(limit)")
+        try await client.cancelRequest(request.id, reason: "Timed out after \(limit)")
     }
     defer { timer.cancel() }
     return try await request.value

@@ -1,6 +1,6 @@
 import Foundation
 
-/// A request the client sent: its ID and the task that awaits its response.
+/// A request the client sent: its ID and the result it awaits.
 ///
 /// Cancel the request with `Client.cancelRequest(_:reason:)` or by cancelling
 /// the task that awaits ``value``. How the cancellation reaches the server
@@ -10,12 +10,16 @@ import Foundation
 ///
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/cancellation#transport-specific-cancellation
-public struct RequestContext<Output: Sendable & Decodable>: Sendable {
-    /// The unique identifier for this request.
-    public let requestID: ID
+public struct RequestHandle<Output: Sendable & Decodable>: Sendable {
+    /// The request's JSON-RPC ID.
+    public let id: ID
+
+    /// Renamed to ``id``.
+    @available(*, unavailable, renamed: "id")
+    public var requestID: ID { fatalError() }
 
     /// The Task representing the asynchronous work for this request.
-    private let requestTask: Task<Output, Error>
+    private let task: Task<Output, Error>
 
     /// Convenience property to await the result.
     ///
@@ -23,26 +27,30 @@ public struct RequestContext<Output: Sendable & Decodable>: Sendable {
     /// `Client.cancelRequest(_:reason:)` does: it throws `CancellationError`.
     /// The request is shared, so every task that awaits `value` gets that
     /// error. To wait from a task that may be cancelled without ending the
-    /// request, await `Task { try await context.value }.value` instead.
+    /// request, await `Task { try await handle.value }.value` instead.
     ///
     /// Example:
     /// ```swift
-    /// let context = try await client.send(request)
-    /// let result = try await context.value
+    /// let handle = try await client.send(request)
+    /// let result = try await handle.value
     /// ```
     public var value: Output {
         get async throws {
             try await withTaskCancellationHandler {
-                try await requestTask.value
-            } onCancel: { [requestTask] in
-                requestTask.cancel()
+                try await task.value
+            } onCancel: { [task] in
+                task.cancel()
             }
         }
     }
 
-    /// Creates a context for a request and the task that awaits its response.
-    public init(requestID: ID, requestTask: Task<Output, Error>) {
-        self.requestID = requestID
-        self.requestTask = requestTask
+    /// Creates a handle for a request and the task that awaits its response.
+    public init(id: ID, task: Task<Output, Error>) {
+        self.id = id
+        self.task = task
     }
 }
+
+/// Renamed to ``RequestHandle``.
+@available(*, unavailable, renamed: "RequestHandle")
+public typealias RequestContext<Output: Sendable & Decodable> = RequestHandle<Output>

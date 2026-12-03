@@ -36,7 +36,7 @@ public struct SkillVerificationError: Swift.Error, Hashable, Sendable, CustomStr
         /// segment, or an encoded `/`, is not one).
         public static let invalidEntry = Reason("invalidEntry")
         /// The entry's `resources` is `dynamic`, which offers no integrity, and
-        /// ``Client/SkillLoading/allowsDynamic`` is off.
+        /// ``Client/SkillLoadingOptions/allowsDynamic`` is off.
         public static let dynamicSkill = Reason("dynamicSkill")
         /// The skill exceeds 512 files or 16 MiB.
         public static let tooLarge = Reason("tooLarge")
@@ -72,11 +72,25 @@ extension Skill {
     }
 }
 
+/// The direct children of a directory within a loaded skill's manifest.
+public struct SkillDirectoryContents: Hashable, Sendable {
+    /// The files directly in the directory, in manifest order.
+    public var files: [SkillResource]
+    /// The names of the directory's direct subdirectories, sorted lexicographically.
+    public var directories: [String]
+
+    /// Creates directory contents from direct child files and subdirectory names.
+    public init(files: [SkillResource] = [], directories: [String] = []) {
+        self.files = files
+        self.directories = directories
+    }
+}
+
 /// A skill loaded under an entry: its verified `SKILL.md`, and reads of its
 /// other files, each fetched when asked for and verified against the entry.
 ///
 /// Get one from ``Client/loadSkill(_:options:)``. Nothing beyond `SKILL.md`
-/// is fetched until ``read(_:)``.
+/// is fetched until ``read(path:)``.
 public actor LoadedSkill {
     /// The entry the skill was loaded under.
     public nonisolated let skill: Skill
@@ -86,11 +100,11 @@ public actor LoadedSkill {
     public nonisolated let rootURI: String
 
     private let client: Client
-    private let options: Client.SkillLoading
+    private let options: Client.SkillLoadingOptions
     /// Bytes read so far, for a dynamic skill's budget.
     private var bytesRead: Int
 
-    init(skill: Skill, content: String, rootURI: String, client: Client, options: Client.SkillLoading, bytesRead: Int) {
+    init(skill: Skill, content: String, rootURI: String, client: Client, options: Client.SkillLoadingOptions, bytesRead: Int) {
         self.skill = skill
         self.content = content
         self.rootURI = rootURI
@@ -157,7 +171,7 @@ public actor LoadedSkill {
     /// - Throws: ``SkillVerificationError``, for a file the entry does not
     ///   list (without reading it) or content that does not match; or the
     ///   error of the read.
-    public func read(_ path: String) async throws -> Data {
+    public func read(path: String) async throws -> Data {
         try await read(uri: uri(of: path))
     }
 
@@ -189,10 +203,10 @@ public actor LoadedSkill {
     }
 
     /// The direct children of the directory at `path` (empty, `.` or `/` for
-    /// the root), from the entry: files as their entries, subdirectories by
-    /// name.
-    public nonisolated func directory(_ path: String = "") throws -> (files: [SkillResource], directories: [String]) {
-        guard let files else { return ([], []) }
+    /// the root), from the entry: files as their entries in manifest order,
+    /// subdirectories by name sorted lexicographically.
+    public nonisolated func contents(ofDirectory path: String = "") throws -> SkillDirectoryContents {
+        guard let files else { return SkillDirectoryContents() }
         let components = try Self.components(of: path)
         var children: [SkillResource] = []
         var directories = Set<String>()
@@ -206,13 +220,13 @@ public actor LoadedSkill {
                 directories.insert(rest[components.count])
             }
         }
-        return (children, directories.sorted())
+        return SkillDirectoryContents(files: children, directories: directories.sorted())
     }
 }
 
 extension Client {
     /// How ``loadSkill(_:options:)`` treats a skill.
-    public struct SkillLoading: Hashable, Sendable {
+    public struct SkillLoadingOptions: Hashable, Sendable {
         /// Load skills whose `resources` is `dynamic`, which have no digests:
         /// their content cannot be verified or bound to an approval.
         public var allowsDynamic: Bool
@@ -299,7 +313,7 @@ extension Client {
     }
 
     /// Gets the entry of the skill at `uri` and loads the skill under it.
-    public func loadSkill(uri: String, options: SkillLoading = .init()) async throws -> LoadedSkill {
+    public func loadSkill(uri: String, options: SkillLoadingOptions = .init()) async throws -> LoadedSkill {
         try await loadSkill(try await getSkill(uri: uri), options: options)
     }
 
@@ -310,14 +324,14 @@ extension Client {
     /// SEP-2640 requires: its length against the entry's `size`, its SHA-256
     /// against the `digest`, then its YAML frontmatter, field by field,
     /// against the entry's `frontmatter`. Other files are read with
-    /// ``LoadedSkill/read(_:)``, each verified when it is read.
+    /// ``LoadedSkill/read(path:)``, each verified when it is read.
     ///
     /// Loading is the host's skill-loading path: deciding whether the user
     /// approves the skill, and showing where it comes from, is the host's.
     ///
     /// - Throws: ``SkillVerificationError`` when the content is not the
     ///   entry's or the entry cannot be loaded; the error of the read.
-    public func loadSkill(_ skill: Skill, options: SkillLoading = .init()) async throws -> LoadedSkill {
+    public func loadSkill(_ skill: Skill, options: SkillLoadingOptions = .init()) async throws -> LoadedSkill {
         guard let rootURI = skill.rootURI, Self.isSkillRoot(rootURI) else {
             throw SkillVerificationError(
                 .invalidEntry, uri: skill.uri, message: "\(skill.uri) is not the URI of a \(Skill.manifestFileName)")
@@ -379,7 +393,7 @@ extension Client {
     /// Parses off the client's executor: the parser's thread is waited for
     /// without blocking it.
     private static func verifyFrontmatter(
-        of document: String, against skill: Skill, options: SkillLoading
+        of document: String, against skill: Skill, options: SkillLoadingOptions
     ) async throws {
         let core: [String: Value]
         do {

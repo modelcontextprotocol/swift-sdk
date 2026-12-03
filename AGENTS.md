@@ -58,7 +58,7 @@ swift-sdk/
 ├── Sources/MCP/                     # The `MCP` library product
 │   ├── Base/                          # JSON-RPC types, lifecycle, versioning, errors, `Transport`,
 │   │   │                              # wire types of tasks, skills, apps and server cards
-│   │   ├── Utilities/                 # Ping, cancellation, progress, `_meta`, `RequestContext`
+│   │   ├── Utilities/                 # Ping, cancellation, progress, `_meta`, `RequestHandle`
 │   │   ├── Transports/                # stdio, HTTP client, HTTP server (stateful and stateless),
 │   │   │                              # Network.framework, in-memory
 │   │   └── Authorization/             # OAuth 2.1 client support for `HTTPClientTransport`

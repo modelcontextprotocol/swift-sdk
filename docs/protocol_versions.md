@@ -208,18 +208,18 @@ let automaticMode = Client.Configuration(protocolMode: .automatic)
 let handshakeMode = Client.Configuration(protocolMode: .handshake)
 
 /// `server/discover` only, starting at 2026-07-28: no fallback.
-let pinnedMode = Client.Configuration(protocolMode: .stateless(Version.v2026_07_28))
+let pinnedMode = Client.Configuration(protocolMode: .stateless(version: Version.v2026_07_28))
 ```
 
 | Mode | First request | Fallback |
 |---|---|---|
 | `.automatic` (default) | `server/discover` at `Version.stateless[0]` (2026-07-28) | `initialize` |
 | `.handshake` | `initialize` at `Version.latestHandshake` | none |
-| `.stateless(version)` | `server/discover` at `version` | none; `connect` throws |
+| `.stateless(version: version)` | `server/discover` at `version` | none; `connect` throws |
 
 ### Negotiation and fallback
 
-For `.automatic` and `.stateless(_:)`, the client sends `server/discover` with
+For `.automatic` and `.stateless(version:)`, the client sends `server/discover` with
 the `_meta` envelope of the requested version, then:
 
 1. On success, it uses the requested version when `supportedVersions` lists
@@ -338,7 +338,7 @@ an `.automatic` client connects at 2026-07-28.
 
 ### Clients
 
-A `.handshake` client never sends `server/discover`. A `.stateless(_:)` client
+A `.handshake` client never sends `server/discover`. A `.stateless(version:)` client
 never sends `initialize`. An `.automatic` client costs one extra request per
 connection to a server that serves only the handshake (`server/discover`,
 then `initialize`); the client does not remember which servers those are, so

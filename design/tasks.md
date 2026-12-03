@@ -164,8 +164,8 @@ each change is a `SubscriptionEvent.task` with the detailed snapshot, sent as
   the server's requests on that stream reach the same handlers. Completed: the tool result; failed: the `MCPError` (v1 with a tool
   error: the `isError` result); cancelled: `TaskCancelledError`. Any other error in the loop,
   including a throwing handler or Swift cancellation, sends a best-effort `tasks/cancel`.
-- Low level: `startToolCall` returns the create result; `task(_:)`, `task(id:)`, `getTask`,
-  `updateTask`, `cancelTask`, `taskResult`, `listTasks`.
+- Low level: `startToolCall` returns the create result; `taskHandle(for:)`, `taskHandle(id:)`, `getTask(id:)`,
+  `updateTask(id:inputResponses:)`, `cancelTask(id:)`, `waitForTaskResult(id:)`, `listTasks`.
 
 ## Alternatives considered
 

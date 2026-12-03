@@ -27,7 +27,7 @@ private func text(_ value: String) -> CallTool.Result {
 private func ask(_ message: String, field: String, type: String = "string") -> InputRequest {
     .elicitation(
         message: message,
-        requestedSchema: .init(properties: [field: ["type": .string(type)]], required: [field]))
+        requestedSchema: .init(properties: [field: ["type": .string(type)]], requiredProperties: [field]))
 }
 
 private let askName = ask("What is your name?", field: "name")

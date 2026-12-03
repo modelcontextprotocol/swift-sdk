@@ -151,7 +151,7 @@ struct GuidesSnippetTests {
         let server = await eraServer()
         let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .init(protocolMode: .stateless("2099-01-01")))
+        let client = Client(name: "c", version: "1", configuration: .init(protocolMode: .stateless(version: "2099-01-01")))
         do {
             try await client.connect(transport: clientEnd)
             Issue.record("connect should fail")
@@ -253,7 +253,7 @@ struct GuidesSnippetTests {
         #expect(saved.strict)
         #expect(saved.protocolVersions == Version.stateless + Version.handshake)
         let client = try JSONDecoder().decode(Client.Configuration.self, from: Data(#"{"strict":true}"#.utf8))
-        #expect(client.strict)
+        #expect(client.isStrict)
     }
 
     @Test("Migrated data: URL handling")

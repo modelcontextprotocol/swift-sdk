@@ -33,7 +33,7 @@ struct CancellationTests {
         let context = try await client.send(pingRequest)
 
         // Cancel the request
-        try await client.cancelRequest(context.requestID, reason: "Test cancellation")
+        try await client.cancelRequest(context.id, reason: "Test cancellation")
 
         // Verify cancellation was sent (server should have received it)
         #expect(await eventually { await received.isSet })
@@ -80,8 +80,8 @@ struct CancellationTests {
         await client.disconnect()
     }
 
-    @Test("RequestContext structure")
-    func testRequestContextStructure() async throws {
+    @Test("RequestHandle structure")
+    func testRequestHandleStructure() async throws {
         let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
 
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
@@ -97,12 +97,12 @@ struct CancellationTests {
 
         // Create a request with send
         let pingRequest = Ping.request()
-        let context: RequestContext<Ping.Result> = try await client.send(pingRequest)
+        let context: RequestHandle<Ping.Result> = try await client.send(pingRequest)
 
-        // Verify the context has the correct requestID
-        #expect(context.requestID == pingRequest.id)
+        // Verify the handle has the correct id
+        #expect(context.id == pingRequest.id)
 
-        // Await the result through the context
+        // Await the result through the handle
         let result = try await context.value
         #expect(result == Empty())
 
@@ -110,8 +110,8 @@ struct CancellationTests {
         await server.stop()
     }
 
-    @Test("callTool with RequestContext overload")
-    func testCallToolWithRequestContext() async throws {
+    @Test("callTool with RequestHandle overload")
+    func testCallToolWithRequestHandle() async throws {
         let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
 
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
@@ -134,11 +134,11 @@ struct CancellationTests {
         try await server.start(transport: serverTransport)
         _ = try await client.connect(transport: clientTransport)
 
-        // Use the callTool overload that returns RequestContext (non-async version)
+        // Use the callTool overload that returns RequestHandle (non-async version)
         let context = try await client.startToolCall(name: "testTool", arguments: ["test": "value"])
 
-        // Verify we got a context
-        #expect(context.requestID != ID(stringLiteral: ""))
+        // Verify we got a handle
+        #expect(context.id != ID(stringLiteral: ""))
 
         // Get the result
         let result = try await context.value
@@ -149,8 +149,8 @@ struct CancellationTests {
         await server.stop()
     }
 
-    @Test("Cancel callTool using RequestContext overload")
-    func testCancelCallToolWithRequestContext() async throws {
+    @Test("Cancel callTool using RequestHandle overload")
+    func testCancelCallToolWithRequestHandle() async throws {
         let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
 
         let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
@@ -176,12 +176,12 @@ struct CancellationTests {
         try await server.start(transport: serverTransport)
         _ = try await client.connect(transport: clientTransport)
 
-        // Use the callTool overload that returns RequestContext (non-async version)
+        // Use the callTool overload that returns RequestHandle (non-async version)
         let context = try await client.startToolCall(name: "slowTool", arguments: [:])
 
         // Cancel once the tool is running
         #expect(await eventually { await started.isSet })
-        try await client.cancelRequest(context.requestID, reason: "Test timeout")
+        try await client.cancelRequest(context.id, reason: "Test timeout")
 
         // Try to get result - should throw CancellationError
         do {
@@ -226,7 +226,7 @@ struct CancellationTests {
 
         // Cancel the request while it's being awaited
         #expect(await eventually { await started.isSet })
-        try await client.cancelRequest(context.requestID, reason: "Test cancellation")
+        try await client.cancelRequest(context.id, reason: "Test cancellation")
 
         // Try to get result - should throw CancellationError (proving no response was sent)
         do {
@@ -667,7 +667,7 @@ struct CancellationTests {
         // the handler must not resume and send the parent response yet.
         try await client.ping()
         #expect(await !handlerResumed.isSet)
-        let callID = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(callContext.requestID))
+        let callID = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(callContext.id))
         #expect(await !gated.hasResponse(forID: callID))
 
         await gated.release()

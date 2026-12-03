@@ -88,7 +88,7 @@ The fixtures and examples build with the package, so `swift build` compiles ever
 | `Base/Transports/` | `Transport` implementations: `StdioTransport`, `HTTPClientTransport`, `InMemoryTransport`, `NetworkTransport` (Network.framework), `MCPRequestHeaders` |
 | `Base/Transports/HTTPServer/` | `StatefulHTTPServerTransport`, `StatelessHTTPServerTransport`, `HTTPRequest`/`HTTPResponse`, the validation pipeline (origin, accept, content type, protocol version, session, bearer token, protected resource metadata) |
 | `Base/Authorization/` | OAuth 2.1 client: `OAuthAuthorizer` and its components |
-| `Base/Utilities/` | Cancellation, progress, ping, `Metadata`, `RequestContext` |
+| `Base/Utilities/` | Cancellation, progress, ping, `Metadata`, `RequestHandle` |
 | `Client/` | `Client` actor; client feature types (roots, sampling, elicitation) |
 | `Server/` | `Server` actor; server feature method types (tools, resources, prompts, completion, logging); `StatelessRequests`; `RequestState` |
 | `FoundationModels/` | Optional bridge to Apple's FoundationModels framework (`canImport(FoundationModels)`): `Generable` tool schemas, arguments and results, `GenerationSchema(jsonSchema:name:)`, `Client.LanguageModelTool` |
@@ -126,12 +126,12 @@ Message dispatch:
 | Side | Requests | Notifications | Responses |
 |---|---|---|---|
 | `Server` | one unstructured `Task` per request; stored in `pendingRequestTasks` for cancellation; a duplicate in-flight id gets -32600; a cancelled request gets no response | handled in the receive loop, in order | resume the pending continuation |
-| `Client` | one unstructured `Task` per request, at most `maxConcurrentServerRequests` at once (64 more wait, then -32603); a duplicate id gets -32600; at 2026-07-28 -32601; cancelled by `notifications/cancelled` | one at a time, in order, on an inbound queue outside the receive loop | at once, except after the queued progress notifications of the same request; never waiting for requests sent from a notification handler |
+| `Client` | one unstructured `Task` per request, at most `maximumConcurrentServerRequests` at once (64 more wait, then -32603); a duplicate id gets -32600; at 2026-07-28 -32601; cancelled by `notifications/cancelled` | one at a time, in order, on an inbound queue outside the receive loop | at once, except after the queued progress notifications of the same request; never waiting for requests sent from a notification handler |
 
 Client requests are registered (`ResponseSlot`) before `send(_:)` returns and handed to the
 transport by a separate task, so a `cancelRequest` always finds them. A request cancelled before
 that task runs is never sent, and no `notifications/cancelled` is sent for it. Cancelling the
-task that awaits `RequestContext.value` cancels the request the same way.
+task that awaits `RequestHandle.value` cancels the request the same way.
 
 Responses do not wait for notification handlers, so a handler may await any request. A request
 that carries a progress token, while progress handlers are registered, is an exception: its
@@ -438,7 +438,7 @@ The client chooses its era once per connection with `Client.ProtocolMode`:
 |---|---|
 | `.handshake` | `initialize` |
 | `.automatic` (default) | `server/discover` at `Version.stateless[0]`; retry once on -32022 with a stateless version from `data.supported`; fall back to `initialize` on other JSON-RPC errors, an HTTP 400/404/405 refusal, no answer within `discoveryTimeout`, when the discover result lists no stateless revision, or on a -32022 whose `data.supported` is empty or lists a handshake revision; rethrow other transport errors |
-| `.stateless(v)` | `server/discover` at `v`; no retry, no fallback |
+| `.stateless(version: v)` | `server/discover` at `v`; no retry, no fallback |
 
 `connect(transport:)` returns a `Client.ConnectionInfo` in every mode: `protocolVersion`,
 `capabilities`, `serverInfo`, `instructions` and `isStateless`. After `server/discover` the client
@@ -543,7 +543,7 @@ Each change and the reason for it. [docs/migration.md](../docs/migration.md) has
 | `OAuthAuthorizationError`, `GrantType`, `TokenEndpointAuthentication`, `PrivateKeyJWTSigningAlgorithm`, `BearerTokenValidationResult`, `Elicitation.Mode`, `ToolChoice.Mode` become structs | Their sets grew during 0.x or have registries; as structs, 1.x minors can add values. Static members keep construction and catch patterns compiling. The policy is in `VERSIONING.md` (Enums and open types). |
 | Content blocks, `InputRequest`, `InputResponse`, `CreateElicitation.Parameters` gain `.unknown`; `MCPError.Code` | A peer on a later revision sent a block or request the SDK could not decode, and the whole result failed. Users match these with associated values, so they stay enums, frozen apart from the catch-all. |
 | `HTTPClientTransport` throws `transportError(HTTPStatusError)` and `transportError(OAuthAuthorizationError)` | Callers matched message strings to tell a session expiry from a rate limit, and could not read the OAuth error at all. |
-| `Client` convenience methods return result types; `startToolCall` replaces the `RequestContext` overload of `callTool`; `Client.initialize()` is removed | Tuples dropped `structuredContent`, `meta` and the cache hints, and two `callTool` overloads differed only in return type. |
+| `Client` convenience methods return result types; `startToolCall` replaces the `RequestHandle` overload of `callTool`; `Client.initialize()` is removed | Tuples dropped `structuredContent`, `meta` and the cache hints, and two `callTool` overloads differed only in return type. |
 | `Client.connect(transport:)` returns `Client.ConnectionInfo`, with an optional `serverInfo` | At 2026-07-28 `serverInfo` is optional; the client used to invent an empty one. |
 | `Version.latest` is renamed `Version.latestHandshake` | It is the newest revision `initialize` requests, not the newest supported one. |
 | `Tool.Content` cases have defaults for `annotations` and `meta`; the deprecated short forms are removed | One spelling per block. |

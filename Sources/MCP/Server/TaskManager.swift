@@ -1002,7 +1002,7 @@ public struct TaskContext: Sendable {
 
     /// Asks the user for input with a form elicitation.
     public func elicit(
-        message: String, requestedSchema: Elicitation.RequestSchema = .init()
+        message: String, requestedSchema: Elicitation.RequestedSchema = .init()
     ) async throws -> CreateElicitation.Result {
         let key = "elicitation"
         let responses = try await requestInput([key: .elicitation(message: message, requestedSchema: requestedSchema)])

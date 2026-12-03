@@ -34,8 +34,8 @@ func followReport(client: Client) async throws -> (String?, CallTool.Result) {
     guard let snapshot = created.task else {
         return (nil, created)  // The server ran the call inline.
     }
-    // Keep the id to resume after a restart with client.task(id:).
-    let task = client.task(snapshot)
+    // Keep the id to resume after a restart with client.taskHandle(id:).
+    let task = client.taskHandle(for: snapshot)
     let status = try await task.snapshot().status
     print("Task \(task.id) is \(status)")
     do {

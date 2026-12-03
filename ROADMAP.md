@@ -7,7 +7,7 @@ Status of the MCP Swift SDK against the MCP specification and what is deferred. 
 
 | Revision | Era | Server | Client | Notes |
 |---|---|---|---|---|
-| 2026-07-28 | stateless | served by default (`Server.Configuration.protocolVersions`) | default: `ProtocolMode.automatic`, or pinned with `.stateless("2026-07-28")` | `Version.stateless[0]` |
+| 2026-07-28 | stateless | served by default (`Server.Configuration.protocolVersions`) | default: `ProtocolMode.automatic`, or pinned with `.stateless(version: "2026-07-28")` | `Version.stateless[0]` |
 | 2025-11-25 | handshake | yes | yes; the `.automatic` fallback and `.handshake` | `Version.latestHandshake` |
 | 2025-06-18 | handshake | yes | yes | |
 | 2025-03-26 | handshake | yes | yes | |
@@ -24,7 +24,7 @@ lifecycle and [docs/migration.md](docs/migration.md) for upgrading.
 |---|---|---|---|
 | Per-request `_meta` (protocol version, client capabilities, client info, log level) | SEP-2575 | `MetaKey`, `Metadata` accessors, `Server.HandlerContext` | [stateless.md](design/stateless.md) |
 | `server/discover` | SEP-2575 | `ServerDiscover`, `Client.ProtocolMode` | [stateless.md](design/stateless.md) |
-| `subscriptions/listen` | SEP-2575 | `Client.listen(_:)`, `Client.Subscription`, `Server.closeSubscriptions()` | [subscriptions.md](design/subscriptions.md) |
+| `subscriptions/listen` | SEP-2575 | `Client.listen(for:)`, `Client.Subscription`, `Server.closeSubscriptions()` | [subscriptions.md](design/subscriptions.md) |
 | Stateless HTTP serving | SEP-2575 | `StatelessHTTPServerTransport`, `HTTPRequest.statelessProtocolVersion` | [stateless.md](design/stateless.md) |
 | `resultType` on results | SEP-2322 | `ResultType`, result annotation | [stateless.md](design/stateless.md) |
 | Multi round-trip requests | SEP-2322 | `InputRequest`, `InputResponse`, `.inputRequired(_:requestState:meta:)`, `RequestStateProtection` | [mrtr.md](design/mrtr.md) |
@@ -40,7 +40,7 @@ lifecycle and [docs/migration.md](docs/migration.md) for upgrading.
 | Revision | SEP | API | Design |
 |---|---|---|---|
 | 2026-07-28: the `io.modelcontextprotocol/tasks` extension (server-directed tasks, `tasks/get`, `tasks/update`, `tasks/cancel`, `notifications/tasks` on `subscriptions/listen`, -32021 gating, `Mcp-Name` routing) | SEP-2663 | `Server.withTasks(_:)`, `HandlerContext.runAsTask(timeToLive:pollInterval:_:)`, `TaskManager`, `Client.Configuration.tasks`, `TaskHandle`, `SubscriptionFilter.taskIDs` | [tasks.md](design/tasks.md) |
-| 2025-11-25: experimental tasks for `tools/call` (`task` parameter, `Tool.execution`, `tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel`, `notifications/tasks/status`, progress for the task's lifetime) | SEP-1686 | the same, with `Client.Configuration.Tasks.augmentation` | [tasks.md](design/tasks.md) |
+| 2025-11-25: experimental tasks for `tools/call` (`task` parameter, `Tool.execution`, `tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel`, `notifications/tasks/status`, progress for the task's lifetime) | SEP-1686 | the same, with `Client.Configuration.TaskOptions.augmentation` | [tasks.md](design/tasks.md) |
 
 One task store (`TaskStore`, in-memory by default) is behind both wire forms. Earlier revisions
 have no tasks: the work runs inline. The server passes the 10 `tasks-*` conformance scenarios;
@@ -152,7 +152,7 @@ A change that implements a SEP updates its row.
 | 991 | Client ID metadata documents | Standards | Implemented | An https `clientID` URL, used when the authorization server sets `client_id_metadata_document_supported`; otherwise dynamic registration |
 | 994 | Shared communication practices | Process | Not applicable | Community process. |
 | 1024 | Client security for local server installation | Standards | Not applicable | Applies to host applications that install local servers. The SDK installs nothing. |
-| 1034 | Default values for primitive types in elicitation schemas | Standards | Implemented | The requested schema is `Value` (`Elicitation.RequestSchema.properties`); conformance `elicitation-sep1034-*` |
+| 1034 | Default values for primitive types in elicitation schemas | Standards | Implemented | The requested schema is `Value` (`Elicitation.RequestedSchema.properties`); conformance `elicitation-sep1034-*` |
 | 1036 | URL mode elicitation | Standards | Implemented | `CreateElicitation.Parameters.url`, `Elicitation.Mode.url`, `ElicitationCompleteNotification` (2025-11-25) |
 | 1046 | OAuth client credentials flow | Standards | Implemented | `OAuthConfiguration.GrantType.clientCredentials` |
 | 1302 | Working groups and interest groups | Standards | Not applicable | Governance. |

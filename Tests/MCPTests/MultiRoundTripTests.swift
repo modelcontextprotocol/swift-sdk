@@ -82,7 +82,7 @@ private func connect(
     _ server: Server,
     mode: Client.ProtocolMode = .automatic,
     capabilities: Client.Capabilities = .init(sampling: .init(), elicitation: .init(), roots: .init()),
-    multiRoundTrip: Client.Configuration.MultiRoundTrip = .init(),
+    multiRoundTrip: Client.Configuration.MultiRoundTripOptions = .init(),
     configure: (Client) async -> Void = { _ in }
 ) async throws -> Client {
     let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
@@ -585,7 +585,7 @@ struct MultiRoundTripTests {
     func testMaxRounds() async throws {
         let calls = Counter()
         let server = await makeRoundTripServer(calls: calls)
-        let client = try await connect(server, multiRoundTrip: .init(maxRounds: 3))
+        let client = try await connect(server, multiRoundTrip: .init(maximumRounds: 3))
         defer { Task { await client.disconnect(); await server.stop() } }
         await #expect(throws: MCPError.self) { _ = try await client.callTool(name: "forever") }
         #expect(await calls.value == 4)
@@ -731,7 +731,7 @@ struct MultiRoundTripTests {
 
         let context = try await client.send(CallTool.request(.init(name: "confirm")))
         try #require(await eventually { await started.value > 0 })
-        try await client.cancelRequest(context.requestID)
+        try await client.cancelRequest(context.id)
         await #expect(throws: (any Error).self) { _ = try await context.value }
         #expect(await eventually { await cancelled.value == 1 })
     }
@@ -745,7 +745,7 @@ struct MultiRoundTripTests {
         defer { Task { await client.disconnect(); await server.stop() } }
 
         let context = try await client.send(CallTool.request(.init(name: "confirm")))
-        try await client.cancelRequest(context.requestID)
+        try await client.cancelRequest(context.id)
         await #expect(throws: (any Error).self) { _ = try await context.value }
         try await Task.sleep(for: .milliseconds(50))
         #expect(await elicitations.value == 0)
@@ -855,7 +855,7 @@ struct MultiRoundTripTests {
 
         let context = try await client.send(CallTool.request(.init(name: "confirm")))
         try #require(await eventually { await started.value > 0 })
-        try await client.cancelRequest(context.requestID)
+        try await client.cancelRequest(context.id)
         try await Task.sleep(for: .milliseconds(50))
         open.yield()
         #expect(await eventually { await !cancellations.ids.isEmpty })

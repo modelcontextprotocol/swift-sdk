@@ -67,7 +67,7 @@ func connectWithSampling(transport: any Transport) async throws -> Client {
 // MARK: - Elicitation
 
 /// A stand-in for the application's UI: the user accepts with a name.
-func showForm(_ message: String, _ schema: Elicitation.RequestSchema) async -> [String: Value]? {
+func showForm(_ message: String, _ schema: Elicitation.RequestedSchema) async -> [String: Value]? {
     var answers: [String: Value] = [:]
     for (name, property) in schema.properties {
         answers[name] = property.objectValue?["default"] ?? "Ada"

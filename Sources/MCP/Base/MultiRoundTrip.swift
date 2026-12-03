@@ -47,7 +47,7 @@ public enum InputRequest: Hashable, Sendable {
 
     /// A form elicitation.
     public static func elicitation(
-        message: String, requestedSchema: Elicitation.RequestSchema = .init()
+        message: String, requestedSchema: Elicitation.RequestedSchema = .init()
     ) -> InputRequest {
         .elicitation(.form(.init(message: message, requestedSchema: requestedSchema)))
     }
@@ -262,7 +262,7 @@ enum MRTR {
     static let carriers: Set<String> = [CallTool.name, GetPrompt.name, ReadResource.name]
 
     /// The most handler calls the server bridge makes for one request. The
-    /// client uses `Client.Configuration.multiRoundTrip.maxRounds`.
+    /// client uses `Client.Configuration.multiRoundTrip.maximumRounds`.
     static let maxRounds = 10
 
     /// The client's first wait before retrying a result without input requests.

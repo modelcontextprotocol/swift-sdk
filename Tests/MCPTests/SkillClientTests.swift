@@ -106,22 +106,22 @@ struct SkillClientTests {
         let loaded = try await client.loadSkill(skill)
         #expect(loaded.content == String(decoding: pdfManifest, as: UTF8.self))
         #expect(await catalog.recorder.reads == ["skill://pdf/SKILL.md"])
-        #expect(try await loaded.read("references/FORMS.md") == data("forms"))
-        #expect(try await loaded.read("./templates/../references/FORMS.md") == data("forms"))
-        await #expect(throws: SkillVerificationError.self) { try await loaded.read("../other/SKILL.md") }
-        await #expect(throws: SkillVerificationError.self) { try await loaded.read("references/NEW.md") }
+        #expect(try await loaded.read(path: "references/FORMS.md") == data("forms"))
+        #expect(try await loaded.read(path: "./templates/../references/FORMS.md") == data("forms"))
+        await #expect(throws: SkillVerificationError.self) { try await loaded.read(path: "../other/SKILL.md") }
+        await #expect(throws: SkillVerificationError.self) { try await loaded.read(path: "references/NEW.md") }
         #expect(await catalog.recorder.reads.count == 3)
 
-        let listing = try loaded.directory()
+        let listing: SkillDirectoryContents = try loaded.contents(ofDirectory: "")
         #expect(listing.files.map(\.uri) == ["skill://pdf/SKILL.md"])
         #expect(listing.directories == ["references", "templates"])
-        #expect(try loaded.directory("templates").files.map(\.uri) == ["skill://pdf/templates/a.md"])
+        #expect(try loaded.contents(ofDirectory: "templates").files.map(\.uri) == ["skill://pdf/templates/a.md"])
         for root in [".", "/", "./", "templates/.."] {
-            let same = try loaded.directory(root)
+            let same = try loaded.contents(ofDirectory: root)
             #expect(same.files.map(\.uri) == listing.files.map(\.uri), "\(root)")
             #expect(same.directories == listing.directories, "\(root)")
         }
-        #expect(throws: SkillVerificationError.self) { try loaded.directory("..") }
+        #expect(throws: SkillVerificationError.self) { try loaded.contents(ofDirectory: "..") }
         _ = try await client.loadSkill(uri: "skill://pdf/SKILL.md")
     }
 
@@ -178,7 +178,7 @@ struct SkillClientTests {
         let (client, server) = try await connect(InMemorySkillCatalog([try pdfPackage()]))
         defer { Task { await client.disconnect(); await server.stop() } }
         let skill = try #require(try await client.listSkills().skills.first)
-        func reason(_ entry: Skill, _ options: Client.SkillLoading = .init()) async -> SkillVerificationError.Reason? {
+        func reason(_ entry: Skill, _ options: Client.SkillLoadingOptions = .init()) async -> SkillVerificationError.Reason? {
             do {
                 _ = try await client.loadSkill(entry, options: options)
                 return nil
@@ -201,7 +201,7 @@ struct SkillClientTests {
         #expect(await reason(dynamic) == .dynamicSkill)
         let loaded = try await client.loadSkill(dynamic, options: .init(allowsDynamic: true))
         #expect(loaded.files == nil)
-        #expect(try await loaded.read("templates/a.md") == data("a"))
+        #expect(try await loaded.read(path: "templates/a.md") == data("a"))
         await #expect(throws: SkillVerificationError.self) { try await loaded.read(uri: "skill://other/x") }
 
         var large = skill
@@ -262,10 +262,10 @@ struct SkillClientTests {
         defer { Task { await client.disconnect(); await server.stop() } }
         let loaded = try await client.loadSkill(try #require(try await client.listSkills().skills.first))
         #expect(try loaded.uri(of: "references/foo (1).md") == listedURI)
-        #expect(try await loaded.read("references/foo (1).md") == data("foo"))
+        #expect(try await loaded.read(path: "references/foo (1).md") == data("foo"))
         #expect(try await loaded.read(uri: sdkURI) == data("foo"))
         #expect(await catalog.recorder.reads == ["skill://pdf/SKILL.md", listedURI, listedURI])
-        #expect(try loaded.directory("references").files.map(\.uri) == [listedURI])
+        #expect(try loaded.contents(ofDirectory: "references").files.map(\.uri) == [listedURI])
     }
 
     @Test("listAllSkills stops after its page limit when every cursor is new")
@@ -413,5 +413,32 @@ struct SkillClientTests {
         var dynamic = skill
         dynamic.resources = .dynamic
         #expect(dynamic.manifestFingerprint == nil)
+    }
+
+    @Test("contents(ofDirectory:) returns SkillDirectoryContents with files and directories")
+    func directoryContentsStruct() async throws {
+        let package = try SkillPackage(
+            path: "pdf",
+            files: [
+                "SKILL.md": pdfManifest,
+                "references/FORMS.md": data("forms"),
+                "references/nested/DETAIL.md": data("detail"),
+                "templates/a.md": data("a"),
+            ])
+        let (client, server) = try await connect(InMemorySkillCatalog([package]))
+        defer { Task { await client.disconnect(); await server.stop() } }
+        let loaded = try await client.loadSkill(try #require(try await client.listSkills().skills.first))
+
+        let root: SkillDirectoryContents = try loaded.contents(ofDirectory: "")
+        #expect(root.files.map(\.uri) == ["skill://pdf/SKILL.md"])
+        #expect(root.directories == ["references", "templates"])
+
+        let references: SkillDirectoryContents = try loaded.contents(ofDirectory: "references")
+        #expect(references.files.map(\.uri) == ["skill://pdf/references/FORMS.md"])
+        #expect(references.directories == ["nested"])
+
+        let nested: SkillDirectoryContents = try loaded.contents(ofDirectory: "references/nested")
+        #expect(nested.files.map(\.uri) == ["skill://pdf/references/nested/DETAIL.md"])
+        #expect(nested.directories.isEmpty)
     }
 }

@@ -138,9 +138,9 @@ is unrecognized; checks the limits from the entry alone, the count first and the
 the server chose, without overflow; then reads the `SKILL.md`, and only it, and verifies size, then
 digest, then frontmatter (parsed only after the bytes are verified, so the parser sees no more
 than the entry admitted). `LoadedSkill` (an actor, for the dynamic budget) holds the entry and
-the content; `read(_:)` resolves a relative path against the skill's root (`.` and `..` within
+the content; `read(path:)` resolves a relative path against the skill's root (`.` and `..` within
 it), refuses a path that leaves it or a file the entry does not list without reading it, and
-verifies what it reads. `directory(_:)` answers from the manifest, which is authoritative for
+verifies what it reads. `contents(ofDirectory:)` answers from the manifest, which is authoritative for
 what the host may read. A dynamic entry needs `allowsDynamic`; its reads are not verified,
 count against 16 MiB, and are refused, without a request, for a URI outside the root. `acceptsYAML11Frontmatter` also accepts a frontmatter that matches when
 read as YAML 1.1 (a server that used PyYAML). `Skill.manifestFingerprint`, a SHA-256 over the

@@ -757,12 +757,12 @@ struct AcronymWireKeyGoldenTests {
         #expect(toolResultWire == #"{"content":[],"toolUseId":"tu-1"}"#)
         #expect(try JSONDecoder().decode(Sampling.ToolResultContent.self, from: Data(toolResultWire.utf8)) == toolResult)
 
-        let urlParams = CreateElicitation.Parameters.URLParameters(
+        let urlParams = CreateElicitation.Parameters.URLMode(
             message: "m", url: "https://example.com", elicitationID: "e-1")
         let urlParamsWire = try wireString(urlParams)
         #expect(urlParamsWire == #"{"elicitationId":"e-1","message":"m","mode":"url","url":"https://example.com"}"#)
         #expect(
-            try JSONDecoder().decode(CreateElicitation.Parameters.URLParameters.self, from: Data(urlParamsWire.utf8))
+            try JSONDecoder().decode(CreateElicitation.Parameters.URLMode.self, from: Data(urlParamsWire.utf8))
                 == urlParams)
 
         let complete = ElicitationCompleteNotification.Parameters(elicitationID: "e-1")

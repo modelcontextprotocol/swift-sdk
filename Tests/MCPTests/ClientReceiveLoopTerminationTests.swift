@@ -89,15 +89,15 @@ struct ClientReceiveLoopTerminationTests {
         let inFlight = try await client.send(Ping.request())
         try await transport.waitUntilSent(Ping.name)
 
-        var tasks: [Task<Ping.Result, Swift.Error>] = []
+        var tasks: [RequestHandle<Ping.Result>] = []
         await #expect(throws: MCPError.connectionClosed) {
             try await client.withBatch { batch in
-                tasks.append(try await batch.addRequest(Ping.request()))
+                tasks.append(try await batch.add(Ping.request()))
                 await transport.finishStream()
                 // The request in flight fails once the client has handled the close.
                 _ = await outcome(within: Self.completionLimit) { try await inFlight.value }
                 // Adding to a batch of a closed connection throws.
-                tasks.append(try await batch.addRequest(Ping.request()))
+                tasks.append(try await batch.add(Ping.request()))
             }
         }
         #expect(await transport.sentBatchCount == 0)

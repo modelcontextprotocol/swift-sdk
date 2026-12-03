@@ -300,7 +300,7 @@ The same handler serves earlier clients. For a handshake client, the SDK fulfill
 - Batched requests are handled off the receive loop, so a batched call can wait for the client's answers.
 - `inputResponses` and `requestState` sent by a handshake client are not part of its protocol. The SDK drops them before the handler runs.
 
-At 2026-07-28 the client runs the rounds. The Swift client sends at most `Client.Configuration.multiRoundTrip.maxRounds` (10) retries.
+At 2026-07-28 the client runs the rounds. The Swift client sends at most `Client.Configuration.multiRoundTrip.maximumRounds` (10) retries.
 
 ### Client capabilities
 

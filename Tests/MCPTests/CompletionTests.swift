@@ -318,15 +318,15 @@ struct CompletionTests {
         #expect(initResult.capabilities.completions != nil)
 
         // Request completions
-        let completion = try await client.complete(
+        let result = try await client.complete(
             promptName: "code_review",
             argumentName: "language",
             argumentValue: "py"
         )
 
-        #expect(completion.values == ["python", "pytorch", "pyside"])
-        #expect(completion.total == 10)
-        #expect(completion.hasMore == true)
+        #expect(result.completion.values == ["python", "pytorch", "pyside"])
+        #expect(result.completion.total == 10)
+        #expect(result.completion.hasMore == true)
 
         await client.disconnect()
         await server.stop()
@@ -368,21 +368,21 @@ struct CompletionTests {
         #expect(await client.negotiatedProtocolVersion == Version.v2025_11_25)
 
         // Request completions for resource
-        let completion = try await client.complete(
+        let result = try await client.complete(
             resourceURI: "file:///{path}",
             argumentName: "path",
             argumentValue: "/usr/"
         )
 
-        #expect(completion.values == ["/usr/bin", "/usr/lib", "/usr/local"])
-        #expect(completion.total == 3)
-        #expect(completion.hasMore == false)
+        #expect(result.completion.values == ["/usr/bin", "/usr/lib", "/usr/local"])
+        #expect(result.completion.total == 3)
+        #expect(result.completion.hasMore == false)
 
         await client.disconnect()
         await server.stop()
     }
 
-    @Test("Client complete with context")
+    @Test("Client complete with resolved arguments")
     func testClientCompleteWithContext() async throws {
         let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
 
@@ -413,17 +413,17 @@ struct CompletionTests {
         _ = try await client.connect(transport: clientTransport)
         #expect(await client.negotiatedProtocolVersion == Version.v2025_11_25)
 
-        // Request completions with context
-        let completion = try await client.complete(
+        // Request completions with resolved arguments
+        let result = try await client.complete(
             promptName: "code_review",
             argumentName: "framework",
             argumentValue: "fla",
-            context: ["language": "python"]
+            resolvedArguments: ["language": "python"]
         )
 
-        #expect(completion.values == ["flask"])
-        #expect(completion.total == 1)
-        #expect(completion.hasMore == false)
+        #expect(result.completion.values == ["flask"])
+        #expect(result.completion.total == 1)
+        #expect(result.completion.hasMore == false)
 
         await client.disconnect()
         await server.stop()
@@ -449,7 +449,7 @@ struct CompletionTests {
 
         // Attempt to request completions should fail in strict mode
         await #expect(throws: MCPError.self) {
-            try await client.complete(
+            _ = try await client.complete(
                 promptName: "test",
                 argumentName: "arg",
                 argumentValue: "val"
@@ -486,15 +486,15 @@ struct CompletionTests {
         _ = try await client.connect(transport: clientTransport)
         #expect(await client.negotiatedProtocolVersion == Version.v2025_11_25)
 
-        let completion = try await client.complete(
+        let result = try await client.complete(
             promptName: "test",
             argumentName: "arg",
             argumentValue: "xyz"
         )
 
-        #expect(completion.values.isEmpty)
-        #expect(completion.total == 0)
-        #expect(completion.hasMore == false)
+        #expect(result.completion.values.isEmpty)
+        #expect(result.completion.total == 0)
+        #expect(result.completion.hasMore == false)
 
         await client.disconnect()
         await server.stop()
@@ -527,17 +527,17 @@ struct CompletionTests {
         _ = try await client.connect(transport: clientTransport)
         #expect(await client.negotiatedProtocolVersion == Version.v2025_11_25)
 
-        let completion = try await client.complete(
+        let result = try await client.complete(
             promptName: "test",
             argumentName: "arg",
             argumentValue: ""
         )
 
-        #expect(completion.values.count == 100)
-        #expect(completion.values.first == "value1")
-        #expect(completion.values.last == "value100")
-        #expect(completion.total == 200)
-        #expect(completion.hasMore == true)
+        #expect(result.completion.values.count == 100)
+        #expect(result.completion.values.first == "value1")
+        #expect(result.completion.values.last == "value100")
+        #expect(result.completion.total == 200)
+        #expect(result.completion.hasMore == true)
 
         await client.disconnect()
         await server.stop()
@@ -576,28 +576,28 @@ struct CompletionTests {
         #expect(await client.negotiatedProtocolVersion == Version.v2025_11_25)
 
         // Test with "p" prefix
-        let completion1 = try await client.complete(
+        let result1 = try await client.complete(
             promptName: "language_selector",
             argumentName: "language",
             argumentValue: "p"
         )
-        #expect(completion1.values.count == 5)  // python, perl, php, pascal, prolog
+        #expect(result1.completion.values.count == 5)  // python, perl, php, pascal, prolog
 
         // Test with "py" prefix
-        let completion2 = try await client.complete(
+        let result2 = try await client.complete(
             promptName: "language_selector",
             argumentName: "language",
             argumentValue: "py"
         )
-        #expect(completion2.values == ["python"])
+        #expect(result2.completion.values == ["python"])
 
         // Test with "ja" prefix
-        let completion3 = try await client.complete(
+        let result3 = try await client.complete(
             promptName: "language_selector",
             argumentName: "language",
             argumentValue: "ja"
         )
-        #expect(completion3.values == ["javascript", "java"])
+        #expect(result3.completion.values == ["javascript", "java"])
 
         await client.disconnect()
         await server.stop()
@@ -627,15 +627,57 @@ struct CompletionTests {
         #expect(await client.negotiatedProtocolVersion == Version.v2026_07_28)
         #expect(initResult.capabilities.completions != nil)
 
-        let completion = try await client.complete(
+        let result = try await client.complete(
             promptName: "code_review",
             argumentName: "framework",
             argumentValue: "fla",
-            context: ["language": "python"]
+            resolvedArguments: ["language": "python"]
         )
-        #expect(completion.values == ["flask"])
-        #expect(completion.total == 1)
-        #expect(completion.hasMore == false)
+        #expect(result.completion.values == ["flask"])
+        #expect(result.completion.total == 1)
+        #expect(result.completion.hasMore == false)
+
+        await client.disconnect()
+        await server.stop()
+    }
+
+    @Test("Client complete returns Complete.Result preserving _meta")
+    func testClientCompletePreservesMeta() async throws {
+        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+
+        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let server = Server(
+            name: "TestServer",
+            version: "1.0",
+            capabilities: .init(completions: .init())
+        )
+
+        let expectedMeta = Metadata(additionalFields: ["k": .string("v")])
+        await server.withMethodHandler(Complete.self) { _ in
+            Complete.Result(
+                completion: .init(values: ["swift"], total: 1, hasMore: false),
+                meta: expectedMeta
+            )
+        }
+
+        try await server.start(transport: serverTransport)
+        _ = try await client.connect(transport: clientTransport)
+
+        let promptResult = try await client.complete(
+            promptName: "code_review",
+            argumentName: "language",
+            argumentValue: "sw"
+        )
+        #expect(promptResult.completion.values == ["swift"])
+        #expect(promptResult.meta?["k"] == .string("v"))
+
+        let resourceResult = try await client.complete(
+            resourceURI: "file:///{path}",
+            argumentName: "path",
+            argumentValue: "sw"
+        )
+        #expect(resourceResult.completion.values == ["swift"])
+        #expect(resourceResult.meta?["k"] == .string("v"))
 
         await client.disconnect()
         await server.stop()

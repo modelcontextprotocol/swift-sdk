@@ -41,7 +41,7 @@ struct TaskResultDecodingTests {
         defer { Task { await client.disconnect(); await server.stop() } }
 
         do {
-            _ = try await client.taskResult("t1")
+            _ = try await client.waitForTaskResult(id: "t1")
             Issue.record("Expected a response decoding error")
         } catch let error as ResponseDecodingError {
             #expect(error.expectedType == String(reflecting: CallTool.Result.self))
@@ -66,13 +66,13 @@ struct TaskResultDecodingTests {
         let client = Client(
             name: "c", version: "1",
             configuration: .init(
-                protocolMode: .stateless(Version.v2026_07_28),
+                protocolMode: .stateless(version: Version.v2026_07_28),
                 tasks: .init(minimumPollInterval: .milliseconds(5))))
         try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect(); await server.stop() } }
 
         do {
-            _ = try await client.task(id: "t1").result()
+            _ = try await client.taskHandle(id: "t1").result()
             Issue.record("Expected a response decoding error")
         } catch let error as ResponseDecodingError {
             #expect(error.expectedType == String(reflecting: CallTool.Result.self))
@@ -1218,7 +1218,7 @@ private actor Answers {
 /// A connected client and server of the task tools.
 private func connectTaskClient(
     manager: TaskManager = TaskManager(configuration: .init(pollInterval: .milliseconds(10))),
-    tasks: Client.Configuration.Tasks? = .init(minimumPollInterval: .milliseconds(5)),
+    tasks: Client.Configuration.TaskOptions? = .init(minimumPollInterval: .milliseconds(5)),
     cancelled: Flag = Flag(),
     ran: Counter = Counter(),
     elicit: (@Sendable (String) async throws -> CreateElicitation.Result)? = nil
@@ -1229,7 +1229,7 @@ private func connectTaskClient(
     let client = Client(
         name: "c", version: "1",
         capabilities: .init(elicitation: elicit == nil ? nil : .init()),
-        configuration: .init(protocolMode: .stateless(Version.v2026_07_28), tasks: tasks))
+        configuration: .init(protocolMode: .stateless(version: Version.v2026_07_28), tasks: tasks))
     if let elicit {
         await client.withElicitationHandler { params in
             guard case .form(let form) = params else { return .init(action: .decline) }
@@ -1300,7 +1300,7 @@ struct ClientTaskTests {
         let created = try await client.startToolCall(name: "slow", arguments: ["seconds": 30]).value
         let task = try #require(created.task)
         #expect(created.resultType == .task)
-        let handle = client.task(task)
+        let handle = client.taskHandle(for: task)
         #expect(try await handle.snapshot().status == .working)
         try await manager.cancel(task.taskID)
         await #expect(throws: TaskCancelledError(taskID: task.taskID, statusMessage: "The task was cancelled")) {
@@ -1316,7 +1316,7 @@ struct ClientTaskTests {
         defer { Task { await client.disconnect(); await server.stop() } }
         let created = try await client.startToolCall(name: "ask").value
         let id = try #require(created.task?.taskID)
-        await #expect(throws: (any Error).self) { try await client.task(id: id).result() }
+        await #expect(throws: (any Error).self) { try await client.taskHandle(id: id).result() }
         let deadline = ContinuousClock.now + .seconds(30)
         while try await manager.record(id: id)?.status != .cancelled, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
@@ -1352,9 +1352,9 @@ struct ClientTaskTests {
         defer { Task { await client.disconnect(); await server.stop() } }
         let created = try await client.startToolCall(name: "slow", arguments: ["seconds": 30]).value
         let id = try #require(created.task?.taskID)
-        #expect(try await client.cancelTask(id) == nil)
-        #expect(try await client.getTask(id).status == .cancelled)
-        await #expect(throws: MCPError.self) { try await client.getTask("unknown") }
+        #expect(try await client.cancelTask(id: id) == nil)
+        #expect(try await client.getTask(id: id).status == .cancelled)
+        await #expect(throws: MCPError.self) { try await client.getTask(id: "unknown") }
     }
 
     @Test("A connection that closes while result() waits between polls ends it with the connection's error")
@@ -1365,11 +1365,11 @@ struct ClientTaskTests {
         try await server.start(transport: serverTransport)
         let client = Client(
             name: "c", version: "1",
-            configuration: .init(protocolMode: .stateless(Version.v2026_07_28), tasks: .init()))
+            configuration: .init(protocolMode: .stateless(version: Version.v2026_07_28), tasks: .init()))
         try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect(); await server.stop() } }
         let created = try await client.startToolCall(name: "slow", arguments: ["seconds": 30]).value
-        let handle = client.task(try #require(created.task))
+        let handle = client.taskHandle(for: try #require(created.task))
         let drive = Task { try await handle.result() }
         let deadline = ContinuousClock.now + .seconds(30)
         while await client.taskPollerCount() == 0, ContinuousClock.now < deadline {
@@ -1429,7 +1429,7 @@ struct ClientTaskTests {
 
     @Test("Poll intervals are kept within the configured bounds")
     func pollBounds() throws {
-        let options = Client.Configuration.Tasks(
+        let options = Client.Configuration.TaskOptions(
             minimumPollInterval: .milliseconds(100), maximumPollInterval: .seconds(2),
             defaultPollInterval: .milliseconds(700))
         #expect(options.pollInterval(suggested: .milliseconds(5)) == .milliseconds(100))
@@ -1444,17 +1444,17 @@ struct ClientTaskTests {
         #expect(try JSONDecoder().decode(Client.Configuration.self, from: data) == configuration)
         let old = try JSONDecoder().decode(Client.Configuration.self, from: Data(#"{"strict":false}"#.utf8))
         #expect(old.tasks == nil)
-        let partial = try JSONDecoder().decode(Client.Configuration.Tasks.self, from: Data("{}".utf8))
+        let partial = try JSONDecoder().decode(Client.Configuration.TaskOptions.self, from: Data("{}".utf8))
         #expect(partial == .init())
     }
 
     @Test("Saved task options write durations in milliseconds")
     func savedTaskOptions() throws {
         #expect(
-            try wireString(Client.Configuration.Tasks())
+            try wireString(Client.Configuration.TaskOptions())
                 == #"{"augmentation":"whenRequired","defaultPollIntervalMs":1000,"maximumPollIntervalMs":30000,"minimumPollIntervalMs":100}"#
         )
-        let options = Client.Configuration.Tasks(
+        let options = Client.Configuration.TaskOptions(
             minimumPollInterval: .microseconds(2500), maximumPollInterval: .seconds(Int64.max),
             defaultPollInterval: .seconds(-1), augmentation: .whenSupported, requestedTimeToLive: .seconds(90))
         let saved = try wireString(options)
@@ -1462,13 +1462,13 @@ struct ClientTaskTests {
             saved
                 == #"{"augmentation":"whenSupported","defaultPollIntervalMs":0,"maximumPollIntervalMs":\#(Int.max),"minimumPollIntervalMs":2,"requestedTimeToLiveMs":90000}"#
         )
-        let loaded = try JSONDecoder().decode(Client.Configuration.Tasks.self, from: Data(saved.utf8))
+        let loaded = try JSONDecoder().decode(Client.Configuration.TaskOptions.self, from: Data(saved.utf8))
         #expect(loaded.minimumPollInterval == .milliseconds(2))
         #expect(loaded.maximumPollInterval == .milliseconds(Int.max))
         #expect(loaded.defaultPollInterval == .zero)
         #expect(loaded.requestedTimeToLive == .seconds(90))
         let invalid = #"{"minimumPollIntervalMs":-5,"defaultPollIntervalMs":"soon","requestedTimeToLiveMs":null}"#
-        #expect(try JSONDecoder().decode(Client.Configuration.Tasks.self, from: Data(invalid.utf8)) == .init())
+        #expect(try JSONDecoder().decode(Client.Configuration.TaskOptions.self, from: Data(invalid.utf8)) == .init())
     }
 
     @Test("Task options saved with the old duration form still decode")
@@ -1480,7 +1480,7 @@ struct ClientTaskTests {
             {"minimumPollInterval":\(try old(.milliseconds(5))),"maximumPollInterval":\(try old(.seconds(3))),\
             "defaultPollInterval":\(try old(.milliseconds(1500))),"requestedTTL":\(try old(.seconds(60)))}
             """
-        let options = try JSONDecoder().decode(Client.Configuration.Tasks.self, from: Data(saved.utf8))
+        let options = try JSONDecoder().decode(Client.Configuration.TaskOptions.self, from: Data(saved.utf8))
         #expect(
             options
                 == .init(
@@ -1488,7 +1488,7 @@ struct ClientTaskTests {
                     defaultPollInterval: .milliseconds(1500), requestedTimeToLive: .seconds(60)))
         // The millisecond key wins over the old one.
         let both = Data(#"{"requestedTimeToLiveMs":1000,"requestedTTL":\#(try old(.seconds(60)))}"#.utf8)
-        #expect(try JSONDecoder().decode(Client.Configuration.Tasks.self, from: both).requestedTimeToLive == .seconds(1))
+        #expect(try JSONDecoder().decode(Client.Configuration.TaskOptions.self, from: both).requestedTimeToLive == .seconds(1))
         #expect(!(try wireString(options).contains("requestedTTL")))
     }
 }
@@ -1830,7 +1830,7 @@ struct HandshakeTaskServerTests {
 
 private func connectHandshakeClient(
     manager: TaskManager = TaskManager(configuration: .init(pollInterval: .milliseconds(10))),
-    tasks: Client.Configuration.Tasks? = .init(minimumPollInterval: .milliseconds(5)),
+    tasks: Client.Configuration.TaskOptions? = .init(minimumPollInterval: .milliseconds(5)),
     elicit: (@Sendable (String) async throws -> CreateElicitation.Result)? = nil
 ) async throws -> (Client, Server) {
     let server = await makeTaskServer(manager: manager)
@@ -1905,11 +1905,11 @@ struct HandshakeClientTaskTests {
         let created = try await client.startToolCall(name: "slow", arguments: ["seconds": 30]).value
         let task = try #require(created.task)
         #expect(task.generation == .v1)
-        #expect(try await client.getTask(task.taskID).status == .working)
+        #expect(try await client.getTask(id: task.taskID).status == .working)
         #expect(try await client.listTasks().tasks.map(\.taskID) == [task.taskID])
-        let cancelled = try await client.cancelTask(task.taskID)
+        let cancelled = try await client.cancelTask(id: task.taskID)
         #expect(cancelled?.status == .cancelled)
-        await #expect(throws: TaskCancelledError.self) { try await client.task(task).result() }
+        await #expect(throws: TaskCancelledError.self) { try await client.taskHandle(for: task).result() }
     }
 
     @Test("A task cancelled while tasks/result waits throws TaskCancelledError")
@@ -1924,12 +1924,12 @@ struct HandshakeClientTaskTests {
         defer { Task { await client.disconnect(); await server.stop() } }
         let created = try await client.startToolCall(name: "ask").value
         let task = try #require(created.task)
-        let drive = Task { try await client.task(task).result() }
-        var status = try await client.getTask(task.taskID).status
+        let drive = Task { try await client.taskHandle(for: task).result() }
+        var status = try await client.getTask(id: task.taskID).status
         let deadline = ContinuousClock.now + .seconds(30)
         while status != .inputRequired, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
-            status = try await client.getTask(task.taskID).status
+            status = try await client.getTask(id: task.taskID).status
         }
         try await Task.sleep(for: .milliseconds(50))
         let start = ContinuousClock.now
@@ -2018,7 +2018,7 @@ struct TaskRevisionMatrixTests {
         let client = Client(
             name: "c", version: "1",
             configuration: .init(
-                protocolMode: stateless ? .stateless(version) : .handshake,
+                protocolMode: stateless ? .stateless(version: version) : .handshake,
                 tasks: .init(minimumPollInterval: .milliseconds(5), augmentation: .whenSupported)))
         try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect(); await server.stop() } }
@@ -2339,7 +2339,7 @@ private struct LatePeer {
     var nests: Bool { Version.profile(for: revision).usesTaskAugmentation }
 
     var configuration: Client.Configuration {
-        .init(protocolMode: nests ? .handshake : .stateless(revision), tasks: .init())
+        .init(protocolMode: nests ? .handshake : .stateless(version: revision), tasks: .init())
     }
 
     /// The answer to a `tools/call` that creates task `id`.
@@ -2845,18 +2845,18 @@ struct ClientTaskEdgeTests {
         let client = Client(
             name: "c", version: "1",
             configuration: .init(
-                protocolMode: .stateless(Version.v2026_07_28), tasks: .init(minimumPollInterval: .milliseconds(5))))
+                protocolMode: .stateless(version: Version.v2026_07_28), tasks: .init(minimumPollInterval: .milliseconds(5))))
         try await client.connect(transport: transport)
         defer { Task { await client.disconnect(); await server.stop() } }
 
         let task = try #require(try await client.startToolCall(name: "slow", arguments: ["seconds": 1]).value.task)
         await transport.failNext(GetTask.name)
         do {
-            _ = try await client.task(task).result()
+            _ = try await client.taskHandle(for: task).result()
             Issue.record("Expected the poll to fail")
         } catch MCPError.transportError {}
         // Without the fix, the client cancels the task, and this throws TaskCancelledError.
-        #expect(text(try await client.task(id: task.taskID).result()) == "task")
+        #expect(text(try await client.taskHandle(id: task.taskID).result()) == "task")
         #expect(try await manager.record(id: task.taskID)?.status == .completed)
     }
     @Test("A task created already finished is read with tasks/get for its outcome")
@@ -2886,7 +2886,7 @@ struct ClientTaskEdgeTests {
         let client = Client(
             name: "c", version: "1",
             configuration: .init(
-                protocolMode: .stateless(Version.v2026_07_28), tasks: .init(minimumPollInterval: .milliseconds(5))))
+                protocolMode: .stateless(version: Version.v2026_07_28), tasks: .init(minimumPollInterval: .milliseconds(5))))
         try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect(); await server.stop() } }
 

@@ -39,9 +39,9 @@ private func text(_ value: String, isError: Bool = false) -> CallTool.Result {
     .init(content: [.text(text: value)], isError: isError)
 }
 
-private let confirmSchema = Elicitation.RequestSchema(
-    properties: ["confirm": ["type": "boolean"]], required: ["confirm"])
-private let nameSchema = Elicitation.RequestSchema(properties: ["name": ["type": "string"]], required: ["name"])
+private let confirmSchema = Elicitation.RequestedSchema(
+    properties: ["confirm": ["type": "boolean"]], requiredProperties: ["confirm"])
+private let nameSchema = Elicitation.RequestedSchema(properties: ["name": ["type": "string"]], requiredProperties: ["name"])
 
 /// Handles the tasks tools; `nil` for any other tool.
 func callTaskTool(_ params: CallTool.Parameters) async throws -> CallTool.Result? {

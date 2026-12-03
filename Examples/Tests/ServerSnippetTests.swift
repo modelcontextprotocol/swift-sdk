@@ -183,7 +183,7 @@ struct ServerSnippetTests {
             let client = try await connect(server, mode: mode)
             await client.onNotification(ToolListChangedNotification.self) { _ in await inbox.add("tools") }
             if await client.isStateless {
-                let subscription = try await client.listen(.init(toolsListChanged: true))
+                let subscription = try await client.listen(for: .init(toolsListChanged: true))
                 #expect(subscription.notifications.toolsListChanged == true)
             }
             try await catalog.add(weatherTool)
@@ -403,10 +403,10 @@ struct ServerSnippetTests {
         let client = try await connect(server, mode: mode)
         defer { Task { await client.disconnect(); await server.stop() } }
         let languages = try await client.complete(promptName: "code_review", argumentName: "language", argumentValue: "s")
-        #expect(languages.values == ["swift"])
+        #expect(languages.completion.values == ["swift"])
         let files = try await client.complete(
             resourceURI: "file:///project/{path}", argumentName: "path", argumentValue: "p")
-        #expect(files.values == ["Package.swift"])
+        #expect(files.completion.values == ["Package.swift"])
         #expect(await client.serverCapabilities?.extensions?[auditExtension] == ["retentionDays": 30])
     }
 
@@ -614,7 +614,7 @@ struct SkillSnippetTests {
         let skills = try await client.listAllSkills()
         #expect(skills.map(\.uri) == ["skill://pdf-processing/SKILL.md"])
         let loaded = try await client.loadSkill(try #require(skills.first))
-        #expect(try await loaded.read("references/FORMS.md") == Data("Fields".utf8))
+        #expect(try await loaded.read(path: "references/FORMS.md") == Data("Fields".utf8))
         let directory = try await client.readResourceDirectory(uri: "skill://pdf-processing")
         #expect(directory.resources.map(\.name) == ["SKILL.md", "references"])
         await client.disconnect()

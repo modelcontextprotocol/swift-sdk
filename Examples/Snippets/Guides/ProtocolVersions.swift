@@ -61,7 +61,7 @@ let automaticMode = Client.Configuration(protocolMode: .automatic)
 let handshakeMode = Client.Configuration(protocolMode: .handshake)
 
 /// `server/discover` only, starting at 2026-07-28: no fallback.
-let pinnedMode = Client.Configuration(protocolMode: .stateless(Version.v2026_07_28))
+let pinnedMode = Client.Configuration(protocolMode: .stateless(version: Version.v2026_07_28))
 // endsnippet
 
 // snippet: versions-client-connect

@@ -51,10 +51,10 @@ Client side (`Client.discoverOrInitialize`):
 1. Send `server/discover` with the stateless `_meta` envelope at the preferred version.
 2. Success: use the requested version if `supportedVersions` lists it. Otherwise `.automatic`
    uses the first listed version in `Version.stateless`, or falls back to `initialize` when there
-   is none; `.stateless(v)` throws -32022.
+   is none; `.stateless(version: v)` throws -32022.
 3. -32022: `.automatic` retries once with the first version in `data.supported` that is in
    `Version.stateless`, even when that version equals the requested one, then falls back to
-   `initialize` when `data.supported` is empty or lists a handshake revision. `.stateless(v)`
+   `initialize` when `data.supported` is empty or lists a handshake revision. `.stateless(version: v)`
    throws the error.
 4. With `.automatic`, any other JSON-RPC error from the server, an HTTP 400/404/405 refusal
    without a JSON-RPC error for the request (`HTTPStatusError.isSessionlessRefusal`), or no

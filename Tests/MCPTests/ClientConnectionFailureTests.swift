@@ -200,7 +200,7 @@ struct AutomaticConnectionFailureTests {
     @Test("A pinned revision is not retried with another on -32022")
     func pinnedRevisionIsNotRetried() async throws {
         let transport = ScriptedTransport()
-        let client = client(mode: .stateless(Version.v2026_07_28))
+        let client = client(mode: .stateless(version: Version.v2026_07_28))
         let connecting = Task { try await client.connect(transport: transport) }
         let discover = try await transport.message(1)
         try await transport.reply(
@@ -214,7 +214,7 @@ struct AutomaticConnectionFailureTests {
     @Test("A pinned revision the server does not list is not replaced")
     func pinnedRevisionIsNotReplaced() async throws {
         let transport = ScriptedTransport()
-        let client = client(mode: .stateless("2027-01-01"))
+        let client = client(mode: .stateless(version: "2027-01-01"))
         let connecting = Task { try await client.connect(transport: transport) }
         let discover = try await transport.message(1)
         try await transport.reply(
@@ -239,7 +239,7 @@ struct ClientConfigurationCodingTests {
     func decodesOldConfiguration() throws {
         let configuration = try JSONDecoder().decode(
             Client.Configuration.self, from: Data(#"{"strict":true}"#.utf8))
-        #expect(configuration.strict)
+        #expect(configuration.isStrict)
         #expect(configuration.protocolMode == .automatic)
         #expect(configuration.logLevel == nil)
         #expect(configuration.discoveryTimeout == .seconds(10))
@@ -249,7 +249,8 @@ struct ClientConfigurationCodingTests {
     func roundTrips() throws {
         for configuration in [
             Client.Configuration(protocolMode: .automatic, logLevel: .info, discoveryTimeout: nil),
-            Client.Configuration(strict: true, protocolMode: .stateless("2026-07-28"), discoveryTimeout: .seconds(2)),
+            Client.Configuration(
+                isStrict: true, protocolMode: .stateless(version: "2026-07-28"), discoveryTimeout: .seconds(2)),
         ] {
             let data = try JSONEncoder().encode(configuration)
             #expect(try JSONDecoder().decode(Client.Configuration.self, from: data) == configuration)

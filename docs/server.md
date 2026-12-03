@@ -644,7 +644,7 @@ func registerDeployTool(on server: Server) async {
             [
                 "confirm": .elicitation(
                     message: "Deploy to \(environment)?",
-                    requestedSchema: .init(properties: ["confirm": ["type": "boolean"]], required: ["confirm"]))
+                    requestedSchema: .init(properties: ["confirm": ["type": "boolean"]], requiredProperties: ["confirm"]))
             ],
             requestState: "build-1234")
     }
@@ -696,7 +696,7 @@ The same handler serves earlier clients. For a handshake client, the SDK fulfill
 - Batched requests are handled off the receive loop, so a batched call can wait for the client's answers.
 - `inputResponses` and `requestState` sent by a handshake client are not part of its protocol. The SDK drops them before the handler runs.
 
-At 2026-07-28 the client runs the rounds. The Swift client sends at most `Client.Configuration.multiRoundTrip.maxRounds` (10) retries.
+At 2026-07-28 the client runs the rounds. The Swift client sends at most `Client.Configuration.multiRoundTrip.maximumRounds` (10) retries.
 
 ### Client capabilities
 
@@ -893,7 +893,7 @@ func makeReportServer(tasks: TaskManager = TaskManager()) async -> Server {
             await task.setStatusMessage("Collecting data")
             let answer = try await task.elicit(
                 message: "Include drafts?",
-                requestedSchema: .init(properties: ["drafts": ["type": "boolean"]], required: ["drafts"]))
+                requestedSchema: .init(properties: ["drafts": ["type": "boolean"]], requiredProperties: ["drafts"]))
             try await task.reportProgress(1, total: 1)
             let drafts = answer.action == .accept && answer.content?["drafts"]?.boolValue == true
             return CallTool.Result(content: [.text(text: drafts ? "Report with drafts" : "Report")])
@@ -1206,7 +1206,7 @@ func registerCleanTool(on server: Server) async {
         guard let server else { throw MCPError.internalError("Server is gone") }
         let answer = try await server.requestElicitation(
             message: "Clean the workspace?",
-            requestedSchema: .init(properties: ["confirm": ["type": "boolean"]], required: ["confirm"]))
+            requestedSchema: .init(properties: ["confirm": ["type": "boolean"]], requiredProperties: ["confirm"]))
         let confirmed = answer.action == .accept && answer.content?["confirm"]?.boolValue == true
         return CallTool.Result(content: [.text(text: "\(confirmed)")])
     }

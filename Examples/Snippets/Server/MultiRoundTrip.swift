@@ -28,7 +28,7 @@ func registerDeployTool(on server: Server) async {
             [
                 "confirm": .elicitation(
                     message: "Deploy to \(environment)?",
-                    requestedSchema: .init(properties: ["confirm": ["type": "boolean"]], required: ["confirm"]))
+                    requestedSchema: .init(properties: ["confirm": ["type": "boolean"]], requiredProperties: ["confirm"]))
             ],
             requestState: "build-1234")
     }
@@ -112,7 +112,7 @@ func registerCleanTool(on server: Server) async {
         guard let server else { throw MCPError.internalError("Server is gone") }
         let answer = try await server.requestElicitation(
             message: "Clean the workspace?",
-            requestedSchema: .init(properties: ["confirm": ["type": "boolean"]], required: ["confirm"]))
+            requestedSchema: .init(properties: ["confirm": ["type": "boolean"]], requiredProperties: ["confirm"]))
         let confirmed = answer.action == .accept && answer.content?["confirm"]?.boolValue == true
         return CallTool.Result(content: [.text(text: "\(confirmed)")])
     }

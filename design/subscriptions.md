@@ -76,7 +76,7 @@ Stream end:
 
 | Trigger | Path | Client sees |
 |---|---|---|
-| `server.closeSubscriptions()` | event streams finish; handler returns; `handleRequest` sends the result, then `notifications/cancelled` for the listen id except on `StatelessHTTPServerTransport` | the result, then (stdio and other message streams) the cancellation; `Subscription.finished()` returns |
+| `server.closeSubscriptions()` | event streams finish; handler returns; `handleRequest` sends the result, then `notifications/cancelled` for the listen id except on `StatelessHTTPServerTransport` | the result, then (stdio and other message streams) the cancellation; `Subscription.waitUntilFinished()` returns |
 | `server.stop()` | as for `closeSubscriptions()`; `stop()` waits for those listen handlers before it cancels the other handlers and disconnects the transport | as for `closeSubscriptions()`, before the connection closes |
 | `notifications/cancelled` for the listen id | handler task cancelled; `for await` ends; `checkCancellation` throws | no result |
 | HTTP client closes the response | `StatelessHTTPServerTransport` SSE `onTermination(.cancelled)` → `abandon` yields `notifications/cancelled` for the internal id | stream closed by the client itself |
@@ -98,10 +98,10 @@ does it in `channelInactive`. The transport refuses a listen POST without `text/
 by default) and proxy timeouts. `HTTPClientTransport` also gives listen POSTs an idle timeout of
 one hour.
 
-### Client: `listen(_:)` and `Subscription`
+### Client: `listen(for:)` and `Subscription`
 
 ```swift
-let subscription = try await client.listen(.init(toolsListChanged: true))
+let subscription = try await client.listen(for: .init(toolsListChanged: true))
 // subscription.notifications is the honored filter
 await subscription.cancel()
 ```
@@ -120,7 +120,7 @@ await subscription.cancel()
   aborts the POST (`Transport.abandonRequest(_:)`, which returns `true` there) and sends no
   `notifications/cancelled`.
   On other transports it sends `notifications/cancelled`.
-- `Subscription.finished()` waits for the request: it returns on a graceful end and throws on
+- `Subscription.waitUntilFinished()` waits for the request: it returns on a graceful end and throws on
   failure or cancellation.
 
 ### Pitfall: waiting with a task group

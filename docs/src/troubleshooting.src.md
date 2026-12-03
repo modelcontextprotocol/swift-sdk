@@ -122,7 +122,7 @@ the request again without `requestState`. See [server.md](server.md#protecting-r
 | `Server is already initialized` | A second `initialize` reached the same `Server` on a connection or session. | Use one `Server` per session or connection. |
 | `Server is not initialized` | A `strict` server received a request before `initialize`. | Connect with `connect(transport:)`, which initializes. |
 | `<method> requires input; enable Configuration.multiRoundTrip or use send(_:)` | `callTool`, `getPrompt` or `readResource` received an input-required result while `multiRoundTrip.isEnabled` is `false`. | Enable it, or call `send(_:)` and run the rounds. |
-| `subscriptions/listen requires protocol version 2026-07-28 or later` | `Client.listen(_:)` on a handshake connection. | Register list-changed handlers instead; the server sends the notifications on the connection. |
+| `subscriptions/listen requires protocol version 2026-07-28 or later` | `Client.listen(for:)` on a handshake connection. | Register list-changed handlers instead; the server sends the notifications on the connection. |
 
 ### -32020 Header mismatch
 
@@ -177,7 +177,7 @@ handler answers -32601.
 | `StatefulHTTPServerTransport` | A request whose header names a stateless revision; the data lists `Version.handshake`. |
 
 `data.supported` lists the versions the server serves. A `.automatic` client
-retries with one of them, or falls back to `initialize`; a `.stateless(_:)`
+retries with one of them, or falls back to `initialize`; a `.stateless(version:)`
 client throws. Over HTTP, route requests with a
 stateless `MCP-Protocol-Version` to a `StatelessHTTPServerTransport`
 (`HTTPRequest.statelessProtocolVersion`). See
@@ -354,5 +354,5 @@ Other causes of requests that do not complete:
   `httpMaximumConnectionsPerHost` above the number of concurrent requests
   plus one.
 - Input-required rounds that carry only `requestState` are retried after
-  50 ms, doubling up to 250 ms. After `multiRoundTrip.maxRounds` (10) retries
+  50 ms, doubling up to 250 ms. After `multiRoundTrip.maximumRounds` (10) retries
   the call fails with -32603.

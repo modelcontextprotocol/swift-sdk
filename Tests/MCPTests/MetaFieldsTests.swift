@@ -389,11 +389,11 @@ struct MetaFieldsTests {
         MetaWireCase("ListTasks.Result") {
             ListTasks.Result(tasks: [], meta: $0)
         },
-        MetaWireCase("CreateElicitation.Parameters.FormParameters") {
-            CreateElicitation.Parameters.FormParameters(message: "Enter", meta: $0)
+        MetaWireCase("CreateElicitation.Parameters.Form") {
+            CreateElicitation.Parameters.Form(message: "Enter", meta: $0)
         },
-        MetaWireCase("CreateElicitation.Parameters.URLParameters") {
-            CreateElicitation.Parameters.URLParameters(
+        MetaWireCase("CreateElicitation.Parameters.URLMode") {
+            CreateElicitation.Parameters.URLMode(
                 message: "Auth",
                 url: "https://example.com",
                 elicitationID: "e1",

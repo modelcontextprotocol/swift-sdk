@@ -6,5 +6,5 @@ extension Client.Configuration {
     static let handshake = Client.Configuration(protocolMode: .handshake)
 
     /// Strict mode over the `initialize` handshake.
-    static let strictHandshake = Client.Configuration(strict: true, protocolMode: .handshake)
+    static let strictHandshake = Client.Configuration(isStrict: true, protocolMode: .handshake)
 }
