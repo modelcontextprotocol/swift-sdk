@@ -4237,8 +4237,10 @@ struct TaskLifecycleEdgeTests {
             signalEntered1.finish()
             for await _ in release1 { break }
         }
-        await store.onNextCAS { _, _ in
-            await finishSecondCASRan.set()
+        await store.onNextCAS { updated, _ in
+            if updated.id == rec1.id && updated.status == .failed {
+                await finishSecondCASRan.set()
+            }
         }
 
         let completeTask1 = Task {
@@ -4263,6 +4265,7 @@ struct TaskLifecycleEdgeTests {
         signalRelease1.finish()
         try await completeTask1.value
         await failTask1.value
+        #expect(await finishSecondCASRan.value)
 
         let rec1Sentinel = try #require(
             try await manager.create(
@@ -4277,7 +4280,6 @@ struct TaskLifecycleEdgeTests {
             }
             try await Task.sleep(for: .milliseconds(5))
         }
-        #expect(await finishSecondCASRan.value)
         let rec1Notifications = await observed.records.filter { $0.id == rec1.id && $0.status.isTerminal }
         #expect(rec1Notifications.count == 1)
         #expect(rec1Notifications.first?.status == TaskStatus.completed)
@@ -4331,6 +4333,46 @@ struct TaskLifecycleEdgeTests {
         let rec2Notifications = await observed.records.filter { $0.id == rec2.id && $0.status.isTerminal }
         #expect(rec2Notifications.count == 1)
         #expect(rec2Notifications.first?.status == TaskStatus.completed)
+
+        // Case 3 (F24): cancel() on a task not in `active` (shared store) must not cache `.cancelled`
+        // or emit a duplicate observer notification when another settlement already completed it.
+        let remote = TaskRecord(
+            id: "remote-task-f24",
+            owner: nil,
+            protocolVersion: Version.v2026_07_28,
+            method: CallTool.name,
+            createdAt: Date(),
+            timeToLive: .seconds(60),
+            pollInterval: .milliseconds(10)
+        )
+        try await store.insert(remote)
+        await store.onNextCAS { updated, _ in
+            if updated.id == remote.id {
+                // Simulate another manager completing the task before cancel's CAS runs.
+                var completed = remote
+                completed.status = .completed
+                completed.result = try Value(encoding: CallTool.Result(content: [.text("remote-done")]))
+                completed.lastUpdatedAt = Date()
+                try await store.update(completed)
+            }
+        }
+        let remoteCancelResult = try await manager.cancel(id: remote.id)
+        #expect(remoteCancelResult?.status == TaskStatus.completed)
+
+        let rec3Sentinel = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        await manager.setStatusMessage(rec3Sentinel.id, "flush-3")
+        let flush3Deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < flush3Deadline {
+            if await observed.records.contains(where: { $0.id == rec3Sentinel.id && $0.statusMessage == "flush-3" }) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let remoteNotifications = await observed.records.filter { $0.id == remote.id && $0.status.isTerminal }
+        #expect(remoteNotifications.isEmpty)
     }
 
     @Test("Server serveTaskPayload preserves input on submit conflict and serveCancelTask errors on cancel conflict")

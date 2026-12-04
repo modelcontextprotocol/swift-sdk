@@ -698,7 +698,7 @@ public actor TaskManager {
         Self.applyCancel(to: &record)
         record.lastUpdatedAt = Date()
         lifetimes.removeValue(forKey: key)?.finish()
-        active[key] = record
+        if active[key] != nil { active[key] = record }
         _ = recordMutation(for: key)
         let pending = exchanges.removeValue(forKey: key) ?? [:]
         for exchange in pending.values { exchange.slot.resolve(.failure(CancellationError())) }
