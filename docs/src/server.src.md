@@ -679,7 +679,8 @@ The check runs in the dispatcher before the handler (including when you replace 
 
 - for `initialize` at the handshake revisions, with `clientInfo` and `clientCapabilities` read from its parameters;
 - for every 2026-07-28 request, with the values from its `_meta`;
-- behind `StatelessHTTPServerTransport`, for every handshake request other than `initialize`, with `nil` client info and capabilities (the request has no session).
+- behind `StatelessHTTPServerTransport`, for every handshake request other than `initialize`, with `nil` client info and capabilities (the request has no session);
+- for any handshake request received before a session is initialized (such as `ping` or requests on a non-strict server), with `nil` client info and capabilities.
 
 It does not run for later requests of an initialized handshake session. Throw from it to refuse the request: an `MCPError` goes back as is, any other error as -32600.
 

@@ -541,7 +541,9 @@ public actor Server {
     ///   read from its parameters;
     /// - for every 2026-07-28 request, with the values from its `_meta`;
     /// - behind ``StatelessHTTPServerTransport``, for every handshake request other than
-    ///   `initialize`, with `nil` client info and capabilities (the request has no session).
+    ///   `initialize`, with `nil` client info and capabilities (the request has no session);
+    /// - for any handshake request received before a session is initialized (such as `ping` or
+    ///   requests on a non-strict server), with `nil` client info and capabilities.
     ///
     /// It does not run for later requests of an initialized handshake session.
     public typealias AdmissionCheck = @Sendable (HandlerContext) async throws -> Void

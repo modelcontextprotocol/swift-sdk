@@ -73,7 +73,8 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   `OAuthSigningKey` powers `.privateKeyJWT(clientID:privateKey:lifetime:)` alongside
   `.privateKeyJWT(clientID:assertionProvider:)`; `PrivateKeyJWTSigningAlgorithm` and
   `PrivateKeyJWTAssertionError` are removed; `OAuthProtectedResourceServerMetadata` is merged into
-  `OAuthProtectedResourceMetadata`; `AccessTokenProvider` returns `OAuthAccessToken?`;
+  `OAuthProtectedResourceMetadata` (`authorizationServers` is now `[String]?` instead of `[URL]`);
+  `AccessTokenProvider` returns `OAuthAccessToken?`;
   `OAuthAuthorizationDelegate.presentAuthorizationURL(_:redirectURI:)` receives `redirectURI`;
   `OAuthBearerChallenge.scope` becomes `scopes: Set<String>?`; and `OAuthAuthorizationError` is a
   struct with renamed codes (`protectedResourceMetadataDiscoveryFailed`,
@@ -87,8 +88,9 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
 - Extension points: `RequestStateCodec.seal(_:)` and `unseal(_:)` are `async throws`
   (`RequestStateProtection.unprotected`, `AESGCMRequestStateCodec.KeyError`), `SkillCatalog`
   methods take `context: Server.HandlerContext`, `TaskStore` adds pagination and conditional update
-  methods, and `serveTasks`/`serveSkills`/`serveAppResources`/`setSubscriptionAuthorizer` must be
-  called before `Server.start(transport:)` ([details](docs/migration.md#extension-points)).
+  methods, and `serveTasks(with:)` and `serveSkills(from:listsInResources:)` must be called before
+  `Server.start(transport:)` (`serveAppResources(_:listsInResources:)` stays callable at runtime)
+  ([details](docs/migration.md#extension-points)).
 - Defaulted initializer parameters moved after required parameters on `Tool`, `GetPrompt.Result`,
   `Initialize.Parameters`, `Resource.Content`, `UIResource`, `AppResourceContents`, `TaskSnapshot`,
   and `TaskRecord` ([details](docs/migration.md#parameter-order)).
@@ -180,6 +182,9 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   `initialize` for older servers. Servers serve both eras by default.
 - `Version.supported` lists 2026-07-28; `Version.handshake` lists the `initialize` revisions
   ([details](docs/migration.md#clients-connect-at-2026-07-28)).
+- `Response.id` (and its `Identifiable.ID` type) changed from `ID` to `ID?` so JSON `"id": null`
+  on unattributed error responses is distinct from `""`; unwrap `response.id` where non-optional
+  `ID` is expected ([details](docs/migration.md#responseid)).
 - Swift 6.1 tools are required.
 - The minimum platforms are macOS 15, Mac Catalyst 18, iOS 18, tvOS 18, watchOS 11 and
   visionOS 2 (were macOS 13, Mac Catalyst 16, iOS 16, tvOS 16, watchOS 9 and visionOS 1). For
@@ -204,8 +209,9 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 - A JSON-RPC response with `"id": null` and a `result` is refused, and `""` is no longer confused
   with `null` ([details](docs/migration.md#icon-themes-response-errors-and-task-equality)).
 - `Server.AdmissionCheck` runs before `initialize` (including custom `Initialize` handlers),
-  every 2026-07-28 request, and every sessionless handshake request behind
-  `StatelessHTTPServerTransport` ([details](docs/migration.md#admission-check)).
+  every 2026-07-28 request, every sessionless handshake request behind
+  `StatelessHTTPServerTransport`, and any handshake request received before a session is
+  initialized ([details](docs/migration.md#admission-check)).
 - `HTTPClientAuthorizer.didReceiveResponse(headers:for:)` receives the URL that answered (after
   redirects), not the initial request URL ([details](docs/migration.md#httpclientauthorizer)).
 - A -32042 error whose data cannot be represented by `urlElicitationRequired` now decodes as
@@ -396,7 +402,7 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   read, proactive renewal tries each token once, a failed client registration is tried again,
   `http://[::1]` counts as loopback, more private address forms are blocked, error descriptions
   redact URL userinfo, query, and fragment, and `private_key_jwt` signing uses `Int64`
-  `NumericDate`s and rejects non-finite lifetimes or dates.
+  `NumericDate`s with a positive `Duration` lifetime and rejects `Int64` overflow.
 - HTTP redirects: `HTTPClientTransport`, OAuth discovery/token requests, and `ServerCard.fetch`
   separate credentials from `URLSessionConfiguration.httpAdditionalHeaders` and keep them
   same-origin; on Linux `HTTPClientTransport` follows up to 20 redirects itself, preserving

@@ -610,8 +610,8 @@ public enum CreateSamplingMessage: Method {
 
         /// The tool choice mode. If omitted, defaults to `.auto`.
         ///
-        /// The initializers and decoding store `.auto` for an omitted mode,
-        /// so this is never `nil`.
+        /// The initializers and decoding store `.auto` for an omitted mode;
+        /// assigning `nil` omits the field on the wire, which has the same meaning.
         public var mode: Mode?
 
         /// Creates a tool choice.

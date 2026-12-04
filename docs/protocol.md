@@ -856,7 +856,7 @@ let configuration = OAuthConfiguration.enterpriseManaged(
 - Every 401 runs both steps again, unless the authorization server issued a refresh token. Without a refresh token, the authorizer also runs them before the token expires (`proactiveRefreshWindow`). ID-JAGs are not cached. Concurrent 401s run them once.
 - The exchange requires `issued_token_type` to be the ID-JAG type (`issuedTokenTypeMismatch` otherwise) and accepts the `token_type` `N_A`. Exchange and grant requests follow no redirects.
 
-`OAuthTokenExchange.exchange(_:tokenEndpoint:issuer:authentication:session:)` performs one RFC 8693 exchange for other uses, and `OAuthTokenExchange.discoverTokenEndpoint(forIssuer:session:)` discovers a token endpoint and checks it as `exchange` does: it refuses one that is not `https` (`insecureAuthorizationServerEndpoint`), has a fragment or no host (`invalidResourceURI`), or whose host is a private IP literal, or a loopback host while the issuer is not (`privateIPAddressBlocked`). `OAuthTokenExchange.TokenType` has the token type URIs.
+`OAuthTokenExchange.exchange(_:tokenEndpoint:authentication:issuer:session:)` performs one RFC 8693 exchange for other uses, and `OAuthTokenExchange.discoverTokenEndpoint(forIssuer:session:)` discovers a token endpoint and checks it as `exchange` does: it refuses one that is not `https` (`insecureAuthorizationServerEndpoint`), has a fragment or no host (`invalidResourceURI`), or whose host is a private IP literal, or a loopback host while the issuer is not (`privateIPAddressBlocked`). `OAuthTokenExchange.TokenType` has the token type URIs.
 
 #### Workload identity
 

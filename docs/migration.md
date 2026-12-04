@@ -6,8 +6,10 @@ This guide lists every public API change between 0.12.1 (`a0ae212`) and
 1.0.0: the changes that break source code, the changes in behavior and on the
 wire, and the new opt-in features. 1.0.0 also contains the fixes merged to
 `main` after 0.12.1, up to `234e412`
-([Fixes on `main` after 0.12.1](#fixes-on-main-after-0121)). From 1.0.0 on,
-only a major release breaks source compatibility
+([Fixes on `main` after 0.12.1](#fixes-on-main-after-0121)). If you are
+upgrading from a 1.0.0 prerelease build rather than 0.12.1, see the release
+notes for changes between prerelease builds and the final 1.0.0 API. From
+1.0.0 on, only a major release breaks source compatibility
 ([VERSIONING.md](../VERSIONING.md)). The
 [summary](#summary) lists every change with what to do, and
 [Breaking changes](#breaking-changes) shows the code before and after for
@@ -34,7 +36,7 @@ each change that breaks source code.
 | OAuth configuration | Grant factories (`.authorizationCode`, `.clientCredentials`, `.jwtBearer`, `.enterpriseManaged`); `TokenEndpointAuthentication.publicClient`/`.dynamicRegistration`/`.clientIDMetadataDocument`; `OAuthSigningKey`; `OAuthProtectedResourceMetadata`; `Duration` windows; `AccessTokenProvider` returns `OAuthAccessToken?`; `presentAuthorizationURL(_:redirectURI:)` | Build configurations with grant factories and update `TokenEndpointAuthentication` and delegate signatures |
 | `OAuthAuthorizationError` | Struct with `code` and detail properties; value-taking factories removed (unavailable); 3 codes renamed; `pkceS256Unavailable` removed; 12 new codes; URLs redacted | Build with `OAuthAuthorizationError(code:...)`, match static pattern members and read properties |
 | Durations | `TimeInterval` and `Int` millisecond APIs became Swift `Duration`; saved JSON config keys stay `...Ms` | Pass `Duration` values such as `.seconds(60)` or `.milliseconds(3000)` |
-| Extension points | `RequestStateCodec` is `async throws`; `SkillCatalog` methods take `context:`; `TaskStore` adds pagination and conditional update; `PrincipalResolver` shared; `serve*` before `start` | Update custom codecs, skill catalogs and task stores |
+| Extension points | `RequestStateCodec` is `async throws`; `SkillCatalog` methods take `context:`; `TaskStore` adds pagination and conditional update; `PrincipalResolver` shared; `serveTasks`/`serveSkills` before `start` | Update custom codecs, skill catalogs and task stores |
 | Parameter order | Defaulted parameters moved after required parameters on 8 initializers (`Tool`, `GetPrompt.Result`, `Initialize.Parameters`, `Resource.Content`, `UIResource`, `AppResourceContents`, `TaskSnapshot`, `TaskRecord`) | Reorder arguments to put defaulted parameters last |
 | API that is now internal | `OAuthURLValidator`, `PKCE`, `OAuthAuthorizationCodeFlow`, `OAuthTokenExpirySkew`, `OAuthWWWAuthenticateParsing`, `DefaultOAuthWWWAuthenticateParser`, `challengeParser:`, value-taking `OAuthAuthorizationError` factories, `InMemoryTransport.init(logger:)`, `Server.send(_ response:)`, `RequestHandle.init` | Use `HTTPAuthorizationChallenge.bearerChallenge`/`.dpopChallenge`, `InMemoryTransport.makePair()`, or return from handlers |
 | `Client.Capabilities.experimental` | `[String: String]?` became `[String: Value]?` | Pass `Value`s |
@@ -58,6 +60,7 @@ each change that breaks source code.
 | `Server.waitUntilFinished()` | Renamed from `waitUntilCompleted()` and now `async throws`; `Server.start` throws `alreadyConnected` / `connectionClosed` | Rename and add `try` |
 | `Client.withBatch` and `Client.Batch` | `@discardableResult withBatch(isolation:body:)`; `Client.Batch` is a `Sendable` struct whose `add(_:)` returns `RequestHandle` and throws `requestFinished` after return | Trailing-closure calls compile; rename `addRequest(_:)` to `add(_:)` and avoid escaping `Batch` |
 | `Server.cancelRequest(_:reason:)` | Removed (unavailable); `requestSampling`, `requestElicitation` and `listRoots` withdraw on task cancellation | Cancel the task awaiting the server-to-client request instead |
+| `Response.id` | `Response<M>.id` (and `Identifiable.ID`) changed from `ID` to `ID?` so JSON `"id": null` is distinct from `""` | Unwrap `response.id` where non-optional `ID` is expected |
 | Roots, sampling and logging | Deprecated by the specification (SEP-2577); `includeContext` `.thisServer`/`.allServers` deprecated (SEP-2596) | Plan the migration in [rough_edges.md](rough_edges.md#deprecated-by-the-specification) |
 | `Server` & `Client` protocol defaults | `Server` serves 2026-07-28 by default; `Client` connects with `.automatic` (`server/discover`, fallback to `initialize`); `Version.supported` lists 2026-07-28 | Opt out with `Version.handshake` / `.handshake` if needed |
 | Handlers & responses | Undecodable params fail with -32602; `HandlerContext` operations throw `requestFinished` after return; null-id `result` refused and `""` id distinct from `null`; `Server.start` keeps pre-registered handlers and answers `logging/setLevel` | Update tests checking -32603 or null IDs |
@@ -84,11 +87,11 @@ internalized initializers — the table notes the reason.
 | `Annotations.Audience` | `Role` | fix-it |
 | `BearerTokenValidationResult` | `BearerTokenValidator.Result` | fix-it |
 | `BearerTokenValidator.TokenValidator` / `tokenValidator:` | `BearerTokenValidator.TokenVerifier` / `tokenVerifier:` | fix-it |
-| `Bool`/`Int`/`Double`/`String.init?(_ value: Value, strict:)` | `value.boolValue` / `.intValue` / `.doubleValue` / `.stringValue` | message |
+| `Bool`/`Int`/`Double`/`String.init?(_ value: Value, strict:)` | `value.boolValue` / `.intValue` / `.numberValue` (or `.doubleValue`) / `.stringValue` | message |
 | `CancelledNotification.Parameters.requestId` | `requestID` | fix-it |
 | `Client.Batch.addRequest(_:)` | `add(_:)` (returns `RequestHandle`) | message |
 | `Client.Capabilities.Elicitation.URL` | `URLMode` | fix-it |
-| `Client.Configuration.init(strict:)` | `init(isStrict:...)` (`isStrict` property) | fix-it |
+| `Client.Configuration` / `Server.Configuration` `init(strict:)` / `.strict` | `init(isStrict:...)` / `.isStrict` | fix-it (`init`); none: shares name with `static .strict` (property) |
 | `Client.Info` / `Server.Info` | `Implementation` | fix-it |
 | `Client.complete(promptName:...context:)` / `complete(resourceURI:...context:)` | `complete(...resolvedArguments:)` returning `Complete.Result` | message |
 | `Client.name` / `.title` / `.version` | `client.info.name` / `.title` / `.version` | message |
@@ -103,7 +106,7 @@ internalized initializers — the table notes the reason.
 | `ElicitationCompleteNotification.Parameters.elicitationId` | `elicitationID` | fix-it |
 | `HTTPClientAuthorizer.maxAuthorizationAttempts` | `maximumAuthorizationAttempts` | fix-it |
 | `HTTPClientTransport.sseInitializationTimeout` | `sessionIDWaitTimeout: Duration` | message |
-| `HTTPClientTransport.streaming` | `opensStandaloneStream` | none: parameter rename |
+| `HTTPClientTransport.init(...streaming:...)` | `opensStandaloneStream` | message |
 | `HTTPClientTransport.updateNegotiatedProtocolVersion(_:)` | `didNegotiate(protocolVersion:)` | fix-it |
 | `HTTPRequest.header(_:)` | `value(forHeader:)` | fix-it |
 | `HTTPValidationContext.httpMethod` / `.isInitializationRequest` | `method` / `isInitializeRequest` | fix-it |
@@ -112,7 +115,8 @@ internalized initializers — the table notes the reason.
 | `InMemoryTokenStorage` | `InMemoryOAuthTokenStorage` | fix-it |
 | `InMemoryTransport.createConnectedPair(logger:)` | `InMemoryTransport.makePair(logger:)` (synchronous) | fix-it |
 | `Metadata.init(progressToken:additionalFields:)` | `init(progressToken:fields:)` | fix-it |
-| `NetworkTransport.ReconnectionConfiguration.default` / `maxAttempts` / `enabled` | `.enabled` / `maximumAttempts` / `isEnabled` | fix-it |
+| `NetworkTransport.ReconnectionConfiguration.default` / `maxAttempts` / `init(enabled:...)` | `.enabled` / `maximumAttempts` / `init(isEnabled:...)` | fix-it |
+| `NetworkTransport.ReconnectionConfiguration.enabled` | `isEnabled` | none: shares name with `static .enabled` |
 | `NetworkTransport.ReconnectionConfiguration.backoffDelay(for:)` | `backoffDelay(forAttempt:) -> Duration` | message |
 | `OAuthAccessToken.isExpired(now:skewSeconds:)` | `isExpired(at:skew: Duration)` | message |
 | `OAuthAuthorizationError.metadataDiscoveryFailed` | `protectedResourceMetadataDiscoveryFailed` | fix-it |
@@ -123,7 +127,7 @@ internalized initializers — the table notes the reason.
 | `OAuthConfiguration.EndpointOverrides.none` / `.authorizationServerURL` | `.discovered` / `.authorizationServer` | fix-it |
 | `OAuthConfiguration.RetryPolicy.maxAuthorizationAttempts` / `maxScopeUpgradeAttempts` | `maximumAuthorizationAttempts` / `maximumScopeUpgradeAttempts` | fix-it |
 | `OAuthConfiguration.proactiveRefreshWindowSeconds` | `proactiveRefreshWindow: Duration` | message |
-| `OAuthProtectedResourceServerMetadata` | `OAuthProtectedResourceMetadata` | fix-it |
+| `OAuthProtectedResourceServerMetadata` | `OAuthProtectedResourceMetadata` (`authorizationServers: [String]?`) | fix-it + message |
 | `ProgressToken.integer(_:)` / `.unique()` | `.number(_:)` / `.random` | fix-it / message |
 | `Prompt.Argument.required` | `isRequired: Bool` | message |
 | `ProtectedResourceMetadataValidator` | `ProtectedResourceMetadataResponder` | fix-it |
@@ -745,9 +749,11 @@ func responseBody(_ response: HTTPResponse) -> Data? {
 
 - `Server.AdmissionCheck` is `@Sendable (Server.HandlerContext) async throws -> Void`.
 - It runs in the dispatcher before the handler (including custom `Initialize`
-  handlers) for `initialize`, every 2026-07-28 request, and every sessionless
-  handshake request behind `StatelessHTTPServerTransport`. It does not re-run
-  for subsequent requests of an initialized handshake session.
+  handlers) for `initialize`, every 2026-07-28 request, every sessionless
+  handshake request behind `StatelessHTTPServerTransport`, and any handshake
+  request received before a session is initialized (such as `ping` or requests
+  on a non-strict server). It does not re-run for subsequent requests of an
+  initialized handshake session.
 - Throwing an `MCPError` sends that error as is; any other error maps to
   `-32600` (`invalidRequest`).
 
@@ -800,24 +806,23 @@ grant-specific factories and typed values:
   to the issuer when known) or `.privateKeyJWT(clientID:assertionProvider:)`
   (`ClientAssertionProvider` receiving `ClientAssertionContext` with `issuer`).
   `PrivateKeyJWTSigningAlgorithm` (unavailable tombstone) and
-  `PrivateKeyJWTAssertionError` are removed; `DPoP.init(privateKey:)` takes a
-  signing key directly (use `DPoP.ephemeral()` for a fresh software key).
+  `PrivateKeyJWTAssertionError` are removed; `DPoP.init(key:)` takes any
+  `OAuthSigningKey` directly and `DPoP.init(privateKey:)` takes a
+  `P256.Signing.PrivateKey` (use `DPoP.ephemeral()` for a fresh software key).
 - **Protected resource metadata**: `OAuthProtectedResourceServerMetadata` is
-  merged into `OAuthProtectedResourceMetadata` (fix-it tombstone) with RFC 9728
-  §2 fields.
+  merged into `OAuthProtectedResourceMetadata` (fix-it tombstone with message)
+  with RFC 9728 §2 fields; `authorizationServers` changed from `[URL]` to
+  `[String]?`.
 - **Tokens and providers**: `OAuthAccessToken` adds `Hashable`, explicit
   `CodingKeys`, `keyThumbprint`, a defaulted `init(value:...)`, case-insensitive
   `tokenType: OAuthAccessToken.TokenType` (`.bearer`, `.dpop`), and
   `isExpired(at:skew: Duration)`. `AccessTokenProvider` now returns
   `OAuthAccessToken?` (enabling proactive refresh) and receives
   `AccessTokenProviderContext` with `challengedScopes: Set<String>?`.
-- **Delegate, challenges and token exchange**:
+- **Delegate and challenges**:
   `OAuthAuthorizationDelegate.presentAuthorizationURL(_:redirectURI:)` now
-  receives `redirectURI: URL`. `OAuthBearerChallenge.scope` is replaced by
-  `scopes: Set<String>?`. `OAuthTokenExchange.TokenType` is an open struct,
-  `Response.tokenType` is `OAuthAccessToken.TokenType`, `scopes` is
-  `Set<String>?`, and `discoverTokenEndpoint(forIssuer:session:)` replaces
-  `tokenEndpoint(issuer:session:urlValidator:)`.
+  receives `redirectURI: URL`, and `OAuthBearerChallenge.scope` is replaced by
+  `scopes: Set<String>?`.
 - **Renamed configuration members**: `EndpointOverrides.none` → `.discovered`,
   `authorizationServerURL` → `authorizationServer`, `RetryPolicy`
   `maxAuthorizationAttempts`/`maxScopeUpgradeAttempts` → `maximum...`, and
@@ -954,9 +959,11 @@ whole-millisecond `...Ms` JSON keys (`discoveryTimeoutMs`, `ttlMs`,
 - **`PrincipalResolver`**: Shared async struct
   (`PrincipalResolver { context in ... }`) used by both
   `RequestStateProtection` and `TaskManager`.
-- **Registration order**: Call `serveTasks(with:)`, `serveSkills(from:listsInResources:)`,
-  `serveAppResources(_:listsInResources:)`, and `setSubscriptionAuthorizer(_:)`
-  before `Server.start(transport:)`.
+- **Registration order**: Call `serveTasks(with:)` and
+  `serveSkills(from:listsInResources:)` before `Server.start(transport:)`
+  (calling either after start traps with a precondition).
+  `serveAppResources(_:listsInResources:)` stays callable at runtime to replace
+  views while the server is running.
 
 ### Parameter order
 
@@ -1540,6 +1547,17 @@ public func withBatch<R: Sendable>(
   Calling `add(_:)` after `withBatch` returns now throws
   `MCPError.requestFinished`.
 
+### `Response.id`
+
+`Response<M>.id` (and its `Identifiable.ID` associated type) changed from `ID`
+to `ID?` so unattributed JSON-RPC error responses carrying `"id": null` are
+represented as `nil` rather than colliding with the empty-string ID `""`.
+
+- Unwrap `response.id` where a non-optional `ID` is expected.
+- `Response(id:result:)` still requires a non-optional `ID` for success
+  responses, while `Response(id:error:)` and
+  `Response(id:result:)` (taking `Swift.Result`) accept `ID?`.
+
 ### Platforms
 
 The minimum platforms are the releases of the macOS 15 year
@@ -1706,8 +1724,9 @@ or `type/subtype` made of RFC 2045 tokens (RFC 2397 §3), so prose such as
   `requestSampling`, `requestElicitation`, and `listRoots` send without a
   related request.
 - `Server.AdmissionCheck` runs for `initialize` (including custom `Initialize`
-  handlers), every 2026-07-28 request, and every sessionless handshake request
-  behind `StatelessHTTPServerTransport`.
+  handlers), every 2026-07-28 request, every sessionless handshake request
+  behind `StatelessHTTPServerTransport`, and any handshake request received
+  before a session is initialized.
 - Explicit `false` capability and protocol flags re-encode as absent (`{}`).
 - A server whose `protocolVersions` lists no handshake revision answers
   `initialize`, and every request without a stateless `_meta`, with -32022.
@@ -2128,8 +2147,8 @@ counter `0` is rejected with HTTP 400.
 - normalize DPoP nonce storage keys by origin (ASCII-lowercased `encodedHost`
   with default ports `443` and `80` omitted);
 - compute `private_key_jwt` `iat` and `exp` claims as `Int64` `NumericDate`s
-  (safe past 2038 on 32-bit platforms) and reject non-finite or out-of-range
-  dates and lifetimes.
+  (safe past 2038 on 32-bit platforms) with a positive `Duration` lifetime,
+  rejecting dates or expirations that overflow `Int64`.
 
 ### Package
 
@@ -2165,9 +2184,10 @@ These commits on `main` (`a0ae212..234e412`) are part of 1.0.0:
   (#300).
 - Every character of a PKCE code verifier is equally likely; the first
   character of the alphabet was slightly more likely (#303).
-- The default `authorizationRedirectURI`, a random loopback port, documents
-  that the port is not bound until the callback server starts; prefer a
-  fixed port or a custom URL scheme in production (#302).
+- The default `authorizationRedirectURI`, a random loopback port, documented
+  that the port was not bound until the callback server started (#302); 1.0.0
+  removes the default and requires an explicit `redirectURI` on
+  `OAuthConfiguration.authorizationCode(authentication:redirectURI:delegate:)`.
 - `WWW-Authenticate` header parsing unescapes every quoted pair in a quoted
   parameter value (`\X` is `X`, RFC 7230 §3.2.6); the previous release
   unescaped only `\"`, so `\\` stayed two characters (#305).

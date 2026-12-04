@@ -573,7 +573,7 @@ and Go SDKs:
 - **Version string comparisons at call sites.** Replaced by `ProtocolProfile` flags, so a new
   revision changes one initializer.
 - **`Version.latestHandshake = supported.max()`.** The base code did this. It would have switched every
-  `initialize` to 2026-07-28 when that revision was added to `supported`. `latest` is now a
+  `initialize` to 2026-07-28 when that revision was added to `supported`. `latestHandshake` is now a
   constant, and stateless revisions live in their own list.
 - **Passing the request context via a `@TaskLocal` (`Server.currentHandlerContext`).** Rejected
   for 1.0: a task-local is invisible in the handler signature, silently drops to `nil` across

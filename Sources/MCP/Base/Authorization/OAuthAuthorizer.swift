@@ -196,8 +196,7 @@ extension HTTPClientAuthorizer {
 /// Pass an instance to `HTTPClientTransport(authorizer:)` to enable automatic authorization:
 ///
 /// ```swift
-/// let config = OAuthConfiguration(
-///     grantType: .clientCredentials,
+/// let config = OAuthConfiguration.clientCredentials(
 ///     authentication: .clientSecretBasic(clientID: "my-app", clientSecret: "s3cr3t")
 /// )
 /// let authorizer = OAuthAuthorizer(configuration: config)
