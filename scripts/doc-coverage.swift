@@ -1,19 +1,31 @@
-// Checks that every public declaration of the MCP module has a doc comment.
+// Checks that every public declaration of the MCP module has a doc comment and
+// that no available public name or parameter label starts with an underscore.
 //
-//   swift scripts/doc-coverage.swift          list undocumented declarations; fail if any
+//   swift scripts/doc-coverage.swift               list violations; fail if any
+//   swift scripts/doc-coverage.swift --self-test   run inline fixture tests
 //
-// A declaration is `public` or `open` in Sources/MCP, or a `case` of a public
-// enum: a case takes no access modifier, it has the access of its enum. Cases
-// of `private`, `internal` or `package` enums (`CodingKeys`) are not checked,
-// nor the cases of `switch` statements. Exempt are the members that
-// conformances define and DocC documents from the protocol: Codable,
-// Equatable, Hashable and RawRepresentable members, literal initializers,
-// descriptions, `AsyncSequence` plumbing, and the `name` and `Parameters` /
-// `Result` of `Method` and `Notification` types.
+// A declaration is `public` or `open` in Sources/MCP, a `case` of a public
+// enum, or a requirement of a public protocol: cases and protocol requirements
+// take no access modifier and inherit the access of their enclosing type.
+// Cases of `private`, `internal` or `package` enums (`CodingKeys`) and members
+// of non-public protocols are not checked, nor are the cases of `switch`
+// statements. Exempt from doc comments are the members that conformances
+// define and DocC documents from the protocol: Codable, Equatable, Hashable
+// and RawRepresentable members, literal initializers, descriptions,
+// `AsyncSequence` plumbing, and the `name` and `Parameters` / `Result` of
+// `Method` and `Notification` types.
 //
-// The scan reads lines, not a syntax tree: it finds enum bodies by counting
-// braces outside string literals and comments, and skips the lines of
-// multi-line string literals.
+// Underscored public names (`public var _meta`, `public func _helper`) and
+// underscored argument labels (`init(_meta: ...)`) are rejected because the
+// symbol graph extractor (and DocC) omits underscored declarations, and Swift
+// API Design Guidelines reserve `_` prefixes for implementation details.
+// Exempt from the underscore check are enum case labels, `@available(*,
+// unavailable)` tombstones, `@_` attributes, bare `_` unlabeled parameters,
+// and non-public declarations.
+//
+// The scan reads lines, not a syntax tree: it finds enum and protocol bodies
+// by counting braces outside string literals and comments, and skips the lines
+// of multi-line string literals.
 
 import Foundation
 
@@ -22,13 +34,33 @@ let sources = root.appendingPathComponent("Sources/MCP")
 
 let declaration = try NSRegularExpression(
     pattern: #"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:public|open)\s+(?:(?:static|final|override|nonisolated|mutating|indirect|convenience|required|private\(set\)|internal\(set\))\s+)*(func|var|let|init|subscript|enum|struct|class|actor|protocol|typealias)\b"#)
+let protocolRequirement = try NSRegularExpression(
+    pattern: #"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:static|nonisolated|mutating|optional)\s+)*(func|var|let|init|subscript|associatedtype|typealias)\b"#)
 let exempt = try NSRegularExpression(
     pattern: #"init\(from decoder|func encode\(to encoder|static func (==|~=|<)|func hash\(into|var (description|debugDescription|errorDescription|failureReason|recoverySuggestion)\b|let rawValue|init\((rawValue|stringLiteral|integerLiteral|floatLiteral|booleanLiteral|nilLiteral|arrayLiteral|dictionaryLiteral|stringInterpolation|unicodeScalarLiteral|extendedGraphemeClusterLiteral)\b|func makeAsyncIterator|func next\(\)|typealias (Element|AsyncIterator|RawValue|Parameters|Result|ArrayLiteralElement|Key|Value|StringLiteralType|IntegerLiteralType)\b|static let name(: String)? ="#)
-/// An enum declaration; group 1 is its access modifier, if any.
-let enumDeclaration = try NSRegularExpression(
-    pattern: #"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(public|open|package|internal|fileprivate|private)\s+)?(?:indirect\s+)?enum\s+\w"#)
-/// String literals, raw (`#"…"#`) or not, so that the braces in them are not counted.
+/// A type declaration (`enum`, `protocol`, `struct`, `class`, `actor`);
+/// group 1 is the access modifier (if any), group 2 is the keyword.
+let typeDeclaration = try NSRegularExpression(
+    pattern: #"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(public|open|package|internal|fileprivate|private)\s+)?(?:(?:final|indirect|nonisolated)\s+)*(enum|protocol|struct|class|actor)\s+\w"#)
+/// Captures the declared name of a public/open declaration (group 1) or protocol requirement.
+let publicDeclaredName = try NSRegularExpression(
+    pattern: #"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:public|open)\s+(?:(?:static|final|override|nonisolated|mutating|indirect|convenience|required|private\(set\)|internal\(set\))\s+)*(?:func|var|let|enum|struct|class|actor|protocol|typealias)\s+(`?[A-Za-z_]\w*`?)"#)
+let protocolDeclaredName = try NSRegularExpression(
+    pattern: #"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:static|nonisolated|mutating|optional)\s+)*(?:func|var|let|associatedtype|typealias)\s+(`?[A-Za-z_]\w*`?)"#)
+/// Matches an argument label starting with `_` followed by a word character
+/// inside a parameter list: `(_meta:`, `, _meta:`, `(_meta x:`, `, _meta x:`.
+/// A bare `_` followed by space (`_ x: Int`) does NOT match.
+let underscoredLabel = try NSRegularExpression(
+    pattern: #"(?:^|,)\s*(_[A-Za-z0-9_]+)(?:\s+[A-Za-z_]\w*)?\s*:"#)
+/// String literals, raw (`#"…"#`) or not, so that braces and tokens in them are ignored.
 let stringLiteral = try NSRegularExpression(pattern: ##"#"(?:[^"]|"(?!#))*"#|"(?:[^"\\]|\\.)*""##)
+
+enum ScopeKind {
+    case publicEnum
+    case publicProtocol
+    case nonPublicType
+    case other
+}
 
 func matches(_ regex: NSRegularExpression, _ line: String) -> Bool {
     regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
@@ -60,70 +92,403 @@ func attributeStart(endingAt end: Int, in lines: [String]) -> Int? {
     return nil
 }
 
-/// Whether the declaration on line `index` has a doc comment above it,
-/// past its attributes.
-func isDocumented(_ index: Int, in lines: [String]) -> Bool {
+/// Returns the contiguous attribute block lines directly above line `index`
+/// (plus any inline attributes on line `index` itself), and the index of the
+/// line immediately above those attributes.
+func attributeBlock(for index: Int, in lines: [String]) -> (attributesText: String, aboveIndex: Int) {
     var previous = index - 1
+    var attrLines: [String] = []
     while previous >= 0 {
         let text = lines[previous].trimmingCharacters(in: .whitespaces)
         if text.hasPrefix("@") {
+            attrLines.append(text)
             previous -= 1
         } else if let start = attributeStart(endingAt: previous, in: lines) {
+            for k in start...previous {
+                attrLines.append(lines[k].trimmingCharacters(in: .whitespaces))
+            }
             previous = start - 1
         } else {
             break
         }
     }
+    attrLines.append(lines[index].trimmingCharacters(in: .whitespaces))
+    return (attrLines.joined(separator: " "), previous)
+}
+
+/// Whether the declaration on line `index` has a doc comment above it,
+/// past its attributes.
+func isDocumented(_ index: Int, in lines: [String]) -> Bool {
+    let (_, previous) = attributeBlock(for: index, in: lines)
     let above = previous >= 0 ? lines[previous].trimmingCharacters(in: .whitespaces) : ""
     return above.hasPrefix("///") || above.hasSuffix("*/")
 }
 
-var undocumented: [String] = []
-let files = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)!
-    .compactMap { $0 as? URL }
-    .filter { $0.pathExtension == "swift" }
-    .sorted { $0.path < $1.path }
-for file in files {
-    let lines = try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n")
-    let path = file.path.replacingOccurrences(of: root.path + "/", with: "")
-    // One entry per open brace: whether it opens the body of a public enum.
-    var scopes: [Bool] = []
-    // Whether the next brace opens the body of a public enum just declared.
-    var enumBody: Bool?
+/// Whether the declaration on line `index` is marked `@available(*, unavailable, ...)`.
+func isUnavailable(_ index: Int, in lines: [String]) -> Bool {
+    let (attrs, _) = attributeBlock(for: index, in: lines)
+    return attrs.range(
+        of: #"@available\(\s*\*,\s*unavailable\b"#, options: .regularExpression) != nil
+}
+
+/// Joins the declaration starting at `index` across continuation lines until
+/// its top-level parameter list `(...)` closes (if it has one).
+func joinedSignature(startingAt index: Int, in lines: [String]) -> String {
+    var parts: [String] = []
+    var depth = 0
+    var seenOpenParen = false
+    for i in index..<min(lines.count, index + 40) {
+        let piece = code(lines[i])
+        parts.append(piece)
+        for ch in piece {
+            if ch == "(" {
+                depth += 1
+                seenOpenParen = true
+            } else if ch == ")" {
+                depth -= 1
+            } else if ch == "{" && depth == 0 {
+                return parts.joined(separator: " ")
+            }
+        }
+        if seenOpenParen && depth <= 0 {
+            break
+        }
+        if !seenOpenParen {
+            // Stop if no parameter list opens on the declaration line or the next line.
+            let trimmed = piece.trimmingCharacters(in: .whitespaces)
+            if !trimmed.hasSuffix(",") && !trimmed.hasSuffix(">") && i > index {
+                break
+            }
+            if !trimmed.contains("func ") && !trimmed.contains("init") && !trimmed.contains("subscript") {
+                break
+            }
+        }
+    }
+    return parts.joined(separator: " ")
+}
+
+/// Extracts the text inside the first balanced `(...)` after the declaration
+/// keyword (`func`, `init`, `subscript`), ignoring `@attribute(...)` and `private(set)`.
+func parameterListText(in signature: String) -> String? {
+    guard let kwRange = signature.range(
+        of: #"\b(func\s+[^(\s<]+(?:\s*<[^>]*>)?|init[?!]?(?:\s*<[^>]*>)?|subscript(?:\s*<[^>]*>)?)\s*\("#,
+        options: .regularExpression)
+    else { return nil }
+    var i = kwRange.upperBound
+    var depth = 1
+    let start = i
+    while i < signature.endIndex && depth > 0 {
+        let ch = signature[i]
+        if ch == "(" { depth += 1 }
+        else if ch == ")" {
+            depth -= 1
+            if depth == 0 { return String(signature[start..<i]) }
+        }
+        i = signature.index(after: i)
+    }
+    return nil
+}
+
+/// Splits top-level comma-separated parameters from `paramList` (ignoring commas
+/// inside nested `(...)`, `[...]`, `<...>`) and returns whether any parameter's
+/// external argument label starts with `_` followed by a word character.
+func hasUnderscoredLabel(in paramList: String) -> Bool {
+    var depth = 0
+    var current = ""
+    var items: [String] = []
+    for ch in paramList {
+        if ch == "(" || ch == "[" || ch == "<" { depth += 1 }
+        else if ch == ")" || ch == "]" || ch == ">" { depth -= 1 }
+        if ch == "," && depth == 0 {
+            items.append(current)
+            current = ""
+        } else {
+            current.append(ch)
+        }
+    }
+    if !current.trimmingCharacters(in: .whitespaces).isEmpty {
+        items.append(current)
+    }
+    for item in items {
+        if matches(underscoredLabel, item) {
+            return true
+        }
+    }
+    return false
+}
+
+/// Scans `text` (at `path`) and returns all doc-coverage and underscore violations.
+func violations(in text: String, path: String) -> [String] {
+    let lines = text.components(separatedBy: "\n")
+    var results: [String] = []
+    // One entry per open brace.
+    var scopes: [ScopeKind] = []
+    // The scope kind of the next `{` opened by a type declaration.
+    var pendingScope: ScopeKind?
     var inMultilineString = false
+    var inBlockComment = false
+
     for (index, line) in lines.enumerated() {
+        if inBlockComment {
+            if line.contains("*/") { inBlockComment = false }
+            continue
+        }
+        let trimmedLine = line.trimmingCharacters(in: .whitespaces)
+        if trimmedLine.hasPrefix("/*") && !trimmedLine.contains("*/") {
+            inBlockComment = true
+            continue
+        }
         if line.components(separatedBy: "\"\"\"").count % 2 == 0 {
             inMultilineString.toggle()
             continue
         }
         if inMultilineString { continue }
-        let text = code(line)
+
+        let stripped = code(line)
+        let trimmedCode = stripped.trimmingCharacters(in: .whitespaces)
+        let insideNonPublic = scopes.contains(.nonPublicType)
+
         let isPublicCase =
-            scopes.last == true && text.trimmingCharacters(in: .whitespaces).hasPrefix("case ")
-        if (isPublicCase || matches(declaration, line)) && !matches(exempt, line)
+            !insideNonPublic && scopes.last == .publicEnum && trimmedCode.hasPrefix("case ")
+        let isPublicProtocolReq =
+            !insideNonPublic && scopes.last == .publicProtocol && matches(protocolRequirement, stripped)
+        let isPublicDecl = !insideNonPublic && matches(declaration, stripped)
+
+        if (isPublicCase || isPublicProtocolReq || isPublicDecl)
+            && !matches(exempt, stripped)
             && !isDocumented(index, in: lines)
         {
-            undocumented.append("\(path):\(index + 1): \(line.trimmingCharacters(in: .whitespaces))")
+            results.append("\(path):\(index + 1): \(trimmedLine)")
         }
-        if let match = enumDeclaration.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) {
-            let access = Range(match.range(at: 1), in: text).map { String(text[$0]) }
-            enumBody = access == "public" || access == "open"
+
+        // Check underscored public/open names and argument labels (exempting enum cases and unavailable tombstones).
+        if (isPublicDecl || isPublicProtocolReq) && !isPublicCase && !isUnavailable(index, in: lines) {
+            let nameRegex = isPublicDecl ? publicDeclaredName : protocolDeclaredName
+            var badUnderscore = false
+            if let m = nameRegex.firstMatch(in: stripped, range: NSRange(stripped.startIndex..., in: stripped)),
+                let r = Range(m.range(at: 1), in: stripped)
+            {
+                let name = String(stripped[r]).trimmingCharacters(in: CharacterSet(charactersIn: "`"))
+                if name.hasPrefix("_") && name.count > 1 {
+                    badUnderscore = true
+                }
+            }
+            if !badUnderscore {
+                let sig = joinedSignature(startingAt: index, in: lines)
+                if let params = parameterListText(in: sig), hasUnderscoredLabel(in: params) {
+                    badUnderscore = true
+                }
+            }
+            if badUnderscore {
+                results.append(
+                    "\(path):\(index + 1): public name or label starts with \"_\": \(trimmedLine)")
+            }
         }
-        for character in text {
+
+        if let match = typeDeclaration.firstMatch(
+            in: stripped, range: NSRange(stripped.startIndex..., in: stripped))
+        {
+            let access = Range(match.range(at: 1), in: stripped).map { String(stripped[$0]) }
+            let kind = Range(match.range(at: 2), in: stripped).map { String(stripped[$0]) }
+            let isPublicAccess = access == "public" || access == "open"
+            if !isPublicAccess {
+                pendingScope = .nonPublicType
+            } else if kind == "enum" {
+                pendingScope = .publicEnum
+            } else if kind == "protocol" {
+                pendingScope = .publicProtocol
+            } else {
+                pendingScope = .other
+            }
+        }
+
+        for character in stripped {
             if character == "{" {
-                scopes.append(enumBody ?? false)
-                enumBody = nil
+                scopes.append(pendingScope ?? .other)
+                pendingScope = nil
             } else if character == "}" {
                 _ = scopes.popLast()
             }
         }
     }
+    return results
 }
 
-if undocumented.isEmpty {
+func runSelfTest() -> Bool {
+    struct Fixture {
+        let name: String
+        let source: String
+        let expected: [String]
+    }
+
+    let fixtures: [Fixture] = [
+        Fixture(
+            name: "documented and undocumented protocol requirements",
+            source: """
+                /// A service.
+                public protocol Service {
+                    /// Runs the service.
+                    func run() async throws
+                    func stop()
+                    associatedtype Item
+                    /// A requirement with an attribute.
+                    @MainActor
+                    func update()
+                    @discardableResult
+                    func refresh() -> Bool
+                }
+                """,
+            expected: [
+                "fixture.swift:5: func stop()",
+                "fixture.swift:6: associatedtype Item",
+                "fixture.swift:11: func refresh() -> Bool",
+            ]
+        ),
+        Fixture(
+            name: "underscored public property",
+            source: """
+                /// A box.
+                public struct Box {
+                    /// Metadata.
+                    public var _meta: String?
+                }
+                """,
+            expected: [
+                "fixture.swift:4: public name or label starts with \"_\": public var _meta: String?"
+            ]
+        ),
+        Fixture(
+            name: "multi-line initializer with underscored label",
+            source: """
+                /// A box.
+                public struct Box {
+                    /// Creates a box.
+                    public init(
+                        name: String,
+                        _meta: String? = nil
+                    ) {}
+                }
+                """,
+            expected: [
+                "fixture.swift:4: public name or label starts with \"_\": public init("
+            ]
+        ),
+        Fixture(
+            name: "enum case with underscored label is exempt",
+            source: """
+                /// A block.
+                public enum Block {
+                    /// Text.
+                    case text(_ text: String, _meta: String?)
+                }
+                """,
+            expected: []
+        ),
+        Fixture(
+            name: "unavailable tombstone with underscore is exempt",
+            source: """
+                /// A box.
+                public struct Box {
+                    /// Renamed to meta.
+                    @available(*, unavailable, renamed: "meta")
+                    public var _meta: String? { fatalError() }
+
+                    /// Renamed.
+                    @available(
+                        *, unavailable,
+                        message: "Use init(meta:)"
+                    )
+                    public init(_meta: String? = nil) { fatalError() }
+                }
+                """,
+            expected: []
+        ),
+        Fixture(
+            name: "unlabeled parameter _ x: Int is allowed",
+            source: """
+                /// A helper.
+                public struct Helper {
+                    /// Computes something.
+                    public func f(_ x: Int, _ y: String) -> Int { x }
+                }
+                """,
+            expected: []
+        ),
+        Fixture(
+            name: "underscore in string literal or comment is ignored",
+            source: """
+                /// A helper.
+                public struct Helper {
+                    /// Wire key is `_meta`.
+                    public static let key = "_meta"
+                    // public var _meta: String?
+                    /// Doc.
+                    public func run(name: String = "_meta") {}
+                }
+                """,
+            expected: []
+        ),
+        Fixture(
+            name: "protocol nested in internal type is ignored",
+            source: """
+                struct InternalBox {
+                    public protocol Hidden {
+                        func undocumented()
+                        var _secret: Int { get }
+                    }
+                }
+                """,
+            expected: []
+        ),
+        Fixture(
+            name: "underscore attribute @_disfavoredOverload is exempt",
+            source: """
+                /// A choice.
+                public struct Choice {
+                    /// Creates a choice.
+                    @_disfavoredOverload
+                    public init(value: Int) {}
+                }
+                """,
+            expected: []
+        ),
+    ]
+
+    var ok = true
+    for fixture in fixtures {
+        let actual = violations(in: fixture.source, path: "fixture.swift")
+        if actual != fixture.expected {
+            ok = false
+            print("FAIL: \(fixture.name)")
+            print("  expected: \(fixture.expected)")
+            print("  actual:   \(actual)")
+        }
+    }
+    if ok {
+        print("doc-coverage self-test passed (\(fixtures.count) fixtures)")
+    }
+    return ok
+}
+
+if CommandLine.arguments.contains("--self-test") {
+    exit(runSelfTest() ? 0 : 1)
+}
+
+var allViolations: [String] = []
+let files = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)!
+    .compactMap { $0 as? URL }
+    .filter { $0.pathExtension == "swift" }
+    .sorted { $0.path < $1.path }
+for file in files {
+    let text = try String(contentsOf: file, encoding: .utf8)
+    let path = file.path.replacingOccurrences(of: root.path + "/", with: "")
+    allViolations.append(contentsOf: violations(in: text, path: path))
+}
+
+if allViolations.isEmpty {
     print("every public declaration is documented")
 } else {
-    undocumented.forEach { print($0) }
-    print("\(undocumented.count) public declarations without a doc comment")
+    allViolations.forEach { print($0) }
+    print("\(allViolations.count) doc-coverage violation(s)")
     exit(1)
 }

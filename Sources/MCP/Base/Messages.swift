@@ -7,6 +7,7 @@ private let jsonrpc = "2.0"
 ///
 /// A message that omits `params` decodes with the value of ``init()``.
 public protocol NotRequired {
+    /// Creates the default parameters value used when `params` is omitted.
     init()
 }
 
