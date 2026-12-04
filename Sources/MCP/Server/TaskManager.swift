@@ -564,6 +564,9 @@ public actor TaskManager {
     /// Last persisted `statusMessage` per active task so back-to-back failed
     /// `setStatusMessage` calls revert to persisted state rather than an earlier failed value.
     private var lastPersistedStatusMessage: [ExactString: String?] = [:]
+    /// Tasks with an in-flight `cancel(id:)` persistence, ref-counted so new
+    /// work is not spawned while cancellation is pending.
+    private var cancelling: [ExactString: Int] = [:]
     private var creations = 0
 
     private func recordMutation(for key: ExactString) -> UInt64 {
@@ -697,12 +700,14 @@ public actor TaskManager {
         var record = expected
         Self.applyCancel(to: &record)
         record.lastUpdatedAt = Date()
-        lifetimes.removeValue(forKey: key)?.finish()
-        if active[key] != nil { active[key] = record }
-        _ = recordMutation(for: key)
-        let pending = exchanges.removeValue(forKey: key) ?? [:]
-        for exchange in pending.values { exchange.slot.resolve(.failure(CancellationError())) }
-        work.removeValue(forKey: key)?.task.cancel()
+        cancelling[key, default: 0] += 1
+        defer {
+            if let remaining = cancelling[key], remaining > 1 {
+                cancelling[key] = remaining - 1
+            } else {
+                cancelling[key] = nil
+            }
+        }
         return try await persist(
             record,
             ifUnchangedFrom: expected,
@@ -711,12 +716,14 @@ public actor TaskManager {
         ) { manager, outcome in
             switch outcome {
             case .updated(let finalRecord):
+                manager.tearDownTerminal(key: key)
                 manager.active[key] = finalRecord
                 manager.retire(finalRecord.id)
                 manager.changed(finalRecord)
                 return finalRecord
             case .terminal(let terminalRecord):
                 let wasActive = manager.active[key] != nil
+                manager.tearDownTerminal(key: key)
                 manager.active[key] = terminalRecord
                 manager.retire(terminalRecord.id)
                 if wasActive {
@@ -724,16 +731,13 @@ public actor TaskManager {
                 }
                 return terminalRecord
             case .missing:
+                manager.tearDownTerminal(key: key)
                 manager.active[key] = nil
                 manager.retire(expected.id)
                 return nil
             case .conflict:
-                manager.active[key] = nil
-                manager.retire(expected.id)
                 throw MCPError.internalError("The task changed concurrently and could not be updated")
             case .failed(let error):
-                manager.active[key] = nil
-                manager.retire(expected.id)
                 throw error
             }
         }
@@ -830,7 +834,9 @@ public actor TaskManager {
         context: TaskContext
     ) {
         let key = ExactString(id)
-        guard let record = active[key], !record.status.isTerminal, work[key] == nil else { return }
+        guard let record = active[key], !record.status.isTerminal, work[key] == nil, cancelling[key] == nil else {
+            return
+        }
         nextToken += 1
         let workToken = nextToken
         let task = Task {

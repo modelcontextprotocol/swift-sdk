@@ -4291,37 +4291,46 @@ struct TaskLifecycleEdgeTests {
                 requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
         let (entered2, signalEntered2) = AsyncStream<Void>.makeStream()
         let (release2, signalRelease2) = AsyncStream<Void>.makeStream()
+        let cancelSecondCASRan = Flag()
         await store.onNextCAS { _, _ in
             signalEntered2.yield()
             signalEntered2.finish()
             for await _ in release2 { break }
+        }
+        await store.onNextCAS { updated, _ in
+            if updated.id == rec2.id && updated.status == .cancelled {
+                await cancelSecondCASRan.set()
+            }
         }
 
         let completeTask2 = Task {
             try await manager.complete(id: rec2.id, with: .init(content: [.text("done-2")]))
         }
         for await _ in entered2 { break }
+        let (cancelStarted2, signalCancelStarted2) = AsyncStream<Void>.makeStream()
         let cancelTask2 = Task {
-            try await manager.cancel(id: rec2.id)
+            signalCancelStarted2.yield()
+            signalCancelStarted2.finish()
+            return try await manager.cancel(id: rec2.id)
         }
-        let cancelQueuedDeadline = ContinuousClock.now + .seconds(5)
-        while ContinuousClock.now < cancelQueuedDeadline {
-            if try await manager.record(id: rec2.id)?.status == .cancelled { break }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        let rec2Sentinel = try #require(
-            try await manager.create(
-                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
-                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
-        let sentinelTask2 = Task {
-            await manager.setStatusMessage(rec2Sentinel.id, "flush-2")
+        for await _ in cancelStarted2 { break }
+        for _ in 0..<5 {
+            await Task.yield()
+            // In-flight cancel must not prematurely expose `.cancelled` before persist settles.
+            #expect(try await manager.record(id: rec2.id)?.status == .working)
         }
         signalRelease2.yield()
         signalRelease2.finish()
         try await completeTask2.value
         let cancelResult = try await cancelTask2.value
-        await sentinelTask2.value
+        #expect(await cancelSecondCASRan.value)
         #expect(cancelResult?.status == TaskStatus.completed)
+
+        let rec2Sentinel = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        await manager.setStatusMessage(rec2Sentinel.id, "flush-2")
 
         let flush2Deadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < flush2Deadline {
@@ -4373,6 +4382,96 @@ struct TaskLifecycleEdgeTests {
         }
         let remoteNotifications = await observed.records.filter { $0.id == remote.id && $0.status.isTerminal }
         #expect(remoteNotifications.isEmpty)
+    }
+
+    @Test("TaskManager.cancel preserves active work and input exchanges when persist fails or conflicts")
+    func cancelPreservesWorkAndExchangesWhenPersistFailsOrConflicts() async throws {
+        struct TransientStoreError: Error, Sendable {}
+
+        let store = HookedTaskStore()
+        let manager = TaskManager(store: store, configuration: .init(pollInterval: .milliseconds(10)))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: [.tools])
+        await server.serveTasks(with: manager)
+        await server.setHandler(for: ListTools.self) { _, _ in
+            .init(tools: [Tool(name: "ask", description: nil, inputSchema: [:], execution: .taskRequired)])
+        }
+        await server.setHandler(for: CallTool.self) { _, context in
+            try await context.runAsTask { task in
+                let reply = try await task.requestElicitation(
+                    message: "Name?", requestedSchema: .init())
+                return .init(content: [.text(reply.content?["name"]?.stringValue ?? "none")])
+            }
+        }
+
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = Client(
+            info: .init(name: "c", version: "1"),
+            capabilities: [.elicitation],
+            configuration: .init(
+                protocolMode: .stateless(version: Version.v2026_07_28),
+                tasks: .init(minimumPollInterval: .milliseconds(5))))
+        try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        // Start a task that blocks on an elicitation exchange.
+        let started = try await client.startToolCall(name: "ask")
+        let taskID = try #require(try await started.value.task?.taskID)
+        let waitInputDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < waitInputDeadline {
+            if let rec = try await store.record(id: taskID), rec.status == .inputRequired { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        // 1. While cancel(id:) is suspended in persist, record(id:) must NOT expose `.cancelled`,
+        //    and when persist throws a transient error, active work and the pending exchange survive.
+        let (enteredFailCAS, signalEnteredFailCAS) = AsyncStream<Void>.makeStream()
+        let (releaseFailCAS, signalReleaseFailCAS) = AsyncStream<Void>.makeStream()
+        await store.onNextCAS { _, _ in
+            signalEnteredFailCAS.yield()
+            signalEnteredFailCAS.finish()
+            for await _ in releaseFailCAS { break }
+            throw TransientStoreError()
+        }
+        let failingCancel = Task { try await manager.cancel(id: taskID) }
+        for await _ in enteredFailCAS { break }
+        #expect(try await manager.record(id: taskID)?.status == .inputRequired)
+
+        signalReleaseFailCAS.yield()
+        signalReleaseFailCAS.finish()
+        await #expect(throws: TransientStoreError.self) {
+            _ = try await failingCancel.value
+        }
+        let afterError = try #require(try await manager.record(id: taskID))
+        #expect(afterError.status == .inputRequired)
+        #expect(!afterError.inputRequests.isEmpty)
+
+        // 2. When cancel(id:) exhausts CAS retries with `.conflict`, active work and the exchange still survive.
+        await store.setAlwaysConflict(true)
+        do {
+            _ = try await manager.cancel(id: taskID)
+            Issue.record("Expected cancel(id:) to throw internalError on CAS conflict")
+        } catch let error as MCPError {
+            #expect(error.code == .internalError)
+        }
+        await store.setAlwaysConflict(false)
+
+        let afterConflict = try #require(try await manager.record(id: taskID))
+        #expect(afterConflict.status == .inputRequired)
+        let inputKey = try #require(afterConflict.inputRequests.keys.first)
+
+        // 3. Submitting the answer still wakes the surviving work and completes the task cleanly.
+        _ = try await manager.submit(
+            taskID,
+            [inputKey: .elicitation(.init(action: .accept, content: ["name": .string("survived")]))])
+        let completeDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < completeDeadline {
+            if try await manager.record(id: taskID)?.status == .completed { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let finished = try #require(try await manager.record(id: taskID))
+        #expect(finished.status == .completed)
+        #expect(finished.snapshot(detailed: true).callToolResult?.content.first == .text("survived"))
     }
 
     @Test("Server serveTaskPayload preserves input on submit conflict and serveCancelTask errors on cancel conflict")

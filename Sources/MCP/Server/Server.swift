@@ -967,13 +967,12 @@ public actor Server {
     /// `logging/setLevel` (with the `logging` capability),
     /// `subscriptions/listen` and `server/discover`, except where a handler
     /// registered with ``setHandler(for:_:)`` exists: that one is
-    /// kept. An application `Initialize` handler therefore replaces the SDK's
-    /// handshake: version negotiation does not run, and the server neither
-    /// records the client's info and capabilities nor counts as initialized:
-    /// list-changed and resource-updated notifications are not sent on the
-    /// connection, and with ``Configuration/isStrict`` later requests are
-    /// refused. Any ``AdmissionCheck`` passed to `Server.init` still runs
-    /// before the handler.
+    /// kept. An application `Initialize` handler replaces the SDK's default
+    /// version negotiation; when it returns a result on a stateful
+    /// connection, the server records the client's info and capabilities,
+    /// the returned `protocolVersion`, and marks the session initialized.
+    /// Any ``AdmissionCheck`` passed to `Server.init` still runs before the
+    /// handler.
     ///
     /// A call while ``stop()`` is in progress waits until that `stop()` has
     /// disconnected its transport, and then begins a new run.
