@@ -9,8 +9,9 @@ private let viewURI = "ui://interop/weather.html"
 
 let conformanceApps: [UIResource] = [
     try! UIResource(
-        uri: viewURI, name: "weather-view", description: "The weather view",
+        uri: viewURI, name: "weather-view",
         html: "<!DOCTYPE html><html><body>interop weather view</body></html>",
+        description: "The weather view",
         ui: UIResourceMetadata(csp: .init(connectDomains: ["https://api.example.com"]), prefersBorder: true))
 ]
 

@@ -154,7 +154,7 @@ A file that imports both `MCP` and `FoundationModels` sees two types named `Tool
 
 | API | What it does |
 | --- | --- |
-| `MCP.Tool(name:title:description:arguments:annotations:icons:meta:execution:)` | `inputSchema` is the generation schema of `arguments`, as JSON Schema. With `output:`, `outputSchema` too. Throws `GenerationSchema.JSONSchemaError` when a schema is not an object, as MCP requires: a `@Generable` enum or a `String` cannot be the arguments. |
+| `MCP.Tool(name:description:arguments:title:annotations:icons:meta:execution:)` | `inputSchema` is the generation schema of `arguments`, as JSON Schema. With `output:`, `outputSchema` too. Throws `GenerationSchema.JSONSchemaError` when a schema is not an object, as MCP requires: a `@Generable` enum or a `String` cannot be the arguments. |
 | `params.arguments(as:)` | Decodes the call's arguments into a `@Generable` type. Arguments that do not match, integers outside IEEE-754 exact `Double` precision (`±2^53`), and non-finite numbers throw `MCPError.invalidParams`, so the client gets -32602. An integer literal too large for `Int` (above `2^31` on 32-bit watchOS) is already a rounded `Double` when it arrives. |
 | `try CallTool.Result(_:isError:meta:)` | A structure becomes `structuredContent` (omitting null-valued object properties so it matches `outputSchema`), with its JSON as text; a string becomes text. Throws `EncodingError` on non-finite numbers (`NaN` or `Infinity`). |
 
@@ -509,7 +509,7 @@ The server then:
 - answers `resources/read` of a view before your `resources/read` handler, with the HTML as `text` (or base64 `blob` for `.blob`) and `_meta.ui` on the content item. Other URIs, also other `ui://` URIs, go to your handler, so you can serve views that change;
 - adds the views to `resources/list` with `_meta.ui` on the entry, so a host can review the metadata before it reads a view. The first page is your handler's first page and the views' first page, as for [skills](#skills). At 2026-07-28 a merged page has the shortest `timeToLive` of its pages and is `.private` when any of them is; a page without hints, such as the views', counts with the [cache hint](#cacheable-results) of `resources/list`. Pass `listsInResources: false` to leave them out; hosts then find them through the tools.
 
-`UIResource(uri:name:title:description:html:ui:)` throws `UIResource.ValidationError` for a URI that does not start with `ui://` in lowercase. A later view with the URI of an earlier one replaces it. Call `serveAppResources` again to replace the views, then send a `ResourceListChangedNotification`, and declare `resources: .init(listChanged: true)` when you create the server: `serveAppResources` declares `resources` without it, and listen streams carry the notification only when it is declared.
+`UIResource(uri:name:html:title:description:ui:)` throws `UIResource.ValidationError` for a URI that does not start with `ui://` in lowercase. A later view with the URI of an earlier one replaces it. Call `serveAppResources` again to replace the views, then send a `ResourceListChangedNotification`, and declare `resources: .init(listChanged: true)` when you create the server: `serveAppResources` declares `resources` without it, and listen streams carry the notification only when it is declared.
 
 `UIResourceMetadata` is the view's configuration:
 

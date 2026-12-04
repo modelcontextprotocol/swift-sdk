@@ -23,14 +23,14 @@ public enum CancelledNotification: Notification {
         ///
         /// This MUST correspond to the ID of a request previously issued
         /// in the same direction. Optional per the spec (`requestId?`).
-        public let requestID: ID?
+        public var requestID: ID?
 
         /// Renamed to ``requestID``.
         @available(*, unavailable, renamed: "requestID")
         public var requestId: ID? { fatalError() }
 
         /// An optional human-readable reason for the cancellation.
-        public let reason: String?
+        public var reason: String?
 
         /// Creates cancellation parameters.
         public init(requestID: ID? = nil, reason: String? = nil) {

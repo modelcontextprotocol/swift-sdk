@@ -54,12 +54,12 @@ public struct TaskRecord: Hashable, Codable, Sendable {
         owner: String?,
         protocolVersion: String,
         method: String,
-        status: TaskStatus = .working,
-        statusMessage: String? = nil,
         createdAt: Date,
-        lastUpdatedAt: Date? = nil,
         timeToLive: Duration?,
         pollInterval: Duration?,
+        status: TaskStatus = .working,
+        statusMessage: String? = nil,
+        lastUpdatedAt: Date? = nil,
         inputRequests: [String: InputRequest] = [:],
         result: Value? = nil,
         error: MCPError? = nil
@@ -68,12 +68,12 @@ public struct TaskRecord: Hashable, Codable, Sendable {
         self.owner = owner
         self.protocolVersion = protocolVersion
         self.method = method
-        self.status = status
-        self.statusMessage = statusMessage
         self.createdAt = createdAt
-        self.lastUpdatedAt = lastUpdatedAt ?? createdAt
         self.timeToLive = timeToLive
         self.pollInterval = pollInterval
+        self.status = status
+        self.statusMessage = statusMessage
+        self.lastUpdatedAt = lastUpdatedAt ?? createdAt
         self.inputRequests = inputRequests
         self.result = result
         self.error = error
@@ -161,8 +161,8 @@ public struct TaskRecord: Hashable, Codable, Sendable {
         var snapshot = TaskSnapshot(
             taskID: id,
             status: status,
-            statusMessage: statusMessage,
             createdAt: createdAt,
+            statusMessage: statusMessage,
             lastUpdatedAt: lastUpdatedAt,
             timeToLive: timeToLive,
             pollInterval: pollInterval)

@@ -406,7 +406,7 @@ struct SubscriptionTests {
             try await manager.store.insert(
                 TaskRecord(
                     id: id, owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
-                    status: .working, createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10)))
+                    createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10), status: .working))
         }
         let server = makeListenServer()
         await server.serveTasks(with: manager)

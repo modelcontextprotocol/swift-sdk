@@ -56,15 +56,6 @@ public struct TaskStatus: RawRepresentable, Hashable, Codable, Sendable,
         self.rawValue = value
     }
 
-    public init(from decoder: Decoder) throws {
-        rawValue = try decoder.singleValueContainer().decode(String.self)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
-
     public var description: String { rawValue }
 
     /// The request is being processed.
@@ -100,15 +91,6 @@ public struct TaskSupport: RawRepresentable, Hashable, Codable, Sendable,
 
     public init(stringLiteral value: String) {
         self.rawValue = value
-    }
-
-    public init(from decoder: Decoder) throws {
-        rawValue = try decoder.singleValueContainer().decode(String.self)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
     }
 
     public var description: String { rawValue }
@@ -197,8 +179,8 @@ public struct TaskSnapshot: Hashable, Sendable {
     public init(
         taskID: String,
         status: TaskStatus,
-        statusMessage: String? = nil,
         createdAt: Date,
+        statusMessage: String? = nil,
         lastUpdatedAt: Date? = nil,
         timeToLive: Duration? = nil,
         pollInterval: Duration? = nil,
@@ -209,8 +191,8 @@ public struct TaskSnapshot: Hashable, Sendable {
     ) {
         self.taskID = taskID
         self.status = status
-        self.statusMessage = statusMessage
         self.createdAt = createdAt
+        self.statusMessage = statusMessage
         self.lastUpdatedAt = lastUpdatedAt ?? createdAt
         self.timeToLive = timeToLive
         self.pollInterval = pollInterval
@@ -334,7 +316,7 @@ public enum GetTask: Method {
     /// The parameters of `tasks/get`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The task to read.
-        public let taskID: String
+        public var taskID: String
 
         /// Creates the parameters of a `tasks/get` request.
         public init(taskID: String) {
@@ -359,10 +341,10 @@ public enum UpdateTask: Method {
     /// The parameters of `tasks/update`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The task to answer.
-        public let taskID: String
+        public var taskID: String
         /// The responses, keyed as the task's `inputRequests` were. Any
         /// subset of the outstanding requests may be answered.
-        public let inputResponses: [String: InputResponse]
+        public var inputResponses: [String: InputResponse]
 
         /// Creates the parameters of a `tasks/update` request.
         public init(taskID: String, inputResponses: [String: InputResponse]) {
@@ -395,7 +377,7 @@ public enum CancelTask: Method {
     /// The parameters of `tasks/cancel`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The task to cancel.
-        public let taskID: String
+        public var taskID: String
 
         /// Creates the parameters of a `tasks/cancel` request.
         public init(taskID: String) {
@@ -449,7 +431,7 @@ public enum GetTaskPayload: Method {
     /// The parameters of `tasks/result`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The task whose result to return.
-        public let taskID: String
+        public var taskID: String
 
         /// Creates the parameters of a `tasks/result` request.
         public init(taskID: String) {
@@ -471,7 +453,7 @@ public enum ListTasks: Method {
     /// The parameters of `tasks/list`.
     public struct Parameters: NotRequired, Hashable, Codable, Sendable {
         /// The cursor from the `nextCursor` of a previous result, or `nil` for the first page.
-        public let cursor: String?
+        public var cursor: String?
 
         /// Creates the parameters of a request for the first page.
         public init() {
@@ -487,9 +469,9 @@ public enum ListTasks: Method {
     /// The result of `tasks/list`.
     public struct Result: Hashable, Codable, Sendable {
         /// The tasks on this page.
-        public let tasks: [TaskSnapshot]
+        public var tasks: [TaskSnapshot]
         /// The cursor of the next page, or `nil` on the last page.
-        public let nextCursor: String?
+        public var nextCursor: String?
         /// Result metadata.
         public var meta: Metadata?
 

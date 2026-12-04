@@ -17,9 +17,9 @@ import Foundation
 ///   pass directories or files in tool arguments, resource URIs or server configuration.
 public struct Root: Hashable, Codable, Sendable {
     /// The root URI (must use file:// scheme)
-    public let uri: String
+    public var uri: String
     /// Optional human-readable name for the root
-    public let name: String?
+    public var name: String?
     /// Optional metadata
     public var meta: Metadata?
 
@@ -78,7 +78,7 @@ public enum ListRoots: Method {
     /// The result of `roots/list`.
     public struct Result: Hashable, Codable, Sendable {
         /// The roots the client exposes.
-        public let roots: [Root]
+        public var roots: [Root]
         /// Optional metadata about this result
         public var meta: Metadata?
 

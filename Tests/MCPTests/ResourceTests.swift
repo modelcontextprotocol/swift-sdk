@@ -261,7 +261,7 @@ struct ResourceContentsBodyTests {
     @Test("The body initializer and the factories make the same item")
     func bodyInitializer() throws {
         let meta = Metadata(fields: ["vendor.example/k": "v"])
-        let text = Resource.Content(uri: "u", mimeType: "text/plain", body: .text("hi"), meta: meta)
+        let text = Resource.Content(uri: "u", body: .text("hi"), mimeType: "text/plain", meta: meta)
         #expect(text == .text("hi", uri: "u", mimeType: "text/plain", meta: meta))
         let blob = Resource.Content(uri: "u", body: .blob(Data([1])))
         #expect(blob == .binary(Data([1]), uri: "u"))
@@ -317,7 +317,7 @@ struct ResourceContentsBodyTests {
 
     @Test("Both bodies round-trip", arguments: [Resource.Content.Body.text("é\n"), .blob(Data([0, 1, 0xFF]))])
     func roundTrip(body: Resource.Content.Body) throws {
-        let content = Resource.Content(uri: "file:///x", mimeType: "x/y", body: body)
+        let content = Resource.Content(uri: "file:///x", body: body, mimeType: "x/y")
         #expect(try JSONDecoder().decode(Resource.Content.self, from: JSONEncoder().encode(content)) == content)
     }
 }

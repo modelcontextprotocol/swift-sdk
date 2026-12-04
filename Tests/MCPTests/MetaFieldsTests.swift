@@ -27,9 +27,9 @@ struct MetaFieldsTests {
 
         let tool = Tool(
             name: "kanban-board",
-            title: "Kanban Board",
             description: "Display kanban widget",
             inputSchema: try Value(encoding: ["type": "object"]),
+            title: "Kanban Board",
             meta: meta
         )
 
@@ -239,8 +239,8 @@ struct MetaFieldsTests {
         let message = Prompt.Message.user("Hello")
 
         let result = GetPrompt.Result(
-            description: "A test prompt",
             messages: [message],
+            description: "A test prompt",
             meta: meta
         )
 
@@ -483,5 +483,35 @@ struct MetaFieldsTests {
             expectWire(encoded, matches: ["_meta": ["k": "v"]])
             expectWireLacks(encoded, "meta")
         }
+    }
+
+    @Test("Metadata supports empty init, dictionary literals, and settable subscript")
+    func testMetadataEmptyLiteralAndSettableSubscript() throws {
+        let empty = Metadata()
+        #expect(empty.fields.isEmpty)
+        #expect(empty["a"] == nil)
+        #expect(empty.progressToken == nil)
+        #expect(try wireString(empty) == "{}")
+
+        var meta: Metadata = ["a": 1, "b": "two"]
+        #expect(meta["a"] == .int(1))
+        #expect(meta["b"] == .string("two"))
+        #expect(meta == Metadata(fields: ["a": 1, "b": "two"]))
+
+        meta["x"] = .bool(true)
+        meta["a"] = nil
+        meta["b"] = "updated"
+        #expect(meta["x"] == .bool(true))
+        #expect(meta["a"] == nil)
+        #expect(meta["b"] == .string("updated"))
+        #expect(try wireString(meta) == #"{"b":"updated","x":true}"#)
+
+        let decoded = try JSONDecoder().decode(Metadata.self, from: try JSONEncoder().encode(meta))
+        #expect(decoded == meta)
+
+        meta["progressToken"] = "tok-1"
+        #expect(meta.progressToken == "tok-1")
+        meta["progressToken"] = nil
+        #expect(meta.progressToken == nil)
     }
 }

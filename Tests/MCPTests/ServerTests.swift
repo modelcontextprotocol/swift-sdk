@@ -32,9 +32,9 @@ struct ServerTests {
         try await transport.queue(
             request: Initialize.request(
                 .init(
-                    protocolVersion: Version.latestHandshake,
                     capabilities: .init(),
-                    clientInfo: .init(name: "TestClient", version: "1.0")
+                    clientInfo: .init(name: "TestClient", version: "1.0"),
+                    protocolVersion: Version.latestHandshake
                 )
             ))
 
@@ -94,9 +94,9 @@ struct ServerTests {
         try await transport.queue(
             request: Initialize.request(
                 .init(
-                    protocolVersion: Version.latestHandshake,
                     capabilities: .init(),
-                    clientInfo: .init(name: "TestClient", version: "1.0")
+                    clientInfo: .init(name: "TestClient", version: "1.0"),
+                    protocolVersion: Version.latestHandshake
                 )
             ))
         try await server.start(transport: transport)
@@ -142,9 +142,9 @@ struct ServerTests {
         try await transport.queue(
             request: Initialize.request(
                 .init(
-                    protocolVersion: Version.latestHandshake,
                     capabilities: .init(),
-                    clientInfo: .init(name: "TestClient", version: "1.0")
+                    clientInfo: .init(name: "TestClient", version: "1.0"),
+                    protocolVersion: Version.latestHandshake
                 )
             ))
 
@@ -182,9 +182,9 @@ struct ServerTests {
         try await transport.queue(
             request: Initialize.request(
                 .init(
-                    protocolVersion: Version.latestHandshake,
                     capabilities: .init(),
-                    clientInfo: .init(name: "BlockedClient", version: "1.0")
+                    clientInfo: .init(name: "BlockedClient", version: "1.0"),
+                    protocolVersion: Version.latestHandshake
                 )
             ))
 
@@ -286,9 +286,9 @@ struct ServerTests {
         // Initialize the server first
         let initRequest = Initialize.request(
             .init(
-                protocolVersion: Version.latestHandshake,
                 capabilities: .init(),
-                clientInfo: .init(name: "TestClient", version: "1.0")
+                clientInfo: .init(name: "TestClient", version: "1.0"),
+                protocolVersion: Version.latestHandshake
             )
         )
         let initData = try JSONEncoder().encode(AnyRequest(initRequest))

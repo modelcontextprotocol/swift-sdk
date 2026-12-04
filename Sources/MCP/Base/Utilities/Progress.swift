@@ -20,22 +20,22 @@ public enum ProgressNotification: Notification {
         ///
         /// This is used to associate the progress notification with its
         /// originating request.
-        public let progressToken: ProgressToken
+        public var progressToken: ProgressToken
 
         /// The current progress value.
         ///
         /// This should increase monotonically as the operation proceeds.
         /// It represents the amount of work completed so far.
-        public let progress: Double
+        public var progress: Double
 
         /// The total expected progress value, if known.
         ///
         /// When provided, `progress / total` can be used to calculate
         /// a percentage completion.
-        public let total: Double?
+        public var total: Double?
 
         /// An optional human-readable message describing the current progress.
-        public let message: String?
+        public var message: String?
 
         /// Creates progress parameters.
         public init(
@@ -66,11 +66,23 @@ public enum ProgressNotification: Notification {
 /// Frozen: no case is added in 1.x (a progress token is a string or an integer).
 ///
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress
-public enum ProgressToken: Hashable, Codable, Sendable {
+public enum ProgressToken: Hashable, Codable, Sendable,
+    ExpressibleByStringLiteral, ExpressibleByIntegerLiteral
+{
     /// A string token.
     case string(String)
     /// An integer token.
     case number(Int)
+
+    /// Creates a string progress token from a string literal.
+    public init(stringLiteral value: String) {
+        self = .string(value)
+    }
+
+    /// Creates a numeric progress token from an integer literal.
+    public init(integerLiteral value: Int) {
+        self = .number(value)
+    }
 
     /// Renamed to ``number(_:)``.
     @available(*, unavailable, renamed: "number")
@@ -135,78 +147,5 @@ public enum ProgressToken: Hashable, Codable, Sendable {
             hasher.combine(1)
             string.hashExactly(into: &hasher)
         }
-    }
-}
-
-/// Metadata that can be included in request parameters.
-///
-/// This structure represents the `_meta` field in MCP request parameters,
-/// which can contain a progress token for receiving progress notifications.
-///
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/progress
-public struct Metadata: Hashable, Codable, Sendable {
-    /// The field for `key`, or `nil` when it is absent.
-    public subscript(_ key: String) -> Value? {
-        fields[key]
-    }
-
-    /// The underlying fields dictionary.
-    public var fields: [String: Value]
-
-    /// The progress token for receiving progress notifications.
-    ///
-    /// If specified, the caller is requesting out-of-band progress notifications
-    /// for this request. The value of this parameter is an opaque token that will
-    /// be attached to any subsequent notifications. The receiver is not obligated
-    /// to provide these notifications.
-    public var progressToken: ProgressToken? {
-        get {
-            guard let value = fields["progressToken"] else { return nil }
-            if let stringValue = value.stringValue {
-                return .string(stringValue)
-            } else if let intValue = value.intValue {
-                return .number(intValue)
-            }
-            return nil
-        }
-        set {
-            if let token = newValue {
-                switch token {
-                case .string(let s):
-                    fields["progressToken"] = .string(s)
-                case .number(let i):
-                    fields["progressToken"] = .int(i)
-                }
-            } else {
-                fields.removeValue(forKey: "progressToken")
-            }
-        }
-    }
-
-    /// Creates request metadata.
-    ///
-    /// - Parameters:
-    ///   - progressToken: Optional progress token for receiving progress notifications.
-    ///     If specified, the caller is requesting out-of-band progress notifications for this request.
-    ///   - fields: Optional dictionary of additional metadata fields.
-    ///     These fields will be included in the `_meta` object alongside the progress token.
-    public init(progressToken: ProgressToken? = nil, fields: [String: Value] = [:]) {
-        self.fields = fields
-        self.progressToken = progressToken
-    }
-
-    /// Renamed to ``init(progressToken:fields:)``.
-    @available(*, unavailable, renamed: "init(progressToken:fields:)")
-    public init(progressToken: ProgressToken? = nil, additionalFields: [String: Value] = [:]) { fatalError() }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        self.fields = try container.decode([String: Value].self)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(fields)
     }
 }

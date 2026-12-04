@@ -15,7 +15,7 @@ public typealias PromptReference = Prompt.Reference
 /// A reference to a resource by URI
 public struct ResourceReference: Hashable, Codable, Sendable {
     /// The resource URI
-    public let uri: String
+    public var uri: String
 
     /// Creates a reference to the resource or resource template at `uri`.
     public init(uri: String) {
@@ -97,11 +97,11 @@ public enum Complete: Method {
     /// The parameters of `completion/complete`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The reference to what is being completed
-        public let reference: CompletionReference
+        public var reference: CompletionReference
         /// The argument being completed
-        public let argument: Argument
+        public var argument: Argument
         /// Optional context with already-resolved arguments
-        public let context: Context?
+        public var context: Context?
 
         /// Renamed to ``reference``.
         @available(*, unavailable, renamed: "reference")
@@ -136,9 +136,9 @@ public enum Complete: Method {
         /// The argument being completed
         public struct Argument: Hashable, Codable, Sendable {
             /// The argument name
-            public let name: String
+            public var name: String
             /// The current value (partial or complete)
-            public let value: String
+            public var value: String
 
             /// Creates an argument with its name and current value.
             public init(name: String, value: String) {
@@ -150,7 +150,7 @@ public enum Complete: Method {
         /// Context containing already-resolved arguments
         public struct Context: Hashable, Codable, Sendable {
             /// A mapping of already-resolved argument names to their values
-            public let arguments: [String: String]
+            public var arguments: [String: String]
 
             /// Creates a context from the already-resolved arguments.
             public init(arguments: [String: String]) {
@@ -162,7 +162,7 @@ public enum Complete: Method {
     /// The result of `completion/complete`.
     public struct Result: Hashable, Codable, Sendable {
         /// The completion result
-        public let completion: Completion
+        public var completion: Completion
         /// Optional metadata about this result
         public var meta: Metadata?
 
@@ -199,11 +199,11 @@ public enum Complete: Method {
         /// Completion result containing suggested values
         public struct Completion: Hashable, Codable, Sendable {
             /// Array of completion values (max 100 items)
-            public let values: [String]
+            public var values: [String]
             /// Optional total number of available matches
-            public let total: Int?
+            public var total: Int?
             /// Whether additional results exist
-            public let hasMore: Bool
+            public var hasMore: Bool
 
             /// Creates a completion with suggested values.
             public init(

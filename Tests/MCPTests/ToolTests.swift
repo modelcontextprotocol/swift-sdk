@@ -214,7 +214,6 @@ struct ToolTests {
     func testToolEncodingDecodingWithTitleAndOutputSchema() throws {
         let tool = Tool(
             name: "test_tool",
-            title: "Readable Test Tool",
             description: "Test tool description",
             inputSchema: .object([
                 "type": .string("object"),
@@ -222,6 +221,7 @@ struct ToolTests {
                     "param1": .string("String parameter")
                 ]),
             ]),
+            title: "Readable Test Tool",
             outputSchema: .object([
                 "type": .string("object"),
                 "properties": .object([

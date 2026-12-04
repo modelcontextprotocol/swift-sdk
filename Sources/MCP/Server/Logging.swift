@@ -45,7 +45,7 @@ public enum SetLoggingLevel: Method {
     /// The parameters of `logging/setLevel`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The minimum log level to set
-        public let level: LogLevel
+        public var level: LogLevel
 
         /// Creates the parameters of a `logging/setLevel` request.
         public init(level: LogLevel) {
@@ -70,11 +70,11 @@ public enum LogMessageNotification: Notification {
     /// The parameters of `notifications/message`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The severity level of the log message
-        public let level: LogLevel
+        public var level: LogLevel
         /// Optional logger name to identify the source
-        public let logger: String?
+        public var logger: String?
         /// Arbitrary JSON-serializable data for the log message
-        public let data: Value
+        public var data: Value
 
         /// Creates the parameters of a `notifications/message` notification.
         public init(

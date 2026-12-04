@@ -320,15 +320,6 @@ public struct UIToolMetadata: Hashable, Codable, Sendable {
             self.rawValue = value
         }
 
-        public init(from decoder: Decoder) throws {
-            rawValue = try decoder.singleValueContainer().decode(String.self)
-        }
-
-        public func encode(to encoder: Encoder) throws {
-            var container = encoder.singleValueContainer()
-            try container.encode(rawValue)
-        }
-
         public var description: String { rawValue }
 
         /// The agent (the model) sees the tool and can call it.

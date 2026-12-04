@@ -148,8 +148,8 @@ private func makeDemoServer(
     }
     await server.setHandler(for: GetPrompt.self) { params, _ in
         .init(
-            description: "A greeting",
-            messages: [.user(.text("Hello, \(params.arguments?["name"] ?? "you")"))])
+            messages: [.user(.text("Hello, \(params.arguments?["name"] ?? "you")"))],
+            description: "A greeting")
     }
     await server.setHandler(for: ListResources.self) { _, _ in
         .init(resources: [Resource(name: "notes", uri: "file:///notes.txt", mimeType: "text/plain")])

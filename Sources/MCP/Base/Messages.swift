@@ -114,7 +114,7 @@ public struct Request<M: Method>: Hashable, Identifiable, Codable, Sendable {
     /// The method name.
     public let method: String
     /// The request parameters.
-    public let params: M.Parameters
+    public var params: M.Parameters
     /// Request-level metadata, sent as `params._meta`.
     ///
     /// Merged with any `_meta` the parameters encode themselves; on a key
@@ -318,7 +318,7 @@ public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
     /// The response ID.
     public let id: ID
     /// The response result.
-    public let result: Swift.Result<M.Result, MCPError>
+    public var result: Swift.Result<M.Result, MCPError>
 
     /// Creates a response with a result or an error.
     public init(
@@ -435,7 +435,7 @@ public struct Message<N: Notification>: Hashable, Codable, Sendable {
     /// The method name.
     public let method: String
     /// The notification parameters.
-    public let params: N.Parameters
+    public var params: N.Parameters
     /// Notification-level metadata, sent as `params._meta`.
     ///
     /// Merged with any `_meta` the parameters encode themselves; on a key

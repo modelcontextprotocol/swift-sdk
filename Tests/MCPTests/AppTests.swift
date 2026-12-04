@@ -264,7 +264,7 @@ struct AppServerTests {
         -> UIResource
     {
         try UIResource(
-            uri: uri, name: "weather_dashboard", description: "Interactive weather dashboard view", html: html,
+            uri: uri, name: "weather_dashboard", html: html, description: "Interactive weather dashboard view",
             ui: weatherMeta)
     }
 

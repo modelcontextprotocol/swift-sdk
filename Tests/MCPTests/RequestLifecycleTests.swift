@@ -1210,7 +1210,7 @@ struct BatchTests {
             return .init(content: [.text("\(n * n)")])
         }
         await server.setHandler(for: GetPrompt.self) { _, _ in
-            .init(description: "A greeting", messages: [.user("Hello")])
+            .init(messages: [.user("Hello")], description: "A greeting")
         }
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)

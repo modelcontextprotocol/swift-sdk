@@ -76,19 +76,26 @@ public enum Elicitation {
     ///
     /// New modes can appear in a later revision, so a `switch` needs a `default`. A mode the
     /// SDK does not know decodes as itself.
-    public struct Mode: RawRepresentable, Hashable, Codable, Sendable, CustomStringConvertible {
+    public struct Mode: RawRepresentable, Hashable, Codable, Sendable,
+        CustomStringConvertible, ExpressibleByStringLiteral
+    {
         public let rawValue: String
 
         public init(rawValue: String) {
             self.rawValue = rawValue
         }
 
+        /// Creates an elicitation mode from a string literal.
+        public init(stringLiteral value: String) {
+            self.rawValue = value
+        }
+
         public var description: String { rawValue }
 
         /// Form-based elicitation (client displays UI)
-        public static let form = Mode(rawValue: "form")
+        public static let form: Mode = "form"
         /// URL-based elicitation (client opens external URL)
-        public static let url = Mode(rawValue: "url")
+        public static let url: Mode = "url"
     }
 }
 

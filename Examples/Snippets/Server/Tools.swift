@@ -6,7 +6,6 @@ import MCP
 // snippet: tools-list
 let weatherTool = Tool(
     name: "get_weather",
-    title: "Weather",
     description: "Current weather for a city",
     inputSchema: [
         "type": "object",
@@ -16,6 +15,7 @@ let weatherTool = Tool(
         ],
         "required": ["city"],
     ],
+    title: "Weather",
     annotations: .init(readOnlyHint: true, openWorldHint: true))
 
 func registerToolList(on server: Server) async {

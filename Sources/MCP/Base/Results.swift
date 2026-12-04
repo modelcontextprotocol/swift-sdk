@@ -15,15 +15,6 @@ public struct ResultType: RawRepresentable, Hashable, Codable, Sendable,
         self.rawValue = value
     }
 
-    public init(from decoder: Decoder) throws {
-        rawValue = try decoder.singleValueContainer().decode(String.self)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
-
     public var description: String { rawValue }
 
     /// The request finished; the result holds its outcome.
@@ -52,15 +43,6 @@ public struct CacheScope: RawRepresentable, Hashable, Codable, Sendable,
 
     public init(stringLiteral value: String) {
         self.rawValue = value
-    }
-
-    public init(from decoder: Decoder) throws {
-        rawValue = try decoder.singleValueContainer().decode(String.self)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
     }
 
     public var description: String { rawValue }

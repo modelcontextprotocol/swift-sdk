@@ -16,9 +16,9 @@ public enum Sampling {
         public typealias Role = MCP.Role
 
         /// The message role
-        public let role: Role
+        public var role: Role
         /// The message content
-        public let content: Content
+        public var content: Content
         /// Optional metadata
         public var meta: Metadata?
 
@@ -161,7 +161,7 @@ public enum Sampling {
         /// Model hints for selection
         public struct Hint: Hashable, Codable, Sendable {
             /// Suggested model name/family
-            public let name: String?
+            public var name: String?
 
             /// Creates a model hint.
             public init(name: String? = nil) {
@@ -170,13 +170,13 @@ public enum Sampling {
         }
 
         /// Array of model name suggestions that clients can use to select an appropriate model
-        public let hints: [Hint]?
+        public var hints: [Hint]?
         /// Importance of minimizing costs (0-1 normalized)
-        public let costPriority: UnitInterval?
+        public var costPriority: UnitInterval?
         /// Importance of low latency response (0-1 normalized)
-        public let speedPriority: UnitInterval?
+        public var speedPriority: UnitInterval?
         /// Importance of advanced model capabilities (0-1 normalized)
-        public let intelligencePriority: UnitInterval?
+        public var intelligencePriority: UnitInterval?
 
         /// Creates model preferences.
         public init(
@@ -232,30 +232,31 @@ public enum Sampling {
     /// The spec defines this as an open string — any provider-specific value is valid.
     /// The well-known values are exposed as static constants.
     public struct StopReason: RawRepresentable, Hashable, Codable, Sendable,
-        ExpressibleByStringLiteral
+        CustomStringConvertible, ExpressibleByStringLiteral
     {
         public let rawValue: String
         public init(rawValue: String) { self.rawValue = rawValue }
         public init(stringLiteral value: String) { self.rawValue = value }
+        public var description: String { rawValue }
 
         /// Natural end of turn
-        public static let endTurn = StopReason(rawValue: "endTurn")
+        public static let endTurn: StopReason = "endTurn"
         /// Hit a stop sequence
-        public static let stopSequence = StopReason(rawValue: "stopSequence")
+        public static let stopSequence: StopReason = "stopSequence"
         /// Reached maximum tokens
-        public static let maxTokens = StopReason(rawValue: "maxTokens")
+        public static let maxTokens: StopReason = "maxTokens"
         /// Model wants to use a tool
-        public static let toolUse = StopReason(rawValue: "toolUse")
+        public static let toolUse: StopReason = "toolUse"
     }
 
     /// Content representing a tool use request from the model
     public struct ToolUseContent: Hashable, Codable, Sendable {
         /// Unique identifier for this tool use
-        public let id: String
+        public var id: String
         /// Name of the tool being invoked
-        public let name: String
+        public var name: String
         /// Input parameters for the tool
-        public let input: [String: Value]
+        public var input: [String: Value]
         /// Optional metadata
         public var meta: Metadata?
 
@@ -283,18 +284,18 @@ public enum Sampling {
     /// Content representing the result of a tool execution
     public struct ToolResultContent: Hashable, Codable, Sendable {
         /// ID of the tool use this result corresponds to
-        public let toolUseID: String
+        public var toolUseID: String
 
         /// Renamed to ``toolUseID``.
         @available(*, unavailable, renamed: "toolUseID")
         public var toolUseId: String { fatalError() }
 
         /// Content blocks from tool execution
-        public let content: [ContentBlock]
+        public var content: [ContentBlock]
         /// Structured data from tool execution
-        public let structuredContent: [String: Value]?
+        public var structuredContent: [String: Value]?
         /// Whether the tool execution resulted in an error
-        public let isError: Bool
+        public var isError: Bool
         /// Optional metadata
         public var meta: Metadata?
 
@@ -532,28 +533,35 @@ public enum CreateSamplingMessage: Method {
         ///
         /// New modes can appear in a later revision, so a `switch` needs a `default`. A mode
         /// the SDK does not know decodes as itself.
-        public struct Mode: RawRepresentable, Hashable, Codable, Sendable, CustomStringConvertible {
+        public struct Mode: RawRepresentable, Hashable, Codable, Sendable,
+            CustomStringConvertible, ExpressibleByStringLiteral
+        {
             public let rawValue: String
 
             public init(rawValue: String) {
                 self.rawValue = rawValue
             }
 
+            /// Creates a tool choice mode from a string literal.
+            public init(stringLiteral value: String) {
+                self.rawValue = value
+            }
+
             public var description: String { rawValue }
 
             /// Automatically decide whether to use tools
-            public static let auto = Mode(rawValue: "auto")
+            public static let auto: Mode = "auto"
             /// Require using at least one tool
-            public static let required = Mode(rawValue: "required")
+            public static let required: Mode = "required"
             /// Do not use any tools
-            public static let none = Mode(rawValue: "none")
+            public static let none: Mode = "none"
         }
 
         /// The tool choice mode. If omitted, defaults to `.auto`.
         ///
         /// The initializers and decoding store `.auto` for an omitted mode,
         /// so this is never `nil`.
-        public let mode: Mode?
+        public var mode: Mode?
 
         /// Creates a tool choice.
         ///
@@ -593,19 +601,19 @@ public enum CreateSamplingMessage: Method {
     /// The parameters of `sampling/createMessage`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The conversation history to send to the LLM
-        public let messages: [Sampling.Message]
+        public var messages: [Sampling.Message]
         /// Model selection preferences
-        public let modelPreferences: Sampling.ModelPreferences?
+        public var modelPreferences: Sampling.ModelPreferences?
         /// Optional system prompt
-        public let systemPrompt: String?
+        public var systemPrompt: String?
         /// What MCP context to include
-        public let includeContext: Sampling.ContextInclusion?
+        public var includeContext: Sampling.ContextInclusion?
         /// Controls randomness (0.0 to 1.0)
-        public let temperature: Double?
+        public var temperature: Double?
         /// Maximum tokens to generate
-        public let maxTokens: Int
+        public var maxTokens: Int
         /// Array of sequences that stop generation
-        public let stopSequences: [String]?
+        public var stopSequences: [String]?
         /// Optional request metadata
         public var meta: Metadata?
 
@@ -617,11 +625,11 @@ public enum CreateSamplingMessage: Method {
         }
 
         /// Tools available for the model to use
-        public let tools: [Tool]?
+        public var tools: [Tool]?
         /// Tool choice configuration
-        public let toolChoice: ToolChoice?
+        public var toolChoice: ToolChoice?
         /// Provider-specific metadata to pass to the LLM
-        public let metadata: [String: Value]?
+        public var metadata: [String: Value]?
 
         /// Creates `sampling/createMessage` parameters.
         public init(
@@ -664,13 +672,13 @@ public enum CreateSamplingMessage: Method {
     /// the model calls, with ``Sampling/StopReason/toolUse``.
     public struct Result: Hashable, Codable, Sendable {
         /// Name of the model used
-        public let model: String
+        public var model: String
         /// Why sampling stopped
-        public let stopReason: Sampling.StopReason?
+        public var stopReason: Sampling.StopReason?
         /// The role of the completion
-        public let role: Sampling.Message.Role
+        public var role: Sampling.Message.Role
         /// The completion content
-        public let content: Sampling.Message.Content
+        public var content: Sampling.Message.Content
         /// Optional metadata about this result
         public var meta: Metadata?
 

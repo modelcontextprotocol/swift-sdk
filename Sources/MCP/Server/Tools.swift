@@ -10,17 +10,17 @@ import Foundation
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools/
 public struct Tool: Hashable, Codable, Sendable {
     /// The tool name
-    public let name: String
+    public var name: String
     /// The human-readable name of the tool for display purposes.
-    public let title: String?
+    public var title: String?
     /// The tool description
-    public let description: String?
+    public var description: String?
     /// The tool input schema
-    public let inputSchema: Value
+    public var inputSchema: Value
     /// Optional set of sized icons that the client can display in a user interface
     public var icons: [Icon]?
     /// The tool output schema, defining expected output structure
-    public let outputSchema: Value?
+    public var outputSchema: Value?
     /// Metadata fields for the tool (see spec for _meta usage)
     public var meta: Metadata?
 
@@ -113,9 +113,9 @@ public struct Tool: Hashable, Codable, Sendable {
     /// Initialize a tool with a name, description, input schema, annotations, and optional icons
     public init(
         name: String,
-        title: String? = nil,
         description: String?,
         inputSchema: Value,
+        title: String? = nil,
         annotations: Annotations = .init(),
         outputSchema: Value? = nil,
         icons: [Icon]? = nil,
@@ -123,15 +123,28 @@ public struct Tool: Hashable, Codable, Sendable {
         execution: Execution? = nil
     ) {
         self.name = name
-        self.title = title
         self.description = description
         self.inputSchema = inputSchema
+        self.title = title
         self.outputSchema = outputSchema
         self.annotations = annotations
         self.meta = meta
         self.icons = icons
         self.execution = execution
     }
+
+    /// Replaced by ``init(name:description:inputSchema:title:annotations:outputSchema:icons:meta:execution:)``.
+    @available(*, unavailable, message: "Pass title: after inputSchema:")
+    public init(
+        name: String,
+        title: String? = nil,
+        description: String?,
+        inputSchema: Value,
+        annotations: Annotations = .init(),
+        outputSchema: Value? = nil,
+        icons: [Icon]? = nil,
+        _meta: Metadata? = nil
+    ) { fatalError() }
 
     /// Content types that can be returned by a tool.
     public typealias Content = ContentBlock
@@ -296,7 +309,7 @@ public enum ListTools: Method {
     /// The parameters of `tools/list`.
     public struct Parameters: NotRequired, Hashable, Codable, Sendable {
         /// The cursor from the `nextCursor` of a previous result, or `nil` for the first page.
-        public let cursor: String?
+        public var cursor: String?
 
         /// Creates the parameters of a request for the first page.
         public init() {
@@ -312,9 +325,9 @@ public enum ListTools: Method {
     /// The result of `tools/list`.
     public struct Result: Hashable, Codable, Sendable, CacheableResult {
         /// The tools on this page.
-        public let tools: [Tool]
+        public var tools: [Tool]
         /// The cursor of the next page, or `nil` on the last page.
-        public let nextCursor: String?
+        public var nextCursor: String?
         /// Optional metadata about this result
         public var meta: Metadata?
 
@@ -383,17 +396,17 @@ public enum CallTool: Method {
         ///
         /// If `progressToken` is specified, the caller is requesting out-of-band
         /// progress notifications for this request.
-        public let meta: Metadata?
+        public var meta: Metadata?
 
         /// Renamed to ``meta``.
         @available(*, unavailable, renamed: "meta")
         public var _meta: Metadata? { fatalError() }
 
         /// The name of the tool to call.
-        public let name: String
+        public var name: String
 
         /// Arguments to use for the tool call.
-        public let arguments: [String: Value]?
+        public var arguments: [String: Value]?
 
         /// The client's responses to the server's input requests, keyed as
         /// the requests were (2026-07-28, SEP-2322).
@@ -458,13 +471,13 @@ public enum CallTool: Method {
     /// that runs the call (see ``task``).
     public struct Result: Hashable, Codable, Sendable {
         /// The unstructured content of the result.
-        public let content: [Tool.Content]
+        public var content: [Tool.Content]
         /// The structured content of the result, conforming to the tool's `outputSchema` when it has one.
-        public let structuredContent: Value?
+        public var structuredContent: Value?
         /// Whether the tool reported an error, described in `content`.
         ///
         /// An error the tool reports is a result, not a JSON-RPC error.
-        public let isError: Bool
+        public var isError: Bool
         /// Optional metadata about this result
         public var meta: Metadata?
 

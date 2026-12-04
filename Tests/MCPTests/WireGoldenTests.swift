@@ -245,9 +245,9 @@ struct WireGoldenTests {
         #expect(try wireString(info) == expectedInfoWire)
 
         let params = Initialize.Parameters(
-            protocolVersion: Version.v2025_11_25,
             capabilities: .init(),
-            clientInfo: info
+            clientInfo: info,
+            protocolVersion: Version.v2025_11_25
         )
         let paramsWire = try wireString(params)
         #expect(paramsWire.contains(#""clientInfo":\#(expectedInfoWire)"#))

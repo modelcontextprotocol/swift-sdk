@@ -10,13 +10,13 @@ import Foundation
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/prompts/
 public struct Prompt: Hashable, Codable, Sendable {
     /// The prompt name
-    public let name: String
+    public var name: String
     /// A human-readable prompt title
-    public let title: String?
+    public var title: String?
     /// The prompt description
-    public let description: String?
+    public var description: String?
     /// The prompt arguments
-    public let arguments: [Argument]?
+    public var arguments: [Argument]?
     /// Optional set of sized icons that the client can display in a user interface
     public var icons: [Icon]?
     /// Optional metadata about this prompt
@@ -74,13 +74,13 @@ public struct Prompt: Hashable, Codable, Sendable {
     /// An argument for a prompt
     public struct Argument: Hashable, Codable, Sendable {
         /// The argument name
-        public let name: String
+        public var name: String
         /// A human-readable argument title
-        public let title: String?
+        public var title: String?
         /// The argument description
-        public let description: String?
+        public var description: String?
         /// Whether the argument is required
-        public let isRequired: Bool
+        public var isRequired: Bool
 
         /// Renamed to ``isRequired``.
         @available(*, unavailable, message: "Use isRequired")
@@ -138,9 +138,9 @@ public struct Prompt: Hashable, Codable, Sendable {
         public typealias Role = MCP.Role
 
         /// The message role
-        public let role: Role
+        public var role: Role
         /// The message content
-        public let content: Content
+        public var content: Content
 
         /// Creates a message with the specified role and content
         @available(
@@ -174,9 +174,9 @@ public struct Prompt: Hashable, Codable, Sendable {
     /// Reference type for prompts
     public struct Reference: Hashable, Codable, Sendable {
         /// The prompt reference name
-        public let name: String
+        public var name: String
         /// A human-readable prompt title
-        public let title: String?
+        public var title: String?
 
         /// Creates a reference to the prompt named `name`.
         public init(name: String, title: String? = nil) {
@@ -214,7 +214,7 @@ public enum ListPrompts: Method {
     /// The parameters of `prompts/list`.
     public struct Parameters: NotRequired, Hashable, Codable, Sendable {
         /// The cursor from the `nextCursor` of a previous result, or `nil` for the first page.
-        public let cursor: String?
+        public var cursor: String?
 
         /// Creates the parameters of a request for the first page.
         public init() {
@@ -230,9 +230,9 @@ public enum ListPrompts: Method {
     /// The result of `prompts/list`.
     public struct Result: Hashable, Codable, Sendable, CacheableResult {
         /// The prompts on this page.
-        public let prompts: [Prompt]
+        public var prompts: [Prompt]
         /// The cursor of the next page, or `nil` on the last page.
-        public let nextCursor: String?
+        public var nextCursor: String?
         /// Optional metadata about this result
         public var meta: Metadata?
 
@@ -299,9 +299,9 @@ public enum GetPrompt: Method {
     /// The parameters of `prompts/get`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The name of the prompt.
-        public let name: String
+        public var name: String
         /// The values of the prompt's arguments, keyed by argument name.
-        public let arguments: [String: String]?
+        public var arguments: [String: String]?
 
         /// The client's responses to the server's input requests, keyed as
         /// the requests were (2026-07-28, SEP-2322).
@@ -348,9 +348,9 @@ public enum GetPrompt: Method {
     /// ``inputRequired(_:meta:)``).
     public struct Result: Hashable, Codable, Sendable {
         /// A description of the prompt.
-        public let description: String?
+        public var description: String?
         /// The messages of the prompt, empty when the result asks for input.
-        public let messages: [Prompt.Message]
+        public var messages: [Prompt.Message]
         /// Optional metadata about this result
         public var meta: Metadata?
 
@@ -368,14 +368,22 @@ public enum GetPrompt: Method {
 
         /// Creates a result with the prompt's messages.
         public init(
-            description: String? = nil,
             messages: [Prompt.Message],
+            description: String? = nil,
             meta: Metadata? = nil
         ) {
-            self.description = description
             self.messages = messages
+            self.description = description
             self.meta = meta
         }
+
+        /// Replaced by ``init(messages:description:meta:)``.
+        @available(*, unavailable, message: "Pass description: after messages:")
+        public init(
+            description: String? = nil,
+            messages: [Prompt.Message],
+            _meta: Metadata? = nil
+        ) { fatalError() }
 
         /// A result that asks the client for input and a retry (SEP-2322).
         ///

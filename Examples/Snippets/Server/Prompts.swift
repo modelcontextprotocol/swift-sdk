@@ -27,11 +27,11 @@ func registerPrompts(on server: Server) async {
         }
         let focus = params.arguments?["focus"] ?? "correctness"
         return GetPrompt.Result(
-            description: "Review of a \(language) change",
             messages: [
                 .user("Review this \(language) change. Focus on \(focus)."),
                 .assistant("Paste the diff and I will review it."),
-            ])
+            ],
+            description: "Review of a \(language) change")
     }
 }
 // endsnippet

@@ -25,11 +25,18 @@ import Foundation
 /// ```
 public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
     /// What failed.
-    public struct Code: RawRepresentable, Hashable, Sendable, CustomStringConvertible {
+    public struct Code: RawRepresentable, Hashable, Sendable, CustomStringConvertible,
+        ExpressibleByStringLiteral
+    {
         public let rawValue: String
 
         public init(rawValue: String) {
             self.rawValue = rawValue
+        }
+
+        /// Creates an error code from a string literal.
+        public init(stringLiteral value: String) {
+            self.rawValue = value
         }
 
         public var description: String { rawValue }

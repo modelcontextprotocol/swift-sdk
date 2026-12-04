@@ -430,6 +430,27 @@ struct ProgressTests {
         }
     }
 
+    @Test("ProgressToken supports string and integer literals")
+    func testProgressTokenLiterals() throws {
+        let stringToken: ProgressToken = "tok"
+        let numberToken: ProgressToken = 42
+
+        #expect(stringToken == .string("tok"))
+        #expect(numberToken == .number(42))
+        #expect(try wireString(stringToken) == #""tok""#)
+        #expect(try wireString(numberToken) == "42")
+
+        let metaString = Metadata(progressToken: "tok")
+        let metaNumber = Metadata(progressToken: 42)
+        #expect(metaString.progressToken == .string("tok"))
+        #expect(metaNumber.progressToken == .number(42))
+
+        let paramsString = ProgressNotification.Parameters(progressToken: "tok", progress: 1)
+        let paramsNumber = ProgressNotification.Parameters(progressToken: 42, progress: 2)
+        #expect(paramsString.progressToken == .string("tok"))
+        #expect(paramsNumber.progressToken == .number(42))
+    }
+
     @Test("Metadata(fields:) encodes directly as a JSON object")
     func testMetadataFieldsWireEncoding() throws {
         let meta = Metadata(fields: ["k": "v"])

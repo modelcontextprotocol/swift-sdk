@@ -466,22 +466,22 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
         case inputRequiredPrompt.name:
             return getInputRequiredPrompt(params)
         case "test_simple_prompt":
-            return .init(description: "Simple prompt response", messages: [.user(.text("This is a simple prompt for testing."))])
+            return .init(messages: [.user(.text("This is a simple prompt for testing."))], description: "Simple prompt response")
         case "test_prompt_with_arguments":
             let arg1 = params.arguments?["arg1"] ?? "default1"
             let arg2 = params.arguments?["arg2"] ?? "default2"
-            return .init(description: "Prompt with arguments", messages: [.user(.text("Prompt with arguments: arg1='\(arg1)', arg2='\(arg2)'"))])
+            return .init(messages: [.user(.text("Prompt with arguments: arg1='\(arg1)', arg2='\(arg2)'"))], description: "Prompt with arguments")
         case "test_prompt_with_embedded_resource":
             let resourceUri = params.arguments?["resourceUri"] ?? "test://default"
-            return .init(description: "Prompt with embedded resource", messages: [
+            return .init(messages: [
                 .user(.resource(.text("Embedded resource content for testing.", uri: resourceUri, mimeType: "text/plain"))),
                 .user(.text("Please process the embedded resource above."))
-            ])
+            ], description: "Prompt with embedded resource")
         case "test_prompt_with_image":
-            return .init(description: "Prompt with image", messages: [
+            return .init(messages: [
                 .user(.image(testImageData, mimeType: "image/png")),
                 .user(.text("Please analyze the image above."))
-            ])
+            ], description: "Prompt with image")
         default:
             throw MCPError.invalidParams("Unknown prompt: \(params.name)")
         }

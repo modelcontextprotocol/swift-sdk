@@ -1427,7 +1427,7 @@ import Testing
             // Description fallback chain and visibility check on LanguageModelTool.init.
             let client = Client(info: .init(name: "test", version: "1.0"))
             let schema: Value = ["type": "object"]
-            let titleTool = MCP.Tool(name: "t1", title: "Title 1", description: nil, inputSchema: schema)
+            let titleTool = MCP.Tool(name: "t1", description: nil, inputSchema: schema, title: "Title 1")
             #expect(try Client.LanguageModelTool(titleTool, client: client).description == "Title 1")
             let annotatedTool = MCP.Tool(
                 name: "t2", description: nil, inputSchema: schema, annotations: .init(title: "Annotated"))

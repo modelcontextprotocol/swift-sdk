@@ -19,24 +19,32 @@ public enum Initialize: Method {
     /// The parameters of `initialize`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The protocol revision the client requests.
-        public let protocolVersion: String
+        public var protocolVersion: String
         /// The capabilities the client supports.
-        public let capabilities: Client.Capabilities
+        public var capabilities: Client.Capabilities
         /// The name and version of the client implementation.
-        public let clientInfo: Implementation
+        public var clientInfo: Implementation
 
         /// Creates `initialize` parameters.
         ///
         /// `protocolVersion` defaults to ``Version/latestHandshake``.
         public init(
+            capabilities: Client.Capabilities,
+            clientInfo: Implementation,
+            protocolVersion: String = Version.latestHandshake
+        ) {
+            self.capabilities = capabilities
+            self.clientInfo = clientInfo
+            self.protocolVersion = protocolVersion
+        }
+
+        /// Replaced by ``init(capabilities:clientInfo:protocolVersion:)``.
+        @available(*, unavailable, message: "Pass protocolVersion: last")
+        public init(
             protocolVersion: String = Version.latestHandshake,
             capabilities: Client.Capabilities,
             clientInfo: Implementation
-        ) {
-            self.protocolVersion = protocolVersion
-            self.capabilities = capabilities
-            self.clientInfo = clientInfo
-        }
+        ) { fatalError() }
 
         private enum CodingKeys: String, CodingKey {
             case protocolVersion, capabilities, clientInfo
@@ -59,13 +67,13 @@ public enum Initialize: Method {
     /// The result of `initialize`.
     public struct Result: Hashable, Codable, Sendable {
         /// The protocol revision the server chose for the session.
-        public let protocolVersion: String
+        public var protocolVersion: String
         /// The capabilities the server supports.
-        public let capabilities: Server.Capabilities
+        public var capabilities: Server.Capabilities
         /// The name and version of the server implementation.
-        public let serverInfo: Implementation
+        public var serverInfo: Implementation
         /// How to use the server, for inclusion in a model prompt.
-        public let instructions: String?
+        public var instructions: String?
         /// Result metadata.
         public var meta: Metadata?
 

@@ -9,8 +9,9 @@ import MCP
 func makeWeatherAppServer() async throws -> Server {
     let server = Server(info: .init(name: "weather", version: "1.0.0"), capabilities: .init(tools: .init()))
     let dashboard = try UIResource(
-        uri: "ui://weather/dashboard.html", name: "dashboard", title: "Weather dashboard",
+        uri: "ui://weather/dashboard.html", name: "dashboard",
         html: "<!DOCTYPE html><html><body><div id=\"weather\"></div></body></html>",
+        title: "Weather dashboard",
         ui: UIResourceMetadata(csp: .init(connectDomains: ["https://api.weather.example"]), prefersBorder: true))
     await server.serveAppResources([dashboard])
 

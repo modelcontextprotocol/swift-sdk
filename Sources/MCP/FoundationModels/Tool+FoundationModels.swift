@@ -31,9 +31,9 @@ import Foundation
         ///   `EncodingError` when the schema contains a non-finite bound.
         public init<Arguments: Generable>(
             name: String,
-            title: String? = nil,
             description: String?,
             arguments: Arguments.Type,
+            title: String? = nil,
             annotations: Annotations = .init(),
             icons: [Icon]? = nil,
             meta: Metadata? = nil,
@@ -41,9 +41,9 @@ import Foundation
         ) throws {
             self.init(
                 name: name,
-                title: title,
                 description: description,
                 inputSchema: try Self.objectSchema(Arguments.generationSchema, of: "arguments"),
+                title: title,
                 annotations: annotations,
                 icons: icons,
                 meta: meta,
@@ -63,10 +63,10 @@ import Foundation
         ///   non-finite bound.
         public init<Arguments: Generable, Output: Generable>(
             name: String,
-            title: String? = nil,
             description: String?,
             arguments: Arguments.Type,
             output: Output.Type,
+            title: String? = nil,
             annotations: Annotations = .init(),
             icons: [Icon]? = nil,
             meta: Metadata? = nil,
@@ -74,9 +74,9 @@ import Foundation
         ) throws {
             self.init(
                 name: name,
-                title: title,
                 description: description,
                 inputSchema: try Self.objectSchema(Arguments.generationSchema, of: "arguments"),
+                title: title,
                 annotations: annotations,
                 outputSchema: try Self.objectSchema(Output.generationSchema, of: "output"),
                 icons: icons,
@@ -111,9 +111,9 @@ import Foundation
             }
             self.init(
                 name: tool.name,
-                title: title,
                 description: tool.description,
                 inputSchema: try Self.objectSchema(tool.parameters, of: "arguments"),
+                title: title,
                 annotations: annotations,
                 outputSchema: outputSchema,
                 icons: icons,

@@ -186,7 +186,7 @@ struct PromptTests {
             .assistant("Assistant response"),
         ]
 
-        let result = GetPrompt.Result(description: "Test description", messages: messages)
+        let result = GetPrompt.Result(messages: messages, description: "Test description")
         let data = try encoder.encode(result)
         let decoded = try decoder.decode(GetPrompt.Result.self, from: data)
 
@@ -679,8 +679,8 @@ struct PromptIntegrationTests {
             #expect(params.arguments?["position"] == "Software Engineer")
 
             return GetPrompt.Result(
-                description: "Interview preparation prompt",
-                messages: expectedMessages
+                messages: expectedMessages,
+                description: "Interview preparation prompt"
             )
         }
 
@@ -726,8 +726,8 @@ struct PromptIntegrationTests {
             #expect(params.name == "design_review")
 
             return GetPrompt.Result(
-                description: "Design review prompt with multimedia",
-                messages: expectedMessages
+                messages: expectedMessages,
+                description: "Design review prompt with multimedia"
             )
         }
 
@@ -773,8 +773,8 @@ struct PromptIntegrationTests {
         // Register get prompt handler
         await server.setHandler(for: GetPrompt.self) { _, _ in
             GetPrompt.Result(
-                description: "Code review prompt",
-                messages: expectedMessages
+                messages: expectedMessages,
+                description: "Code review prompt"
             )
         }
 

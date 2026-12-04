@@ -6,22 +6,33 @@ import Foundation
 /// A failure to read a view with ``Client/readAppResource(uri:listing:)``.
 public struct AppResourceError: Swift.Error, Hashable, Sendable, CustomStringConvertible {
     /// Why the read failed.
-    public struct Reason: Hashable, Sendable, CustomStringConvertible {
+    public struct Reason: RawRepresentable, Hashable, Sendable, CustomStringConvertible,
+        ExpressibleByStringLiteral
+    {
         /// The reason's identifier.
         public let rawValue: String
 
-        init(_ rawValue: String) { self.rawValue = rawValue }
+        /// Creates an app-resource error reason from its identifier.
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        /// Creates an app-resource error reason from a string literal.
+        public init(stringLiteral value: String) { self.rawValue = value }
 
         public var description: String { rawValue }
 
+        /// Matches any ``AppResourceError`` whose ``AppResourceError/reason`` equals `reason`.
+        public static func ~= (reason: Self, error: any Swift.Error) -> Bool {
+            (error as? AppResourceError)?.reason == reason
+        }
+
         /// The URI does not start with `ui://` in lowercase.
-        public static let notUIResource = Reason("notUIResource")
+        public static let notUIResource: Reason = "notUIResource"
         /// The read returned no content item for the URI.
-        public static let missingContent = Reason("missingContent")
+        public static let missingContent: Reason = "missingContent"
         /// The content item's MIME type is not ``UIResource/mimeType``.
-        public static let unsupportedMIMEType = Reason("unsupportedMIMEType")
+        public static let unsupportedMIMEType: Reason = "unsupportedMIMEType"
         /// The content item is a blob that is not UTF-8.
-        public static let invalidContent = Reason("invalidContent")
+        public static let invalidContent: Reason = "invalidContent"
     }
 
     /// Why the read failed.
@@ -53,11 +64,11 @@ public struct AppResourceContents: Hashable, Sendable {
     public var content: Resource.Content
 
     /// Creates the contents of a view.
-    public init(uri: String, html: String, ui: UIResourceMetadata? = nil, content: Resource.Content) {
+    public init(uri: String, html: String, content: Resource.Content, ui: UIResourceMetadata? = nil) {
         self.uri = uri
         self.html = html
-        self.ui = ui
         self.content = content
+        self.ui = ui
     }
 
     /// The Content Security Policy for the view, from ``ui``.
@@ -132,7 +143,7 @@ extension Client {
             }
             ui = entry?.ui
         }
-        return AppResourceContents(uri: uri, html: html, ui: ui, content: content)
+        return AppResourceContents(uri: uri, html: html, content: content, ui: ui)
     }
 
     /// The `resources/list` entry for `uri`, from at most

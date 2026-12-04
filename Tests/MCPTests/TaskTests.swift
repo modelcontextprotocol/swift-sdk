@@ -21,8 +21,8 @@ private func record(
     _ version: String = Version.v2026_07_28, status: TaskStatus = .working, timeToLive: Duration? = .seconds(60)
 ) -> TaskRecord {
     TaskRecord(
-        id: "t1", owner: nil, protocolVersion: version, method: CallTool.name, status: status,
-        createdAt: created, timeToLive: timeToLive, pollInterval: .milliseconds(500))
+        id: "t1", owner: nil, protocolVersion: version, method: CallTool.name,
+        createdAt: created, timeToLive: timeToLive, pollInterval: .milliseconds(500), status: status)
 }
 
 @Suite("Task result decoding")
@@ -285,8 +285,8 @@ struct TaskWireTests {
         #expect(try wireString(decodedRecord) == fixture)
 
         let unlimited = TaskRecord(
-            id: "t2", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name, status: .working,
-            createdAt: created, timeToLive: nil, pollInterval: nil)
+            id: "t2", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
+            createdAt: created, timeToLive: nil, pollInterval: nil, status: .working)
         let unlimitedWire = try wireString(unlimited)
         #expect(
             unlimitedWire
@@ -855,7 +855,7 @@ struct StatelessTaskServerTests {
         try await manager.store.insert(
             TaskRecord(
                 id: "task-K", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
-                status: .completed, createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10),
+                createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10), status: .completed,
                 result: try Value(encoding: CallTool.Result(content: [.text("stored")]))))
         let server = try await TaskServer(manager: manager)
         defer { Task { await server.stop() } }
@@ -880,10 +880,10 @@ struct StatelessTaskServerTests {
         let store = InMemoryTaskStore()
         let first = TaskRecord(
             id: kelvinID, owner: kelvinOwner, protocolVersion: Version.v2026_07_28, method: CallTool.name,
-            status: .completed, createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10))
+            createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10), status: .completed)
         let second = TaskRecord(
             id: signID, owner: signOwner, protocolVersion: Version.v2026_07_28, method: CallTool.name,
-            status: .completed, createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10))
+            createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10), status: .completed)
         await store.insert(first)
         await store.insert(second)
         #expect(await store.record(id: kelvinID)?.id.isExactly(kelvinID) == true)
@@ -912,8 +912,8 @@ struct StatelessTaskServerTests {
         let customStore = CanonicalStore()
         let expired = TaskRecord(
             id: kelvinID, owner: kelvinOwner, protocolVersion: Version.v2026_07_28, method: CallTool.name,
-            status: .working, createdAt: Date().addingTimeInterval(-60), timeToLive: .milliseconds(1),
-            pollInterval: .milliseconds(10))
+            createdAt: Date().addingTimeInterval(-60), timeToLive: .milliseconds(1),
+            pollInterval: .milliseconds(10), status: .working)
         await customStore.insert(expired)
         let customManager = TaskManager(store: customStore, principal: PrincipalResolver { $0.clientInfo?.name })
         let kelvinContext = Server.HandlerContext(
@@ -2801,7 +2801,7 @@ struct TaskLifecycleEdgeTests {
         let nanDate = Date(timeIntervalSinceReferenceDate: .nan)
         let base = TaskRecord(
             id: "t", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
-            createdAt: nanDate, lastUpdatedAt: nanDate, timeToLive: .seconds(60), pollInterval: .milliseconds(50))
+            createdAt: nanDate, timeToLive: .seconds(60), pollInterval: .milliseconds(50), lastUpdatedAt: nanDate)
         #expect(base.isUnchanged(from: base))
         var statusChanged = base
         statusChanged.status = .completed
@@ -2868,7 +2868,7 @@ struct TaskLifecycleEdgeTests {
         await store.insert(
             TaskRecord(
                 id: "foreign", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
-                status: .inputRequired, createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(100),
+                createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(100), status: .inputRequired,
                 inputRequests: ["k": .elicitation(message: "Name?", requestedSchema: .init())]))
         let server = try await TaskServer(manager: TaskManager(store: store))
         defer { Task { await server.stop() } }

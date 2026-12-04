@@ -108,11 +108,11 @@ public struct Resource: Hashable, Codable, Sendable {
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#resource-contents
     public struct Content: Hashable, Codable, Sendable {
         /// The URI of the resource.
-        public let uri: String
+        public var uri: String
         /// The MIME type of the resource, if known.
-        public let mimeType: String?
+        public var mimeType: String?
         /// The text or the bytes of the resource.
-        public let body: Body
+        public var body: Body
         /// Metadata (`_meta`).
         public var meta: Metadata?
 
@@ -143,10 +143,10 @@ public struct Resource: Hashable, Codable, Sendable {
         }
 
         /// Creates the contents of the resource at `uri`.
-        public init(uri: String, mimeType: String? = nil, body: Body, meta: Metadata? = nil) {
+        public init(uri: String, body: Body, mimeType: String? = nil, meta: Metadata? = nil) {
             self.uri = uri
-            self.mimeType = mimeType
             self.body = body
+            self.mimeType = mimeType
             self.meta = meta
         }
 
@@ -157,7 +157,7 @@ public struct Resource: Hashable, Codable, Sendable {
             mimeType: String? = nil,
             meta: Metadata? = nil
         ) -> Self {
-            .init(uri: uri, mimeType: mimeType, body: .text(content), meta: meta)
+            .init(uri: uri, body: .text(content), mimeType: mimeType, meta: meta)
         }
 
         /// Creates the binary contents of the resource at `uri`, sent base64-encoded in `blob`.
@@ -167,7 +167,7 @@ public struct Resource: Hashable, Codable, Sendable {
             mimeType: String? = nil,
             meta: Metadata? = nil
         ) -> Self {
-            .init(uri: uri, mimeType: mimeType, body: .blob(data), meta: meta)
+            .init(uri: uri, body: .blob(data), mimeType: mimeType, meta: meta)
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -289,7 +289,7 @@ public enum ListResources: Method {
     /// The parameters of `resources/list`.
     public struct Parameters: NotRequired, Hashable, Codable, Sendable {
         /// The cursor from the `nextCursor` of a previous result, or `nil` for the first page.
-        public let cursor: String?
+        public var cursor: String?
 
         /// Creates the parameters of a request for the first page.
         public init() {
@@ -305,9 +305,9 @@ public enum ListResources: Method {
     /// The result of `resources/list`.
     public struct Result: Hashable, Codable, Sendable, CacheableResult {
         /// The resources on this page.
-        public let resources: [Resource]
+        public var resources: [Resource]
         /// The cursor of the next page, or `nil` on the last page.
-        public let nextCursor: String?
+        public var nextCursor: String?
         /// Optional metadata about this result
         public var meta: Metadata?
 
@@ -373,7 +373,7 @@ public enum ReadResource: Method {
     /// The parameters of `resources/read`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The URI of the resource to read.
-        public let uri: String
+        public var uri: String
 
         /// The client's responses to the server's input requests, keyed as
         /// the requests were (2026-07-28, SEP-2322).
@@ -416,7 +416,7 @@ public enum ReadResource: Method {
     /// (see ``inputRequired(_:meta:)``).
     public struct Result: Hashable, Codable, Sendable, CacheableResult {
         /// The contents of the resource, empty when the result asks for input.
-        public let contents: [Resource.Content]
+        public var contents: [Resource.Content]
         /// Optional metadata about this result
         public var meta: Metadata?
 
@@ -537,7 +537,7 @@ public enum ListResourceTemplates: Method {
     /// The parameters of `resources/templates/list`.
     public struct Parameters: NotRequired, Hashable, Codable, Sendable {
         /// The cursor from the `nextCursor` of a previous result, or `nil` for the first page.
-        public let cursor: String?
+        public var cursor: String?
 
         /// Creates the parameters of a request for the first page.
         public init() {
@@ -555,9 +555,9 @@ public enum ListResourceTemplates: Method {
         /// The resource templates on this page.
         ///
         /// On the wire this is `resourceTemplates`.
-        public let templates: [Resource.Template]
+        public var templates: [Resource.Template]
         /// The cursor of the next page, or `nil` on the last page.
-        public let nextCursor: String?
+        public var nextCursor: String?
         /// Optional metadata about this result
         public var meta: Metadata?
 
@@ -632,7 +632,7 @@ public enum SubscribeToResource: Method {
     /// The parameters of `resources/subscribe`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The URI of the resource to subscribe to.
-        public let uri: String
+        public var uri: String
         /// Optional request metadata.
         public var meta: Metadata?
 
@@ -663,7 +663,7 @@ public enum UnsubscribeFromResource: Method {
     /// The parameters of `resources/unsubscribe`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The URI of the resource to unsubscribe from.
-        public let uri: String
+        public var uri: String
         /// Optional request metadata.
         public var meta: Metadata?
 
@@ -694,7 +694,7 @@ public enum ResourceUpdatedNotification: Notification {
     /// The parameters of `notifications/resources/updated`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The URI of the resource that changed.
-        public let uri: String
+        public var uri: String
 
         /// Creates the parameters for the resource at `uri`.
         public init(uri: String) {

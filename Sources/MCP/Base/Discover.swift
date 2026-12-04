@@ -10,11 +10,11 @@ public enum DiscoverServer: Method {
     /// The result of `server/discover`.
     public struct Result: Hashable, Codable, Sendable, CacheableResult {
         /// The protocol versions the server serves, newest first.
-        public let supportedVersions: [String]
+        public var supportedVersions: [String]
         /// The capabilities the server honors.
-        public let capabilities: Server.Capabilities
+        public var capabilities: Server.Capabilities
         /// How to use the server, for inclusion in a model prompt.
-        public let instructions: String?
+        public var instructions: String?
         /// Result metadata; carries `io.modelcontextprotocol/serverInfo`.
         public var meta: Metadata?
         /// How long the result may be reused (SEP-2549).

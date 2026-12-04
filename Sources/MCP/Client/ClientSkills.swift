@@ -13,35 +13,46 @@ import Foundation
 /// which also revokes any approval bound to the old entry.
 public struct SkillVerificationError: Swift.Error, Hashable, Sendable, CustomStringConvertible {
     /// Why verification failed.
-    public struct Reason: Hashable, Sendable, CustomStringConvertible {
+    public struct Reason: RawRepresentable, Hashable, Sendable, CustomStringConvertible,
+        ExpressibleByStringLiteral
+    {
         /// The reason's identifier.
         public let rawValue: String
 
-        init(_ rawValue: String) { self.rawValue = rawValue }
+        /// Creates a verification-error reason from its identifier.
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        /// Creates a verification-error reason from a string literal.
+        public init(stringLiteral value: String) { self.rawValue = value }
 
         public var description: String { rawValue }
 
+        /// Matches any ``SkillVerificationError`` whose ``SkillVerificationError/reason`` equals `reason`.
+        public static func ~= (reason: Self, error: any Swift.Error) -> Bool {
+            (error as? SkillVerificationError)?.reason == reason
+        }
+
         /// The read has a different length than the entry's `size`.
-        public static let sizeMismatch = Reason("sizeMismatch")
+        public static let sizeMismatch: Reason = "sizeMismatch"
         /// The read's SHA-256 is not the entry's `digest`.
-        public static let digestMismatch = Reason("digestMismatch")
+        public static let digestMismatch: Reason = "digestMismatch"
         /// The `SKILL.md` frontmatter differs from the entry's, or cannot be parsed.
-        public static let frontmatterMismatch = Reason("frontmatterMismatch")
+        public static let frontmatterMismatch: Reason = "frontmatterMismatch"
         /// The file is not listed in the entry's `resources`, or is outside the skill.
-        public static let unlistedFile = Reason("unlistedFile")
+        public static let unlistedFile: Reason = "unlistedFile"
         /// The entry is not loadable: its `resources` is neither a manifest nor
         /// `dynamic`, its manifest does not list its `SKILL.md`, lists a file
         /// outside the skill's root or a negative size, or its URI is not a
         /// `SKILL.md` below a skill path (a root with an empty, `.` or `..`
         /// segment, or an encoded `/`, is not one).
-        public static let invalidEntry = Reason("invalidEntry")
+        public static let invalidEntry: Reason = "invalidEntry"
         /// The entry's `resources` is `dynamic`, which offers no integrity, and
         /// ``Client/SkillLoadingOptions/allowsDynamic`` is off.
-        public static let dynamicSkill = Reason("dynamicSkill")
+        public static let dynamicSkill: Reason = "dynamicSkill"
         /// The skill exceeds 512 files or 16 MiB.
-        public static let tooLarge = Reason("tooLarge")
+        public static let tooLarge: Reason = "tooLarge"
         /// The read returned no content for the URI.
-        public static let unreadable = Reason("unreadable")
+        public static let unreadable: Reason = "unreadable"
     }
 
     /// Why verification failed.

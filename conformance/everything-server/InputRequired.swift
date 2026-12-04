@@ -125,6 +125,6 @@ func getInputRequiredPrompt(_ params: GetPrompt.Parameters) -> GetPrompt.Result 
         return .inputRequired(.requests(["user_context": ask("What context should the prompt use?", field: "context")]))
     }
     return .init(
-        description: "Prompt built from elicited context",
-        messages: [.user(.text("Use this context: \(context)"))])
+        messages: [.user(.text("Use this context: \(context)"))],
+        description: "Prompt built from elicited context")
 }

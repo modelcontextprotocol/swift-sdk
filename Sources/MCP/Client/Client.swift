@@ -209,15 +209,6 @@ public actor Client {
                     self.rawValue = value
                 }
 
-                public init(from decoder: Decoder) throws {
-                    rawValue = try decoder.singleValueContainer().decode(String.self)
-                }
-
-                public func encode(to encoder: Encoder) throws {
-                    var container = encoder.singleValueContainer()
-                    try container.encode(rawValue)
-                }
-
                 public var description: String { rawValue }
 
                 /// Only for tools that require tasks. The default.
@@ -2461,9 +2452,9 @@ public actor Client {
     private func _initialize() async throws {
         let request = Initialize.request(
             .init(
-                protocolVersion: Version.latestHandshake,
                 capabilities: capabilities,
-                clientInfo: info
+                clientInfo: info,
+                protocolVersion: Version.latestHandshake
             ))
 
         let result = try await send(request).value

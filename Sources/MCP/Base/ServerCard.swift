@@ -135,16 +135,20 @@ extension ServerCard {
         ///
         /// New types can appear in a later revision, so a `switch` needs a
         /// `default`. A type the SDK does not know decodes as itself.
-        public struct TransportType: RawRepresentable, Hashable, Codable, Sendable, CustomStringConvertible {
+        public struct TransportType: RawRepresentable, Hashable, Codable, Sendable,
+            CustomStringConvertible, ExpressibleByStringLiteral
+        {
             public let rawValue: String
             public init(rawValue: String) { self.rawValue = rawValue }
+            /// Creates a transport type from a string literal.
+            public init(stringLiteral value: String) { self.rawValue = value }
             public var description: String { rawValue }
 
             /// Streamable HTTP.
-            public static let streamableHTTP = TransportType(rawValue: "streamable-http")
+            public static let streamableHTTP: TransportType = "streamable-http"
             /// HTTP+SSE, from 2024-11-05. Deprecated by the specification
             /// (SEP-2596); the SDK does not implement it.
-            public static let sse = TransportType(rawValue: "sse")
+            public static let sse: TransportType = "sse"
         }
 
         /// The transport.
@@ -237,19 +241,23 @@ extension ServerCard {
         ///
         /// New formats can appear in a later revision, so a `switch` needs a
         /// `default`. A format the SDK does not know decodes as itself.
-        public struct Format: RawRepresentable, Hashable, Codable, Sendable, CustomStringConvertible {
+        public struct Format: RawRepresentable, Hashable, Codable, Sendable,
+            CustomStringConvertible, ExpressibleByStringLiteral
+        {
             public let rawValue: String
             public init(rawValue: String) { self.rawValue = rawValue }
+            /// Creates an input format from a string literal.
+            public init(stringLiteral value: String) { self.rawValue = value }
             public var description: String { rawValue }
 
             /// A string.
-            public static let string = Format(rawValue: "string")
+            public static let string: Format = "string"
             /// A decimal number.
-            public static let number = Format(rawValue: "number")
+            public static let number: Format = "number"
             /// `true` or `false`.
-            public static let boolean = Format(rawValue: "boolean")
+            public static let boolean: Format = "boolean"
             /// A path to a file of the user.
-            public static let filepath = Format(rawValue: "filepath")
+            public static let filepath: Format = "filepath"
         }
 
         /// What the input is.
@@ -334,29 +342,40 @@ extension ServerCard {
 /// A Server Card that cannot be fetched or does not follow the format.
 public struct ServerCardError: LocalizedError, Hashable, Sendable, CustomStringConvertible {
     /// Why the card was refused.
-    public struct Reason: Hashable, Sendable, CustomStringConvertible {
+    public struct Reason: RawRepresentable, Hashable, Sendable, CustomStringConvertible,
+        ExpressibleByStringLiteral
+    {
         /// The reason's identifier.
         public let rawValue: String
 
-        init(_ rawValue: String) { self.rawValue = rawValue }
+        /// Creates a reason from its identifier.
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        /// Creates a reason from a string literal.
+        public init(stringLiteral value: String) { self.rawValue = value }
 
         public var description: String { rawValue }
 
+        /// Matches any ``ServerCardError`` whose ``ServerCardError/reason`` equals `reason`.
+        public static func ~= (reason: Self, error: any Swift.Error) -> Bool {
+            (error as? ServerCardError)?.reason == reason
+        }
+
         /// The URL has no host, is not `https` and not `http` on a loopback
         /// host, or has a private IP address; or a redirect was refused.
-        public static let insecureURL = Reason("insecureURL")
+        public static let insecureURL: Reason = "insecureURL"
         /// The server answered with a status other than 200 or 304.
-        public static let httpStatus = Reason("httpStatus")
+        public static let httpStatus: Reason = "httpStatus"
         /// The card is larger than 1 MiB.
-        public static let tooLarge = Reason("tooLarge")
+        public static let tooLarge: Reason = "tooLarge"
         /// The body is not a card: it does not decode, or a required field is
         /// missing.
-        public static let notACard = Reason("notACard")
+        public static let notACard: Reason = "notACard"
         /// The card does not follow the format: a field is too long, or does
         /// not have the required pattern.
-        public static let invalidCard = Reason("invalidCard")
+        public static let invalidCard: Reason = "invalidCard"
         /// A URL variable without a value.
-        public static let missingVariable = Reason("missingVariable")
+        public static let missingVariable: Reason = "missingVariable"
     }
 
     /// Why the card was refused.
@@ -646,23 +665,29 @@ extension ServerCard {
     /// A value of the card that the live server contradicts.
     public struct Mismatch: Hashable, Sendable, CustomStringConvertible {
         /// The field of a mismatch.
-        public struct Field: Hashable, Sendable, CustomStringConvertible {
+        public struct Field: RawRepresentable, Hashable, Sendable, CustomStringConvertible,
+            ExpressibleByStringLiteral
+        {
             /// The field's identifier.
             public let rawValue: String
 
-            init(_ rawValue: String) { self.rawValue = rawValue }
+            /// Creates a mismatch field from its identifier.
+            public init(rawValue: String) { self.rawValue = rawValue }
+
+            /// Creates a mismatch field from a string literal.
+            public init(stringLiteral value: String) { self.rawValue = value }
 
             public var description: String { rawValue }
 
             /// `name`, against `serverInfo.name`.
-            public static let name = Field("name")
+            public static let name: Field = "name"
             /// `version`, against `serverInfo.version`.
-            public static let version = Field("version")
+            public static let version: Field = "version"
             /// `title`, against `serverInfo.title`.
-            public static let title = Field("title")
+            public static let title: Field = "title"
             /// A version in a remote's `supportedProtocolVersions` that the
             /// server does not serve.
-            public static let protocolVersion = Field("protocolVersion")
+            public static let protocolVersion: Field = "protocolVersion"
         }
 
         /// The field.

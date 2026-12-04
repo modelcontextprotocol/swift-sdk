@@ -83,8 +83,8 @@ struct ProtocolSnippetTests {
         let endpoint = MCPEndpoint()
         let initialize = Initialize.request(
             .init(
-                protocolVersion: Version.v2025_11_25, capabilities: .init(),
-                clientInfo: .init(name: "curl", version: "1")))
+                capabilities: .init(), clientInfo: .init(name: "curl", version: "1"),
+                protocolVersion: Version.v2025_11_25))
         let request = HTTPRequest(
             method: "POST",
             headers: ["Content-Type": "application/json", "Accept": "application/json, text/event-stream"],

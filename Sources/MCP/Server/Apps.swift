@@ -46,7 +46,7 @@ public struct UIResource: Hashable, Sendable {
     /// - Throws: ``ValidationError`` when `uri` does not start with `ui://`
     ///   (lowercase) or has nothing after it.
     public init(
-        uri: String, name: String, title: String? = nil, description: String? = nil, body: Body,
+        uri: String, name: String, body: Body, title: String? = nil, description: String? = nil,
         ui: UIResourceMetadata? = nil
     ) throws {
         let scheme = "ui://"
@@ -68,10 +68,10 @@ public struct UIResource: Hashable, Sendable {
     /// - Throws: ``ValidationError`` when `uri` does not start with `ui://`
     ///   (lowercase) or has nothing after it.
     public init(
-        uri: String, name: String, title: String? = nil, description: String? = nil, html: String,
+        uri: String, name: String, html: String, title: String? = nil, description: String? = nil,
         ui: UIResourceMetadata? = nil
     ) throws {
-        try self.init(uri: uri, name: name, title: title, description: description, body: .text(html), ui: ui)
+        try self.init(uri: uri, name: name, body: .text(html), title: title, description: description, ui: ui)
     }
 
     /// The `resources/list` entry of the view.
@@ -84,7 +84,7 @@ public struct UIResource: Hashable, Sendable {
 
     /// The `resources/read` content item of the view.
     public var content: Resource.Content {
-        var content = Resource.Content(uri: uri, mimeType: Self.mimeType, body: body)
+        var content = Resource.Content(uri: uri, body: body, mimeType: Self.mimeType)
         content.ui = ui
         return content
     }
