@@ -244,6 +244,9 @@ public actor Client {
                             )
                         }
                     }
+                    // The receive stream ended cleanly (e.g., EOF or transport disconnect).
+                    // Break out of the outer retry loop rather than spinning on a finished stream.
+                    break
                 } catch let error where MCPError.isResourceTemporarilyUnavailable(error) {
                     try? await Task.sleep(for: .milliseconds(10))
                     continue
