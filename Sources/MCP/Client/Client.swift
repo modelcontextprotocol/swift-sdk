@@ -789,14 +789,11 @@ public actor Client {
                         url: (elicitation?.url != nil || url) ? .enabled : nil
                     )
                 case .ui(let mimeTypes):
-                    if var existing = ui {
-                        for mimeType in mimeTypes where !existing.mimeTypes.contains(mimeType) {
-                            existing.mimeTypes.append(mimeType)
-                        }
-                        ui = existing
-                    } else {
-                        ui = UIExtensionSettings(mimeTypes: mimeTypes)
+                    var merged = ui?.mimeTypes ?? []
+                    for mimeType in mimeTypes where !merged.contains(mimeType) {
+                        merged.append(mimeType)
                     }
+                    ui = UIExtensionSettings(mimeTypes: merged)
                 case .extension(let id, let settings):
                     var updated = extensions ?? [:]
                     updated[id] = settings

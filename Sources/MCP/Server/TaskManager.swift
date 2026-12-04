@@ -716,9 +716,12 @@ public actor TaskManager {
                 manager.changed(finalRecord)
                 return finalRecord
             case .terminal(let terminalRecord):
+                let wasActive = manager.active[key] != nil
                 manager.active[key] = terminalRecord
                 manager.retire(terminalRecord.id)
-                manager.changed(terminalRecord)
+                if wasActive {
+                    manager.changed(terminalRecord)
+                }
                 return terminalRecord
             case .missing:
                 manager.active[key] = nil
@@ -903,10 +906,13 @@ public actor TaskManager {
                 manager.retire(id)
                 manager.changed(finalRecord)
             case .terminal(let terminalRecord):
+                let wasActive = manager.active[key] != nil
                 manager.tearDownTerminal(key: key)
                 manager.active[key] = terminalRecord
                 manager.retire(id)
-                manager.changed(terminalRecord)
+                if wasActive {
+                    manager.changed(terminalRecord)
+                }
             case .missing:
                 manager.tearDownTerminal(key: key)
                 manager.active[key] = nil

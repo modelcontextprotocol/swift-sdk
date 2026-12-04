@@ -676,7 +676,10 @@ public actor Server {
                         tasks = incoming
                     }
                 case .skills(let directoryRead):
-                    let mergedDirectoryRead = directoryRead ?? skills?.directoryRead
+                    let mergedDirectoryRead: Bool? =
+                        (skills?.directoryRead == true || directoryRead == true)
+                        ? true
+                        : (directoryRead ?? skills?.directoryRead)
                     skills = SkillsExtensionSettings(directoryRead: mergedDirectoryRead)
                 case .extension(let id, let settings):
                     var updated = extensions ?? [:]

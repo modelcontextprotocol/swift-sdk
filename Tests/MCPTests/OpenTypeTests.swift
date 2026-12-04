@@ -544,6 +544,23 @@ struct CapabilityPresetAndDescriptorTests {
         #expect(merged.experimental?["exp/a"] == .int(2))
         #expect(merged.experimental?["exp/b"] == [:])
 
+        // Skills directoryRead OR-merges true regardless of order while distinguishing false from nil
+        let skillsTrueThenFalse: Server.Capabilities = [
+            .skills(directoryRead: true),
+            .skills(directoryRead: false),
+        ]
+        #expect(skillsTrueThenFalse.skills == .enabled(directoryRead: true))
+        let skillsFalseThenTrue: Server.Capabilities = [
+            .skills(directoryRead: false),
+            .skills(directoryRead: true),
+        ]
+        #expect(skillsFalseThenTrue.skills == .enabled(directoryRead: true))
+        let skillsFalseThenBare: Server.Capabilities = [
+            .skills(directoryRead: false),
+            .skills,
+        ]
+        #expect(skillsFalseThenBare.skills == .enabled(directoryRead: false))
+
         // Dynamic array initializer and Server.init integration
         let dynamic: [Server.Capabilities.Capability] = [.tools, .prompts]
         let server = Server(
@@ -641,6 +658,17 @@ struct CapabilityPresetAndDescriptorTests {
         // Explicit empty UI MIME types stays empty when standalone
         let emptyUI: Client.Capabilities = [.ui(mimeTypes: [])]
         #expect(emptyUI.ui == UIExtensionSettings(mimeTypes: []))
+
+        // First .ui(mimeTypes:) entry deduplicates in order (single and repeated)
+        let deduplicatedSingleUI: Client.Capabilities = [
+            .ui(mimeTypes: ["text/html", "text/html", "application/vnd.example+html", "text/html"])
+        ]
+        #expect(deduplicatedSingleUI.ui == .enabled(mimeTypes: ["text/html", "application/vnd.example+html"]))
+        let deduplicatedMultiUI: Client.Capabilities = [
+            .ui(mimeTypes: ["text/html", "text/html"]),
+            .ui(mimeTypes: ["application/vnd.example+html", "text/html", "application/vnd.example+html"]),
+        ]
+        #expect(deduplicatedMultiUI.ui == .enabled(mimeTypes: ["text/html", "application/vnd.example+html"]))
 
         // Configuration & SkillLoadingOptions presets + Client.init integration
         let dynamic: [Client.Capabilities.Capability] = [.elicitation, .ui]

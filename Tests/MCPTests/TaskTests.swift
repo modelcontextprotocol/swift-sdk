@@ -4204,6 +4204,135 @@ struct TaskLifecycleEdgeTests {
         #expect(await observed.records.contains(where: { $0.id == rec5.id && $0.statusMessage == "external-msg" }))
     }
 
+    @Test("Concurrent terminal settlements emit only one observer notification")
+    func concurrentTerminalSettlementsNotifyOnce() async throws {
+        let store = HookedTaskStore()
+        let manager = TaskManager(store: store, configuration: .init(pollInterval: .milliseconds(10)))
+        actor Recorder {
+            var records: [TaskRecord] = []
+            func append(_ record: TaskRecord) { records.append(record) }
+        }
+        let observed = Recorder()
+        let token = await manager.addObserver { record in
+            await observed.append(record)
+        }
+        defer { Task { await manager.removeObserver(token) } }
+
+        let context = Server.HandlerContext(requestID: 1, method: CallTool.name)
+
+        // Case 1: complete() racing with fail() (both settle through `finish`)
+        let rec1 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let (entered1, signalEntered1) = AsyncStream<Void>.makeStream()
+        let (release1, signalRelease1) = AsyncStream<Void>.makeStream()
+        actor Flag {
+            var value = false
+            func set() { value = true }
+        }
+        let finishSecondCASRan = Flag()
+        await store.onNextCAS { _, _ in
+            signalEntered1.yield()
+            signalEntered1.finish()
+            for await _ in release1 { break }
+        }
+        await store.onNextCAS { _, _ in
+            await finishSecondCASRan.set()
+        }
+
+        let completeTask1 = Task {
+            try await manager.complete(id: rec1.id, with: .init(content: [.text("done")]))
+        }
+        for await _ in entered1 { break }
+
+        let (failStarted, signalFailStarted) = AsyncStream<Void>.makeStream()
+        let failTask1 = Task {
+            signalFailStarted.yield()
+            signalFailStarted.finish()
+            await manager.fail(id: rec1.id, with: .internalError("late failure"))
+        }
+        for await _ in failStarted { break }
+        // Let `failTask1` enqueue on `manager` and queue its persist behind `completeTask1`.
+        for _ in 0..<5 {
+            await Task.yield()
+            _ = try await manager.record(id: rec1.id)
+        }
+
+        signalRelease1.yield()
+        signalRelease1.finish()
+        try await completeTask1.value
+        await failTask1.value
+
+        let rec1Sentinel = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        await manager.setStatusMessage(rec1Sentinel.id, "flush-1")
+
+        let flush1Deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < flush1Deadline {
+            if await observed.records.contains(where: { $0.id == rec1Sentinel.id && $0.statusMessage == "flush-1" }) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await finishSecondCASRan.value)
+        let rec1Notifications = await observed.records.filter { $0.id == rec1.id && $0.status.isTerminal }
+        #expect(rec1Notifications.count == 1)
+        #expect(rec1Notifications.first?.status == TaskStatus.completed)
+
+        // Case 2: complete() racing with cancel()
+        let rec2 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let (entered2, signalEntered2) = AsyncStream<Void>.makeStream()
+        let (release2, signalRelease2) = AsyncStream<Void>.makeStream()
+        await store.onNextCAS { _, _ in
+            signalEntered2.yield()
+            signalEntered2.finish()
+            for await _ in release2 { break }
+        }
+
+        let completeTask2 = Task {
+            try await manager.complete(id: rec2.id, with: .init(content: [.text("done-2")]))
+        }
+        for await _ in entered2 { break }
+        let cancelTask2 = Task {
+            try await manager.cancel(id: rec2.id)
+        }
+        let cancelQueuedDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < cancelQueuedDeadline {
+            if try await manager.record(id: rec2.id)?.status == .cancelled { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let rec2Sentinel = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let sentinelTask2 = Task {
+            await manager.setStatusMessage(rec2Sentinel.id, "flush-2")
+        }
+        signalRelease2.yield()
+        signalRelease2.finish()
+        try await completeTask2.value
+        let cancelResult = try await cancelTask2.value
+        await sentinelTask2.value
+        #expect(cancelResult?.status == TaskStatus.completed)
+
+        let flush2Deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < flush2Deadline {
+            if await observed.records.contains(where: { $0.id == rec2Sentinel.id && $0.statusMessage == "flush-2" }) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let rec2Notifications = await observed.records.filter { $0.id == rec2.id && $0.status.isTerminal }
+        #expect(rec2Notifications.count == 1)
+        #expect(rec2Notifications.first?.status == TaskStatus.completed)
+    }
+
     @Test("Server serveTaskPayload preserves input on submit conflict and serveCancelTask errors on cancel conflict")
     func serverServeTaskPayloadAndCancelConflictHandling() async throws {
         // 1. T7: Over 2025-11-25, when manager.submit hits .conflict inside tasks/result,
