@@ -479,10 +479,10 @@ struct GuidesSnippetTests {
 
     @Test("Migrated capability flags default to false and encode absent")
     func migratedCapabilityFlags() throws {
-        #expect(!defaultToolsCapability.listChanged)
-        #expect(supportsToolListChanged(.init(tools: .init(listChanged: true))))
-        #expect(!supportsToolListChanged(.init(tools: .init(listChanged: false))))
-        #expect(!supportsToolListChanged(.init()))
+        #expect(defaultToolsCapability.listChanged == false)
+        #expect(supportsToolListChanged(Server.Capabilities(tools: .init(listChanged: true))) == true)
+        #expect(supportsToolListChanged(Server.Capabilities(tools: .init(listChanged: false))) == false)
+        #expect(supportsToolListChanged(Server.Capabilities()) == false)
 
         let falseJSON = try JSONEncoder().encode(Server.Capabilities.Tools(listChanged: false))
         #expect(String(decoding: falseJSON, as: UTF8.self) == "{}")
