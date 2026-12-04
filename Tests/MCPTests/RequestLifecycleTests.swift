@@ -1617,10 +1617,87 @@ struct ServerReplyTests {
 
     @Test("A result with a null id gets -32600, as over HTTP and in a batch")
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
-    func nullIDResult() async {
-        await withKnownIssue("`Response` decodes a null id as \"\", so the message is read as a response") {
-            try await unreadableMessage(#"{"jsonrpc":"2.0","id":null,"result":{}}"#, -32600, .null)
-        }
+    func nullIDResult() async throws {
+        try await unreadableMessage(#"{"jsonrpc":"2.0","id":null,"result":{}}"#, -32600, .null)
+    }
+
+    @Test("An error response with a null id does not answer a pending Client request with id \"\"")
+    func clientNullIDErrorDoesNotAnswerEmptyStringID() async throws {
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
+        let peer = RawPeer(serverEnd)
+        try await peer.start()
+
+        let client = Client(
+            info: .init(name: "c", version: "1"),
+            configuration: .handshake)
+        let connectTask = Task { try await client.connect(transport: clientEnd) }
+
+        #expect(await eventually { await peer.received.count >= 1 })
+        let initRequest = try #require(await peer.received.first)
+        let initID = try #require(initRequest.objectValue?["id"])
+        let initIDJSON = String(decoding: try JSONEncoder().encode(initID), as: UTF8.self)
+        try await peer.send(
+            #"{"jsonrpc":"2.0","id":\#(initIDJSON),"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"s","version":"1"}}}"#
+        )
+        _ = try await connectTask.value
+
+        let emptyIDTask = Task { try await client.send(Ping.request(id: .string(""))) }
+        #expect(await eventually {
+            await peer.received.contains { $0.objectValue?["id"] == .string("") }
+        })
+
+        // Send an unattributed error with "id": null, followed by a normal request/response barrier.
+        try await peer.send(#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"unattributed"}}"#)
+        let sentinelTask = Task { try await client.send(Ping.request(id: .string("sentinel"))) }
+        #expect(await eventually {
+            await peer.received.contains { $0.objectValue?["id"] == .string("sentinel") }
+        })
+        try await peer.send(#"{"jsonrpc":"2.0","id":"sentinel","result":{}}"#)
+        _ = try await sentinelTask.value
+
+        // Now answer the "" request; if "id": null had hijacked it, emptyIDTask would throw -32600.
+        try await peer.send(#"{"jsonrpc":"2.0","id":"","result":{}}"#)
+        _ = try await emptyIDTask.value
+
+        await client.disconnect()
+        await peer.stop()
+    }
+
+    @Test("An error response with a null id does not answer a pending Server request with id \"\"")
+    @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
+    func serverNullIDErrorDoesNotAnswerEmptyStringID() async throws {
+        let server = await makeServer()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
+        let peer = RawPeer(clientEnd)
+        try await server.start(transport: serverEnd)
+        try await peer.start()
+
+        try await peer.send(
+            #"{"jsonrpc":"2.0","id":"init","method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
+        )
+        #expect(await eventually {
+            await peer.received.contains { $0.objectValue?["id"] == .string("init") }
+        })
+        try await peer.send(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+        try await peer.sync("after-init")
+
+        let emptyIDTask = try await server.send(Ping.request(id: .string("")))
+        #expect(await eventually {
+            await peer.received.contains {
+                $0.objectValue?["method"] == .string("ping") && $0.objectValue?["id"] == .string("")
+            }
+        })
+
+        // Send an unattributed error with "id": null, then synchronize so Server.handleResponse processes it first.
+        try await peer.send(#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"unattributed"}}"#)
+        try await peer.sync("sentinel")
+
+        // Now answer the "" request; if "id": null had hijacked it, emptyIDTask would throw -32600.
+        try await peer.send(#"{"jsonrpc":"2.0","id":"","result":{}}"#)
+        _ = try await emptyIDTask.value
+
+        await peer.stop()
+        await server.stop()
     }
 
     @Test("An empty batch is answered with a null id")

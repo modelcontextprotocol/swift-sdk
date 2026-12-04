@@ -168,4 +168,59 @@ struct ResponseTests {
             failurePath(ListTools.self, #"{"jsonrpc":"2.0","id":1,"result":null}"#))
         #expect(path == ["result"])
     }
+
+    @Test("Error response with null id round-trips and encodes id as JSON null")
+    func nullIDErrorGoldenRoundTrip() throws {
+        let error = MCPError.parseError("Unexpected token")
+        let response = Response<EmptyMethod>(id: nil, error: error)
+
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+
+        let encoded = try encoder.encode(response)
+        let wire = try decoder.decode(Value.self, from: encoded)
+        #expect(wire.objectValue?["jsonrpc"] == "2.0")
+        #expect(wire.objectValue?["id"] == .null)
+        #expect(wire.objectValue?["result"] == nil)
+        #expect(wire.objectValue?["error"]?.objectValue?["code"] == -32700)
+
+        let decoded = try decoder.decode(Response<EmptyMethod>.self, from: encoded)
+        #expect(decoded.id == nil)
+        if case .failure(let decodedError) = decoded.result {
+            #expect(decodedError == error)
+        } else {
+            Issue.record("Expected failure result")
+        }
+
+        // Empty-string id remains distinct from null id.
+        let emptyIDJSON = #"{"jsonrpc":"2.0","id":"","error":{"code":-32700,"message":"Parse error"}}"#
+        let decodedEmpty = try decoder.decode(Response<EmptyMethod>.self, from: emptyIDJSON.data(using: .utf8)!)
+        #expect(decodedEmpty.id == .string(""))
+    }
+
+    @Test("A success response with a null id throws DecodingError.dataCorrupted")
+    func nullIDSuccessThrows() {
+        let data = #"{"jsonrpc":"2.0","id":null,"result":{}}"#.data(using: .utf8)!
+        do {
+            _ = try JSONDecoder().decode(Response<EmptyMethod>.self, from: data)
+            Issue.record("Expected DecodingError.dataCorrupted")
+        } catch DecodingError.dataCorrupted(let context) {
+            #expect(context.codingPath.map(\.stringValue) == ["id"])
+        } catch {
+            Issue.record("Expected DecodingError.dataCorrupted, got \(error)")
+        }
+    }
+
+    @Test("A response missing the id key throws DecodingError.keyNotFound")
+    func missingIDThrowsKeyNotFound() {
+        let data = #"{"jsonrpc":"2.0","error":{"code":-32600,"message":"Invalid Request"}}"#.data(using: .utf8)!
+        do {
+            _ = try JSONDecoder().decode(Response<EmptyMethod>.self, from: data)
+            Issue.record("Expected DecodingError.keyNotFound")
+        } catch DecodingError.keyNotFound(let key, _) {
+            #expect(key.stringValue == "id")
+        } catch {
+            Issue.record("Expected DecodingError.keyNotFound, got \(error)")
+        }
+    }
 }

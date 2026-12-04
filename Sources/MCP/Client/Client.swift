@@ -2083,7 +2083,8 @@ public actor Client {
     /// Delivers a response at once, unless progress notifications of its
     /// request are still queued: then after them.
     private func deliver(_ response: Response<AnyMethod>) async {
-        if !immediateResponses.contains(response.id), let token = progressTokens[response.id],
+        if let id = response.id,
+            !immediateResponses.contains(id), let token = progressTokens[id],
             queuedProgress[token, default: 0] > 0
         {
             parkedResponses[token, default: []].append(response)
@@ -3181,20 +3182,28 @@ public actor Client {
     // MARK: -
 
     private func handleResponse(_ response: Response<AnyMethod>) async {
+        guard let id = response.id else {
+            logger?.warning(
+                "Received response with null ID",
+                metadata: ["result": "\(response.result)"]
+            )
+            return
+        }
+
         logger?.trace(
             "Processing response",
-            metadata: ["id": "\(response.id)"])
+            metadata: ["id": "\(id)"])
 
-        let isToolCall = pendingToolCalls.remove(response.id) != nil
+        let isToolCall = pendingToolCalls.remove(id) != nil
         var abandoned = false
-        if let index = abandonedToolCalls.firstIndex(of: response.id) {
+        if let index = abandonedToolCalls.firstIndex(of: id) {
             abandonedToolCalls.remove(at: index)
             abandoned = true
         }
 
         // Attempt to remove the pending request using the response ID.
         // Resume with the response only if it hadn't yet been removed.
-        if let removedRequest = self.removePendingRequest(id: response.id) {
+        if let removedRequest = self.removePendingRequest(id: id) {
             // If we successfully removed it, resume its continuation.
             switch response.result {
             case .success(let value):
@@ -3209,7 +3218,7 @@ public actor Client {
             // Log this, but it's not an error in race condition scenarios.
             logger?.warning(
                 "Attempted to handle response for already removed request",
-                metadata: ["id": "\(response.id)"]
+                metadata: ["id": "\(id)"]
             )
         }
 

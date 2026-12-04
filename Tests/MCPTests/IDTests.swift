@@ -121,4 +121,15 @@ struct IDTests {
         }
         #expect(!"ab".isExactly("abc"))
     }
+
+    @Test("Null and non-string/non-number JSON values do not decode as ID")
+    func nullAndInvalidTypesThrow() {
+        let invalidInputs = ["null", "true", "false", "{}", "[]", "1.5"]
+        let decoder = JSONDecoder()
+        for json in invalidInputs {
+            #expect(throws: DecodingError.self) {
+                _ = try decoder.decode(ID.self, from: Data(json.utf8))
+            }
+        }
+    }
 }

@@ -469,7 +469,6 @@ package enum JSONRPCMessageKind: Decodable {
     /// request and a response.
     package init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        // `ID` reads `null` as `""`.
         let isNull = (try? container.decodeNil(forKey: .id)) == true
         let id = isNull ? nil : try? container.decode(ID.self, forKey: .id)
 

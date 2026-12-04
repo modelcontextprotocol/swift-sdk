@@ -98,7 +98,7 @@ extension Method {
 
     /// Create a response with the given error.
     public static func response(
-        id: ID,
+        id: ID?,
         error: MCPError
     ) -> Response<Self> {
         Response(id: id, error: error)
@@ -194,8 +194,7 @@ extension Request {
             throw DecodingError.dataCorruptedError(
                 forKey: .jsonrpc, in: container, debugDescription: "Invalid JSON-RPC version")
         }
-        // `ID` reads `null` as `""` for error responses; a request's id
-        // must not be null, and `""` is a valid string id.
+        // A request's id must be a string or number, never null; `""` is a valid string id.
         if try container.decodeNil(forKey: .id) {
             throw DecodingError.dataCorruptedError(
                 forKey: .id, in: container, debugDescription: "Request id must not be null")
@@ -315,14 +314,15 @@ struct RequestHandlerBox<Context: Sendable>: Sendable {
 
 /// A response message.
 public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
-    /// The response ID.
-    public let id: ID
+    /// The response ID, or `nil` for a JSON-RPC `null` ID on an unattributed error response
+    /// (JSON-RPC 2.0 §5).
+    public let id: ID?
     /// The response result.
     public var result: Swift.Result<M.Result, MCPError>
 
     /// Creates a response with a result or an error.
     public init(
-        id: ID,
+        id: ID?,
         result: Swift.Result<M.Result, MCPError>
     ) {
         self.id = id
@@ -331,7 +331,7 @@ public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
 
     /// Creates a success response.
     public init(
-        id: ID,
+        id: ID?,
         result: M.Result
     ) {
         self.init(id: id, result: .success(result))
@@ -339,7 +339,7 @@ public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
 
     /// Creates an error response.
     public init(
-        id: ID,
+        id: ID?,
         error: MCPError
     ) {
         self.init(id: id, result: .failure(error))
@@ -352,7 +352,11 @@ public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(jsonrpc, forKey: .jsonrpc)
-        try container.encode(id, forKey: .id)
+        if let id {
+            try container.encode(id, forKey: .id)
+        } else {
+            try container.encodeNil(forKey: .id)
+        }
 
         switch result {
         case .success(let result):
@@ -369,14 +373,35 @@ public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
             throw DecodingError.dataCorruptedError(
                 forKey: .jsonrpc, in: container, debugDescription: "Invalid JSON-RPC version")
         }
-        id = try container.decode(ID.self, forKey: .id)
+        guard container.contains(.id) else {
+            throw DecodingError.keyNotFound(
+                CodingKeys.id,
+                DecodingError.Context(
+                    codingPath: container.codingPath,
+                    debugDescription: "Missing required 'id' field"))
+        }
+        if try container.decodeNil(forKey: .id) {
+            id = nil
+        } else {
+            id = try container.decode(ID.self, forKey: .id)
+        }
         if let result = try? container.decode(M.Result.self, forKey: .result) {
+            guard id != nil else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .id, in: container,
+                    debugDescription: "A success response cannot have a null ID")
+            }
             self.result = .success(result)
         } else if let error = try? container.decode(MCPError.self, forKey: .error) {
             self.result = .failure(error)
         } else {
             // Decode again to report where the result or the error is wrong.
             if container.contains(.result) {
+                if id == nil {
+                    throw DecodingError.dataCorruptedError(
+                        forKey: .id, in: container,
+                        debugDescription: "A success response cannot have a null ID")
+                }
                 _ = try container.decode(M.Result.self, forKey: .result)
             } else if container.contains(.error) {
                 _ = try container.decode(MCPError.self, forKey: .error)

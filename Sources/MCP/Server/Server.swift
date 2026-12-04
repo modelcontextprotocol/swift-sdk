@@ -3492,7 +3492,14 @@ public actor Server {
     }
 
     private func handleResponse(_ response: Response<AnyMethod>) async {
-        if let pendingRequest = self.removePendingResponse(id: response.id)?.pending {
+        guard let id = response.id else {
+            logger?.warning(
+                "Received response with null ID",
+                metadata: ["result": "\(response.result)"]
+            )
+            return
+        }
+        if let pendingRequest = self.removePendingResponse(id: id)?.pending {
             switch response.result {
             case .success(let value):
                 pendingRequest.resume(returning: value)
@@ -3502,7 +3509,7 @@ public actor Server {
         } else {
             logger?.warning(
                 "Received response for unknown request",
-                metadata: ["id": "\(response.id)"]
+                metadata: ["id": "\(id)"]
             )
         }
     }
