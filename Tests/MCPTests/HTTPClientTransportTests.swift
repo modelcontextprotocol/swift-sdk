@@ -754,7 +754,8 @@ import Testing
                 endpoint: testEndpoint,
                 configuration: configuration,
                 opensStandaloneStream: false,
-                authorizer: OAuthAuthorizer(configuration: .init(authentication: .none(clientID: "test-client"))),
+                authorizer: OAuthAuthorizer(
+                    configuration: .clientCredentials(authentication: .publicClient(clientID: "test-client"))),
                 logger: nil
             )
 
@@ -987,14 +988,15 @@ import Testing
                 }
             }
 
+            var oauthConfiguration = OAuthConfiguration.clientCredentials(
+                authentication: .publicClient(clientID: "test-client"))
+            oauthConfiguration.retryPolicy = .init(maximumAuthorizationAttempts: 8, maximumScopeUpgradeAttempts: 1)
+
             let transport = HTTPClientTransport(
                 endpoint: testEndpoint,
                 configuration: configuration,
                 opensStandaloneStream: false,
-                authorizer: OAuthAuthorizer(configuration: .init(
-                    authentication: .none(clientID: "test-client"),
-                    retryPolicy: .init(maximumAuthorizationAttempts: 8, maximumScopeUpgradeAttempts: 1)
-                )),
+                authorizer: OAuthAuthorizer(configuration: oauthConfiguration),
                 logger: nil
             )
 
@@ -1914,7 +1916,7 @@ import Testing
             #expect(capturedContext?.resource == scenario.testEndpoint)
             #expect(capturedContext?.authorizationServer == URL(string: "https://localhost:8080/auth"))
             #expect(capturedContext?.tokenEndpoint == URL(string: "https://localhost:8080/oauth/token"))
-            #expect(capturedContext?.challengedScope == "files:read files:write")
+            #expect(capturedContext?.challengedScopes == Set(["files:read", "files:write"]))
             #expect(Set(capturedContext?.scopesSupported ?? []) == Set(["files:read", "files:write"]))
             #expect(capturedContext?.requestedScopes == Set(["files:read", "files:write"]))
 
@@ -3232,8 +3234,7 @@ import Testing
             other.respond = { _ in (401, ["WWW-Authenticate": "Bearer"], Data()) }
             let tokens = RecordingTokenClient()
             let authorizer = OAuthAuthorizer(
-                configuration: OAuthConfiguration(
-                    grantType: .clientCredentials,
+                configuration: .clientCredentials(
                     authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret")),
                 urlValidator: MockURLValidator(), discoveryClient: MockDiscoveryClient(), tokenEndpointClient: tokens,
                 clientRegistrar: MockClientRegistrar(), authCodeFlow: MockAuthCodeFlow())
@@ -3282,8 +3283,7 @@ import Testing
             other.respond = { _ in (307, ["Location": back], Data()) }
             let tokens = RecordingTokenClient()
             let authorizer = OAuthAuthorizer(
-                configuration: OAuthConfiguration(
-                    grantType: .clientCredentials,
+                configuration: .clientCredentials(
                     authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret")),
                 urlValidator: MockURLValidator(), discoveryClient: MockDiscoveryClient(), tokenEndpointClient: tokens,
                 clientRegistrar: MockClientRegistrar(), authCodeFlow: MockAuthCodeFlow())
@@ -3353,8 +3353,7 @@ import Testing
             other.respond = { _ in (401, ["WWW-Authenticate": "Bearer"], Data()) }
             let tokens = RecordingTokenClient()
             let authorizer = OAuthAuthorizer(
-                configuration: OAuthConfiguration(
-                    grantType: .clientCredentials,
+                configuration: .clientCredentials(
                     authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret")),
                 urlValidator: MockURLValidator(), discoveryClient: MockDiscoveryClient(), tokenEndpointClient: tokens,
                 clientRegistrar: MockClientRegistrar(), authCodeFlow: MockAuthCodeFlow())

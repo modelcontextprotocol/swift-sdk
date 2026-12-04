@@ -149,7 +149,7 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
         session: URLSession
     ) async throws -> String {
         if let delegate {
-            let redirectURL = try await delegate.presentAuthorizationURL(authorizationURL)
+            let redirectURL = try await delegate.presentAuthorizationURL(authorizationURL, redirectURI: redirectURI)
             return try extractCode(
                 from: redirectURL,
                 expectedRedirectURI: redirectURI,

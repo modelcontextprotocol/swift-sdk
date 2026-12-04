@@ -349,8 +349,13 @@ struct OutgoingMessageTests {
         let read = OutgoingMessage(
             Data(#"{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"file:///a","name":"x"}}"#.utf8))
         #expect(read.nameValue == "file:///a")
+        #expect(read.operationKey == "resources/read")
         let call = OutgoingMessage(Data(#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo"}}"#.utf8))
         #expect(call.nameValue == "echo")
+        #expect(call.operationKey == "tools/call echo")
+        let blankTool = OutgoingMessage(
+            Data(#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"   "}}"#.utf8))
+        #expect(blankTool.operationKey == "tools/call")
         let batch = OutgoingMessage(Data(#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#.utf8))
         #expect(batch.requestID == nil)
     }

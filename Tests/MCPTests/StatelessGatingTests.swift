@@ -787,9 +787,9 @@ struct StatelessTransportExchangeTests {
     @Test("A GET answered by a validator is served; any other GET is 405")
     func getRunsAnsweringValidators() async throws {
         let prm = ProtectedResourceMetadataResponder(
-            metadata: OAuthProtectedResourceServerMetadata(
+            metadata: OAuthProtectedResourceMetadata(
                 resource: "https://mcp.example.com/mcp",
-                authorizationServers: [URL(string: "https://as.example.com")!]))
+                authorizationServers: ["https://as.example.com"]))
         let transport = try await makeTransport([prm])
         defer { Task { await transport.disconnect() } }
 

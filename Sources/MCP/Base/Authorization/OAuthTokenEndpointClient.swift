@@ -9,6 +9,7 @@ protocol OAuthTokenRequesting: Sendable {
     func request(
         parameters: inout [String: String],
         endpoint: URL,
+        issuer: String?,
         authentication: OAuthConfiguration.TokenEndpointAuthentication,
         dpop: DPoPProofSigner?,
         session: URLSession
@@ -33,6 +34,7 @@ struct OAuthTokenEndpointClient: Sendable {
     func request(
         parameters: inout [String: String],
         endpoint: URL,
+        issuer: String? = nil,
         authentication: OAuthConfiguration.TokenEndpointAuthentication,
         dpop: DPoPProofSigner? = nil,
         session: URLSession
@@ -47,7 +49,8 @@ struct OAuthTokenEndpointClient: Sendable {
             try await authentication.apply(
                 to: &urlRequest,
                 bodyParameters: &parameters,
-                tokenEndpoint: endpoint
+                tokenEndpoint: endpoint,
+                issuer: issuer
             )
             urlRequest.httpBody = OAuthFormEncoding.encode(parameters)
             if let dpop {

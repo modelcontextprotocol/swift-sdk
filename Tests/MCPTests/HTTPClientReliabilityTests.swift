@@ -750,7 +750,7 @@ struct HTTPClientConnectionLimitTests {
             #expect(challenges.count == 1)
             #expect(challenges.first?.statusCode == 401)
             #expect(challenges.first?.endpoint == endpoint)
-            #expect(challenges.first?.operationKey == "tools/call")
+            #expect(challenges.first?.operationKey == "tools/call slow")
             #expect(challenges.first?.sentAuthorization == "Bearer old")
             #expect(challenges.first?.value(forHeader: "www-authenticate") == #"Bearer error="invalid_token""#)
             #expect(await authorizer.responses == 2)
@@ -891,8 +891,7 @@ struct HTTPClientConnectionLimitTests {
             let tokens = RecordingTokenClient()
             // MockDiscoveryClient's metadata names no resource.
             let authorizer = OAuthAuthorizer(
-                configuration: OAuthConfiguration(
-                    grantType: .clientCredentials,
+                configuration: .clientCredentials(
                     authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret")),
                 urlValidator: MockURLValidator(), discoveryClient: MockDiscoveryClient(), tokenEndpointClient: tokens,
                 clientRegistrar: MockClientRegistrar(), authCodeFlow: MockAuthCodeFlow())

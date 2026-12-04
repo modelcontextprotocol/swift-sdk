@@ -722,8 +722,7 @@ MCP authorization is OAuth 2.1 on the HTTP transport. The client side is in the 
 Pass an `HTTPClientAuthorizer` to `HTTPClientTransport(endpoint:authorizer:)`. The built-in implementation is `OAuthAuthorizer`, configured with `OAuthConfiguration`:
 
 ```swift
-let configuration = OAuthConfiguration(
-    grantType: .clientCredentials,
+let configuration = OAuthConfiguration.clientCredentials(
     authentication: .clientSecretBasic(clientID: "reporting-service", clientSecret: secret))
 let authorizer = OAuthAuthorizer(configuration: configuration)
 let transport = HTTPClientTransport(endpoint: endpoint, authorizer: authorizer)
@@ -737,15 +736,15 @@ What happens on a request:
 
 Discovery follows the MCP authorization spec: protected resource metadata (RFC 9728) from the challenge's `resource_metadata` or the well-known URLs, then authorization server metadata (RFC 8414, then OpenID Connect discovery). Tokens are bound to the resource with the RFC 8707 `resource` parameter. `EndpointOverrides` skips parts of discovery.
 
-`OAuthConfiguration.GrantType`:
+Build an `OAuthConfiguration` with a grant factory, then adjust optional properties on it (`endpointOverrides`, `retryPolicy`, `dpop`, `clientName`, `applicationType`, `proactiveRefreshWindow`, `allowsDiscoveredAuthorizationServer`):
 
-| Grant | Use | Notes |
+| Factory (`GrantType`) | Use | Notes |
 |---|---|---|
-| `.clientCredentials` (default) | Services without a user | Needs a confidential `authentication`. |
-| `.authorizationCode` | Apps with a user | PKCE with S256 is required; the flow fails with `pkceS256NotSupported` when the server advertises other methods only. The `authorizationDelegate` shows the URL and returns the redirect. |
-| `.jwtBearer` | Enterprise-managed authorization, workload identity | RFC 7523: presents the JWT that `assertionProvider` returns. No client registration. See [Enterprise-managed authorization](#enterprise-managed-authorization) and [Workload identity](#workload-identity). |
+| `.clientCredentials(authentication:)` (`.clientCredentials`) | Services without a user | Needs a confidential `authentication`. |
+| `.authorizationCode(authentication:redirectURI:delegate:)` (`.authorizationCode`) | Apps with a user | PKCE with S256 is required; the flow fails with `pkceS256NotSupported` when the server advertises other methods only. The `authorizationDelegate` shows the URL (with `redirectURI`) and returns the redirect. |
+| `.jwtBearer(assertionProvider:authentication:)` (`.jwtBearer`) | Enterprise-managed authorization, workload identity | RFC 7523: presents the JWT that `assertionProvider` returns. No client registration. See [Enterprise-managed authorization](#enterprise-managed-authorization) and [Workload identity](#workload-identity). |
 
-`TokenEndpointAuthentication`: `.clientSecretBasic`, `.clientSecretPost`, `.none(clientID:)` for public clients, and `.privateKeyJWT(clientID:assertionFactory:)`. `OAuthConfiguration.makePrivateKeyJWTAssertion` builds ES256 assertions.
+`TokenEndpointAuthentication`: `.clientSecretBasic(clientID:clientSecret:)`, `.clientSecretPost(clientID:clientSecret:)`, `.publicClient(clientID:)`, `.dynamicRegistration`, `.clientIDMetadataDocument(_:)` for public clients, and `.privateKeyJWT(clientID:privateKey:lifetime:)` (signed with an ES256 `OAuthSigningKey`, setting `aud` to the authorization server's issuer when known) or `.privateKeyJWT(clientID:assertionProvider:)` (taking a `ClientAssertionProvider` with a `ClientAssertionContext`).
 
 An interactive client:
 
@@ -754,36 +753,35 @@ An interactive client:
 struct BrowserAuthorization: OAuthAuthorizationDelegate {
     let open: @Sendable (URL) async throws -> URL
 
-    func presentAuthorizationURL(_ url: URL) async throws -> URL {
-        // The returned URL must carry the `code`, `state` and (RFC 9207) `iss`
-        // query parameters exactly as the authorization server sent them.
+    func presentAuthorizationURL(_ url: URL, redirectURI: URL) async throws -> URL {
+        // Listen for a callback at `redirectURI`, open `url`, and return the
+        // redirect URL carrying `code`, `state` and (RFC 9207) `iss` unchanged.
         try await open(url)
     }
 }
 ```
 
 ```swift
-let configuration = OAuthConfiguration(
-    grantType: .authorizationCode,
-    // An https URL with a path is used as a Client ID Metadata Document
-    // when the server supports it. An empty ID, or a URL the server does
-    // not accept as a metadata document, registers dynamically; a plain
-    // ID is pre-registered.
-    authentication: .none(clientID: "https://app.example.com/oauth/client.json"),
-    authorizationRedirectURI: URL(string: "http://127.0.0.1:8765/callback")!,
-    clientName: "Example App",
-    applicationType: .native,  // nil infers it from the redirect URI
-    authorizationDelegate: BrowserAuthorization(open: open))
+var configuration = OAuthConfiguration.authorizationCode(
+    // Use `.clientIDMetadataDocument(_:)` for a Client ID Metadata Document
+    // (falls back to dynamic registration if unsupported),
+    // `.publicClient(clientID:)` for a pre-registered public client, or
+    // `.dynamicRegistration`.
+    authentication: .clientIDMetadataDocument(URL(string: "https://app.example.com/oauth/client.json")!),
+    redirectURI: URL(string: "http://127.0.0.1:8765/callback")!,
+    delegate: BrowserAuthorization(open: open))
+configuration.clientName = "Example App"
+configuration.applicationType = .native  // nil infers it from the redirect URI
 let transport = HTTPClientTransport(
     endpoint: endpoint, authorizer: OAuthAuthorizer(configuration: configuration))
 ```
 
-How the client identifies itself, with `.none(clientID:)`:
+How the client identifies itself:
 
-- **Client ID Metadata Document (CIMD).** When the client ID is an `https` URL with a path and the server metadata has `client_id_metadata_document_supported: true`, the URL is the client ID; no registration happens. If the server does not support CIMD and has no registration endpoint, the flow fails with `clientIDMetadataDocumentNotSupported`. A URL client ID that is not `https` with a path fails with `invalidClientIDMetadataURL` when the server supports CIMD.
-- **Pre-registered public client.** A client ID that is not empty and not a URL was issued by the authorization server in advance; no registration happens.
-- **Dynamic client registration (RFC 7591).** Otherwise, with an empty client ID or a CIMD URL the server does not accept, when the server has a `registration_endpoint`, the authorizer registers with `client_name` (`clientName`, default `"mcp-swift-sdk"`), the redirect URI, the grant and response types, and `application_type` (SEP-837). `applicationType: nil` sends `web` for the authorization code grant with an `https` redirect URI on a non-loopback host, else `native`. The registered credentials replace `authentication` for this authorizer. A registration that fails with an error is tried again in the next flow. Without a `registration_endpoint`, an empty client ID fails with `registrationInformationRequired` before any token request, and the next flow checks the metadata again.
-- **Pre-registration.** Pass `.clientSecretBasic`, `.clientSecretPost` or `.privateKeyJWT`; no registration happens.
+- **Client ID Metadata Document (CIMD).** Pass `.clientIDMetadataDocument(_:)` with an `https` URL that has a path. When the server metadata has `client_id_metadata_document_supported: true`, the URL is the client ID; no registration happens. If the server does not support CIMD and has no registration endpoint, the flow fails with `clientIDMetadataDocumentNotSupported`. A URL that is not `https` with a path fails with `invalidClientIDMetadataURL` when the server supports CIMD.
+- **Pre-registered public client.** Pass `.publicClient(clientID:)` with a client ID issued by the authorization server in advance; no registration happens.
+- **Dynamic client registration (RFC 7591).** With `.dynamicRegistration`, or a `.clientIDMetadataDocument(_:)` URL the server does not accept, when the server has a `registration_endpoint`, the authorizer registers with `client_name` (`clientName`, default `"mcp-swift-sdk"`), the redirect URI, the grant and response types, and `application_type` (SEP-837). `applicationType: nil` sends `web` for the authorization code grant with an `https` redirect URI on a non-loopback host, else `native`. The registered credentials replace `authentication` for this authorizer. A registration that fails with an error is tried again in the next flow. Without a `registration_endpoint`, `.dynamicRegistration` fails with `registrationInformationRequired` before any token request, and the next flow checks the metadata again.
+- **Confidential pre-registration.** Pass `.clientSecretBasic`, `.clientSecretPost` or `.privateKeyJWT`; no registration happens.
 
 Tokens are kept in an `OAuthTokenStorage`, one per protected resource: the authorizer stores each token under the canonical URI it sent as the RFC 8707 `resource` (`endpointOverrides.resource`, else the `resource` of the protected resource metadata, else the MCP endpoint), so one storage can serve authorizers for several servers. The canonical URI has a lowercase scheme and host, and no user information, default port, query, dot segments or trailing slash: `https://MCP.example.com:443/mcp/` becomes `https://mcp.example.com/mcp`. This also holds for `endpointOverrides.resource`. For a server whose trailing slash is significant, pass `OAuthAuthorizer(configuration:metadataDiscovery:)` an `OAuthMetadataDiscovering` that wraps `DefaultOAuthMetadataDiscovery` and returns its `canonicalResourceURI(from:)` with the slash; matching ignores trailing slashes, so only the `resource` sent and the storage key change. The default `InMemoryOAuthTokenStorage` loses them when the process exits. Implement the protocol to persist them, in the Keychain rather than `UserDefaults` or a file, since a token carries its refresh token. Its methods are `async throws`: an error fails the request that needed the token, and `MCPError.transportError(_:)` carries it. The authorizer calls them from several tasks at once, and writes one token at a time:
 
@@ -817,7 +815,7 @@ Until the authorizer has read the protected resource metadata, the key is the MC
 
 Use one `OAuthAuthorizer` per MCP server, and the same one for every transport to that server: two authorizers for one server don't coordinate their sign-ins, even with one storage. Requests run concurrently: the authorizer handles one challenge or proactive refresh at a time, and a request whose 401, or 403 for the same scopes, arrives while another is handled retries with the token that one obtained, so concurrent challenges cause one refresh or sign-in. The authorizer compares a challenge with the token the challenged request carried, so a late 401 for a token another request already replaced retries with the new one instead of starting over. When the challenge being handled fails and leaves no usable token other than the one the waiting requests carried (the user cancelled the authorization, the grant was refused), the requests that waited for it fail with its error instead of each starting the flow again; a later request starts a new flow. A request cancelled while it waits stops waiting.
 
-`accessTokenProvider` lets the app supply a token it got elsewhere. The SDK calls it after discovery with an `AccessTokenProviderContext` (resource, endpoints, scopes); return `nil` to run the configured grant. The provider and the `authorizationDelegate` run while the authorizer handles a challenge, and the transport's other challenges wait for them: they must not send requests through the transport they authorize.
+`accessTokenProvider` lets the app supply an `OAuthAccessToken` it got elsewhere. The SDK calls it after discovery with an `AccessTokenProviderContext` (resource, endpoints, `challengedScopes`, `scopesSupported`, `requestedScopes`); return `nil` to run the configured grant. The provider and the `authorizationDelegate` run while the authorizer handles a challenge, and the transport's other challenges wait for them: they must not send requests through the transport they authorize.
 
 Issuer checks and authorization server changes:
 
@@ -858,23 +856,21 @@ let configuration = OAuthConfiguration.enterpriseManaged(
 - Every 401 runs both steps again, unless the authorization server issued a refresh token. Without a refresh token, the authorizer also runs them before the token expires (`proactiveRefreshWindow`). ID-JAGs are not cached. Concurrent 401s run them once.
 - The exchange requires `issued_token_type` to be the ID-JAG type (`issuedTokenTypeMismatch` otherwise) and accepts the `token_type` `N_A`. Exchange and grant requests follow no redirects.
 
-`OAuthTokenExchange.exchange(_:tokenEndpoint:authentication:session:urlValidator:)` performs one RFC 8693 exchange for other uses, and `OAuthTokenExchange.discoverTokenEndpoint(forIssuer:session:urlValidator:)` discovers a token endpoint and checks it as `exchange` does: it refuses one that is not `https` (`insecureAuthorizationServerEndpoint`), has a fragment or no host (`invalidResourceURI`), or whose host is a private IP literal, or a loopback host while the issuer is not (`privateIPAddressBlocked`). `OAuthTokenExchange.TokenType` has the token type URIs.
+`OAuthTokenExchange.exchange(_:tokenEndpoint:issuer:authentication:session:urlValidator:)` performs one RFC 8693 exchange for other uses, and `OAuthTokenExchange.discoverTokenEndpoint(forIssuer:session:urlValidator:)` discovers a token endpoint and checks it as `exchange` does: it refuses one that is not `https` (`insecureAuthorizationServerEndpoint`), has a fragment or no host (`invalidResourceURI`), or whose host is a private IP literal, or a loopback host while the issuer is not (`privateIPAddressBlocked`). `OAuthTokenExchange.TokenType` has the token type URIs.
 
 #### Workload identity
 
-A workload with a platform identity, such as a Kubernetes service account or a cloud workload identity, authenticates with a JWT its platform issued (SEP-1933). Use `.jwtBearer` with a public client and return the JWT from `assertionProvider`:
+A workload with a platform identity, such as a Kubernetes service account or a cloud workload identity, authenticates with a JWT its platform issued (SEP-1933). Use `OAuthConfiguration.jwtBearer(assertionProvider:)` and return the JWT from `assertionProvider`:
 
 ```swift
-let configuration = OAuthConfiguration(
-    grantType: .jwtBearer,
-    authentication: .none(clientID: ""),
-    // Pinned: the workload's JWT goes only to this authorization server.
-    endpointOverrides: .init(authorizationServer: URL(string: "https://auth.example.com")!),
+var configuration = OAuthConfiguration.jwtBearer(
     assertionProvider: { context, _ in
         // A JWT for `context.audience`, issued by the workload's platform,
         // for example read from a projected service account token file.
         try readToken()
     })
+// Pinned: the workload's JWT goes only to this authorization server.
+configuration.endpointOverrides = .init(authorizationServer: URL(string: "https://auth.example.com")!)
 ```
 
 `AssertionContext` carries the `audience` (the authorization server's issuer), the `resource`, the `tokenEndpoint` and the `requestedScopes`. The provider runs for every token request, and before the token expires; return a JWT that is still valid.
@@ -886,21 +882,21 @@ The `.jwtBearer` grant sends its assertion only to a configured server: `endpoin
 With `dpop` set, tokens are sender-constrained (RFC 9449, SEP-1932): the authorization server binds them to a key, and a stolen token is useless without it.
 
 ```swift
-let configuration = OAuthConfiguration(
-    grantType: .authorizationCode,
-    authentication: .none(clientID: ""),
-    // A new P-256 key. Tokens are bound to it: to keep stored tokens
-    // usable after a relaunch, persist the key with them and pass the
-    // restored key to `DPoP(privateKey:)`, or use `DPoP(key:)` with a
-    // `SecureEnclave.P256.Signing.PrivateKey`.
-    dpop: .ephemeral(),
-    authorizationDelegate: BrowserAuthorization(open: open))
+var configuration = OAuthConfiguration.authorizationCode(
+    authentication: .dynamicRegistration,
+    redirectURI: URL(string: "http://127.0.0.1:8765/callback")!,
+    delegate: BrowserAuthorization(open: open))
+// A new P-256 key. Tokens are bound to it: to keep stored tokens
+// usable after a relaunch, persist the key with them and pass the
+// restored key to `DPoP(privateKey:)`, or use `DPoP(key:)` with a
+// `SecureEnclave.P256.Signing.PrivateKey`.
+configuration.dpop = .ephemeral()
 ```
 
 - Every token request (authorization code, refresh, client credentials, jwt-bearer) carries a `DPoP` proof: an ES256 JWS with `typ` `dpop+jwt`, the public key as `jwk`, and the claims `jti`, `htm`, `htu` (the URL without user information, query and fragment) and `iat`.
 - A `token_type` of `DPoP` is presented as `Authorization: DPoP <token>` with a new proof per request, which also carries `ath`, the hash of the token. A `Bearer` answer means the server does not bind tokens: the token is used as a Bearer token, unless the protected resource sets `dpop_bound_access_tokens_required`, which fails with `dpopRequired`.
 - A `use_dpop_nonce` error, from the token endpoint (400) or from the MCP server (401 with a `DPoP` challenge), is retried once with the `DPoP-Nonce` the server sent; this retry does not count against `maximumAuthorizationAttempts`. A 401 `use_dpop_nonce` without a `DPoP-Nonce` header is an ordinary challenge and counts, and so does one that arrives without a valid DPoP token, which `OAuthAuthorizer` answers with a new token. The authorizer, not the transport, decides that a challenge is a nonce retry: `OAuthAuthorizer` reads it with its `challengeParser` and reports it as `HTTPChallengeResult.isDPoPNonceRetry`; a custom `HTTPClientAuthorizer` returns `.retryWithDPoPNonce` for such a challenge. A `DPoP-Nonce` in any MCP server response is kept for the origin the request went to; the MCP server's token is kept.
-- The stored token records the key's thumbprint (`OAuthAccessToken.keyThumbprint`). A token bound to another key is discarded. Persist the key with the tokens (`P256.Signing.PrivateKey.rawRepresentation`) to use them after a relaunch, or keep it in the Secure Enclave: `DPoP(key:)` takes any `DPoPSigningKey`, which `SecureEnclave.P256.Signing.PrivateKey` is on Apple platforms. The key signs once for every request, and the request waits for the signature, which may be `async`; a signing error fails the request. A key behind a network call (a remote HSM, a key service) slows every request.
+- The stored token records the key's thumbprint (`OAuthAccessToken.keyThumbprint`). A token bound to another key is discarded. Persist the key with the tokens (`P256.Signing.PrivateKey.rawRepresentation`) to use them after a relaunch, or keep it in the Secure Enclave: `DPoP(key:)` takes any `OAuthSigningKey`, which `SecureEnclave.P256.Signing.PrivateKey` is on Apple platforms. The key signs once for every request, and the request waits for the signature, which may be `async`; a signing error fails the request. A key behind a network call (a remote HSM, a key service) slows every request.
 - With `dpop`, an authorization server whose `dpop_signing_alg_values_supported` lacks ES256 fails with `dpopAlgorithmUnsupported`, and a `Bearer` token for a resource with `dpop_bound_access_tokens_required` fails with `dpopRequired`. Without `dpop`, such a resource fails with `dpopRequired` before the grant.
 - Tokens from `accessTokenProvider` are always Bearer tokens.
 - When the MCP server sends both a `Bearer` and a `DPoP` challenge, `OAuthAuthorizer` reads the `error` and `scope` of the one for the scheme the request used (RFC 9449 §7.2), so a 403 `insufficient_scope` in the `DPoP` challenge steps up a DPoP token.
@@ -910,7 +906,7 @@ let configuration = OAuthConfiguration(
 
 A protected server puts two validators in front of its transport's other validators:
 
-- `ProtectedResourceMetadataResponder` answers GET `/.well-known/oauth-protected-resource` (and paths below it) with an `OAuthProtectedResourceServerMetadata` document. Put it first, so discovery needs no token.
+- `ProtectedResourceMetadataResponder` answers GET `/.well-known/oauth-protected-resource` (and paths below it) with an `OAuthProtectedResourceMetadata` document. Put it first, so discovery needs no token.
 - `BearerTokenValidator` requires `Authorization: Bearer`. Your `tokenVerifier` closure verifies the token (signature, introspection) and returns a `BearerTokenValidator.Result`. The closure is `async`: it can call an introspection endpoint (RFC 7662) or fetch signing keys without blocking a thread, and the transport handles other requests while it waits. It does not throw: map a failed call to a result, usually `.invalidToken`. With `.valid(BearerTokenInfo)` the validator also rejects an `expiresAt` in the past and an `audience` that does not match `resourceIdentifier`; set both fields. Pass `requiresAuthentication:` to exempt requests.
 
 ```swift
@@ -918,9 +914,9 @@ let resource = URL(string: "https://mcp.example.com/mcp")!
 let metadataURL = URL(string: "https://mcp.example.com/.well-known/oauth-protected-resource")!
 
 let metadata = ProtectedResourceMetadataResponder(
-    metadata: OAuthProtectedResourceServerMetadata(
+    metadata: OAuthProtectedResourceMetadata(
         resource: resource.absoluteString,
-        authorizationServers: [URL(string: "https://auth.example.com")!],
+        authorizationServers: ["https://auth.example.com"],
         scopesSupported: ["tools:read", "tools:write"]))
 
 let bearer = BearerTokenValidator(

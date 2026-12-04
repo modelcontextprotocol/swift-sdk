@@ -51,6 +51,7 @@ final class RecordingTokenClient: OAuthTokenRequesting, @unchecked Sendable {
     func request(
         parameters: inout [String: String],
         endpoint: URL,
+        issuer: String?,
         authentication: OAuthConfiguration.TokenEndpointAuthentication,
         dpop: DPoPProofSigner?,
         session: URLSession
@@ -290,7 +291,9 @@ struct OAuthAuthorizerStateTests {
             configuration: OAuthConfiguration(
                 grantType: grantType,
                 authentication: authentication,
-                endpointOverrides: overrides),
+                endpointOverrides: overrides,
+                authorizationRedirectURI: grantType == .authorizationCode
+                    ? URL(string: "http://127.0.0.1:3000/callback")! : nil),
             tokenStorage: storage,
             urlValidator: urlValidator,
             discoveryClient: discovery,
@@ -502,7 +505,7 @@ struct OAuthAuthorizerStateTests {
         let registrar = FlakyClientRegistrar()
         let tokens = RecordingTokenClient()
         let authorizer = makeAuthorizer(
-            discovery: discovery(listing: serverA), tokens: tokens, authentication: .none(clientID: ""),
+            discovery: discovery(listing: serverA), tokens: tokens, authentication: .dynamicRegistration,
             registrar: registrar)
         await #expect(throws: URLError.self) { _ = try await challenge(authorizer, sent: nil) }
         #expect(tokens.calls.isEmpty)
@@ -594,7 +597,7 @@ struct OAuthAuthorizerStateTests {
         let fetches = discovery.fetchProtectedResourceMetadataCallCount
 
         // The resource moved to B (SEP-2352) and rejects the refreshed token.
-        discovery.protectedResourceMetadataResult = OAuthProtectedResourceMetadata(
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
             resource: nil, authorizationServers: [serverB], scopesSupported: nil)
         discovery.authorizationServerMetadataResult = asMetadata(serverB)
         #expect(try await challenge(authorizer))
@@ -615,7 +618,7 @@ struct OAuthAuthorizerStateTests {
 
         // The refreshed token is rejected, so the resource metadata is read
         // again; it lists B. The server metadata cannot be read again now.
-        discovery.protectedResourceMetadataResult = OAuthProtectedResourceMetadata(
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
             resource: nil, authorizationServers: [serverB], scopesSupported: nil)
         discovery.authorizationServerMetadataError = OAuthMetadataUnavailable(url: serverA, reason: "HTTP 503")
         #expect(try await challenge(authorizer, sent: "Bearer token-2"))
@@ -633,7 +636,7 @@ struct OAuthAuthorizerStateTests {
             discovery: discovery, tokens: tokens, storage: storage, overrides: .init(authorizationServer: serverA))
         #expect(try await challenge(authorizer, sent: nil, headers: ["WWW-Authenticate": #"Bearer scope="read""#]))
 
-        discovery.protectedResourceMetadataResult = OAuthProtectedResourceMetadata(
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
             resource: nil, authorizationServers: [serverB], scopesSupported: nil)
         let moved = [
             "WWW-Authenticate":
@@ -657,7 +660,7 @@ struct OAuthAuthorizerStateTests {
         let authorizer = makeAuthorizer(discovery: discovery, tokens: tokens)
         #expect(try await challenge(authorizer))
 
-        discovery.protectedResourceMetadataResult = OAuthProtectedResourceMetadata(
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
             resource: nil, authorizationServers: [serverB], scopesSupported: nil)
         discovery.authorizationServerMetadataResult = asMetadata(serverB)
         let moved = [
@@ -849,7 +852,7 @@ struct OAuthAuthorizerStateTests {
     /// Discovery whose protected resource metadata names `resource`.
     func discovery(listing server: URL, resource: URL?) -> MockDiscoveryClient {
         let discovery = discovery(listing: server)
-        discovery.protectedResourceMetadataResult = OAuthProtectedResourceMetadata(
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
             resource: resource?.absoluteString, authorizationServers: [server], scopesSupported: nil)
         return discovery
     }
@@ -1187,7 +1190,7 @@ struct OAuthAuthorizerStateTests {
 
         // The server's metadata now names another resource, under which an
         // expired token with its own refresh token is stored.
-        discovery.protectedResourceMetadataResult = OAuthProtectedResourceMetadata(
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
             resource: metadataResource.absoluteString, authorizationServers: [serverA], scopesSupported: nil)
         storage.save(
             OAuthAccessToken(
@@ -1441,7 +1444,7 @@ struct OAuthAuthorizerStateTests {
             let storage = InMemoryOAuthTokenStorage()
             storage.save(storedToken("bearer-stored", server: serverA), for: metadataResource)
             let discovery = discovery(listing: serverA, resource: metadataResource)
-            discovery.protectedResourceMetadataResult = OAuthProtectedResourceMetadata(
+            discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
                 resource: metadataResource.absoluteString, authorizationServers: [serverA], scopesSupported: nil,
                 dpopBoundAccessTokensRequired: true)
             let tokens = RecordingTokenClient()
@@ -1457,7 +1460,7 @@ struct OAuthAuthorizerStateTests {
         do {
             let storage = InMemoryOAuthTokenStorage()
             let discovery = discovery(listing: serverA, resource: metadataResource)
-            discovery.protectedResourceMetadataResult = OAuthProtectedResourceMetadata(
+            discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
                 resource: metadataResource.absoluteString, authorizationServers: [serverA], scopesSupported: nil,
                 dpopBoundAccessTokensRequired: true)
             discovery.authorizationServerMetadataError = OAuthMetadataUnavailable(url: serverA, reason: "HTTP 503")
@@ -1480,16 +1483,16 @@ struct OAuthAuthorizerStateTests {
             let storage = InMemoryOAuthTokenStorage()
             storage.save(storedToken("bearer-stored", server: serverA), for: metadataResource)
             let discovery = discovery(listing: serverA, resource: metadataResource)
-            discovery.protectedResourceMetadataResult = OAuthProtectedResourceMetadata(
+            discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
                 resource: metadataResource.absoluteString, authorizationServers: [serverA], scopesSupported: nil,
                 dpopBoundAccessTokensRequired: true)
             let tokens = RecordingTokenClient()
             tokens.tokenType = "DPoP"
+            var config = OAuthConfiguration.clientCredentials(
+                authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"))
+            config.dpop = .ephemeral()
             let authorizer = OAuthAuthorizer(
-                configuration: OAuthConfiguration(
-                    grantType: .clientCredentials,
-                    authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"),
-                    dpop: .ephemeral()),
+                configuration: config,
                 tokenStorage: storage,
                 urlValidator: MockURLValidator(),
                 discoveryClient: discovery,
@@ -1526,7 +1529,7 @@ struct OAuthAuthorizerStateTests {
         storage.save(
             storedToken("bad", server: URL(string: "ftp://bad-a.example.com")!), for: metadataResource)
         let discovery = discovery(listing: serverA, resource: metadataResource)
-        discovery.protectedResourceMetadataResult = OAuthProtectedResourceMetadata(
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
             resource: metadataResource.absoluteString,
             authorizationServers: [URL(string: "ftp://bad-b.example.com")!, URL(string: "https:///empty-host")!, serverA],
             scopesSupported: nil)
@@ -1548,7 +1551,7 @@ struct OAuthAuthorizerStateTests {
         #expect(try await challenge(authorizer))  // token-1 under endpoint, caches asMetadata
 
         // Server now advertises metadataResource; refresh for the old endpoint fails with 400 invalid_target.
-        discovery.protectedResourceMetadataResult = OAuthProtectedResourceMetadata(
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
             resource: metadataResource.absoluteString, authorizationServers: [serverA], scopesSupported: nil)
         tokens.refusedRefreshResource = endpoint.absoluteString
 
@@ -1566,11 +1569,11 @@ struct OAuthAuthorizerStateTests {
         let storage = ControllableTokenStorage()
         let tokens = RecordingTokenClient()
         let discovery = discovery(listing: serverA)
+        var config = OAuthConfiguration.clientCredentials(
+            authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"))
+        config.proactiveRefreshWindow = .seconds(60)
         let authorizer = OAuthAuthorizer(
-            configuration: OAuthConfiguration(
-                grantType: .clientCredentials,
-                authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"),
-                proactiveRefreshWindow: .seconds(60)),
+            configuration: config,
             tokenStorage: storage,
             urlValidator: MockURLValidator(),
             discoveryClient: discovery,
@@ -1586,7 +1589,7 @@ struct OAuthAuthorizerStateTests {
         // Next challenge attempts pre-discovery refresh for `endpoint` (which suspends
         // before metadata changes), then discovers `metadataResource`, saves a fresh token
         // there, and fails clear on `endpoint` so the expiring token remains at the old key.
-        discovery.protectedResourceMetadataResult = OAuthProtectedResourceMetadata(
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
             resource: metadataResource.absoluteString, authorizationServers: [serverA], scopesSupported: nil)
         tokens.refusedRefreshResource = endpoint.absoluteString
         await storage.fail(["clear"])
@@ -1618,11 +1621,11 @@ struct OAuthAuthorizerStateTests {
     func failedSavePreservesProactiveRenewalGuard() async throws {
         let storage = ControllableTokenStorage()
         let tokens = RecordingTokenClient()
+        var config = OAuthConfiguration.clientCredentials(
+            authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"))
+        config.proactiveRefreshWindow = .seconds(60)
         let authorizer = OAuthAuthorizer(
-            configuration: OAuthConfiguration(
-                grantType: .clientCredentials,
-                authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"),
-                proactiveRefreshWindow: .seconds(60)),
+            configuration: config,
             tokenStorage: storage,
             urlValidator: MockURLValidator(),
             discoveryClient: discovery(listing: serverA),
@@ -1774,8 +1777,7 @@ struct OAuthAuthorizerStateTests {
         let discovery = discovery(listing: serverA, resource: metadataResource)
         let tokens = RecordingTokenClient()
         let authorizer = OAuthAuthorizer(
-            configuration: OAuthConfiguration(
-                grantType: .clientCredentials,
+            configuration: .clientCredentials(
                 authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret")),
             tokenStorage: storage,
             scopeSelector: selector,
@@ -1867,11 +1869,11 @@ struct OAuthAuthorizerStateTests {
             storage.save(wrongKeyToken, for: endpoint)
             let tokens = RecordingTokenClient()
             tokens.tokenType = "DPoP"
+            var config = OAuthConfiguration.clientCredentials(
+                authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"))
+            config.dpop = dpop
             let authorizer = OAuthAuthorizer(
-                configuration: OAuthConfiguration(
-                    grantType: .clientCredentials,
-                    authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"),
-                    dpop: dpop),
+                configuration: config,
                 tokenStorage: storage,
                 urlValidator: MockURLValidator(),
                 discoveryClient: discovery(listing: serverA, resource: metadataResource),
@@ -1908,11 +1910,11 @@ struct OAuthAuthorizerStateTests {
             storage.save(wrongKeyToken, for: endpoint)
             let tokens = RecordingTokenClient()
             tokens.tokenType = "DPoP"
+            var config = OAuthConfiguration.clientCredentials(
+                authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"))
+            config.dpop = dpop
             let authorizer = OAuthAuthorizer(
-                configuration: OAuthConfiguration(
-                    grantType: .clientCredentials,
-                    authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"),
-                    dpop: dpop),
+                configuration: config,
                 tokenStorage: storage,
                 urlValidator: MockURLValidator(),
                 discoveryClient: discovery(listing: serverA, resource: metadataResource),
@@ -1936,12 +1938,12 @@ struct OAuthAuthorizerStateTests {
         storage.save(foreignDPoP, for: endpoint)
         let tokens = RecordingTokenClient()
         tokens.tokenType = "DPoP"
+        var config = OAuthConfiguration.clientCredentials(
+            authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"))
+        config.endpointOverrides = .init(authorizationServer: serverA)
+        config.dpop = dpop
         let authorizer = OAuthAuthorizer(
-            configuration: OAuthConfiguration(
-                grantType: .clientCredentials,
-                authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"),
-                endpointOverrides: .init(authorizationServer: serverA),
-                dpop: dpop),
+            configuration: config,
             tokenStorage: storage,
             urlValidator: MockURLValidator(),
             discoveryClient: discovery(listing: serverA),
@@ -1969,7 +1971,7 @@ struct OAuthAuthorizerStateTests {
     func whitespacePaddedMetadataResourceIsTrimmed() async throws {
         let storage = InMemoryOAuthTokenStorage()
         let discovery = discovery(listing: serverA, resource: metadataResource)
-        discovery.protectedResourceMetadataResult = OAuthProtectedResourceMetadata(
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
             resource: "  \(metadataResource.absoluteString) \n",
             authorizationServers: [serverA],
             scopesSupported: nil)
@@ -2058,7 +2060,7 @@ struct OAuthAuthorizerStateTests {
     /// Moves the resource of `discovery` to server B, after a challenge has
     /// stored token-1 from server A.
     func moveToServerB(_ discovery: MockDiscoveryClient, tokens: RecordingTokenClient) {
-        discovery.protectedResourceMetadataResult = OAuthProtectedResourceMetadata(
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
             resource: nil, authorizationServers: [serverB], scopesSupported: nil)
         discovery.authorizationServerMetadataResult = asMetadata(serverB)
         // token-1's refresh at A is refused, so the challenge reads the metadata again.
@@ -2134,6 +2136,59 @@ struct OAuthAuthorizerStateTests {
         await #expect {
             try await authorizer.authorizationHeaders(for: other, method: "POST")
         } throws: { ($0 as? OAuthAuthorizationError)?.code == .protectedResourceMismatch }
+    }
+
+    @Test("Step-up attempts for tools/call tool a do not exhaust those for tools/call tool b")
+    func stepUpAttemptsScopedPerToolName() async throws {
+        let storage = InMemoryOAuthTokenStorage()
+        let tokens = RecordingTokenClient()
+        var config = OAuthConfiguration.clientCredentials(
+            authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"))
+        config.retryPolicy = .init(maximumAuthorizationAttempts: 6, maximumScopeUpgradeAttempts: 1)
+        let authorizer = OAuthAuthorizer(
+            configuration: config,
+            tokenStorage: storage,
+            urlValidator: MockURLValidator(),
+            discoveryClient: discovery(listing: serverA),
+            tokenEndpointClient: tokens,
+            clientRegistrar: MockClientRegistrar(),
+            authCodeFlow: MockAuthCodeFlow())
+
+        // Initial 401 obtains token-1.
+        #expect(try await challenge(authorizer, sent: nil))
+        let toolAKey = OutgoingMessage(
+            Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a"}}"#.utf8)
+        ).operationKey
+        let toolBKey = OutgoingMessage(
+            Data(#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"b"}}"#.utf8)
+        ).operationKey
+        #expect(toolAKey == "tools/call a")
+        #expect(toolBKey == "tools/call b")
+
+        // First 403 for tool `a` steps up (attempt 1 of 1).
+        let firstA = try await authorizer.handleChallenge(
+            HTTPAuthorizationChallenge(
+                statusCode: 403, headers: insufficientScope, endpoint: endpoint,
+                operationKey: toolAKey, sentAuthorization: "Bearer token-1"),
+            session: .shared)
+        #expect(firstA == .retry)
+
+        // Second 403 for tool `a` with the new token exhausts its 1 step-up attempt.
+        let secondA = try await authorizer.handleChallenge(
+            HTTPAuthorizationChallenge(
+                statusCode: 403, headers: insufficientScope, endpoint: endpoint,
+                operationKey: toolAKey, sentAuthorization: "Bearer token-2"),
+            session: .shared)
+        #expect(secondA == .unhandled)
+
+        // Tool `b` has its own step-up budget and is NOT exhausted by tool `a`.
+        let firstB = try await authorizer.handleChallenge(
+            HTTPAuthorizationChallenge(
+                statusCode: 403, headers: insufficientScope, endpoint: endpoint,
+                operationKey: toolBKey, sentAuthorization: "Bearer token-2"),
+            session: .shared)
+        #expect(firstB == .retry)
+        #expect(tokens.calls.count == 3)
     }
 }
 

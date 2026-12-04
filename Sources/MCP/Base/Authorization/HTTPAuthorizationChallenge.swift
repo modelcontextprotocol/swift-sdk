@@ -20,10 +20,11 @@ public struct HTTPAuthorizationChallenge: Hashable, Sendable {
     /// The MCP endpoint the challenged request was sent to.
     public let endpoint: URL
 
-    /// The JSON-RPC method of the challenged request, such as `tools/call`, or `nil`
-    /// for a request that carries none, such as the GET stream.
+    /// The JSON-RPC method of the challenged request, followed for `tools/call` by a space
+    /// and the tool name (for example `"tools/call fetch"`), or `nil` for a request that
+    /// carries none, such as the GET stream.
     ///
-    /// ``OAuthAuthorizer`` counts scope step-ups per resource, method and scope set.
+    /// ``OAuthAuthorizer`` counts scope step-ups per resource, operation and scope set.
     public let operationKey: String?
 
     /// The `Authorization` header the challenged request carried, or `nil`.

@@ -81,13 +81,13 @@ struct OAuthJWTBearerGrantTests {
         let tokenClient = MockTokenClient()
         let registrar = MockClientRegistrar()
         let assertion = jwt(audience: "https://auth.example.com")
+        var config = OAuthConfiguration.jwtBearer(assertionProvider: { context, _ in
+            await contexts.append(context)
+            return assertion
+        })
+        config.allowsDiscoveredAuthorizationServer = true
         let authorizer = jwtBearerAuthorizer(
-            .init(
-                grantType: .jwtBearer, authentication: .none(clientID: ""),
-                assertionProvider: { context, _ in
-                    await contexts.append(context)
-                    return assertion
-                }, allowsDiscoveredAuthorizationServer: true),
+            config,
             tokenClient: tokenClient, registrar: registrar)
         let headers = [
             "WWW-Authenticate":
@@ -105,7 +105,7 @@ struct OAuthJWTBearerGrantTests {
         #expect(registrar.registerCallCount == 0)
 
         let context = try #require(await contexts.values.first)
-        #expect(context.audience == URL(string: "https://auth.example.com")!)
+        #expect(context.audience == "https://auth.example.com")
         #expect(context.resource == endpoint)
         #expect(context.tokenEndpoint == URL(string: "https://auth.example.com/token")!)
         #expect(context.requestedScopes == ["read", "write"])
@@ -116,15 +116,12 @@ struct OAuthJWTBearerGrantTests {
     func freshAssertion() async throws {
         let calls = Recorder<Int>()
         let tokenClient = MockTokenClient()
-        let authorizer = jwtBearerAuthorizer(
-            .init(
-                grantType: .jwtBearer, authentication: .none(clientID: ""),
-                endpointOverrides: .init(authorizationServer: URL(string: "https://auth.example.com")!),
-                assertionProvider: { _, _ in
-                    await calls.append(1)
-                    return "jwt-\(await calls.values.count)"
-                }),
-            tokenClient: tokenClient)
+        var config = OAuthConfiguration.jwtBearer(assertionProvider: { _, _ in
+            await calls.append(1)
+            return "jwt-\(await calls.values.count)"
+        })
+        config.endpointOverrides = .init(authorizationServer: URL(string: "https://auth.example.com")!)
+        let authorizer = jwtBearerAuthorizer(config, tokenClient: tokenClient)
         for _ in 0..<2 {
             _ = try await authorizer.handleChallenge(
                 statusCode: 401, headers: headers401, endpoint: endpoint, session: .shared)
@@ -138,8 +135,8 @@ struct OAuthJWTBearerGrantTests {
         let discovery = MockDiscoveryClient()
         let tokenClient = MockTokenClient()
         let authorizer = jwtBearerAuthorizer(
-            .init(
-                grantType: .jwtBearer, authentication: .none(clientID: ""),
+            OAuthConfiguration(
+                grantType: .jwtBearer, authentication: .dynamicRegistration,
                 endpointOverrides: .init(authorizationServer: URL(string: "https://auth.example.com")!)),
             discovery: discovery, tokenClient: tokenClient)
         await #expect {
@@ -157,11 +154,9 @@ struct OAuthJWTBearerGrantTests {
     func providerError() async {
         struct Unavailable: Error {}
         let tokenClient = MockTokenClient()
-        let authorizer = jwtBearerAuthorizer(
-            .init(
-                grantType: .jwtBearer, authentication: .none(clientID: ""),
-                assertionProvider: { _, _ in throw Unavailable() }, allowsDiscoveredAuthorizationServer: true),
-            tokenClient: tokenClient)
+        var config = OAuthConfiguration.jwtBearer(assertionProvider: { _, _ in throw Unavailable() })
+        config.allowsDiscoveredAuthorizationServer = true
+        let authorizer = jwtBearerAuthorizer(config, tokenClient: tokenClient)
         await #expect(throws: Unavailable.self) {
             _ = try await authorizer.handleChallenge(
                 statusCode: 401, headers: headers401, endpoint: endpoint, session: .shared)
@@ -177,19 +172,16 @@ struct OAuthJWTBearerGrantTests {
         discovery.protectedResourceMetadataResult = .init(
             resource: nil, authorizationServers: [URL(string: "https://other.example.com")!],
             scopesSupported: nil)
-        let audiences = Recorder<URL>()
-        let authorizer = jwtBearerAuthorizer(
-            .init(
-                grantType: .jwtBearer, authentication: .none(clientID: ""),
-                endpointOverrides: .init(authorizationServer: URL(string: "https://pinned.example.com")!),
-                assertionProvider: { context, _ in
-                    await audiences.append(context.audience)
-                    return "jwt"
-                }),
-            discovery: discovery)
+        let audiences = Recorder<String>()
+        var config = OAuthConfiguration.jwtBearer(assertionProvider: { context, _ in
+            await audiences.append(context.audience)
+            return "jwt"
+        })
+        config.endpointOverrides = .init(authorizationServer: URL(string: "https://pinned.example.com")!)
+        let authorizer = jwtBearerAuthorizer(config, discovery: discovery)
         _ = try await authorizer.handleChallenge(
             statusCode: 401, headers: headers401, endpoint: endpoint, session: .shared)
-        #expect(await audiences.values == [URL(string: "https://pinned.example.com")!])
+        #expect(await audiences.values == ["https://pinned.example.com"])
     }
 
     #if swift(>=6.1)
@@ -219,11 +211,10 @@ struct OAuthJWTBearerGrantTests {
                     return try json(url, 404, [:])
                 }
             }
-            let authorizer = OAuthAuthorizer(
-                configuration: .init(
-                    grantType: .jwtBearer, authentication: .none(clientID: ""),
-                    assertionProvider: { _, _ in jwt(audience: "https://auth.example.com") },
-                    allowsDiscoveredAuthorizationServer: true))
+            var config = OAuthConfiguration.jwtBearer(
+                assertionProvider: { _, _ in jwt(audience: "https://auth.example.com") })
+            config.allowsDiscoveredAuthorizationServer = true
+            let authorizer = OAuthAuthorizer(configuration: config)
             do {
                 _ = try await authorizer.handleChallenge(
                     statusCode: 401, headers: headers401, endpoint: endpoint, session: session)
@@ -301,14 +292,14 @@ struct OAuthJWTBearerGrantTests {
             }
             do {
                 _ = try await OAuthTokenExchange.exchange(
-                    request, tokenEndpoint: idpToken, authentication: .none(clientID: "c"), session: session)
+                    request, tokenEndpoint: idpToken, authentication: .publicClient(clientID: "c"), session: session)
                 Issue.record("The exchange should fail")
             } catch let error as OAuthAuthorizationError {
                 #expect(
                     error
                         == .issuedTokenTypeMismatch(
-                            expected: OAuthTokenExchange.TokenType.idJAG,
-                            actual: OAuthTokenExchange.TokenType.accessToken))
+                            expected: OAuthTokenExchange.TokenType.idJAG.rawValue,
+                            actual: OAuthTokenExchange.TokenType.accessToken.rawValue))
             }
         }
 
@@ -320,7 +311,7 @@ struct OAuthJWTBearerGrantTests {
             }
             do {
                 _ = try await OAuthTokenExchange.exchange(
-                    request, tokenEndpoint: idpToken, authentication: .none(clientID: "c"), session: session)
+                    request, tokenEndpoint: idpToken, authentication: .publicClient(clientID: "c"), session: session)
                 Issue.record("The exchange should fail")
             } catch let error as OAuthAuthorizationError {
                 #expect(error == .tokenRequestFailed(statusCode: 400, oauthError: "invalid_target"))
@@ -331,7 +322,7 @@ struct OAuthJWTBearerGrantTests {
         func nonHTTPResponse() async throws {
             let error = await #expect(throws: OAuthAuthorizationError.self) {
                 _ = try await OAuthTokenExchange.exchange(
-                    request, tokenEndpoint: idpToken, authentication: .none(clientID: "c"),
+                    request, tokenEndpoint: idpToken, authentication: .publicClient(clientID: "c"),
                     session: NonHTTPResponseURLProtocol.makeSession())
             }
             // Every property is compared: statusCode is nil, not -1.
@@ -349,7 +340,7 @@ struct OAuthJWTBearerGrantTests {
             for url in ["http://idp.example.com/token", "https://10.0.0.1/token", "http://localhost:9000/token"] {
                 await #expect(throws: OAuthAuthorizationError.self) {
                     _ = try await OAuthTokenExchange.exchange(
-                        request, tokenEndpoint: URL(string: url)!, authentication: .none(clientID: "c"),
+                        request, tokenEndpoint: URL(string: url)!, authentication: .publicClient(clientID: "c"),
                         session: session)
                 }
             }
@@ -386,8 +377,63 @@ struct OAuthJWTBearerGrantTests {
             }
             let response = try await OAuthTokenExchange.exchange(
                 request, tokenEndpoint: URL(string: "https://localhost:9443/token")!,
-                authentication: .none(clientID: "c"), session: session)
+                authentication: .publicClient(clientID: "c"), session: session)
             #expect(response.accessToken == "id-jag")
+        }
+
+        @Test("Response decodes space-separated scopes and typed tokenType")
+        func responseScopesAndTokenType() throws {
+            let full = try JSONDecoder().decode(
+                OAuthTokenExchange.Response.self,
+                from: Data(
+                    #"{"access_token":"tok","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"bearer","scope":"files:read  files:write\tprofile","expires_in":600}"#
+                        .utf8))
+            #expect(full.issuedTokenType == .accessToken)
+            #expect(full.tokenType == .bearer)
+            #expect(full.tokenType.rawValue == "bearer")
+            #expect(full.scopes == Set(["files:read", "files:write", "profile"]))
+
+            let blankScope = try JSONDecoder().decode(
+                OAuthTokenExchange.Response.self,
+                from: Data(
+                    #"{"access_token":"tok","issued_token_type":"urn:ietf:params:oauth:token-type:id-jag","token_type":"N_A","scope":"   "}"#
+                        .utf8))
+            #expect(blankScope.tokenType == "N_A")
+            #expect(blankScope.scopes == nil)
+
+            let missingScope = try JSONDecoder().decode(
+                OAuthTokenExchange.Response.self,
+                from: Data(
+                    #"{"access_token":"tok","issued_token_type":"urn:ietf:params:oauth:token-type:id-jag","token_type":"DPoP"}"#
+                        .utf8))
+            #expect(missingScope.tokenType == .dpop)
+            #expect(missingScope.scopes == nil)
+        }
+
+        @Test("exchange passes issuer to privateKeyJWT ClientAssertionContext")
+        func exchangePassesIssuerToClientAssertion() async throws {
+            let (session, key) = makeIsolatedSession()
+            let contexts = Recorder<OAuthConfiguration.ClientAssertionContext>()
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                try json(request.url!, 200, [
+                    "access_token": "id-jag",
+                    "issued_token_type": "urn:ietf:params:oauth:token-type:id-jag",
+                    "token_type": "N_A",
+                ])
+            }
+            _ = try await OAuthTokenExchange.exchange(
+                request,
+                tokenEndpoint: idpToken,
+                issuer: "https://idp.example.com",
+                authentication: .privateKeyJWT(clientID: "idp-client") { context in
+                    await contexts.append(context)
+                    return "assertion-jwt"
+                },
+                session: session)
+            let captured = try #require(await contexts.values.first)
+            #expect(captured.clientID == "idp-client")
+            #expect(captured.tokenEndpoint == idpToken)
+            #expect(captured.issuer == "https://idp.example.com")
         }
 
         @Test("An issuer the application passes may be on loopback")
@@ -573,7 +619,7 @@ struct OAuthJWTBearerGrantTests {
                 authorizationServer: pinned,
                 identityProvider: .init(
                     endpoint: .tokenEndpoint(URL(string: "https://idp.example.com/token")!),
-                    authentication: .none(clientID: "idp-client")),
+                    authentication: .publicClient(clientID: "idp-client")),
                 idTokenProvider: { _ in "user-id-token" },
                 allowsDiscoveredAuthorizationServer: pinned == nil)
         }
@@ -713,12 +759,10 @@ struct OAuthJWTBearerDestinationTests {
         let discovery = MockDiscoveryClient()
         let tokenClient = MockTokenClient()
         let authorizer = jwtBearerAuthorizer(
-            .init(
-                grantType: .jwtBearer, authentication: .none(clientID: ""),
-                assertionProvider: { _, _ in
-                    await calls.append(1)
-                    return "jwt"
-                }),
+            .jwtBearer(assertionProvider: { _, _ in
+                await calls.append(1)
+                return "jwt"
+            }),
             discovery: discovery, tokenClient: tokenClient)
         await #expect {
             _ = try await authorizer.handleChallenge(statusCode: 401, headers: headers401, endpoint: endpoint, session: .shared)
@@ -746,11 +790,9 @@ struct OAuthJWTBearerDestinationTests {
             ("a.b.c", false),
         ] {
             let tokenClient = MockTokenClient()
-            let authorizer = jwtBearerAuthorizer(
-                .init(
-                    grantType: .jwtBearer, authentication: .none(clientID: ""),
-                    assertionProvider: { _, _ in audience }, allowsDiscoveredAuthorizationServer: true),
-                tokenClient: tokenClient)
+            var config = OAuthConfiguration.jwtBearer(assertionProvider: { _, _ in audience })
+            config.allowsDiscoveredAuthorizationServer = true
+            let authorizer = jwtBearerAuthorizer(config, tokenClient: tokenClient)
             do {
                 _ = try await authorizer.handleChallenge(
                     statusCode: 401, headers: headers401, endpoint: endpoint, session: .shared)
@@ -765,12 +807,9 @@ struct OAuthJWTBearerDestinationTests {
     @Test("A configured server gets the assertion whatever its audience")
     func pinnedUnchecked() async throws {
         let tokenClient = MockTokenClient()
-        let authorizer = jwtBearerAuthorizer(
-            .init(
-                grantType: .jwtBearer, authentication: .none(clientID: ""),
-                endpointOverrides: .init(authorizationServer: URL(string: "https://auth.example.com")!),
-                assertionProvider: { _, _ in jwt(audience: "sts.example.com") }),
-            tokenClient: tokenClient)
+        var config = OAuthConfiguration.jwtBearer(assertionProvider: { _, _ in jwt(audience: "sts.example.com") })
+        config.endpointOverrides = .init(authorizationServer: URL(string: "https://auth.example.com")!)
+        let authorizer = jwtBearerAuthorizer(config, tokenClient: tokenClient)
         #expect(try await authorizer.handleChallenge(statusCode: 401, headers: headers401, endpoint: endpoint, session: .shared))
         #expect(tokenClient.requestCallCount == 1)
     }
@@ -783,10 +822,9 @@ struct OAuthJWTBearerDestinationTests {
             await requests.append(request.url!.absoluteString)
             return try json(request.url!, 404, [:])
         }
-        let authorizer = OAuthAuthorizer(
-            configuration: .init(
-                grantType: .jwtBearer, authentication: .none(clientID: ""),
-                assertionProvider: { _, _ in "jwt" }, allowsDiscoveredAuthorizationServer: true))
+        var config = OAuthConfiguration.jwtBearer(assertionProvider: { _, _ in "jwt" })
+        config.allowsDiscoveredAuthorizationServer = true
+        let authorizer = OAuthAuthorizer(configuration: config)
         await #expect(throws: (any Error).self) {
             _ = try await authorizer.handleChallenge(statusCode: 401, headers: [:], endpoint: endpoint, session: session)
         }
@@ -798,15 +836,12 @@ struct OAuthJWTBearerDestinationTests {
         let calls = Recorder<Int>()
         let tokenClient = MockTokenClient()
         let storage = InMemoryOAuthTokenStorage()
-        let authorizer = jwtBearerAuthorizer(
-            .init(
-                grantType: .jwtBearer, authentication: .none(clientID: ""),
-                endpointOverrides: .init(authorizationServer: URL(string: "https://auth.example.com")!),
-                assertionProvider: { _, _ in
-                    await calls.append(1)
-                    return "jwt"
-                }),
-            tokenClient: tokenClient, storage: storage)
+        var config = OAuthConfiguration.jwtBearer(assertionProvider: { _, _ in
+            await calls.append(1)
+            return "jwt"
+        })
+        config.endpointOverrides = .init(authorizationServer: URL(string: "https://auth.example.com")!)
+        let authorizer = jwtBearerAuthorizer(config, tokenClient: tokenClient, storage: storage)
         #expect(try await authorizer.handleChallenge(statusCode: 401, headers: headers401, endpoint: endpoint, session: .shared))
         storage.save(aged(try #require(storage.load(for: endpoint)), expiringIn: 40), for: endpoint)
         try await authorizer.prepare(for: endpoint, session: .shared)
@@ -819,12 +854,9 @@ struct OAuthJWTBearerDestinationTests {
         // MockTokenClient issues `mock-access-token` every time.
         let tokenClient = MockTokenClient()
         let storage = InMemoryOAuthTokenStorage()
-        let authorizer = jwtBearerAuthorizer(
-            .init(
-                grantType: .jwtBearer, authentication: .none(clientID: ""),
-                endpointOverrides: .init(authorizationServer: URL(string: "https://auth.example.com")!),
-                assertionProvider: { _, _ in "jwt" }),
-            tokenClient: tokenClient, storage: storage)
+        var config = OAuthConfiguration.jwtBearer(assertionProvider: { _, _ in "jwt" })
+        config.endpointOverrides = .init(authorizationServer: URL(string: "https://auth.example.com")!)
+        let authorizer = jwtBearerAuthorizer(config, tokenClient: tokenClient, storage: storage)
         #expect(try await authorizer.handleChallenge(statusCode: 401, headers: headers401, endpoint: endpoint, session: .shared))
         for renewals in 1...2 {
             storage.save(aged(try #require(storage.load(for: endpoint)), expiringIn: 40), for: endpoint)
@@ -847,12 +879,9 @@ struct OAuthJWTBearerDestinationTests {
         )
         let tokenClient = MockTokenClient()
         let storage = InMemoryOAuthTokenStorage()
-        let authorizer = jwtBearerAuthorizer(
-            .init(
-                grantType: .jwtBearer, authentication: .none(clientID: ""),
-                endpointOverrides: .init(tokenEndpoint: URL(string: "https://auth.example.com/token")!),
-                assertionProvider: { _, _ in "jwt" }),
-            discovery: discovery, tokenClient: tokenClient, storage: storage)
+        var config = OAuthConfiguration.jwtBearer(assertionProvider: { _, _ in "jwt" })
+        config.endpointOverrides = .init(tokenEndpoint: URL(string: "https://auth.example.com/token")!)
+        let authorizer = jwtBearerAuthorizer(config, discovery: discovery, tokenClient: tokenClient, storage: storage)
         #expect(try await authorizer.handleChallenge(statusCode: 401, headers: headers401, endpoint: endpoint, session: .shared))
         storage.save(aged(try #require(storage.load(for: endpoint)), expiringIn: 40), for: endpoint)
         try await authorizer.prepare(for: endpoint, session: .shared)
@@ -864,20 +893,17 @@ struct OAuthJWTBearerDestinationTests {
         let calls = Recorder<Int>()
         let tokenClient = MockTokenClient()
         let storage = InMemoryOAuthTokenStorage()
-        let authorizer = jwtBearerAuthorizer(
-            .init(
-                grantType: .jwtBearer, authentication: .none(clientID: ""),
-                endpointOverrides: .init(authorizationServer: URL(string: "https://auth.example.com")!),
-                assertionProvider: { _, _ in
-                    await calls.append(1)
-                    if await calls.values.count == 2 {
-                        // The request that renews is cancelled meanwhile.
-                        withUnsafeCurrentTask { $0?.cancel() }
-                        throw CancellationError()
-                    }
-                    return "jwt"
-                }),
-            tokenClient: tokenClient, storage: storage)
+        var config = OAuthConfiguration.jwtBearer(assertionProvider: { _, _ in
+            await calls.append(1)
+            if await calls.values.count == 2 {
+                // The request that renews is cancelled meanwhile.
+                withUnsafeCurrentTask { $0?.cancel() }
+                throw CancellationError()
+            }
+            return "jwt"
+        })
+        config.endpointOverrides = .init(authorizationServer: URL(string: "https://auth.example.com")!)
+        let authorizer = jwtBearerAuthorizer(config, tokenClient: tokenClient, storage: storage)
         #expect(try await authorizer.handleChallenge(statusCode: 401, headers: headers401, endpoint: endpoint, session: .shared))
         storage.save(aged(try #require(storage.load(for: endpoint)), expiringIn: 40), for: endpoint)
         let cancelled = Task { try await authorizer.prepare(for: endpoint, session: .shared) }
@@ -894,15 +920,12 @@ struct OAuthJWTBearerDestinationTests {
         let tokenClient = MockTokenClient()
         tokenClient.tokenResponse = OAuthTokenResponse(
             accessToken: "short", tokenType: "Bearer", expiresIn: expiresIn, scope: nil, refreshToken: nil)
-        let authorizer = jwtBearerAuthorizer(
-            .init(
-                grantType: .jwtBearer, authentication: .none(clientID: ""),
-                endpointOverrides: .init(authorizationServer: URL(string: "https://auth.example.com")!),
-                assertionProvider: { _, _ in
-                    await calls.append(1)
-                    return "jwt"
-                }),
-            tokenClient: tokenClient)
+        var config = OAuthConfiguration.jwtBearer(assertionProvider: { _, _ in
+            await calls.append(1)
+            return "jwt"
+        })
+        config.endpointOverrides = .init(authorizationServer: URL(string: "https://auth.example.com")!)
+        let authorizer = jwtBearerAuthorizer(config, tokenClient: tokenClient)
         #expect(try await authorizer.handleChallenge(statusCode: 401, headers: headers401, endpoint: endpoint, session: .shared))
         for _ in 0..<5 {
             try await authorizer.prepare(for: endpoint, session: .shared)
@@ -916,12 +939,9 @@ struct OAuthJWTBearerDestinationTests {
         let grant = "urn:ietf:params:oauth:grant-type:jwt-bearer"
         let tokens = RecordingTokenClient()
         let storage = InMemoryOAuthTokenStorage()
-        let authorizer = jwtBearerAuthorizer(
-            .init(
-                grantType: .jwtBearer, authentication: .none(clientID: ""),
-                endpointOverrides: .init(authorizationServer: URL(string: "https://auth.example.com")!),
-                assertionProvider: { _, _ in "jwt" }),
-            tokenClient: tokens, storage: storage)
+        var config = OAuthConfiguration.jwtBearer(assertionProvider: { _, _ in "jwt" })
+        config.endpointOverrides = .init(authorizationServer: URL(string: "https://auth.example.com")!)
+        let authorizer = jwtBearerAuthorizer(config, tokenClient: tokens, storage: storage)
         #expect(try await authorizer.handleChallenge(statusCode: 401, headers: headers401, endpoint: endpoint, session: .shared))
         let token = try #require(storage.load(for: endpoint))
         storage.save(
@@ -965,7 +985,9 @@ struct OAuthJWTBearerDestinationTests {
             configuration: .enterpriseManaged(
                 authentication: .clientSecretBasic(clientID: "c", clientSecret: "s"),
                 authorizationServer: URL(string: "https://auth.example.com")!,
-                identityProvider: .init(endpoint: .issuer(URL(string: "https://login.example.com")!), authentication: .none(clientID: "i")),
+                identityProvider: .init(
+                    endpoint: .issuer(URL(string: "https://login.example.com")!),
+                    authentication: .publicClient(clientID: "i")),
                 idTokenProvider: { _ in "id-token" }))
         for _ in 0..<3 {
             #expect(try await authorizer.handleChallenge(statusCode: 401, headers: headers401, endpoint: endpoint, session: session))
@@ -999,15 +1021,15 @@ struct OAuthJWTBearerDestinationTests {
             }
         }
         // The first exchange is cancelled while it authenticates to the identity provider.
-        let signatures = Recorder<Int>()
+        let signatures = Recorder<OAuthConfiguration.ClientAssertionContext>()
         let authorizer = OAuthAuthorizer(
             configuration: .enterpriseManaged(
                 authentication: .clientSecretBasic(clientID: "c", clientSecret: "s"),
                 authorizationServer: URL(string: "https://auth.example.com")!,
                 identityProvider: .init(
                     endpoint: .issuer(URL(string: "https://login.example.com")!),
-                    authentication: .privateKeyJWT(clientID: "i") { _, _ in
-                        await signatures.append(1)
+                    authentication: .privateKeyJWT(clientID: "i") { context in
+                        await signatures.append(context)
                         if await signatures.values.count == 1 { throw CancellationError() }
                         return "client-assertion"
                     }),
@@ -1017,6 +1039,8 @@ struct OAuthJWTBearerDestinationTests {
         }
         #expect(try await authorizer.handleChallenge(statusCode: 401, headers: headers401, endpoint: endpoint, session: session))
         #expect(await discoveries.values.count == 1)
+        let capturedContext = try #require(await signatures.values.last)
+        #expect(capturedContext.issuer == "https://login.example.com")
     }
 
     @Test(
@@ -1051,7 +1075,7 @@ struct OAuthJWTBearerDestinationTests {
             configuration: .enterpriseManaged(
                 authentication: .clientSecretBasic(clientID: "c", clientSecret: "s"),
                 authorizationServer: URL(string: "https://auth.example.com")!,
-                identityProvider: .init(endpoint: .issuer(URL(string: issuer)!), authentication: .none(clientID: "i")),
+                identityProvider: .init(endpoint: .issuer(URL(string: issuer)!), authentication: .publicClient(clientID: "i")),
                 idTokenProvider: { _ in "id-token" }))
 
         if allowed {

@@ -1787,10 +1787,19 @@ struct OutgoingMessage: Sendable {
     /// The `requestId` of a `notifications/cancelled` message.
     let cancelledRequestID: ID?
 
-    /// The trimmed method name; the operation key for authorization.
+    /// The operation key for authorization step-up tracking: the trimmed method name,
+    /// followed for `tools/call` by a space and the tool name.
     var operationKey: String? {
-        let trimmed = method?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed?.isEmpty == false ? trimmed : nil
+        guard let trimmed = method?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !trimmed.isEmpty
+        else { return nil }
+        if trimmed == CallTool.name,
+            let toolName = nameValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !toolName.isEmpty
+        {
+            return "\(trimmed) \(toolName)"
+        }
+        return trimmed
     }
 
     init(_ data: Data) {

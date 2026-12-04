@@ -13,30 +13,50 @@ import Foundation
 /// grant. ``OAuthConfiguration/enterpriseManaged(authentication:authorizationServer:identityProvider:idTokenProvider:retryPolicy:additionalTokenRequestParameters:allowsDiscoveredAuthorizationServer:)``
 /// combines both steps.
 public enum OAuthTokenExchange {
-    /// Token type identifiers (RFC 8693 section 3, SEP-990).
-    public enum TokenType {
+    /// Token type identifiers (RFC 8693 §3, SEP-990).
+    ///
+    /// Open to values added in a later revision.
+    public struct TokenType: RawRepresentable, Hashable, Codable, Sendable,
+        CustomStringConvertible, ExpressibleByStringLiteral
+    {
+        /// The token type URI.
+        public let rawValue: String
+
+        /// Creates a token type from its URI.
+        public init(rawValue: String) {
+            self.rawValue = rawValue
+        }
+
+        /// Creates a token type from a string literal.
+        public init(stringLiteral value: String) {
+            self.rawValue = value
+        }
+
+        /// The token type URI.
+        public var description: String { rawValue }
+
         /// An OAuth 2.0 access token.
-        public static let accessToken = "urn:ietf:params:oauth:token-type:access_token"
+        public static let accessToken: TokenType = "urn:ietf:params:oauth:token-type:access_token"
         /// An OAuth 2.0 refresh token.
-        public static let refreshToken = "urn:ietf:params:oauth:token-type:refresh_token"
+        public static let refreshToken: TokenType = "urn:ietf:params:oauth:token-type:refresh_token"
         /// An OpenID Connect ID token.
-        public static let idToken = "urn:ietf:params:oauth:token-type:id_token"
-        /// A JWT (RFC 7519 section 9).
-        public static let jwt = "urn:ietf:params:oauth:token-type:jwt"
+        public static let idToken: TokenType = "urn:ietf:params:oauth:token-type:id_token"
+        /// A JWT (RFC 7519 §9).
+        public static let jwt: TokenType = "urn:ietf:params:oauth:token-type:jwt"
         /// A base64url-encoded SAML 2.0 assertion.
-        public static let saml2 = "urn:ietf:params:oauth:token-type:saml2"
+        public static let saml2: TokenType = "urn:ietf:params:oauth:token-type:saml2"
         /// An Identity Assertion JWT Authorization Grant (SEP-990).
-        public static let idJAG = "urn:ietf:params:oauth:token-type:id-jag"
+        public static let idJAG: TokenType = "urn:ietf:params:oauth:token-type:id-jag"
     }
 
     /// The parameters of a token exchange request.
     public struct Request: Sendable, Hashable {
         /// The token to exchange, such as an ID token.
         public var subjectToken: String
-        /// The type of ``subjectToken``, one of ``TokenType``.
-        public var subjectTokenType: String
-        /// The type of the token to issue, one of ``TokenType``.
-        public var requestedTokenType: String
+        /// The type of ``subjectToken``.
+        public var subjectTokenType: TokenType
+        /// The type of the token to issue.
+        public var requestedTokenType: TokenType
         /// Where the issued token will be used: for an ID-JAG, the issuer of
         /// the MCP authorization server.
         public var audience: String?
@@ -48,8 +68,8 @@ public enum OAuthTokenExchange {
         /// Creates a token exchange request.
         public init(
             subjectToken: String,
-            subjectTokenType: String,
-            requestedTokenType: String,
+            subjectTokenType: TokenType,
+            requestedTokenType: TokenType,
             audience: String? = nil,
             resource: URL? = nil,
             scopes: Set<String>? = nil
@@ -63,20 +83,20 @@ public enum OAuthTokenExchange {
         }
     }
 
-    /// A successful token exchange response (RFC 8693 section 2.2.1).
+    /// A successful token exchange response (RFC 8693 §2.2.1).
     public struct Response: Sendable, Hashable, Decodable {
         /// The issued token. For an ID-JAG, the JWT to present to the MCP
         /// authorization server.
         public let accessToken: String
-        /// The type of ``accessToken``, one of ``TokenType``.
-        public let issuedTokenType: String
+        /// The type of ``accessToken``.
+        public let issuedTokenType: TokenType
         /// How the token is used; `N_A` for tokens that are not access tokens.
         /// Empty when the response has none; the SDK does not check it.
-        public let tokenType: String
+        public let tokenType: OAuthAccessToken.TokenType
         /// Lifetime of the issued token, in seconds.
         public let expiresIn: Int?
-        /// The granted scopes, space-separated.
-        public let scope: String?
+        /// The granted scopes, decoded from the space-separated `scope` field (RFC 6749 §3.3).
+        public let scopes: Set<String>?
         /// A refresh token, if the server issued one.
         public let refreshToken: String?
 
@@ -92,10 +112,17 @@ public enum OAuthTokenExchange {
         public init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             accessToken = try container.decode(String.self, forKey: .accessToken)
-            issuedTokenType = try container.decodeIfPresent(String.self, forKey: .issuedTokenType) ?? ""
-            tokenType = try container.decodeIfPresent(String.self, forKey: .tokenType) ?? ""
+            issuedTokenType = TokenType(
+                rawValue: try container.decodeIfPresent(String.self, forKey: .issuedTokenType) ?? "")
+            tokenType = OAuthAccessToken.TokenType(
+                rawValue: try container.decodeIfPresent(String.self, forKey: .tokenType) ?? "")
             expiresIn = try container.decodeIfPresent(Int.self, forKey: .expiresIn)
-            scope = try container.decodeIfPresent(String.self, forKey: .scope)
+            if let scopeString = try container.decodeIfPresent(String.self, forKey: .scope) {
+                let parsed = Set(scopeString.split(whereSeparator: { $0.isWhitespace }).map(String.init))
+                scopes = parsed.isEmpty ? nil : parsed
+            } else {
+                scopes = nil
+            }
             refreshToken = try container.decodeIfPresent(String.self, forKey: .refreshToken)
         }
     }
@@ -109,6 +136,8 @@ public enum OAuthTokenExchange {
     /// - Parameters:
     ///   - request: The tokens and their types, the audience, resource and scopes.
     ///   - tokenEndpoint: The token endpoint of the server that issues the token.
+    ///   - issuer: The authorization server's issuer identifier, passed to
+    ///     `private_key_jwt` authentication (RFC 7523 §3). `nil` when not known.
     ///   - authentication: How the client authenticates to that server.
     ///   - session: The URL session for the request.
     ///   - urlValidator: The URL checks to apply.
@@ -121,6 +150,7 @@ public enum OAuthTokenExchange {
     public static func exchange(
         _ request: Request,
         tokenEndpoint: URL,
+        issuer: String? = nil,
         authentication: OAuthConfiguration.TokenEndpointAuthentication,
         session: URLSession = .shared,
         urlValidator: OAuthURLValidator = OAuthURLValidator()
@@ -132,8 +162,8 @@ public enum OAuthTokenExchange {
         var parameters: [String: String] = [
             OAuthParameterName.grantType: OAuthGrantTypeValue.tokenExchange,
             OAuthParameterName.subjectToken: request.subjectToken,
-            OAuthParameterName.subjectTokenType: request.subjectTokenType,
-            OAuthParameterName.requestedTokenType: request.requestedTokenType,
+            OAuthParameterName.subjectTokenType: request.subjectTokenType.rawValue,
+            OAuthParameterName.requestedTokenType: request.requestedTokenType.rawValue,
         ]
         if let audience = request.audience {
             parameters[OAuthParameterName.audience] = audience
@@ -150,7 +180,7 @@ public enum OAuthTokenExchange {
         urlRequest.setValue(ContentType.formURLEncoded, forHTTPHeaderField: HTTPHeaderName.contentType)
         urlRequest.setValue(ContentType.json, forHTTPHeaderField: HTTPHeaderName.accept)
         try await authentication.apply(
-            to: &urlRequest, bodyParameters: &parameters, tokenEndpoint: tokenEndpoint)
+            to: &urlRequest, bodyParameters: &parameters, tokenEndpoint: tokenEndpoint, issuer: issuer)
         urlRequest.httpBody = OAuthFormEncoding.encode(parameters)
 
         let (data, response) = try await session.oauthData(
@@ -170,8 +200,8 @@ public enum OAuthTokenExchange {
         }
         guard decoded.issuedTokenType == request.requestedTokenType else {
             throw OAuthAuthorizationError.issuedTokenTypeMismatch(
-                expected: request.requestedTokenType,
-                actual: decoded.issuedTokenType.isEmpty ? nil : decoded.issuedTokenType)
+                expected: request.requestedTokenType.rawValue,
+                actual: decoded.issuedTokenType.rawValue.isEmpty ? nil : decoded.issuedTokenType.rawValue)
         }
         return decoded
     }
@@ -303,10 +333,13 @@ extension OAuthConfiguration {
             assertionProvider: { context, session in
                 let subject = try await idTokenProvider(session)
                 let tokenEndpoint: URL
+                let idpIssuer: String?
                 switch identityProvider.endpoint {
                 case .tokenEndpoint(let url):
                     tokenEndpoint = url
+                    idpIssuer = nil
                 case .issuer(let issuer):
+                    idpIssuer = issuer.absoluteString
                     if let cached = resolved.url {
                         tokenEndpoint = cached
                     } else {
@@ -319,12 +352,13 @@ extension OAuthConfiguration {
                     let response = try await OAuthTokenExchange.exchange(
                         OAuthTokenExchange.Request(
                             subjectToken: subject,
-                            subjectTokenType: OAuthTokenExchange.TokenType.idToken,
-                            requestedTokenType: OAuthTokenExchange.TokenType.idJAG,
-                            audience: context.audience.absoluteString,
+                            subjectTokenType: .idToken,
+                            requestedTokenType: .idJAG,
+                            audience: context.audience,
                             resource: context.resource,
                             scopes: context.requestedScopes),
                         tokenEndpoint: tokenEndpoint,
+                        issuer: idpIssuer,
                         authentication: identityProvider.authentication,
                         session: session,
                         urlValidator: validator)

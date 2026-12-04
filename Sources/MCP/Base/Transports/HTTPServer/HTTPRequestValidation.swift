@@ -455,22 +455,18 @@ public struct OriginValidator: HTTPRequestValidator {
 ///
 /// ```swift
 /// let prmResponder = ProtectedResourceMetadataResponder(
-///     metadata: OAuthProtectedResourceServerMetadata(
+///     metadata: OAuthProtectedResourceMetadata(
 ///         resource: "https://api.example.com",
-///         authorizationServers: [URL(string: "https://auth.example.com")!]
+///         authorizationServers: ["https://auth.example.com"],
+///         scopesSupported: ["mcp:read", "mcp:write"]
 ///     )
 /// )
-/// let transport = StatefulHTTPServerTransport(validators: [
-///     prmResponder,
-///     bearerTokenValidator,
-///     // ...
-/// ])
 /// ```
 public struct ProtectedResourceMetadataResponder: HTTPRequestValidator {
     private let encodedMetadata: Data
 
-    /// Creates a responder that serves the given metadata.
-    public init(metadata: OAuthProtectedResourceServerMetadata) {
+    /// Creates a responder serving the given RFC 9728 metadata.
+    public init(metadata: OAuthProtectedResourceMetadata) {
         self.encodedMetadata = (try? JSONEncoder().encode(metadata)) ?? Data()
     }
 

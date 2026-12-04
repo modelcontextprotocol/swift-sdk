@@ -71,7 +71,7 @@ Each notice is logged once for each process.
 | Logging | SEP-2577 | First revision on or after 2027-07-28 | `Server.log(level:logger:data:)`, `Server.HandlerContext.log(level:logger:data:)` and `Client.setLoggingLevel(_:)` are deprecated. `LogLevel`, `SetLoggingLevel`, `LogMessageNotification`, `Server.Capabilities.logging` and the `logLevel` accessors carry a note. | Log to stderr (stdio), or use OpenTelemetry. |
 | `includeContext` `thisServer` and `allServers` | SEP-2596 | With sampling | The two cases of `Sampling.ContextInclusion` are deprecated. They still decode and encode. | Omit `includeContext`, or use `.none`. |
 | HTTP+SSE transport (2024-11-05) | SEP-2596 | Three months after SEP-2596 became Final | Not implemented. | Streamable HTTP: `HTTPClientTransport` and the HTTP server transports. |
-| Dynamic client registration | PR #2858 | First revision on or after 2027-07-28 | Used when the client ID is empty, and when it is a client ID metadata document URL that the authorization server does not support. A plain client ID is a pre-registered client. | An https `clientID` URL with a client ID metadata document. |
+| Dynamic client registration | PR #2858 | First revision on or after 2027-07-28 | Used with `.dynamicRegistration`, and when a `.clientIDMetadataDocument(_:)` URL is not supported by the authorization server. `.publicClient(clientID:)` is a pre-registered public client. | `.clientIDMetadataDocument(_:)` with an https URL to a client ID metadata document. |
 
 Types and capabilities carry a documentation note instead of `@available`: the SDK uses them
 itself on every revision, so a native marker would warn in the SDK's own code.
@@ -82,7 +82,7 @@ itself on every revision, so a native marker would warn in the SDK's own code.
 |---|---|
 | Tasks hosted by the client (2025-11-25 task-augmented sampling and elicitation) | Not implemented; 2026-07-28 removes them. |
 | A verified cache for skill files | Not implemented; see [design/skills.md](../design/skills.md#open-questions). |
-| DPoP: algorithms other than ES256 | Not implemented. Proofs are ES256 with a P-256 `DPoPSigningKey`. |
+| DPoP: algorithms other than ES256 | Not implemented. Proofs are ES256 with a P-256 `OAuthSigningKey`. |
 | An OpenID Connect sign-in helper for enterprise-managed authorization | Not planned. `enterpriseManaged` takes the user's ID token from the application. |
 
 The capability structs carry `extensions`, so an application can declare and

@@ -48,7 +48,7 @@ import Testing
             let result = try await client.request(
                 parameters: &params,
                 endpoint: tokenEndpoint,
-                authentication: .none(clientID: "client-id"),
+                authentication: .publicClient(clientID: "client-id"),
                 session: session
             )
             let expected = OAuthTokenResponse(
@@ -72,7 +72,7 @@ import Testing
             let result = try await client.request(
                 parameters: &params,
                 endpoint: tokenEndpoint,
-                authentication: .none(clientID: "client-id"),
+                authentication: .publicClient(clientID: "client-id"),
                 session: session
             )
             let expected = OAuthTokenResponse(
@@ -99,7 +99,7 @@ import Testing
                 try await client.request(
                     parameters: &params,
                     endpoint: tokenEndpoint,
-                    authentication: .none(clientID: "client-id"),
+                    authentication: .publicClient(clientID: "client-id"),
                     session: session
                 )
             }
@@ -121,7 +121,7 @@ import Testing
                 try await client.request(
                     parameters: &params,
                     endpoint: tokenEndpoint,
-                    authentication: .none(clientID: "client-id"),
+                    authentication: .publicClient(clientID: "client-id"),
                     session: session
                 )
             }
@@ -143,7 +143,7 @@ import Testing
                 try await client.request(
                     parameters: &params,
                     endpoint: tokenEndpoint,
-                    authentication: .none(clientID: "client-id"),
+                    authentication: .publicClient(clientID: "client-id"),
                     session: session
                 )
             }
@@ -166,7 +166,7 @@ import Testing
                 try await client.request(
                     parameters: &params,
                     endpoint: tokenEndpoint,
-                    authentication: .none(clientID: "client-id"),
+                    authentication: .publicClient(clientID: "client-id"),
                     session: session
                 )
             }
@@ -181,7 +181,7 @@ import Testing
                 try await client.request(
                     parameters: &params,
                     endpoint: tokenEndpoint,
-                    authentication: .none(clientID: "client-id"),
+                    authentication: .publicClient(clientID: "client-id"),
                     session: NonHTTPResponseURLProtocol.makeSession()
                 )
             }
@@ -209,7 +209,7 @@ import Testing
             _ = try await client.request(
                 parameters: &params,
                 endpoint: tokenEndpoint,
-                authentication: .none(clientID: "client-id"),
+                authentication: .publicClient(clientID: "client-id"),
                 session: session
             )
 

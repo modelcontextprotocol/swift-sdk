@@ -54,16 +54,27 @@ struct OAuthClientRegistrar: Sendable {
         response: OAuthClientRegistrationResponse,
         updatedAuthentication: OAuthConfiguration.TokenEndpointAuthentication
     )? {
-        guard case .none = configuration.authentication.method else {
+        let clientID: String
+        let isCIMD: Bool
+        switch configuration.authentication.method {
+        case .publicClient:
+            clientID = configuration.authentication.clientID
+            isCIMD = false
+        case .dynamicRegistration:
+            clientID = ""
+            isCIMD = false
+        case .clientIDMetadataDocument(let url):
+            clientID = url.absoluteString
+            isCIMD = true
+        case .clientSecretBasic, .clientSecretPost, .privateKeyJWT:
             return nil
         }
-        let clientID = configuration.authentication.clientID
 
         let hasClientIDMetadataDocument = isHTTPSURLWithPath(clientID)
         let supportsClientIDMetadataDocument = asMetadata.clientIDMetadataDocumentSupported == true
 
         if supportsClientIDMetadataDocument,
-            clientIDLooksLikeURL(clientID),
+            isCIMD || clientIDLooksLikeURL(clientID),
             !hasClientIDMetadataDocument
         {
             throw OAuthAuthorizationError.invalidClientIDMetadataURL(clientID)
@@ -74,7 +85,7 @@ struct OAuthClientRegistrar: Sendable {
         }
 
         // A plain client ID was issued by the authorization server in advance.
-        if !clientID.isEmpty, !clientIDLooksLikeURL(clientID) {
+        if !isCIMD, !clientID.isEmpty, !clientIDLooksLikeURL(clientID) {
             return nil
         }
 
@@ -116,10 +127,10 @@ struct OAuthClientRegistrar: Sendable {
         if !responseTypes.isEmpty {
             registrationPayload["response_types"] = responseTypes
         }
-        if configuration.grantType == .authorizationCode {
-            registrationPayload["redirect_uris"] = [
-                configuration.authorizationRedirectURI.absoluteString
-            ]
+        if configuration.grantType == .authorizationCode,
+            let redirectURI = configuration.authorizationRedirectURI
+        {
+            registrationPayload["redirect_uris"] = [redirectURI.absoluteString]
         }
 
         let httpBody = try JSONSerialization.data(withJSONObject: registrationPayload)

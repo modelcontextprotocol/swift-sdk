@@ -146,7 +146,7 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(authentication: .none(clientID: "test-client")),
+                oauthConfiguration: .clientCredentials(authentication: .publicClient(clientID: "test-client")),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":1}"#.data(using: .utf8)!,
                 expectedResponseData: finalResponseData,
                 expectedCallCounts: [
@@ -205,7 +205,7 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(authentication: .none(clientID: "test-client")),
+                oauthConfiguration: .clientCredentials(authentication: .publicClient(clientID: "test-client")),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":21}"#.data(using: .utf8)!,
                 expectedResponseData: finalResponseData,
                 expectedCallCounts: [
@@ -263,7 +263,7 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(authentication: .none(clientID: "test-client")),
+                oauthConfiguration: .clientCredentials(authentication: .publicClient(clientID: "test-client")),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":22}"#.data(using: .utf8)!,
                 expectedResponseData: finalResponseData,
                 expectedCallCounts: [
@@ -389,9 +389,10 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(
+                oauthConfiguration: OAuthConfiguration(
                     grantType: .authorizationCode,
-                    authentication: .none(clientID: "test-client")
+                    authentication: .publicClient(clientID: "test-client"),
+                    authorizationRedirectURI: URL(string: "http://127.0.0.1:3000/callback")!
                 ),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":23}"#.data(using: .utf8)!,
                 expectedResponseData: finalResponseData,
@@ -466,9 +467,10 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(
+                oauthConfiguration: OAuthConfiguration(
                     grantType: .authorizationCode,
-                    authentication: .none(clientID: "test-client")
+                    authentication: .publicClient(clientID: "test-client"),
+                    authorizationRedirectURI: URL(string: "http://127.0.0.1:3000/callback")!
                 ),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":24}"#.data(using: .utf8)!,
                 expectedCallCounts: [tokenEndpointURL: 0],
@@ -541,9 +543,10 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(
+                oauthConfiguration: OAuthConfiguration(
                     grantType: .authorizationCode,
-                    authentication: .none(clientID: "test-client")
+                    authentication: .publicClient(clientID: "test-client"),
+                    authorizationRedirectURI: URL(string: "http://127.0.0.1:3000/callback")!
                 ),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":25}"#.data(using: .utf8)!,
                 expectedCallCounts: [tokenEndpointURL: 0],
@@ -624,9 +627,10 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(
+                oauthConfiguration: OAuthConfiguration(
                     grantType: .authorizationCode,
-                    authentication: .none(clientID: "test-client")
+                    authentication: .publicClient(clientID: "test-client"),
+                    authorizationRedirectURI: URL(string: "http://127.0.0.1:3000/callback")!
                 ),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":26}"#.data(using: .utf8)!,
                 expectedCallCounts: [tokenEndpointURL: 0],
@@ -714,9 +718,10 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(
+                oauthConfiguration: OAuthConfiguration(
                     grantType: .authorizationCode,
-                    authentication: .none(clientID: "test-client")
+                    authentication: .publicClient(clientID: "test-client"),
+                    authorizationRedirectURI: URL(string: "http://127.0.0.1:3000/callback")!
                 ),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":27}"#.data(using: .utf8)!,
                 expectedCallCounts: [tokenEndpointURL: 0],
@@ -771,7 +776,7 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(authentication: .none(clientID: "test-client")),
+                oauthConfiguration: .clientCredentials(authentication: .publicClient(clientID: "test-client")),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":12}"#.data(using: .utf8)!,
                 expectedResponseData: finalResponseData,
                 expectedCallCounts: [
@@ -856,7 +861,7 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(authentication: .none(clientID: "test-client")),
+                oauthConfiguration: .clientCredentials(authentication: .publicClient(clientID: "test-client")),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":31}"#.data(using: .utf8)!,
                 expectedResponseData: firstResponseData,
                 expectedCallCounts: [
@@ -946,7 +951,7 @@ import Testing
             let expectedEventPayload = #"{"stream":"ok"}"#.data(using: .utf8)!
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(authentication: .none(clientID: "test-client")),
+                oauthConfiguration: .clientCredentials(authentication: .publicClient(clientID: "test-client")),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":41}"#.data(
                     using: .utf8)!,
                 expectedResponseData: expectedEventPayload,
@@ -988,7 +993,7 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(authentication: .none(clientID: "test-client")),
+                oauthConfiguration: .clientCredentials(authentication: .publicClient(clientID: "test-client")),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":51}"#.data(
                     using: .utf8)!,
                 expectedErrorSubstring: "Token response is invalid"
@@ -1031,7 +1036,7 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(authentication: .none(clientID: "test-client")),
+                oauthConfiguration: .clientCredentials(authentication: .publicClient(clientID: "test-client")),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":52}"#.data(
                     using: .utf8)!,
                 expectedErrorSubstring: "oauth_error: invalid_client",
@@ -1067,8 +1072,8 @@ import Testing
                 ),
             ])
 
-            var oauth = OAuthConfiguration(
-                authentication: .none(clientID: "test-client"))
+            var oauth = OAuthConfiguration.clientCredentials(
+                authentication: .publicClient(clientID: "test-client"))
             oauth.allowLoopbackHTTPAuthorizationServerEndpoints = false
 
             return OAuthScenarioContext(
@@ -1123,8 +1128,8 @@ import Testing
                 },
             ])
 
-            var oauth = OAuthConfiguration(
-                authentication: .none(clientID: "test-client"))
+            var oauth = OAuthConfiguration.clientCredentials(
+                authentication: .publicClient(clientID: "test-client"))
             oauth.allowLoopbackHTTPAuthorizationServerEndpoints = true
 
             return OAuthScenarioContext(
@@ -1183,13 +1188,12 @@ import Testing
                 },
             ])
 
-            let oauthConfiguration = OAuthConfiguration(
-                authentication: .none(clientID: "test-client"),
-                accessTokenProvider: { [providerTracker] providerContext, _ in
-                    await providerTracker.capture(providerContext)
-                    return "provider-access-token"
-                }
-            )
+            var oauthConfiguration = OAuthConfiguration.clientCredentials(
+                authentication: .publicClient(clientID: "test-client"))
+            oauthConfiguration.accessTokenProvider = { [providerTracker] providerContext, _ in
+                await providerTracker.capture(providerContext)
+                return OAuthAccessToken(value: "provider-access-token")
+            }
 
             let context = OAuthScenarioContext(
                 testEndpoint: testEndpoint,
@@ -1249,7 +1253,7 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(authentication: .none(clientID: "test-client")),
+                oauthConfiguration: .clientCredentials(authentication: .publicClient(clientID: "test-client")),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":3}"#.data(using: .utf8)!,
                 expectedResponseData: finalResponseData,
                 expectedCallCounts: [
@@ -1309,7 +1313,7 @@ import Testing
 
             let context = OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(authentication: .none(clientID: "test-client")),
+                oauthConfiguration: .clientCredentials(authentication: .publicClient(clientID: "test-client")),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":4}"#.data(using: .utf8)!,
                 expectedResponseData: finalResponseData
             )
@@ -1360,7 +1364,7 @@ import Testing
 
             let context = OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(authentication: .none(clientID: "")),
+                oauthConfiguration: .clientCredentials(authentication: .dynamicRegistration),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":7}"#.data(using: .utf8)!,
                 expectedErrorSubstring: "400"
             )
@@ -1436,7 +1440,7 @@ import Testing
 
             let context = OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(authentication: .none(clientID: "test-client")),
+                oauthConfiguration: .clientCredentials(authentication: .publicClient(clientID: "test-client")),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":5}"#.data(using: .utf8)!,
                 expectedResponseData: finalResponseData
             )
@@ -1499,7 +1503,7 @@ import Testing
 
             let context = OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(authentication: .none(clientID: "test-client")),
+                oauthConfiguration: .clientCredentials(authentication: .publicClient(clientID: "test-client")),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":6}"#.data(using: .utf8)!,
                 expectedResponseData: finalResponseData
             )
@@ -1559,8 +1563,8 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(
-                    authentication: .none(clientID: clientMetadataDocumentID)),
+                oauthConfiguration: .clientCredentials(
+                    authentication: .clientIDMetadataDocument(URL(string: clientMetadataDocumentID)!)),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":8}"#.data(using: .utf8)!,
                 expectedResponseData: finalResponseData,
                 expectedCallCounts: [registrationEndpointURL: 0]
@@ -1631,7 +1635,7 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(
+                oauthConfiguration: .clientCredentials(
                     authentication: .clientSecretBasic(
                         clientID: expectedClientID,
                         clientSecret: expectedClientSecret
@@ -1709,8 +1713,8 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(
-                    authentication: .none(clientID: clientMetadataDocumentID)),
+                oauthConfiguration: .clientCredentials(
+                    authentication: .clientIDMetadataDocument(URL(string: clientMetadataDocumentID)!)),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":9}"#.data(using: .utf8)!,
                 expectedResponseData: finalResponseData,
                 expectedCallCounts: [registrationEndpointURL: 1]
@@ -1777,8 +1781,8 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(
-                    authentication: .none(clientID: clientMetadataDocumentID)),
+                oauthConfiguration: .clientCredentials(
+                    authentication: .clientIDMetadataDocument(URL(string: clientMetadataDocumentID)!)),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":14}"#.data(
                     using: .utf8)!,
                 expectedResponseData: finalResponseData,
@@ -1820,8 +1824,8 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(
-                    authentication: .none(clientID: clientMetadataDocumentID)),
+                oauthConfiguration: .clientCredentials(
+                    authentication: .clientIDMetadataDocument(URL(string: clientMetadataDocumentID)!)),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":10}"#.data(
                     using: .utf8)!,
                 expectedErrorSubstring:
@@ -1859,8 +1863,8 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(
-                    authentication: .none(clientID: invalidClientID)),
+                oauthConfiguration: .clientCredentials(
+                    authentication: .clientIDMetadataDocument(URL(string: invalidClientID)!)),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":11}"#.data(
                     using: .utf8)!,
                 expectedErrorSubstring:
@@ -1875,7 +1879,7 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: insecureEndpoint,
-                oauthConfiguration: .init(authentication: .none(clientID: "test-client")),
+                oauthConfiguration: .clientCredentials(authentication: .publicClient(clientID: "test-client")),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":12}"#.data(
                     using: .utf8)!,
                 expectedErrorSubstring:
@@ -1956,7 +1960,7 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(authentication: .none(clientID: "test-client")),
+                oauthConfiguration: .clientCredentials(authentication: .publicClient(clientID: "test-client")),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":71}"#.data(using: .utf8)!,
                 expectedResponseData: firstResponseData,
                 expectedCallCounts: [
@@ -2001,9 +2005,9 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(
+                oauthConfiguration: OAuthConfiguration(
                     grantType: .authorizationCode,
-                    authentication: .none(clientID: "test-client"),
+                    authentication: .publicClient(clientID: "test-client"),
                     authorizationRedirectURI: URL(
                         string: "http://evil.example.com/callback")!
                 ),
@@ -2056,7 +2060,7 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(authentication: .none(clientID: "test-client")),
+                oauthConfiguration: .clientCredentials(authentication: .publicClient(clientID: "test-client")),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":91}"#.data(using: .utf8)!,
                 expectedResponseData: finalResponseData,
                 expectedCallCounts: [
@@ -2117,7 +2121,7 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(authentication: .none(clientID: "test-client")),
+                oauthConfiguration: .clientCredentials(authentication: .publicClient(clientID: "test-client")),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":92}"#.data(using: .utf8)!,
                 expectedResponseData: finalResponseData,
                 expectedCallCounts: [
@@ -2213,7 +2217,7 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(authentication: .none(clientID: "")),
+                oauthConfiguration: .clientCredentials(authentication: .dynamicRegistration),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":93}"#.data(using: .utf8)!,
                 expectedResponseData: firstResponseData,
                 expectedCallCounts: [
@@ -2270,7 +2274,7 @@ import Testing
 
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(authentication: .none(clientID: "test-client")),
+                oauthConfiguration: .clientCredentials(authentication: .publicClient(clientID: "test-client")),
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":95}"#.data(using: .utf8)!,
                 expectedResponseData: finalResponseData,
                 expectedCallCounts: [
@@ -2348,12 +2352,13 @@ import Testing
                 },
             ])
 
+            var proactiveConfig = OAuthConfiguration.clientCredentials(
+                authentication: .publicClient(clientID: "test-client"))
+            proactiveConfig.proactiveRefreshWindow = .seconds(400)
+
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
-                oauthConfiguration: .init(
-                    authentication: .none(clientID: "test-client"),
-                    proactiveRefreshWindow: .seconds(400)
-                ),
+                oauthConfiguration: proactiveConfig,
                 messageData: #"{"jsonrpc":"2.0","method":"ping","id":96}"#.data(using: .utf8)!,
                 expectedResponseData: firstResponseData,
                 expectedCallCounts: [

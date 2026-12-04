@@ -99,9 +99,9 @@ struct OAuthIssuerTests {
         discovery.authorizationServerMetadataResult = (server, metadata)
         let flowMock = MockAuthCodeFlow()
         let authorizer = OAuthAuthorizer(
-            configuration: .init(
+            configuration: OAuthConfiguration(
                 grantType: .authorizationCode,
-                authentication: .none(clientID: "client"),
+                authentication: .publicClient(clientID: "client"),
                 authorizationRedirectURI: URL(string: "http://127.0.0.1:3000/callback")!),
             urlValidator: MockURLValidator(), discoveryClient: discovery,
             tokenEndpointClient: MockTokenClient(), clientRegistrar: MockClientRegistrar(),
@@ -120,7 +120,7 @@ struct OAuthIssuerTests {
             -> OAuthConfiguration.ApplicationType
         {
             OAuthConfiguration(
-                grantType: grant, authentication: .none(clientID: ""),
+                grantType: grant, authentication: .dynamicRegistration,
                 authorizationRedirectURI: URL(string: redirect)!
             ).registrationApplicationType
         }
@@ -131,7 +131,7 @@ struct OAuthIssuerTests {
         #expect(type("https://app.example.com/callback") == .web)
         #expect(type("https://app.example.com/callback", grant: .clientCredentials) == .native)
         let explicit = OAuthConfiguration(
-            grantType: .authorizationCode, authentication: .none(clientID: ""),
+            grantType: .authorizationCode, authentication: .dynamicRegistration,
             authorizationRedirectURI: URL(string: "http://127.0.0.1/cb")!, applicationType: .web)
         #expect(explicit.registrationApplicationType == .web)
     }
@@ -149,7 +149,7 @@ struct OAuthIssuerTests {
             updatedAuthentication: .clientSecretPost(clientID: "as1-client", clientSecret: "s1")
         )
         let authorizer = OAuthAuthorizer(
-            configuration: .init(authentication: .none(clientID: "")),
+            configuration: .clientCredentials(authentication: .dynamicRegistration),
             urlValidator: MockURLValidator(), discoveryClient: discovery,
             tokenEndpointClient: MockTokenClient(), clientRegistrar: registrar,
             authCodeFlow: MockAuthCodeFlow())
@@ -178,7 +178,7 @@ struct OAuthIssuerTests {
         #expect(discovery.fetchProtectedResourceMetadataCallCount == 2)
         #expect(registrar.registerCallCount == 2)
         // The second registration starts from the configured credentials, not the first server's.
-        #expect(registrar.registeredFrom == [.none(clientID: ""), .none(clientID: "")])
+        #expect(registrar.registeredFrom == [.dynamicRegistration, .dynamicRegistration])
     }
 
     @Test("Without a server change, a rejected token does not register again")
@@ -188,10 +188,10 @@ struct OAuthIssuerTests {
         registrar.registrationResult = (
             response: .init(
                 clientID: "c", clientSecret: nil, tokenEndpointAuthMethod: nil, clientSecretExpiresAt: nil),
-            updatedAuthentication: .none(clientID: "c")
+            updatedAuthentication: .publicClient(clientID: "c")
         )
         let authorizer = OAuthAuthorizer(
-            configuration: .init(authentication: .none(clientID: "")),
+            configuration: .clientCredentials(authentication: .dynamicRegistration),
             urlValidator: MockURLValidator(), discoveryClient: discovery,
             tokenEndpointClient: MockTokenClient(), clientRegistrar: registrar,
             authCodeFlow: MockAuthCodeFlow())

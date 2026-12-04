@@ -52,7 +52,7 @@ import Testing
                 fallbackIssuer: nil,
                 session: session
             )
-            let expected = OAuthProtectedResourceMetadata(
+            let expected = DiscoveredProtectedResourceMetadata(
                 resource: nil,
                 authorizationServers: [URL(string: "https://auth.example.com")!],
                 scopesSupported: nil)
@@ -80,7 +80,7 @@ import Testing
                 fallbackIssuer: nil,
                 session: session
             )
-            let expected = OAuthProtectedResourceMetadata(
+            let expected = DiscoveredProtectedResourceMetadata(
                 resource: nil,
                 authorizationServers: [URL(string: "https://auth.example.com")!],
                 scopesSupported: nil)
@@ -108,7 +108,7 @@ import Testing
                 fallbackIssuer: nil,
                 session: session
             )
-            let expected = OAuthProtectedResourceMetadata(
+            let expected = DiscoveredProtectedResourceMetadata(
                 resource: nil,
                 authorizationServers: [URL(string: "https://auth.example.com")!],
                 scopesSupported: nil)
@@ -150,7 +150,7 @@ import Testing
                 fallbackIssuer: fallback,
                 session: session
             )
-            let expected = OAuthProtectedResourceMetadata(
+            let expected = DiscoveredProtectedResourceMetadata(
                 resource: nil,
                 authorizationServers: [fallback],
                 scopesSupported: nil,
@@ -319,12 +319,12 @@ import Testing
                 return (HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
             }
             let storage = InMemoryOAuthTokenStorage()
+            var config = OAuthConfiguration.clientCredentials(
+                authentication: .clientSecretPost(clientID: "c", clientSecret: "s")
+            )
+            config.endpointOverrides = .init(tokenEndpoint: tokenEndpoint)
             let authorizer = OAuthAuthorizer(
-                configuration: OAuthConfiguration(
-                    grantType: .clientCredentials,
-                    authentication: .clientSecretPost(clientID: "c", clientSecret: "s"),
-                    endpointOverrides: .init(tokenEndpoint: tokenEndpoint)
-                ),
+                configuration: config,
                 tokenStorage: storage
             )
             let mcpEndpoint = URL(string: "http://127.0.0.1:8080/mcp")!
@@ -396,8 +396,8 @@ import Testing
                 )
             }
             let authorizer = OAuthAuthorizer(
-                configuration: OAuthConfiguration(
-                    grantType: .clientCredentials, authentication: .clientSecretPost(clientID: "c", clientSecret: "s")))
+                configuration: .clientCredentials(
+                    authentication: .clientSecretPost(clientID: "c", clientSecret: "s")))
 
             await #expect {
                 try await authorizer.handleChallenge(

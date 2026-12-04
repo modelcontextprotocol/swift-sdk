@@ -37,13 +37,19 @@ public struct OAuthBearerChallenge: Sendable {
         return URL(string: value)
     }
 
-    /// The `scope` parameter from the Bearer challenge.
+    /// The `scope` parameter from the challenge, split on whitespace (RFC 6750 §3).
     ///
     /// Specifies the scopes required or recommended for this resource.
     /// ``OAuthAuthorizer`` uses this value as the highest-priority scope hint.
-    public var scope: String? {
-        parameters["scope"]
+    public var scopes: Set<String>? {
+        guard let value = parameters["scope"] else { return nil }
+        let parsed = Set(value.split(whereSeparator: { $0.isWhitespace }).map(String.init))
+        return parsed.isEmpty ? nil : parsed
     }
+
+    /// Replaced by ``scopes``.
+    @available(*, unavailable, message: "Use scopes, a Set<String>")
+    public var scope: String? { fatalError() }
 
     /// The `error` parameter from the Bearer challenge (e.g., `"invalid_token"`, `"insufficient_scope"`).
     public var error: String? {
@@ -56,8 +62,9 @@ public struct OAuthBearerChallenge: Sendable {
     }
 }
 
-/// RFC9728 OAuth Protected Resource metadata (client-side, decode-only).
-struct OAuthProtectedResourceMetadata: Decodable, Sendable, Equatable {
+/// Client-side wrapper for discovered RFC 9728 Protected Resource Metadata,
+/// preserving missing-`resource` handling and synthetic fallback tracking.
+struct DiscoveredProtectedResourceMetadata: Decodable, Sendable, Equatable {
     let resource: String?
     let authorizationServers: [URL]
     let scopesSupported: [String]?
@@ -172,12 +179,52 @@ struct OAuthTokenErrorResponse: Decodable {
 ///
 /// Stored by ``OAuthTokenStorage`` and produced by ``OAuthAuthorizer`` after a successful
 /// token request. Use ``isExpired(at:skew:)`` to check validity before use.
-public struct OAuthAccessToken: Sendable, Codable {
-    /// The raw bearer token string for use in the `Authorization` header.
+public struct OAuthAccessToken: Hashable, Codable, Sendable {
+    /// An OAuth `token_type` value, such as `Bearer` or `DPoP` (RFC 6749 §5.1, RFC 9449 §5).
+    ///
+    /// Open to values added in a later revision. Unlike other open types in this module,
+    /// equality and hashing are case-insensitive as required by RFC 6749 §5.1 and RFC 9449 §5.
+    public struct TokenType: RawRepresentable, Hashable, Codable, Sendable,
+        CustomStringConvertible, ExpressibleByStringLiteral
+    {
+        /// The wire `token_type` string.
+        public let rawValue: String
+
+        /// Creates a token type from its wire string.
+        public init(rawValue: String) {
+            self.rawValue = rawValue
+        }
+
+        /// Creates a token type from a string literal.
+        public init(stringLiteral value: String) {
+            self.rawValue = value
+        }
+
+        /// The wire `token_type` string.
+        public var description: String { rawValue }
+
+        /// Compares token types case-insensitively (RFC 6749 §5.1, RFC 9449 §5).
+        public static func == (lhs: TokenType, rhs: TokenType) -> Bool {
+            lhs.rawValue.caseInsensitiveCompare(rhs.rawValue) == .orderedSame
+        }
+
+        /// Hashes the token type case-insensitively to match ``==(_:_:)``.
+        public func hash(into hasher: inout Hasher) {
+            hasher.combine(rawValue.lowercased())
+        }
+
+        /// A Bearer token (`"Bearer"`, RFC 6750).
+        public static let bearer: TokenType = "Bearer"
+
+        /// A DPoP-bound token (`"DPoP"`, RFC 9449).
+        public static let dpop: TokenType = "DPoP"
+    }
+
+    /// The raw token string for use in the `Authorization` header.
     public let value: String
 
-    /// The token type returned by the authorization server: `"Bearer"` or `"DPoP"`.
-    public let tokenType: String
+    /// The token type returned by the authorization server: ``TokenType/bearer`` or ``TokenType/dpop``.
+    public let tokenType: TokenType
 
     /// The UTC date after which the token is considered expired, or `nil` if no expiry was specified.
     public let expiresAt: Date?
@@ -206,14 +253,25 @@ public struct OAuthAccessToken: Sendable, Codable {
     /// (RFC 7638), or `nil` for a Bearer token.
     public let keyThumbprint: String?
 
+    private enum CodingKeys: String, CodingKey {
+        case value
+        case tokenType
+        case expiresAt
+        case scopes
+        case authorizationServer
+        case refreshToken
+        case clientID
+        case keyThumbprint
+    }
+
     /// Creates a new access token record.
     public init(
         value: String,
-        tokenType: String,
-        expiresAt: Date?,
-        scopes: Set<String>,
-        authorizationServer: URL?,
-        refreshToken: String?,
+        tokenType: TokenType = .bearer,
+        expiresAt: Date? = nil,
+        scopes: Set<String> = [],
+        authorizationServer: URL? = nil,
+        refreshToken: String? = nil,
         clientID: String? = nil,
         keyThumbprint: String? = nil
     ) {
@@ -229,7 +287,7 @@ public struct OAuthAccessToken: Sendable, Codable {
 
     /// Whether the token is DPoP-bound (`token_type` `DPoP`).
     public var isDPoPBound: Bool {
-        tokenType.caseInsensitiveCompare(OAuthTokenType.dpop) == .orderedSame
+        tokenType == .dpop
     }
 
     /// Returns `true` if the token has expired or will expire within the skew window.
@@ -298,37 +356,147 @@ struct OAuthClientRegistrationResponse: Decodable {
     }
 }
 
-/// Server-side encodable RFC 9728 Protected Resource Metadata.
+/// RFC 9728 §2 OAuth Protected Resource Metadata.
 ///
-/// Use this type to construct the metadata document that MCP servers **MUST** serve
+/// Use this type to construct or parse the metadata document that MCP servers serve
 /// at `/.well-known/oauth-protected-resource` per the MCP authorization specification.
 ///
 /// Pair with ``ProtectedResourceMetadataResponder`` to automatically serve this
 /// document in the server's validation pipeline.
-public struct OAuthProtectedResourceServerMetadata: Codable, Sendable {
-    /// The canonical resource identifier (RFC 8707).
-    public let resource: String
+///
+/// - SeeAlso: https://www.rfc-editor.org/rfc/rfc9728#section-2
+public struct OAuthProtectedResourceMetadata: Codable, Hashable, Sendable {
+    /// The canonical resource identifier (`resource`, RFC 8707).
+    public var resource: String
 
-    /// One or more authorization server URLs that protect this resource.
-    public let authorizationServers: [URL]
+    /// Authorization server issuer identifiers that protect this resource (`authorization_servers`).
+    public var authorizationServers: [String]?
 
-    /// The scopes supported by this resource server.
-    public let scopesSupported: [String]?
+    /// URL of the protected resource's JSON Web Key Set document (`jwks_uri`).
+    public var jwksURI: URL?
 
-    enum CodingKeys: String, CodingKey {
+    /// OAuth scope values supported by this resource server (`scopes_supported`).
+    public var scopesSupported: [String]?
+
+    /// Supported methods of sending Bearer tokens to this resource (`bearer_methods_supported`).
+    public var bearerMethodsSupported: [String]?
+
+    /// JWS signing algorithms supported by this resource server (`resource_signing_alg_values_supported`).
+    public var resourceSigningAlgValuesSupported: [String]?
+
+    /// Human-readable name of the protected resource (`resource_name`).
+    public var resourceName: String?
+
+    /// URL of developer documentation for the protected resource (`resource_documentation`).
+    public var resourceDocumentation: URL?
+
+    /// URL of the protected resource's data usage policy (`resource_policy_uri`).
+    public var resourcePolicyURI: URL?
+
+    /// URL of the protected resource's terms of service (`resource_tos_uri`).
+    public var resourceTOSURI: URL?
+
+    /// Whether the protected resource supports mutual-TLS client certificate-bound access tokens
+    /// (`tls_client_certificate_bound_access_tokens`).
+    public var tlsClientCertificateBoundAccessTokens: Bool?
+
+    /// Supported RFC 9396 `authorization_details` type values (`authorization_details_types_supported`).
+    public var authorizationDetailsTypesSupported: [String]?
+
+    /// JWS algorithms supported for validating DPoP proofs (`dpop_signing_alg_values_supported`, RFC 9449 §5.2).
+    public var dpopSigningAlgValuesSupported: [String]?
+
+    /// Whether the protected resource requires DPoP-bound access tokens
+    /// (`dpop_bound_access_tokens_required`, RFC 9449 §5.2).
+    public var dpopBoundAccessTokensRequired: Bool?
+
+    private enum CodingKeys: String, CodingKey {
         case resource
         case authorizationServers = "authorization_servers"
+        case jwksURI = "jwks_uri"
         case scopesSupported = "scopes_supported"
+        case bearerMethodsSupported = "bearer_methods_supported"
+        case resourceSigningAlgValuesSupported = "resource_signing_alg_values_supported"
+        case resourceName = "resource_name"
+        case resourceDocumentation = "resource_documentation"
+        case resourcePolicyURI = "resource_policy_uri"
+        case resourceTOSURI = "resource_tos_uri"
+        case tlsClientCertificateBoundAccessTokens = "tls_client_certificate_bound_access_tokens"
+        case authorizationDetailsTypesSupported = "authorization_details_types_supported"
+        case dpopSigningAlgValuesSupported = "dpop_signing_alg_values_supported"
+        case dpopBoundAccessTokensRequired = "dpop_bound_access_tokens_required"
     }
 
     /// Creates protected resource metadata.
     public init(
         resource: String,
-        authorizationServers: [URL],
-        scopesSupported: [String]? = nil
+        authorizationServers: [String]? = nil,
+        jwksURI: URL? = nil,
+        scopesSupported: [String]? = nil,
+        bearerMethodsSupported: [String]? = nil,
+        resourceSigningAlgValuesSupported: [String]? = nil,
+        resourceName: String? = nil,
+        resourceDocumentation: URL? = nil,
+        resourcePolicyURI: URL? = nil,
+        resourceTOSURI: URL? = nil,
+        tlsClientCertificateBoundAccessTokens: Bool? = nil,
+        authorizationDetailsTypesSupported: [String]? = nil,
+        dpopSigningAlgValuesSupported: [String]? = nil,
+        dpopBoundAccessTokensRequired: Bool? = nil
     ) {
         self.resource = resource
         self.authorizationServers = authorizationServers
+        self.jwksURI = jwksURI
         self.scopesSupported = scopesSupported
+        self.bearerMethodsSupported = bearerMethodsSupported
+        self.resourceSigningAlgValuesSupported = resourceSigningAlgValuesSupported
+        self.resourceName = resourceName
+        self.resourceDocumentation = resourceDocumentation
+        self.resourcePolicyURI = resourcePolicyURI
+        self.resourceTOSURI = resourceTOSURI
+        self.tlsClientCertificateBoundAccessTokens = tlsClientCertificateBoundAccessTokens
+        self.authorizationDetailsTypesSupported = authorizationDetailsTypesSupported
+        self.dpopSigningAlgValuesSupported = dpopSigningAlgValuesSupported
+        self.dpopBoundAccessTokensRequired = dpopBoundAccessTokensRequired
+    }
+
+    /// Decodes protected resource metadata leniently: unparsable optional URL strings decode as `nil`.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        resource = try container.decode(String.self, forKey: .resource)
+        authorizationServers = try container.decodeIfPresent([String].self, forKey: .authorizationServers)
+        jwksURI = Self.decodeOptionalURL(container, forKey: .jwksURI)
+        scopesSupported = try container.decodeIfPresent([String].self, forKey: .scopesSupported)
+        bearerMethodsSupported = try container.decodeIfPresent([String].self, forKey: .bearerMethodsSupported)
+        resourceSigningAlgValuesSupported = try container.decodeIfPresent(
+            [String].self, forKey: .resourceSigningAlgValuesSupported)
+        resourceName = try container.decodeIfPresent(String.self, forKey: .resourceName)
+        resourceDocumentation = Self.decodeOptionalURL(container, forKey: .resourceDocumentation)
+        resourcePolicyURI = Self.decodeOptionalURL(container, forKey: .resourcePolicyURI)
+        resourceTOSURI = Self.decodeOptionalURL(container, forKey: .resourceTOSURI)
+        tlsClientCertificateBoundAccessTokens = try container.decodeIfPresent(
+            Bool.self, forKey: .tlsClientCertificateBoundAccessTokens)
+        authorizationDetailsTypesSupported = try container.decodeIfPresent(
+            [String].self, forKey: .authorizationDetailsTypesSupported)
+        dpopSigningAlgValuesSupported = try container.decodeIfPresent(
+            [String].self, forKey: .dpopSigningAlgValuesSupported)
+        dpopBoundAccessTokensRequired = try container.decodeIfPresent(
+            Bool.self, forKey: .dpopBoundAccessTokensRequired)
+    }
+
+    private static func decodeOptionalURL(
+        _ container: KeyedDecodingContainer<CodingKeys>, forKey key: CodingKeys
+    ) -> URL? {
+        guard let raw = try? container.decodeIfPresent(String.self, forKey: key),
+            !raw.isEmpty,
+            !raw.contains(where: \.isWhitespace),
+            let url = URL(string: raw),
+            url.scheme != nil
+        else { return nil }
+        return url
     }
 }
+
+/// Renamed to ``OAuthProtectedResourceMetadata``.
+@available(*, unavailable, renamed: "OAuthProtectedResourceMetadata")
+public typealias OAuthProtectedResourceServerMetadata = OAuthProtectedResourceMetadata

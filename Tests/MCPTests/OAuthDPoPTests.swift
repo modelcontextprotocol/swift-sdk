@@ -77,8 +77,10 @@ private func dpopAuthorizer(
     discovery: MockDiscoveryClient = MockDiscoveryClient(),
     tokenClient: any OAuthTokenRequesting = MockTokenClient()
 ) -> OAuthAuthorizer {
-    OAuthAuthorizer(
-        configuration: .init(authentication: .none(clientID: "client"), dpop: dpop),
+    var config = OAuthConfiguration.clientCredentials(authentication: .publicClient(clientID: "client"))
+    config.dpop = dpop
+    return OAuthAuthorizer(
+        configuration: config,
         tokenStorage: tokenStorage, urlValidator: MockURLValidator(), discoveryClient: discovery,
         tokenEndpointClient: tokenClient, clientRegistrar: MockClientRegistrar(),
         authCodeFlow: MockAuthCodeFlow())
@@ -226,7 +228,7 @@ struct DPoPProofTests {
 
     /// Signs with a key it holds, as a hardware-backed key would: it
     /// suspends before it signs, and throws `failure` when set.
-    struct ExternalKey: DPoPSigningKey {
+    struct ExternalKey: OAuthSigningKey {
         struct KeyUnavailable: Error {}
 
         let wrapped = P256.Signing.PrivateKey()
@@ -391,10 +393,11 @@ private struct VendorNonceParser: OAuthWWWAuthenticateParsing {
 private func vendorNonceAuthorizer(
     maximumAuthorizationAttempts: Int = 3, tokenClient: MockTokenClient
 ) -> OAuthAuthorizer {
-    OAuthAuthorizer(
-        configuration: .init(
-            authentication: .none(clientID: "client"),
-            retryPolicy: .init(maximumAuthorizationAttempts: maximumAuthorizationAttempts), dpop: .ephemeral()),
+    var config = OAuthConfiguration.clientCredentials(authentication: .publicClient(clientID: "client"))
+    config.retryPolicy = .init(maximumAuthorizationAttempts: maximumAuthorizationAttempts)
+    config.dpop = .ephemeral()
+    return OAuthAuthorizer(
+        configuration: config,
         challengeParser: VendorNonceParser(), urlValidator: MockURLValidator(),
         discoveryClient: MockDiscoveryClient(), tokenEndpointClient: tokenClient,
         clientRegistrar: MockClientRegistrar(), authCodeFlow: MockAuthCodeFlow())
@@ -463,7 +466,7 @@ struct DPoPAuthorizerTests {
             var grantTokenType = "DPoP"
 
             func request(
-                parameters: inout [String: String], endpoint: URL,
+                parameters: inout [String: String], endpoint: URL, issuer: String?,
                 authentication: OAuthConfiguration.TokenEndpointAuthentication, dpop: DPoPProofSigner?,
                 session: URLSession
             ) async throws -> OAuthTokenResponse {
@@ -662,13 +665,13 @@ struct DPoPAuthorizerTests {
     @Test("Of a Bearer and a DPoP challenge, the one for the scheme the request used is answered")
     func dualSchemeStepUp() async throws {
         // RFC 9449 §7.2: the error is in the challenge of the scheme used.
-        func stepUp(sent scheme: String, tokenType: String, challenge: String) async throws -> Set<String>? {
+        func stepUp(sent scheme: String, tokenType: OAuthAccessToken.TokenType, challenge: String) async throws -> Set<String>? {
             let dpop = OAuthConfiguration.DPoP.ephemeral()
             let storage = InMemoryOAuthTokenStorage()
             storage.save(OAuthAccessToken(
                 value: "old", tokenType: tokenType, expiresAt: nil, scopes: ["read"],
                 authorizationServer: nil, refreshToken: nil,
-                keyThumbprint: tokenType == "DPoP" ? dpop.keyThumbprint : nil), for: endpoint)
+                keyThumbprint: tokenType == .dpop ? dpop.keyThumbprint : nil), for: endpoint)
             let tokenClient = dpopTokenClient()
             let authorizer = dpopAuthorizer(dpop: dpop, tokenStorage: storage, tokenClient: tokenClient)
             let result = try await authorizer.handleChallenge(
@@ -884,7 +887,7 @@ struct DPoPAuthorizerTests {
             }
             var parameters = ["grant_type": "client_credentials"]
             let response = try await client.request(
-                parameters: &parameters, endpoint: tokenEndpoint, authentication: .none(clientID: "c"),
+                parameters: &parameters, endpoint: tokenEndpoint, authentication: .publicClient(clientID: "c"),
                 dpop: signer, session: session)
             #expect(response.tokenType == "DPoP")
 
@@ -910,7 +913,7 @@ struct DPoPAuthorizerTests {
             }
             var parameters = ["grant_type": "client_credentials"]
             _ = try await client.request(
-                parameters: &parameters, endpoint: tokenEndpoint, authentication: .none(clientID: "c"),
+                parameters: &parameters, endpoint: tokenEndpoint, authentication: .publicClient(clientID: "c"),
                 dpop: signer, session: session)
 
             let sent = await requests.values
@@ -932,7 +935,7 @@ struct DPoPAuthorizerTests {
             var parameters = ["grant_type": "client_credentials"]
             let error = await authorizationError {
                 _ = try await client.request(
-                    parameters: &parameters, endpoint: tokenEndpoint, authentication: .none(clientID: "c"),
+                    parameters: &parameters, endpoint: tokenEndpoint, authentication: .publicClient(clientID: "c"),
                     dpop: signer, session: session)
             }
             #expect(error == .tokenRequestFailed(statusCode: 400, oauthError: "use_dpop_nonce"))
@@ -948,7 +951,7 @@ struct DPoPAuthorizerTests {
             var parameters = ["grant_type": "client_credentials"]
             let error = await authorizationError {
                 _ = try await client.request(
-                    parameters: &parameters, endpoint: tokenEndpoint, authentication: .none(clientID: "c"),
+                    parameters: &parameters, endpoint: tokenEndpoint, authentication: .publicClient(clientID: "c"),
                     session: session)
             }
             guard case .tokenResponseInvalid = error else {

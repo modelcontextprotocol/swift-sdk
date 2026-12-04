@@ -7,7 +7,7 @@ import Foundation
 /// Internal protocol for fetching OAuth discovery metadata.
 protocol OAuthDiscoveryFetching: Sendable {
     var metadataDiscovery: any OAuthMetadataDiscovering { get }
-    func fetchProtectedResourceMetadata(candidates: [URL], fallbackIssuer: URL?, session: URLSession) async throws -> OAuthProtectedResourceMetadata
+    func fetchProtectedResourceMetadata(candidates: [URL], fallbackIssuer: URL?, session: URLSession) async throws -> DiscoveredProtectedResourceMetadata
     func fetchAuthorizationServerMetadata(candidates: [URL], trustedIssuer: URL?, reportRefused: Bool, allowingLoopback: Bool, session: URLSession) async throws -> (server: URL, metadata: OAuthAuthorizationServerMetadata)
 }
 
@@ -117,14 +117,14 @@ struct OAuthDiscoveryClient: Sendable {
         candidates: [URL],
         fallbackIssuer: URL?,
         session: URLSession
-    ) async throws -> OAuthProtectedResourceMetadata {
+    ) async throws -> DiscoveredProtectedResourceMetadata {
         let decoder = JSONDecoder()
         var unavailable: OAuthMetadataUnavailable?
         for url in candidates {
-            let fetch = try await OAuthMetadataFetch<OAuthProtectedResourceMetadata>.fetch(
+            let fetch = try await OAuthMetadataFetch<DiscoveredProtectedResourceMetadata>.fetch(
                 url, session: session, validator: urlValidator
             ) {
-                let metadata = try decoder.decode(OAuthProtectedResourceMetadata.self, from: $0)
+                let metadata = try decoder.decode(DiscoveredProtectedResourceMetadata.self, from: $0)
                 return metadata.authorizationServers.isEmpty ? nil : metadata
             }
             switch fetch {
@@ -135,7 +135,7 @@ struct OAuthDiscoveryClient: Sendable {
         }
         if let unavailable { throw unavailable }
         if let fallbackIssuer {
-            return OAuthProtectedResourceMetadata(
+            return DiscoveredProtectedResourceMetadata(
                 resource: nil,
                 authorizationServers: [fallbackIssuer],
                 scopesSupported: nil,

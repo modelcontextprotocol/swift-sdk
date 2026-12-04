@@ -3,13 +3,18 @@ import Testing
 
 import Crypto
 
+#if canImport(CryptoKit)
+    import CryptoKit
+#endif
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
+
 @testable import MCP
 
 @Suite("OAuth Authorization Helpers")
 struct OAuthAuthorizationTests {
-    // Generated fresh each test run — no hardcoded key material in source.
-    private static let testPrivateKeyPEM: String = P256.Signing.PrivateKey().pemRepresentation
-
     private var metadataDiscovery: DefaultOAuthMetadataDiscovery { DefaultOAuthMetadataDiscovery() }
 
     private static func decodeBase64URL(_ input: Substring) -> Data? {
@@ -36,7 +41,7 @@ struct OAuthAuthorizationTests {
         #expect(
             challenge?.resourceMetadataURL
                 == URL(string: "https://mcp.example.com/.well-known/oauth-protected-resource"))
-        #expect(challenge?.scope == "files:read files:write")
+        #expect(challenge?.scopes == Set(["files:read", "files:write"]))
         #expect(challenge?.error == "insufficient_scope")
     }
 
@@ -51,7 +56,7 @@ struct OAuthAuthorizationTests {
 
         #expect(challenge != nil)
         #expect(challenge?.error == "insufficient_scope")
-        #expect(challenge?.scope == "files:read files:write")
+        #expect(challenge?.scopes == Set(["files:read", "files:write"]))
         #expect(
             challenge?.resourceMetadataURL
                 == URL(string: "https://mcp.example.com/.well-known/oauth-protected-resource"))
@@ -71,7 +76,7 @@ struct OAuthAuthorizationTests {
         #expect(
             challenge?.resourceMetadataURL
                 == URL(string: "https://mcp.example.com/.well-known/oauth-protected-resource"))
-        #expect(challenge?.scope == "files:read")
+        #expect(challenge?.scopes == Set(["files:read"]))
     }
 
     @Test("Parse Bearer challenge stops before the next auth scheme")
@@ -87,8 +92,18 @@ struct OAuthAuthorizationTests {
         #expect(
             challenge?.resourceMetadataURL
                 == URL(string: "https://mcp.example.com/.well-known/oauth-protected-resource"))
-        #expect(challenge?.scope == "files:read")
+        #expect(challenge?.scopes == Set(["files:read"]))
         #expect(challenge?.parameters["algs"] == nil)
+    }
+
+    @Test("OAuthBearerChallenge.scopes splits whitespace-separated scopes and returns nil when absent or empty")
+    func testBearerChallengeScopesSplitting() {
+        #expect(
+            OAuthBearerChallenge(parameters: ["scope": "  files:read\tfiles:write  admin "]).scopes
+                == Set(["files:read", "files:write", "admin"]))
+        #expect(OAuthBearerChallenge(parameters: ["scope": ""]).scopes == nil)
+        #expect(OAuthBearerChallenge(parameters: ["scope": "   \t\n  "]).scopes == nil)
+        #expect(OAuthBearerChallenge(parameters: [:]).scopes == nil)
     }
 
     @Test("Protected resource metadata discovery fallback URLs")
@@ -390,141 +405,136 @@ struct OAuthAuthorizationTests {
         #expect(omitted == nil)
     }
 
-    @Test("private_key_jwt helper builds signed JWT with expected claims")
-    func testPrivateKeyJWTAssertionHelper() throws {
+    // MARK: - Built-in private_key_jwt Signer
+
+    private static func makeClientAssertion(
+        auth: OAuthConfiguration.TokenEndpointAuthentication,
+        tokenEndpoint: URL = URL(string: "https://auth.example.com/oauth/token")!,
+        issuer: String? = "https://auth.example.com"
+    ) async throws -> String {
+        var request = URLRequest(url: tokenEndpoint)
+        var body: [String: String] = [:]
+        try await auth.apply(to: &request, bodyParameters: &body, tokenEndpoint: tokenEndpoint, issuer: issuer)
+        #expect(body["client_assertion_type"] == "urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
+        return try #require(body["client_assertion"])
+    }
+
+    @Test("privateKeyJWT(clientID:privateKey:lifetime:) signs valid ES256 JWT with RFC 7523 claims")
+    func testPrivateKeyJWTBuiltInSigner() async throws {
+        let key = P256.Signing.PrivateKey()
         let tokenEndpoint = URL(string: "https://auth.example.com/oauth/token")!
-        let assertion = try OAuthConfiguration.makePrivateKeyJWTAssertion(
+        let auth = OAuthConfiguration.TokenEndpointAuthentication.privateKeyJWT(
             clientID: "test-client",
-            tokenEndpoint: tokenEndpoint,
-            privateKeyPEM: Self.testPrivateKeyPEM,
-            audience: "https://auth.example.com",
-            issuedAt: Date(timeIntervalSince1970: 1_700_000_000),
-            expiresIn: 300
+            privateKey: key,
+            lifetime: .seconds(120)
         )
+
+        let before = Int64(Date().timeIntervalSince1970)
+        let assertion = try await Self.makeClientAssertion(
+            auth: auth, tokenEndpoint: tokenEndpoint, issuer: "https://auth.example.com")
+        let after = Int64(Date().timeIntervalSince1970)
 
         let parts = assertion.split(separator: ".")
         #expect(parts.count == 3)
 
-        let headerData = Self.decodeBase64URL(parts[0])
-        let payloadData = Self.decodeBase64URL(parts[1])
-        #expect(headerData != nil)
-        #expect(payloadData != nil)
+        let headerData = try #require(Self.decodeBase64URL(parts[0]))
+        let payloadData = try #require(Self.decodeBase64URL(parts[1]))
+        let signatureData = try #require(Self.decodeBase64URL(parts[2]))
 
-        let header = try JSONSerialization.jsonObject(with: headerData!) as? [String: Any]
-        let payload = try JSONSerialization.jsonObject(with: payloadData!) as? [String: Any]
+        let header = try JSONSerialization.jsonObject(with: headerData) as? [String: Any]
+        let payload = try JSONSerialization.jsonObject(with: payloadData) as? [String: Any]
 
         #expect(header?["alg"] as? String == "ES256")
         #expect(header?["typ"] as? String == "JWT")
         #expect(payload?["iss"] as? String == "test-client")
         #expect(payload?["sub"] as? String == "test-client")
         #expect(payload?["aud"] as? String == "https://auth.example.com")
-        #expect(payload?["iat"] as? Int == 1_700_000_000)
-        #expect(payload?["exp"] as? Int == 1_700_000_300)
-        #expect((payload?["jti"] as? String)?.isEmpty == false)
+        let iat = try #require(payload?["iat"] as? Int64 ?? (payload?["iat"] as? Int).map(Int64.init))
+        let exp = try #require(payload?["exp"] as? Int64 ?? (payload?["exp"] as? Int).map(Int64.init))
+        #expect(iat >= before - 1 && iat <= after + 1)
+        #expect(exp - iat == 120)
+        let jti1 = try #require(payload?["jti"] as? String)
+        #expect(!jti1.isEmpty)
+
+        // Verify ES256 signature against the public key.
+        let signingInput = Data("\(parts[0]).\(parts[1])".utf8)
+        let signature = try P256.Signing.ECDSASignature(rawRepresentation: signatureData)
+        #expect(key.publicKey.isValidSignature(signature, for: signingInput))
+
+        // A second assertion gets a fresh jti.
+        let second = try await Self.makeClientAssertion(
+            auth: auth, tokenEndpoint: tokenEndpoint, issuer: "https://auth.example.com")
+        let secondParts = second.split(separator: ".")
+        let secondPayloadData = try #require(Self.decodeBase64URL(secondParts[1]))
+        let secondPayload = try JSONSerialization.jsonObject(with: secondPayloadData) as? [String: Any]
+        #expect(secondPayload?["jti"] as? String != jti1)
     }
 
-    @Test("private_key_jwt helper rejects non-positive lifetime")
-    func testPrivateKeyJWTAssertionRejectsNonPositiveLifetime() {
-        #expect(throws: OAuthConfiguration.PrivateKeyJWTAssertionError.self) {
-            _ = try OAuthConfiguration.makePrivateKeyJWTAssertion(
-                clientID: "test-client",
-                tokenEndpoint: URL(string: "https://auth.example.com/token")!,
-                privateKeyPEM: Self.testPrivateKeyPEM,
-                expiresIn: 0
-            )
-        }
-    }
-
-    /// The `iat` and `exp` claims of an assertion, decoded as JSON integers.
-    private struct NumericDateClaims: Decodable, Equatable {
-        let iat: Int64
-        let exp: Int64
-    }
-
-    private static func makeAssertion(issuedAt: Date, expiresIn: TimeInterval) throws -> String {
-        try OAuthConfiguration.makePrivateKeyJWTAssertion(
+    @Test("privateKeyJWT falls back to tokenEndpoint as aud when issuer is nil")
+    func testPrivateKeyJWTAudienceFallsBackToTokenEndpoint() async throws {
+        let key = P256.Signing.PrivateKey()
+        let tokenEndpoint = URL(string: "https://auth.example.com/oauth/token")!
+        let auth = OAuthConfiguration.TokenEndpointAuthentication.privateKeyJWT(
             clientID: "test-client",
-            tokenEndpoint: URL(string: "https://auth.example.com/token")!,
-            privateKeyPEM: testPrivateKeyPEM,
-            issuedAt: issuedAt,
-            expiresIn: expiresIn
+            privateKey: key
         )
-    }
 
-    /// The decoded `iat` and `exp` claims, and the payload JSON text.
-    private static func numericDateClaims(of assertion: String) throws -> (NumericDateClaims, String) {
+        let assertion = try await Self.makeClientAssertion(
+            auth: auth, tokenEndpoint: tokenEndpoint, issuer: nil)
         let parts = assertion.split(separator: ".")
-        try #require(parts.count == 3)
-        let payload = try #require(decodeBase64URL(parts[1]))
-        let claims = try JSONDecoder().decode(NumericDateClaims.self, from: payload)
-        return (claims, String(decoding: payload, as: UTF8.self))
+        let payloadData = try #require(Self.decodeBase64URL(parts[1]))
+        let payload = try JSONSerialization.jsonObject(with: payloadData) as? [String: Any]
+
+        #expect(payload?["aud"] as? String == tokenEndpoint.absoluteString)
+        let iat = try #require(payload?["iat"] as? Int64 ?? (payload?["iat"] as? Int).map(Int64.init))
+        let exp = try #require(payload?["exp"] as? Int64 ?? (payload?["exp"] as? Int).map(Int64.init))
+        #expect(exp - iat == 300)
     }
 
-    private static func isInvalidLifetime(_ error: any Error, _ lifetime: TimeInterval) -> Bool {
-        guard case .invalidLifetime(let reported) = error as? OAuthConfiguration.PrivateKeyJWTAssertionError
-        else { return false }
-        return reported == lifetime || (reported.isNaN && lifetime.isNaN)
-    }
+    @Test("privateKeyJWT rethrows signing key error unchanged")
+    func testPrivateKeyJWTRethrowsSigningKeyError() async {
+        struct CustomKeyError: Error, Equatable {
+            let reason: String
+        }
+        struct FailingKey: OAuthSigningKey {
+            let wrapped = P256.Signing.PrivateKey()
+            var publicKey: P256.Signing.PublicKey { wrapped.publicKey }
+            func signature(for data: Data) async throws -> P256.Signing.ECDSASignature {
+                throw CustomKeyError(reason: "hardware-locked")
+            }
+        }
 
-    @Test(
-        "private_key_jwt helper rejects a lifetime that is not finite or not an Int64",
-        arguments: [
-            TimeInterval.infinity, -.infinity, .nan, 1e300, .greatestFiniteMagnitude, 1e19,
-        ])
-    func testPrivateKeyJWTAssertionRejectsUnrepresentableLifetime(lifetime: TimeInterval) {
-        #expect {
-            _ = try Self.makeAssertion(issuedAt: Date(timeIntervalSince1970: 1_700_000_000), expiresIn: lifetime)
-        } throws: { error in
-            Self.isInvalidLifetime(error, lifetime)
+        let auth = OAuthConfiguration.TokenEndpointAuthentication.privateKeyJWT(
+            clientID: "test-client",
+            privateKey: FailingKey()
+        )
+        await #expect(throws: CustomKeyError(reason: "hardware-locked")) {
+            _ = try await Self.makeClientAssertion(auth: auth)
         }
     }
 
-    @Test("private_key_jwt helper rejects a lifetime whose exp overflows Int64")
-    func testPrivateKeyJWTAssertionRejectsOverflowingExpiration() throws {
-        // 2^59 + 2^58 seconds: a multiple of 128, so `Date` keeps it exactly.
-        let issuedAt = Date(timeIntervalSince1970: 864_691_128_455_135_232)
-
-        // 7 × 2^60 seconds: iat + lifetime still fits in Int64.
-        let (claims, _) = try Self.numericDateClaims(
-            of: Self.makeAssertion(issuedAt: issuedAt, expiresIn: 8_070_450_532_247_928_832))
-        #expect(claims == NumericDateClaims(iat: 864_691_128_455_135_232, exp: 8_935_141_660_703_064_064))
-
-        // 15 × 2^59 seconds is an Int64, but iat + lifetime is not.
-        let lifetime: TimeInterval = 8_646_911_284_337_852_416
-        #expect {
-            _ = try Self.makeAssertion(issuedAt: issuedAt, expiresIn: lifetime)
-        } throws: { error in
-            Self.isInvalidLifetime(error, lifetime)
+    #if canImport(CryptoKit)
+        @Test("privateKeyJWT signs assertions with SecureEnclave.P256.Signing.PrivateKey when available")
+        func testPrivateKeyJWTWithSecureEnclaveKey() async throws {
+            guard SecureEnclave.isAvailable else { return }
+            let key = try SecureEnclave.P256.Signing.PrivateKey()
+            let auth = OAuthConfiguration.TokenEndpointAuthentication.privateKeyJWT(
+                clientID: "se-client",
+                privateKey: key
+            )
+            let assertion = try await Self.makeClientAssertion(
+                auth: auth,
+                tokenEndpoint: URL(string: "https://auth.example.com/token")!,
+                issuer: "https://auth.example.com"
+            )
+            let parts = assertion.split(separator: ".")
+            #expect(parts.count == 3)
+            let signatureData = try #require(Self.decodeBase64URL(parts[2]))
+            let signingInput = Data("\(parts[0]).\(parts[1])".utf8)
+            let signature = try P256.Signing.ECDSASignature(rawRepresentation: signatureData)
+            #expect(key.publicKey.isValidSignature(signature, for: signingInput))
         }
-    }
-
-    // The error's value is the TimeInterval, not the Date: describing a NaN
-    // date traps on Linux.
-    @Test(
-        "private_key_jwt helper rejects an issuedAt without an Int64 NumericDate",
-        arguments: [TimeInterval.infinity, -.infinity, .nan, 1e300, -1e300, 1e19])
-    func testPrivateKeyJWTAssertionRejectsUnrepresentableIssuedAt(seconds: TimeInterval) {
-        #expect {
-            _ = try Self.makeAssertion(issuedAt: Date(timeIntervalSince1970: seconds), expiresIn: 300)
-        } throws: { error in
-            guard case .invalidValue(let value, _) = error as? EncodingError else { return false }
-            return value is TimeInterval
-        }
-    }
-
-    // 2038-01-19T03:14:08Z (one second past Int32.max, where a 32-bit `Int`
-    // such as watchOS's overflows) and 2100-01-01T00:00:00Z.
-    @Test(
-        "private_key_jwt helper writes iat and exp after 2038-01-19 as Int64 JSON numbers",
-        arguments: [Int64(2_147_483_648), 4_102_444_800])
-    func testPrivateKeyJWTAssertionNumericDatesAfter2038(issuedAt: Int64) throws {
-        let assertion = try Self.makeAssertion(
-            issuedAt: Date(timeIntervalSince1970: TimeInterval(issuedAt)), expiresIn: 300.9)
-        let (claims, payload) = try Self.numericDateClaims(of: assertion)
-        #expect(claims == NumericDateClaims(iat: issuedAt, exp: issuedAt + 300))
-        #expect(payload.contains(#""iat":\#(issuedAt)"#), "\(payload)")
-        #expect(payload.contains(#""exp":\#(issuedAt + 300)"#), "\(payload)")
-    }
+    #endif
 
     // MARK: - WWW-Authenticate Parser Edge Cases
 
@@ -553,7 +563,7 @@ struct OAuthAuthorizationTests {
             from: ["www-authenticate": "Bearer scope=\"read\""]
         )
         #expect(challenge != nil)
-        #expect(challenge?.scope == "read")
+        #expect(challenge?.scopes == Set(["read"]))
     }
 
     @Test("Parse Bearer unescapes RFC 7230 quoted-string backslashes")
@@ -564,7 +574,7 @@ struct OAuthAuthorizationTests {
         )
         #expect(challenge != nil)
         #expect(challenge?.error == "insufficient_scope")
-        #expect(challenge?.scope == "read\"write\\test")
+        #expect(challenge?.scopes == Set(["read\"write\\test"]))
     }
 
     @Test("Parse Bearer returns nil when only non-Bearer schemes present")
@@ -697,7 +707,7 @@ struct OAuthAuthorizationTests {
 
     // MARK: - Token Type Validation
 
-    @Test("makePrivateKeyJWTAssertion — token type empty string is rejected")
+    @Test("Token type empty string is rejected")
     func testEmptyTokenTypeIsRejected() throws {
         // OAuthTokenResponse decodes token_type from JSON; simulate an empty value via
         // direct struct construction using the internal initializer path.
@@ -850,7 +860,7 @@ struct OAuthAuthorizationTests {
         // The authorizer takes it, and finds a token stored for its endpoint.
         try await storage.save(Self.storedToken("persisted"), for: resource)
         let authorizer = OAuthAuthorizer(
-            configuration: OAuthConfiguration(authentication: .none(clientID: "client")), tokenStorage: storage)
+            configuration: .clientCredentials(authentication: .publicClient(clientID: "client")), tokenStorage: storage)
         let headers = try await authorizer.authorizationHeaders(for: resource, method: "POST")
         #expect(headers["Authorization"] == "Bearer persisted")
     }
@@ -865,16 +875,14 @@ struct OAuthAuthorizationTests {
         storage.save(
             OAuthAccessToken(
                 value: "original-token",
-                tokenType: "Bearer",
+                tokenType: .bearer,
                 expiresAt: Date().addingTimeInterval(50),
                 scopes: [],
                 authorizationServer: nil,
                 refreshToken: "some-refresh-token"
             ), for: endpoint)
-        let config = OAuthConfiguration(
-            authentication: .none(clientID: "client"),
-            proactiveRefreshWindow: .zero
-        )
+        var config = OAuthConfiguration.clientCredentials(authentication: .publicClient(clientID: "client"))
+        config.proactiveRefreshWindow = .zero
         let authorizer = OAuthAuthorizer(configuration: config, tokenStorage: storage)
 
         try await authorizer.prepare(for: endpoint, session: .shared)
@@ -891,16 +899,14 @@ struct OAuthAuthorizationTests {
         storage.save(
             OAuthAccessToken(
                 value: "original-token",
-                tokenType: "Bearer",
+                tokenType: .bearer,
                 expiresAt: Date().addingTimeInterval(50),
                 scopes: [],
                 authorizationServer: nil,
                 refreshToken: "some-refresh-token"
             ), for: endpoint)
-        let config = OAuthConfiguration(
-            authentication: .none(clientID: "client"),
-            proactiveRefreshWindow: .seconds(400)
-        )
+        var config = OAuthConfiguration.clientCredentials(authentication: .publicClient(clientID: "client"))
+        config.proactiveRefreshWindow = .seconds(400)
         // No handleChallenge call → authorizationServerMetadata remains nil.
         let authorizer = OAuthAuthorizer(configuration: config, tokenStorage: storage)
 
@@ -920,8 +926,8 @@ struct OAuthAuthorizationTests {
         let challenge = DefaultOAuthWWWAuthenticateParser().parseBearer(
             from: ["WWW-Authenticate": header])
         #expect(challenge != nil)
-        // The outer loop stops at the first Bearer, so scope must be "a", not "b".
-        #expect(challenge?.scope == "a")
+        // The outer loop stops at the first Bearer, so scopes must be ["a"], not ["b"].
+        #expect(challenge?.scopes == Set(["a"]))
     }
 
     @Test("Non-Bearer leading scheme followed by Bearer is parsed correctly")
@@ -930,7 +936,7 @@ struct OAuthAuthorizationTests {
         let challenge = DefaultOAuthWWWAuthenticateParser().parseBearer(
             from: ["WWW-Authenticate": header])
         #expect(challenge != nil)
-        #expect(challenge?.scope == "test")
+        #expect(challenge?.scopes == Set(["test"]))
     }
 
     // MARK: - Private IP Blocking
@@ -1090,5 +1096,141 @@ struct OAuthAuthorizationTests {
         #expect(result?.statusCode == 401)
         let challenge = result?.headers[HTTPHeaderName.wwwAuthenticate]
         #expect(challenge?.contains("Token has expired") == true)
+    }
+
+    // MARK: - OAuthAccessToken Codable, Hashable, and TokenType
+
+    @Test("OAuthAccessToken golden encoding matches 0.12.1 wire keys and decodes 0.12.1 tokens")
+    func testAccessTokenWireFormatAndCompatibility() throws {
+        // Date(timeIntervalSinceReferenceDate: 700_000_000) encodes identically with JSONEncoder's default date strategy.
+        let expiresAt = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        let token = OAuthAccessToken(
+            value: "tok-123",
+            tokenType: .dpop,
+            expiresAt: expiresAt,
+            scopes: ["read"],
+            authorizationServer: URL(string: "https://auth.example.com")!,
+            refreshToken: "rt-456",
+            clientID: "client-789",
+            keyThumbprint: "jkt-abc"
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let encoded = String(decoding: try encoder.encode(token), as: UTF8.self)
+        #expect(
+            encoded
+                == #"{"authorizationServer":"https://auth.example.com","clientID":"client-789","expiresAt":700000000,"keyThumbprint":"jkt-abc","refreshToken":"rt-456","scopes":["read"],"tokenType":"DPoP","value":"tok-123"}"#
+        )
+        let roundTripped = try JSONDecoder().decode(OAuthAccessToken.self, from: Data(encoded.utf8))
+        #expect(roundTripped == token)
+
+        // A 0.12.1 persisted token without clientID or keyThumbprint decodes cleanly.
+        let legacyJSON =
+            #"{"authorizationServer":"https://auth.example.com","expiresAt":700000000,"refreshToken":"rt-1","scopes":["read"],"tokenType":"Bearer","value":"legacy-tok"}"#
+        let decodedLegacy = try JSONDecoder().decode(OAuthAccessToken.self, from: Data(legacyJSON.utf8))
+        #expect(decodedLegacy.value == "legacy-tok")
+        #expect(decodedLegacy.tokenType == .bearer)
+        #expect(decodedLegacy.expiresAt == expiresAt)
+        #expect(decodedLegacy.scopes == Set(["read"]))
+        #expect(decodedLegacy.authorizationServer == URL(string: "https://auth.example.com")!)
+        #expect(decodedLegacy.refreshToken == "rt-1")
+        #expect(decodedLegacy.clientID == nil)
+        #expect(decodedLegacy.keyThumbprint == nil)
+    }
+
+    @Test("OAuthAccessToken is Hashable and TokenType compares case-insensitively")
+    func testAccessTokenHashableAndCaseInsensitiveTokenType() {
+        let lowerBearer = OAuthAccessToken(value: "tok", tokenType: "bearer")
+        let canonicalBearer = OAuthAccessToken(value: "tok")
+        #expect(lowerBearer == canonicalBearer)
+        #expect(Set([lowerBearer, canonicalBearer]).count == 1)
+
+        let upperDPoP = OAuthAccessToken(value: "tok", tokenType: "DPOP", keyThumbprint: "jkt")
+        let canonicalDPoP = OAuthAccessToken(value: "tok", tokenType: .dpop, keyThumbprint: "jkt")
+        #expect(upperDPoP == canonicalDPoP)
+        #expect(upperDPoP.isDPoPBound)
+        #expect(Set([upperDPoP, canonicalDPoP]).count == 1)
+        #expect(canonicalBearer != canonicalDPoP)
+    }
+
+    // MARK: - OAuthProtectedResourceMetadata (RFC 9728 §2)
+
+    @Test("OAuthProtectedResourceMetadata golden 3-member document encodes identically")
+    func testProtectedResourceMetadataGolden3MemberEncoding() throws {
+        let metadata = OAuthProtectedResourceMetadata(
+            resource: "https://mcp.example.com/mcp",
+            authorizationServers: ["https://auth.example.com"],
+            scopesSupported: ["files:read", "files:write"]
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let encoded = String(decoding: try encoder.encode(metadata), as: UTF8.self)
+        #expect(
+            encoded
+                == #"{"authorization_servers":["https://auth.example.com"],"resource":"https://mcp.example.com/mcp","scopes_supported":["files:read","files:write"]}"#
+        )
+        let decoded = try JSONDecoder().decode(OAuthProtectedResourceMetadata.self, from: Data(encoded.utf8))
+        #expect(decoded == metadata)
+    }
+
+    @Test("OAuthProtectedResourceMetadata decodes all 14 RFC 9728 §2 fields")
+    func testProtectedResourceMetadataDecodesAllRFC9728Fields() throws {
+        let json = """
+            {
+              "resource": "https://mcp.example.com/mcp",
+              "authorization_servers": ["https://auth1.example.com", "https://auth2.example.com"],
+              "jwks_uri": "https://mcp.example.com/.well-known/jwks.json",
+              "scopes_supported": ["read", "write"],
+              "bearer_methods_supported": ["header"],
+              "resource_signing_alg_values_supported": ["ES256", "RS256"],
+              "resource_name": "Example MCP Server",
+              "resource_documentation": "https://docs.example.com/mcp",
+              "resource_policy_uri": "https://example.com/policy",
+              "resource_tos_uri": "https://example.com/tos",
+              "tls_client_certificate_bound_access_tokens": true,
+              "authorization_details_types_supported": ["payment_initiation"],
+              "dpop_signing_alg_values_supported": ["ES256"],
+              "dpop_bound_access_tokens_required": true
+            }
+            """
+        let decoded = try JSONDecoder().decode(OAuthProtectedResourceMetadata.self, from: Data(json.utf8))
+        #expect(decoded.resource == "https://mcp.example.com/mcp")
+        #expect(decoded.authorizationServers == ["https://auth1.example.com", "https://auth2.example.com"])
+        #expect(decoded.jwksURI == URL(string: "https://mcp.example.com/.well-known/jwks.json"))
+        #expect(decoded.scopesSupported == ["read", "write"])
+        #expect(decoded.bearerMethodsSupported == ["header"])
+        #expect(decoded.resourceSigningAlgValuesSupported == ["ES256", "RS256"])
+        #expect(decoded.resourceName == "Example MCP Server")
+        #expect(decoded.resourceDocumentation == URL(string: "https://docs.example.com/mcp"))
+        #expect(decoded.resourcePolicyURI == URL(string: "https://example.com/policy"))
+        #expect(decoded.resourceTOSURI == URL(string: "https://example.com/tos"))
+        #expect(decoded.tlsClientCertificateBoundAccessTokens == true)
+        #expect(decoded.authorizationDetailsTypesSupported == ["payment_initiation"])
+        #expect(decoded.dpopSigningAlgValuesSupported == ["ES256"])
+        #expect(decoded.dpopBoundAccessTokensRequired == true)
+
+        // Round-trip preserves all 14 fields.
+        let encoded = try JSONEncoder().encode(decoded)
+        let reparsed = try JSONDecoder().decode(OAuthProtectedResourceMetadata.self, from: encoded)
+        #expect(reparsed == decoded)
+    }
+
+    @Test("OAuthProtectedResourceMetadata decodes unparsable optional URL members leniently as nil")
+    func testProtectedResourceMetadataLenientURLDecoding() throws {
+        let json = """
+            {
+              "resource": "https://mcp.example.com/mcp",
+              "jwks_uri": "not a valid url with spaces",
+              "resource_documentation": "",
+              "resource_policy_uri": "relative/path/no-scheme",
+              "resource_tos_uri": 12345
+            }
+            """
+        let decoded = try JSONDecoder().decode(OAuthProtectedResourceMetadata.self, from: Data(json.utf8))
+        #expect(decoded.resource == "https://mcp.example.com/mcp")
+        #expect(decoded.jwksURI == nil)
+        #expect(decoded.resourceDocumentation == nil)
+        #expect(decoded.resourcePolicyURI == nil)
+        #expect(decoded.resourceTOSURI == nil)
     }
 }
