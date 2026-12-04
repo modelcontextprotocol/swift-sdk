@@ -12,6 +12,8 @@ public struct InvalidRequestStateError: Error, Hashable, Sendable {
     public let reason: String
 
     /// Creates an error with a reason for the server log.
+    ///
+    /// - Parameter reason: See ``reason``.
     public init(_ reason: String) {
         self.reason = reason
     }
@@ -26,8 +28,17 @@ public struct InvalidRequestStateError: Error, Hashable, Sendable {
 /// unchanged.
 public protocol RequestStateCodec: Sendable {
     /// Returns an opaque, URL-safe token that protects `payload`.
+    ///
+    /// - Parameter payload: The plaintext request-state payload to protect.
+    /// - Returns: An opaque, URL-safe token encoding and authenticating `payload`.
+    /// - Throws: An error if the payload cannot be sealed.
     func seal(_ payload: Data) async throws -> String
-    /// Reverses ``seal(_:)``.
+    /// Reverses ``seal(_:)`` and returns the authenticated payload.
+    ///
+    /// - Parameter token: The opaque token echoed by the client.
+    /// - Returns: The original plaintext payload.
+    /// - Throws: ``InvalidRequestStateError`` for any token the codec did not
+    ///   mint unchanged, or an error if unsealing fails.
     func unseal(_ token: String) async throws -> Data
 }
 
@@ -81,6 +92,8 @@ public struct AESGCMRequestStateCodec: RequestStateCodec {
 
     /// Creates a codec from secrets of at least ``minimumKeyLength`` random bytes.
     ///
+    /// - Parameter keys: One or more secrets of at least ``minimumKeyLength`` bytes.
+    ///   The first key seals tokens; every key unseals.
     /// - Throws: ``KeyError`` for an empty list, a short key, or a duplicate key.
     public init(keys: [Data]) throws {
         guard !keys.isEmpty else {
@@ -107,7 +120,9 @@ public struct AESGCMRequestStateCodec: RequestStateCodec {
         self.sealingKeyID = sealingKeyID
     }
 
-    /// A codec under a new random key that only this process holds.
+    /// Creates a codec under a new random key that only this process holds.
+    ///
+    /// - Returns: A new codec backed by a randomly generated 256-bit key.
     public static func random() -> AESGCMRequestStateCodec {
         let secret = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
         // A 32-byte key is always accepted.
@@ -115,6 +130,11 @@ public struct AESGCMRequestStateCodec: RequestStateCodec {
     }
 
     /// Encrypts `payload` under the first key and returns a `v1.` token.
+    ///
+    /// - Parameter payload: The plaintext payload to encrypt and authenticate.
+    /// - Returns: A `v1.` base64url-encoded sealed token.
+    /// - Throws: ``InvalidRequestStateError`` if no sealing key is available, or
+    ///   a `CryptoKitError` if AES-GCM sealing fails.
     public func seal(_ payload: Data) throws -> String {
         guard let key = ring[sealingKeyID] else { throw InvalidRequestStateError("no sealing key") }
         let box = try AES.GCM.seal(
@@ -124,6 +144,8 @@ public struct AESGCMRequestStateCodec: RequestStateCodec {
 
     /// Decrypts a token sealed under any key of the codec.
     ///
+    /// - Parameter token: The `v1.` token to verify and decrypt.
+    /// - Returns: The decrypted plaintext payload.
     /// - Throws: ``InvalidRequestStateError`` for a malformed token, an unknown key or
     ///   a failed authentication.
     public func unseal(_ token: String) throws -> Data {
@@ -209,6 +231,13 @@ public struct RequestStateProtection: Sendable {
     /// Creates protection with a custom codec.
     ///
     /// State stays valid for 10 minutes by default.
+    ///
+    /// - Parameters:
+    ///   - codec: See ``codec``.
+    ///   - timeToLive: See ``timeToLive``.
+    ///   - audience: See ``audience``.
+    ///   - principal: See ``principal``.
+    ///   - consume: See ``consume``.
     public init(
         codec: any RequestStateCodec,
         timeToLive: Duration = .seconds(600),
@@ -221,10 +250,17 @@ public struct RequestStateProtection: Sendable {
             audience: audience, principal: principal, consume: consume)
     }
 
-    /// Protection under shared secrets, for servers with several instances
-    /// or that must accept state across restarts. See
-    /// ``AESGCMRequestStateCodec`` for key rotation.
+    /// Creates protection under shared secrets, for servers with several instances
+    /// or that must accept state across restarts.
     ///
+    /// See ``AESGCMRequestStateCodec`` for key rotation.
+    ///
+    /// - Parameters:
+    ///   - keys: One or more secrets of at least ``AESGCMRequestStateCodec/minimumKeyLength`` bytes.
+    ///   - timeToLive: See ``timeToLive``.
+    ///   - audience: See ``audience``.
+    ///   - principal: See ``principal``.
+    ///   - consume: See ``consume``.
     /// - Throws: ``AESGCMRequestStateCodec/KeyError`` for an empty list, a short key,
     ///   or a duplicate key.
     public init(
@@ -239,10 +275,15 @@ public struct RequestStateProtection: Sendable {
             principal: principal, consume: consume)
     }
 
-    /// Protection under a key generated now and held only by this process:
-    /// the default. Suits one process (stdio, one HTTP instance). State from
-    /// another instance or from before a restart is rejected, and the client
-    /// must start the request again.
+    /// Creates protection under a key generated now and held only by this process.
+    ///
+    /// This is the default protection and suits one process (stdio or one HTTP
+    /// instance). State from another instance or from before a restart is
+    /// rejected, and the client must start the request again.
+    ///
+    /// - Parameter timeToLive: How long a sealed state stays valid. Defaults to
+    ///   10 minutes.
+    /// - Returns: Ephemeral request-state protection backed by a random key.
     public static func ephemeral(timeToLive: Duration = .seconds(600)) -> RequestStateProtection {
         RequestStateProtection(codec: AESGCMRequestStateCodec.random(), timeToLive: timeToLive)
     }

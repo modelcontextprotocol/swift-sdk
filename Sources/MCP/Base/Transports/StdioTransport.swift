@@ -131,12 +131,12 @@ import Synchronization
         /// the actor run, such as ``disconnect()`` or the other direction.
         static let bytesBetweenYields = 64 * 1024
 
-        /// Creates a new stdio transport with the specified file descriptors
+        /// Creates a new stdio transport with the specified file descriptors.
         ///
         /// - Parameters:
-        ///   - input: File descriptor for reading (defaults to standard input)
-        ///   - output: File descriptor for writing (defaults to standard output)
-        ///   - logger: Optional logger instance for transport events
+        ///   - input: File descriptor for reading (defaults to standard input).
+        ///   - output: File descriptor for writing (defaults to standard output).
+        ///   - logger: Optional logger instance for transport events.
         public init(
             input: FileDescriptor = FileDescriptor.standardInput,
             output: FileDescriptor = FileDescriptor.standardOutput,
@@ -156,7 +156,7 @@ import Synchronization
             self.messageContinuation = continuation
         }
 
-        /// Establishes connection with the transport
+        /// Establishes connection with the transport.
         ///
         /// This method checks both file descriptors and starts the background message
         /// reading loop. It doesn't change the descriptors' flags.
@@ -313,7 +313,7 @@ import Synchronization
             }
         }
 
-        /// Disconnects from the transport
+        /// Disconnects from the transport.
         ///
         /// This stops the message reading loop, ends the sends in progress, releases
         /// associated resources and finishes the stream ``receive()`` returns. It leaves

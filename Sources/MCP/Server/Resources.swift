@@ -35,6 +35,17 @@ public struct Resource: Hashable, Codable, Sendable {
     }
 
     /// Creates a resource.
+    ///
+    /// - Parameters:
+    ///   - name: See ``name``.
+    ///   - uri: See ``uri``.
+    ///   - title: See ``title``.
+    ///   - description: See ``description``.
+    ///   - mimeType: See ``mimeType``.
+    ///   - size: See ``size``.
+    ///   - annotations: See ``annotations``.
+    ///   - icons: See ``icons``.
+    ///   - meta: See ``meta``.
     public init(
         name: String,
         uri: String,
@@ -143,6 +154,12 @@ public struct Resource: Hashable, Codable, Sendable {
         }
 
         /// Creates the contents of the resource at `uri`.
+        ///
+        /// - Parameters:
+        ///   - uri: See ``uri``.
+        ///   - body: See ``body``.
+        ///   - mimeType: See ``mimeType``.
+        ///   - meta: See ``meta``.
         public init(uri: String, body: Body, mimeType: String? = nil, meta: Metadata? = nil) {
             self.uri = uri
             self.body = body
@@ -151,6 +168,13 @@ public struct Resource: Hashable, Codable, Sendable {
         }
 
         /// Creates the text contents of the resource at `uri`.
+        ///
+        /// - Parameters:
+        ///   - content: The UTF-8 text content of the resource.
+        ///   - uri: See ``uri``.
+        ///   - mimeType: See ``mimeType``.
+        ///   - meta: See ``meta``.
+        /// - Returns: A resource content item with a ``Body/text(_:)`` body.
         public static func text(
             _ content: String,
             uri: String,
@@ -161,6 +185,13 @@ public struct Resource: Hashable, Codable, Sendable {
         }
 
         /// Creates the binary contents of the resource at `uri`, sent base64-encoded in `blob`.
+        ///
+        /// - Parameters:
+        ///   - data: The raw binary bytes of the resource.
+        ///   - uri: See ``uri``.
+        ///   - mimeType: See ``mimeType``.
+        ///   - meta: See ``meta``.
+        /// - Returns: A resource content item with a ``Body/blob(_:)`` body.
         public static func binary(
             _ data: Data,
             uri: String,
@@ -242,6 +273,16 @@ public struct Resource: Hashable, Codable, Sendable {
         }
 
         /// Creates a resource template.
+        ///
+        /// - Parameters:
+        ///   - uriTemplate: See ``uriTemplate``.
+        ///   - name: See ``name``.
+        ///   - title: See ``title``.
+        ///   - description: See ``description``.
+        ///   - mimeType: See ``mimeType``.
+        ///   - annotations: See ``annotations``.
+        ///   - icons: See ``icons``.
+        ///   - meta: See ``meta``.
         public init(
             uriTemplate: String,
             name: String,
@@ -297,6 +338,8 @@ public enum ListResources: Method {
         }
 
         /// Creates the parameters of a request for the page at `cursor`.
+        ///
+        /// - Parameter cursor: See ``cursor``.
         public init(cursor: String) {
             self.cursor = cursor
         }
@@ -324,6 +367,13 @@ public enum ListResources: Method {
         public var cacheScope: CacheScope?
 
         /// Creates the result of a `resources/list` request.
+        ///
+        /// - Parameters:
+        ///   - resources: See ``resources``.
+        ///   - nextCursor: See ``nextCursor``.
+        ///   - meta: See ``meta``.
+        ///   - timeToLive: See ``timeToLive``.
+        ///   - cacheScope: See ``cacheScope``.
         public init(
             resources: [Resource],
             nextCursor: String? = nil,
@@ -383,6 +433,11 @@ public enum ReadResource: Method {
         public var requestState: String?
 
         /// Creates the parameters of a `resources/read` request.
+        ///
+        /// - Parameters:
+        ///   - uri: See ``uri``.
+        ///   - inputResponses: See ``inputResponses``.
+        ///   - requestState: See ``requestState``.
         public init(
             uri: String,
             inputResponses: [String: InputResponse]? = nil,
@@ -438,6 +493,12 @@ public enum ReadResource: Method {
         private var declaredResultType: ResultType?
 
         /// Creates a result with the resource contents.
+        ///
+        /// - Parameters:
+        ///   - contents: See ``contents``.
+        ///   - meta: See ``meta``.
+        ///   - timeToLive: See ``timeToLive``.
+        ///   - cacheScope: See ``cacheScope``.
         public init(
             contents: [Resource.Content],
             meta: Metadata? = nil,
@@ -450,10 +511,16 @@ public enum ReadResource: Method {
             self.cacheScope = cacheScope
         }
 
-        /// A result that asks the client for input and a retry (SEP-2322).
+        /// Creates a result that asks the client for input and a retry (SEP-2322).
         ///
         /// For clients before 2026-07-28 the server sends the requests itself
         /// and calls the handler again with the responses.
+        ///
+        /// - Parameters:
+        ///   - requirement: The input requests and optional state for the next round.
+        ///   - meta: See ``meta``.
+        /// - Returns: A `resources/read` result whose ``resultType`` is
+        ///   ``ResultType/inputRequired``.
         public static func inputRequired(
             _ requirement: InputRequirement,
             meta: Metadata? = nil
@@ -545,6 +612,8 @@ public enum ListResourceTemplates: Method {
         }
 
         /// Creates the parameters of a request for the page at `cursor`.
+        ///
+        /// - Parameter cursor: See ``cursor``.
         public init(cursor: String) {
             self.cursor = cursor
         }
@@ -574,6 +643,13 @@ public enum ListResourceTemplates: Method {
         public var cacheScope: CacheScope?
 
         /// Creates the result of a `resources/templates/list` request.
+        ///
+        /// - Parameters:
+        ///   - templates: See ``templates``.
+        ///   - nextCursor: See ``nextCursor``.
+        ///   - meta: See ``meta``.
+        ///   - timeToLive: See ``timeToLive``.
+        ///   - cacheScope: See ``cacheScope``.
         public init(
             templates: [Resource.Template],
             nextCursor: String? = nil,
@@ -637,6 +713,10 @@ public enum SubscribeToResource: Method {
         public var meta: Metadata?
 
         /// Creates the parameters for the resource at `uri`.
+        ///
+        /// - Parameters:
+        ///   - uri: See ``uri``.
+        ///   - meta: See ``meta``.
         public init(uri: String, meta: Metadata? = nil) {
             self.uri = uri
             self.meta = meta
@@ -668,6 +748,10 @@ public enum UnsubscribeFromResource: Method {
         public var meta: Metadata?
 
         /// Creates the parameters for the resource at `uri`.
+        ///
+        /// - Parameters:
+        ///   - uri: See ``uri``.
+        ///   - meta: See ``meta``.
         public init(uri: String, meta: Metadata? = nil) {
             self.uri = uri
             self.meta = meta
@@ -697,6 +781,8 @@ public enum ResourceUpdatedNotification: Notification {
         public var uri: String
 
         /// Creates the parameters for the resource at `uri`.
+        ///
+        /// - Parameter uri: See ``uri``.
         public init(uri: String) {
             self.uri = uri
         }

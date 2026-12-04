@@ -49,6 +49,21 @@ public struct TaskRecord: Hashable, Codable, Sendable {
     }
 
     /// Creates a task record.
+    ///
+    /// - Parameters:
+    ///   - id: See ``id``.
+    ///   - owner: See ``owner``.
+    ///   - protocolVersion: See ``protocolVersion``.
+    ///   - method: See ``method``.
+    ///   - createdAt: See ``createdAt``.
+    ///   - timeToLive: See ``timeToLive``.
+    ///   - pollInterval: See ``pollInterval``.
+    ///   - status: See ``status``.
+    ///   - statusMessage: See ``statusMessage``.
+    ///   - lastUpdatedAt: See ``lastUpdatedAt``. Defaults to `createdAt`.
+    ///   - inputRequests: See ``inputRequests``.
+    ///   - result: See ``result``.
+    ///   - error: See ``error``.
     public init(
         id: String,
         owner: String?,
@@ -118,7 +133,10 @@ public struct TaskRecord: Hashable, Codable, Sendable {
         timeToLive.map { createdAt.addingTimeInterval(Double($0.wholeMilliseconds) / 1000) }
     }
 
-    /// Whether the task's lifetime has ended at `date`.
+    /// Returns whether the task's lifetime has ended at `date`.
+    ///
+    /// - Parameter date: The point in time to check against ``expiresAt``.
+    /// - Returns: `true` if ``expiresAt`` is at or before `date`; otherwise `false`.
     public func isExpired(at date: Date) -> Bool {
         expiresAt.map { $0 <= date } ?? false
     }
@@ -203,36 +221,81 @@ public struct TaskRecord: Hashable, Codable, Sendable {
 /// restart, a task the store reports as working has no work behind it: mark
 /// such tasks failed when the store loads.
 public protocol TaskStore: Sendable {
-    /// Adds a new task. Called before the task is reported to the client.
+    /// Adds a new task before it is reported to the client.
+    ///
+    /// - Parameter record: The task record to insert.
+    /// - Throws: An error if the record cannot be stored.
     func insert(_ record: TaskRecord) async throws
-    /// The task with `id`, or `nil`.
+    /// Returns the task with `id`, or `nil` when no matching task exists.
+    ///
+    /// - Parameter id: The identifier of the task to fetch.
+    /// - Returns: The stored ``TaskRecord``, or `nil` if not found.
+    /// - Throws: An error if reading from the store fails.
     func record(id: String) async throws -> TaskRecord?
-    /// Replaces the stored task with the same id. A task that is not stored,
-    /// such as one removed or expired, must not be added back: the manager
-    /// may write a task's last change after it expired.
+    /// Replaces the stored task with the same identifier.
+    ///
+    /// A task that is not stored, such as one removed or expired, must not be
+    /// added back: the manager may write a task's last change after it expired.
+    ///
+    /// - Parameter record: The updated task record to store.
+    /// - Throws: An error if writing to the store fails.
     func update(_ record: TaskRecord) async throws
     /// Removes the task with `id`.
-    func remove(id: String) async throws
-    /// The tasks of `owner`, oldest first, for `tasks/list`.
-    func records(owner: String?) async throws -> [TaskRecord]
-    /// Up to `limit` tasks of `owner`, oldest first, from the task whose ID is `cursor`
-    /// (included), or from the oldest when it is `nil`.
     ///
-    /// - Throws: ``MCPError/invalidParams(_:)`` when `cursor` names no task of `owner`.
+    /// - Parameter id: The identifier of the task to remove.
+    /// - Throws: An error if removing the task fails.
+    func remove(id: String) async throws
+    /// Returns the tasks of `owner`, oldest first, for `tasks/list`.
+    ///
+    /// - Parameter owner: The principal that owns the tasks, or `nil` for unowned tasks.
+    /// - Returns: All matching task records ordered oldest first.
+    /// - Throws: An error if reading from the store fails.
+    func records(owner: String?) async throws -> [TaskRecord]
+    /// Returns up to `limit` tasks of `owner`, oldest first, starting at `cursor`.
+    ///
+    /// When `cursor` is non-`nil`, the task with that identifier is the first
+    /// element of the returned slice; when `cursor` is `nil`, listing starts
+    /// from the oldest task.
+    ///
+    /// - Parameters:
+    ///   - owner: The principal that owns the tasks, or `nil` for unowned tasks.
+    ///   - cursor: The identifier of the first task to include, or `nil` to start from the oldest.
+    ///   - limit: The maximum number of records to return.
+    /// - Returns: Up to `limit` matching task records, ordered oldest first.
+    /// - Throws: ``MCPError/invalidParams(_:)`` when `cursor` names no task of `owner`,
+    ///   or any error thrown while reading from the store.
     func records(owner: String?, startingAt cursor: String?, limit: Int) async throws -> [TaskRecord]
-    /// Replaces the stored task with `record` only when the stored task is unchanged from
-    /// `expected`, and returns whether it did.
+    /// Replaces the stored task with `record` only when the stored task is
+    /// unchanged from `expected`, and returns whether the update succeeded.
     ///
     /// Override this method to make the check atomic in a shared store. The default
     /// implementation reads, compares with `expected`, and writes, which is not atomic
     /// across concurrent writers.
+    ///
+    /// - Parameters:
+    ///   - record: The replacement task record.
+    ///   - expected: The previously read record that must still match the stored value.
+    /// - Returns: `true` if the stored record matched `expected` and was replaced; otherwise `false`.
+    /// - Throws: An error if reading from or writing to the store fails.
     func update(_ record: TaskRecord, ifUnchangedFrom expected: TaskRecord) async throws -> Bool
-    /// Removes the tasks whose lifetime ended at `date` and returns their ids.
+    /// Removes the tasks whose lifetime ended at `date` and returns their identifiers.
+    ///
+    /// - Parameter date: The cutoff date used to determine expiration.
+    /// - Returns: The identifiers of all removed tasks.
+    /// - Throws: An error if removing expired tasks fails.
     func removeExpired(asOf date: Date) async throws -> [String]
 }
 
 extension TaskStore {
-    /// Default implementation that slices ``records(owner:)``.
+    /// Returns up to `limit` tasks of `owner`, oldest first, by slicing ``records(owner:)``.
+    ///
+    /// - Parameters:
+    ///   - owner: The principal that owns the tasks, or `nil` for unowned tasks.
+    ///   - cursor: The identifier of the first task to include, or `nil` to start from the oldest.
+    ///   - limit: The maximum number of records to return.
+    /// - Returns: Up to `limit` matching task records, ordered oldest first.
+    /// - Throws: ``MCPError/invalidParams(_:)`` when `cursor` names no task of `owner`,
+    ///   or any error thrown by ``records(owner:)``.
     public func records(owner: String?, startingAt cursor: String?, limit: Int) async throws -> [TaskRecord] {
         let all = try await records(owner: owner)
         let start: Int
@@ -248,9 +311,16 @@ extension TaskStore {
         return Array(all[start...].prefix(limit))
     }
 
-    /// Default non-atomic read-compare-write implementation.
+    /// Replaces the stored task with `record` when it matches `expected`, using a
+    /// non-atomic read-compare-write.
     ///
     /// Override this method in shared stores to make the check-and-replace atomic.
+    ///
+    /// - Parameters:
+    ///   - record: The replacement task record.
+    ///   - expected: The previously read record that must still match the stored value.
+    /// - Returns: `true` if the stored record matched `expected` and was replaced; otherwise `false`.
+    /// - Throws: Any error thrown by ``record(id:)`` or ``update(_:)``.
     public func update(_ record: TaskRecord, ifUnchangedFrom expected: TaskRecord) async throws -> Bool {
         guard let stored = try await self.record(id: record.id),
             stored.id.isExactly(record.id),
@@ -276,16 +346,23 @@ public actor InMemoryTaskStore: TaskStore {
     public init() {}
 
     /// Adds a new task.
+    ///
+    /// - Parameter record: The task record to insert.
     public func insert(_ record: TaskRecord) {
         tasks[ExactString(record.id)] = record
     }
 
-    /// The task with `id`, or `nil`.
+    /// Returns the task with `id`, or `nil`.
+    ///
+    /// - Parameter id: The identifier of the task to fetch.
+    /// - Returns: The stored ``TaskRecord``, or `nil` if not found.
     public func record(id: String) -> TaskRecord? {
         tasks[ExactString(id)]
     }
 
-    /// Replaces the stored task with the same id; does nothing for an unknown task.
+    /// Replaces the stored task with the same identifier; does nothing for an unknown task.
+    ///
+    /// - Parameter record: The updated task record to store.
     public func update(_ record: TaskRecord) {
         let key = ExactString(record.id)
         guard tasks[key] != nil else { return }
@@ -293,6 +370,11 @@ public actor InMemoryTaskStore: TaskStore {
     }
 
     /// Atomically replaces the stored task with `record` only when unchanged from `expected`.
+    ///
+    /// - Parameters:
+    ///   - record: The replacement task record.
+    ///   - expected: The previously read record that must still match the stored value.
+    /// - Returns: `true` if the stored record matched `expected` and was replaced; otherwise `false`.
     public func update(_ record: TaskRecord, ifUnchangedFrom expected: TaskRecord) -> Bool {
         let key = ExactString(record.id)
         guard let stored = tasks[key], stored.isUnchanged(from: expected) else {
@@ -303,11 +385,16 @@ public actor InMemoryTaskStore: TaskStore {
     }
 
     /// Removes the task with `id`.
+    ///
+    /// - Parameter id: The identifier of the task to remove.
     public func remove(id: String) {
         tasks[ExactString(id)] = nil
     }
 
-    /// The tasks of `owner`, oldest first.
+    /// Returns the tasks of `owner`, oldest first.
+    ///
+    /// - Parameter owner: The principal that owns the tasks, or `nil` for unowned tasks.
+    /// - Returns: All matching task records ordered oldest first.
     public func records(owner: String?) -> [TaskRecord] {
         let exactOwner = owner.map(ExactString.init)
         return tasks.values.filter { $0.owner.map(ExactString.init) == exactOwner }.sorted {
@@ -315,8 +402,13 @@ public actor InMemoryTaskStore: TaskStore {
         }
     }
 
-    /// Up to `limit` tasks of `owner`, oldest first, starting at `cursor` (included).
+    /// Returns up to `limit` tasks of `owner`, oldest first, starting at `cursor` (included).
     ///
+    /// - Parameters:
+    ///   - owner: The principal that owns the tasks, or `nil` for unowned tasks.
+    ///   - cursor: The identifier of the first task to include, or `nil` to start from the oldest.
+    ///   - limit: The maximum number of records to return.
+    /// - Returns: Up to `limit` matching task records, ordered oldest first.
     /// - Throws: ``MCPError/invalidParams(_:)`` when `cursor` names no task of `owner`.
     public func records(owner: String?, startingAt cursor: String?, limit: Int) throws -> [TaskRecord] {
         let all = records(owner: owner)
@@ -333,7 +425,10 @@ public actor InMemoryTaskStore: TaskStore {
         return Array(all[start...].prefix(limit))
     }
 
-    /// Removes the tasks whose lifetime ended at `date` and returns their ids.
+    /// Removes the tasks whose lifetime ended at `date` and returns their identifiers.
+    ///
+    /// - Parameter date: The cutoff date used to determine expiration.
+    /// - Returns: The identifiers of all removed tasks.
     public func removeExpired(asOf date: Date) -> [String] {
         let expired = tasks.values.filter { $0.isExpired(at: date) }.map(\.id)
         for id in expired { tasks[ExactString(id)] = nil }
@@ -383,6 +478,14 @@ public actor TaskManager {
         public var sendsStatusNotifications: Bool
 
         /// Creates a configuration.
+        ///
+        /// - Parameters:
+        ///   - defaultTimeToLive: See ``defaultTimeToLive``.
+        ///   - maximumTimeToLive: See ``maximumTimeToLive``.
+        ///   - pollInterval: See ``pollInterval``.
+        ///   - maximumActiveTasks: See ``maximumActiveTasks``.
+        ///   - maximumActiveTasksPerPrincipal: See ``maximumActiveTasksPerPrincipal``.
+        ///   - sendsStatusNotifications: See ``sendsStatusNotifications``.
         public init(
             defaultTimeToLive: Duration? = .seconds(3600),
             maximumTimeToLive: Duration? = .seconds(86_400),
@@ -464,29 +567,49 @@ public actor TaskManager {
 
     // MARK: Public API
 
-    /// The task with `id`, or `nil` when it does not exist or expired.
+    /// Returns the task with `id`, or `nil` when it does not exist or has expired.
+    ///
+    /// - Parameter id: The identifier of the task to look up.
+    /// - Returns: The current ``TaskRecord``, or `nil` if unknown or expired.
+    /// - Throws: Any error thrown while reading from ``store``.
     public func record(id: String) async throws -> TaskRecord? {
         try await current(id)
     }
 
-    /// Completes a task with the result of its request, for work the
-    /// application runs outside the task, and cancels the task's work. A
-    /// task that already finished is unchanged.
+    /// Completes a task with the result of its request and cancels the task's work.
+    ///
+    /// Use this method for work the application runs outside the task. A task
+    /// that already finished is unchanged.
+    ///
+    /// - Parameters:
+    ///   - id: The identifier of the task to complete.
+    ///   - result: The tool result to record as the task's outcome.
+    /// - Throws: An error if `result` cannot be encoded as a ``Value``.
     public func complete(id: String, with result: CallTool.Result) async throws {
         let value = try Value(encoding: result)
         work.removeValue(forKey: ExactString(id))?.cancel()
         await finish(id, .result(value))
     }
 
-    /// Fails a task with a protocol error and cancels its work. A task that
-    /// already finished is unchanged.
+    /// Fails a task with a protocol error and cancels its work.
+    ///
+    /// A task that already finished is unchanged.
+    ///
+    /// - Parameters:
+    ///   - id: The identifier of the task to fail.
+    ///   - error: The protocol error to record as the task's failure.
     public func fail(id: String, with error: MCPError) async {
         work.removeValue(forKey: ExactString(id))?.cancel()
         await finish(id, .error(error))
     }
 
-    /// Cancels a task and its work. Returns the task, or `nil` when it does
-    /// not exist; a task that already finished is returned unchanged.
+    /// Cancels a task and its work.
+    ///
+    /// A task that already finished is returned unchanged.
+    ///
+    /// - Parameter id: The identifier of the task to cancel.
+    /// - Returns: The updated ``TaskRecord``, or `nil` when the task does not exist or has expired.
+    /// - Throws: Any error thrown while reading from ``store``.
     @discardableResult
     public func cancel(id: String) async throws -> TaskRecord? {
         guard let expected = try await current(id) else { return nil }
@@ -1252,9 +1375,19 @@ public struct TaskContext: Sendable {
     public var isTask: Bool { taskID != nil }
 
     /// Reports progress for the request's progress token, if the client
-    /// sent one. At 2025-11-25 the token stays valid until the task reaches a
+    /// sent one.
+    ///
+    /// At 2025-11-25 the token stays valid until the task reaches a
     /// terminal status, after which this throws ``MCPError/requestFinished``;
     /// tasks at 2026-07-28 report no progress, so this does nothing in them.
+    ///
+    /// - Parameters:
+    ///   - progress: The progress so far.
+    ///   - total: The total amount of work, if known.
+    ///   - message: An optional human-readable status message.
+    /// - Throws: ``MCPError/requestFinished`` after the task or request finishes;
+    ///   `CancellationError` if cancelled; ``MCPError/notConnected`` when the
+    ///   server is disconnected; or a transport error.
     public func reportProgress(_ progress: Double, total: Double? = nil, message: String? = nil) async throws {
         try await self.progress?(progress, total, message)
     }
@@ -1267,9 +1400,12 @@ public struct TaskContext: Sendable {
     /// inline at 2026-07-28 the work cannot ask for input: it throws -32021
     /// naming the tasks extension.
     ///
-    /// - Throws: -32021 when the client did not declare a capability the
-    ///   requests need; -32603 when a sampling request breaks the message
-    ///   rules for tools; `CancellationError` when the task is cancelled.
+    /// - Parameter requests: The input requests to send, keyed by caller-chosen identifiers.
+    /// - Returns: The client's responses, under the same keys.
+    /// - Throws: ``MCPError/missingRequiredClientCapabilities(_:message:)`` (-32021)
+    ///   when the client did not declare a capability the requests need;
+    ///   ``MCPError/internalError(_:)`` (-32603) when a sampling request breaks
+    ///   the message rules for tools; `CancellationError` when the task is cancelled.
     public func requestInput(_ requests: [String: InputRequest]) async throws -> [String: InputResponse] {
         try Server.checkInputRequests(
             requests,
@@ -1287,6 +1423,16 @@ public struct TaskContext: Sendable {
     }
 
     /// Asks the user for input with a form elicitation.
+    ///
+    /// - Parameters:
+    ///   - message: The message to display to the user.
+    ///   - requestedSchema: The JSON schema describing the expected response.
+    ///   - meta: Optional request metadata.
+    /// - Returns: The elicitation result containing the user's action and optional content.
+    /// - Throws: ``MCPError/missingRequiredClientCapabilities(_:message:)`` when
+    ///   the client did not declare form elicitation or tasks support;
+    ///   ``MCPError/internalError(_:)`` if the client returns no elicitation result;
+    ///   `CancellationError` when the task is cancelled; or any error from ``requestInput(_:)``.
     public func requestElicitation(
         message: String,
         requestedSchema: Elicitation.RequestedSchema = .init(),
@@ -1303,6 +1449,17 @@ public struct TaskContext: Sendable {
     }
 
     /// Directs the user to `url` with a URL-mode elicitation.
+    ///
+    /// - Parameters:
+    ///   - message: The message to display to the user.
+    ///   - url: The URL to direct the user to.
+    ///   - elicitationID: Unique identifier for this elicitation.
+    ///   - meta: Optional request metadata.
+    /// - Returns: The elicitation result containing the user's action.
+    /// - Throws: ``MCPError/missingRequiredClientCapabilities(_:message:)`` when
+    ///   the client did not declare URL elicitation or tasks support;
+    ///   ``MCPError/internalError(_:)`` if the client returns no elicitation result;
+    ///   `CancellationError` when the task is cancelled; or any error from ``requestInput(_:)``.
     public func requestElicitation(
         message: String,
         url: URL,
@@ -1329,17 +1486,24 @@ public struct TaskContext: Sendable {
     }
 
     /// Suspends until the task finishes, for work that hands the task to
-    /// another system, which finishes it with ``TaskManager/complete(id:with:)``
-    /// or ``TaskManager/fail(id:with:)``. Then throws `CancellationError`; the
-    /// task keeps the outcome it was given.
+    /// another system.
     ///
-    /// - Throws: -32603 when the work runs inline, where nothing can finish it.
+    /// The external system finishes the task with ``TaskManager/complete(id:with:)``
+    /// or ``TaskManager/fail(id:with:)``. When the task finishes, this method
+    /// throws `CancellationError` while the task keeps the outcome it was given.
+    ///
+    /// - Returns: This method never returns normally.
+    /// - Throws: ``MCPError/internalError(_:)`` (-32603) when the work runs inline,
+    ///   where nothing can finish it, or `CancellationError` when the task finishes
+    ///   or is cancelled.
     public func waitUntilFinished() async throws -> Never {
         guard isTask else { throw MCPError.internalError("The work does not run as a task") }
         while true { try await Task.sleep(for: .seconds(3600)) }
     }
 
-    /// Sets the task's status message; does nothing inline.
+    /// Sets the task's status message; does nothing when running inline.
+    ///
+    /// - Parameter message: The human-readable status message, or `nil` to clear it.
     public func setStatusMessage(_ message: String?) async {
         guard let taskID, let manager else { return }
         await manager.setStatusMessage(taskID, message)
@@ -1388,6 +1552,11 @@ extension Server.HandlerContext {
     ///     defaults to the manager's.
     ///   - body: The work. Its errors fail the task: an ``MCPError`` as is,
     ///     any other as -32603. Cancelling the task cancels it.
+    /// - Returns: A ``CallTool/Result`` describing the created task when running
+    ///   as a task, or the result returned by `body` when running inline.
+    /// - Throws: ``MCPError/internalError(_:)`` when task limits are reached for
+    ///   a required or 2025-11-25 task, any error thrown by the ``TaskStore``
+    ///   while creating the task, or any error thrown by `body` when running inline.
     public func runAsTask(
         timeToLive: Duration? = nil,
         pollInterval: Duration? = nil,

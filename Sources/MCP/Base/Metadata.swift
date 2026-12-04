@@ -15,7 +15,9 @@ public struct Metadata: Hashable, Codable, Sendable, ExpressibleByDictionaryLite
     /// The underlying fields dictionary.
     public var fields: [String: Value]
 
-    /// The field for `key`, or `nil` when it is absent.
+    /// Accesses the field for `key`, or `nil` when it is absent.
+    ///
+    /// - Parameter key: The metadata key to read or write.
     public subscript(_ key: String) -> Value? {
         get { fields[key] }
         set { fields[key] = newValue }
@@ -71,6 +73,8 @@ public struct Metadata: Hashable, Codable, Sendable, ExpressibleByDictionaryLite
     }
 
     /// Creates metadata from a dictionary literal of key-value pairs.
+    ///
+    /// - Parameter elements: The key-value pairs to store in ``fields``.
     public init(dictionaryLiteral elements: (String, Value)...) {
         var fields: [String: Value] = [:]
         fields.reserveCapacity(elements.count)

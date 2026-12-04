@@ -17,25 +17,64 @@ public protocol SkillCatalog: Sendable {
     /// then declares `directoryRead`. Defaults to `false`.
     var supportsDirectoryRead: Bool { get }
 
-    /// A page of the listing. It may be empty or partial: a skill that is not
-    /// listed is still served by URI.
+    /// Returns a page of the skill listing.
+    ///
+    /// A page may be empty or partial: a skill that is not listed is still
+    /// served by URI.
+    ///
+    /// - Parameters:
+    ///   - cursor: The pagination cursor from a previous result, or `nil` for the first page.
+    ///   - context: The context of the incoming `skills/list` request.
+    /// - Returns: A page of skills and an optional cursor for the next page.
+    /// - Throws: An error such as ``MCPError/invalidParams(_:)`` when `cursor` is invalid.
     func listSkills(cursor: String?, context: Server.HandlerContext) async throws -> ListSkills.Result
 
-    /// The entry of the skill whose `SKILL.md` is at `uri`, or `nil` when the
-    /// catalog serves no such skill.
+    /// Returns the entry of the skill whose `SKILL.md` is at `uri`, or `nil`
+    /// when the catalog serves no such skill.
+    ///
+    /// - Parameters:
+    ///   - uri: The `SKILL.md` URI of the skill to look up.
+    ///   - context: The context of the incoming `skills/get` request.
+    /// - Returns: The matching ``Skill``, or `nil` when no skill has that URI.
+    /// - Throws: An error if the catalog fails to load or authorize access to the skill.
     func skill(uri: String, context: Server.HandlerContext) async throws -> Skill?
 
-    /// The contents of a skill file, or `nil` when `uri` is not one; the
-    /// application's `resources/read` handler is asked next.
+    /// Returns the contents of a skill file, or `nil` when `uri` is not served
+    /// by this catalog.
+    ///
+    /// When this method returns `nil`, the server forwards `resources/read` to
+    /// the application's handler.
+    ///
+    /// - Parameters:
+    ///   - uri: The URI of the resource to read.
+    ///   - context: The context of the incoming `resources/read` request.
+    /// - Returns: The file contents, or `nil` if `uri` does not belong to a skill in this catalog.
+    /// - Throws: An error if reading or authorizing the resource fails.
     func readResource(uri: String, context: Server.HandlerContext) async throws -> ReadResource.Result?
 
-    /// The children of the directory at `uri`, or `nil` when it is not a
-    /// directory. Defaults to `nil`.
+    /// Returns the children of the directory at `uri`, or `nil` when `uri` is
+    /// not a directory.
+    ///
+    /// Defaults to `nil`.
+    ///
+    /// - Parameters:
+    ///   - uri: The directory URI to read.
+    ///   - cursor: The pagination cursor from a previous result, or `nil` for the first page.
+    ///   - context: The context of the incoming `resources/directory/read` request.
+    /// - Returns: A page of child resources, or `nil` if `uri` is not a directory in this catalog.
+    /// - Throws: An error such as ``MCPError/invalidParams(_:)`` when `cursor` is invalid.
     func readDirectory(uri: String, cursor: String?, context: Server.HandlerContext) async throws -> ReadResourceDirectory.Result?
 
-    /// A page of the skills' `SKILL.md` resources for `resources/list`.
-    /// Defaults to one per listed skill: its name, description and
-    /// `text/markdown`.
+    /// Returns a page of the skills' `SKILL.md` resources for `resources/list`.
+    ///
+    /// Defaults to one resource per listed skill, using its name, description,
+    /// and `text/markdown` MIME type.
+    ///
+    /// - Parameters:
+    ///   - cursor: The pagination cursor from a previous result, or `nil` for the first page.
+    ///   - context: The context of the incoming `resources/list` request.
+    /// - Returns: A page of `SKILL.md` resources and an optional next cursor.
+    /// - Throws: An error if listing skills or resources fails.
     func listResources(cursor: String?, context: Server.HandlerContext) async throws -> ListResources.Result
 }
 
@@ -43,12 +82,25 @@ extension SkillCatalog {
     /// `false`: no directory reads.
     public var supportsDirectoryRead: Bool { false }
 
-    /// `nil`: no directory reads.
+    /// Returns `nil`, indicating no directory reads are supported.
+    ///
+    /// - Parameters:
+    ///   - uri: The directory URI to read.
+    ///   - cursor: The pagination cursor, ignored by the default implementation.
+    ///   - context: The context of the incoming request.
+    /// - Returns: Always `nil`.
+    /// - Throws: Never throws in the default implementation.
     public func readDirectory(uri: String, cursor: String?, context: Server.HandlerContext) async throws -> ReadResourceDirectory.Result? {
         nil
     }
 
-    /// The `SKILL.md` resource of each skill on the page of `listSkills`.
+    /// Returns the `SKILL.md` resource of each skill on the page from ``listSkills(cursor:context:)``.
+    ///
+    /// - Parameters:
+    ///   - cursor: The pagination cursor forwarded to ``listSkills(cursor:context:)``.
+    ///   - context: The context of the incoming `resources/list` request.
+    /// - Returns: A page of `SKILL.md` resources matching the skills page.
+    /// - Throws: Any error thrown by ``listSkills(cursor:context:)``.
     public func listResources(cursor: String?, context: Server.HandlerContext) async throws -> ListResources.Result {
         let page = try await listSkills(cursor: cursor, context: context)
         return ListResources.Result(resources: page.skills.map(\.manifestResource), nextCursor: page.nextCursor)
@@ -58,6 +110,8 @@ extension SkillCatalog {
 extension Skill {
     /// The skill's `SKILL.md` as a resource: the frontmatter's name and
     /// description, `text/markdown`, and its size when the manifest has it.
+    ///
+    /// - Complexity: O(*n*), where *n* is the number of files in the manifest.
     public var manifestResource: Resource {
         var size: Int?
         if case .manifest(let files) = resources { size = files.first { $0.uri == uri }?.size }
@@ -104,8 +158,13 @@ public struct SkillPackage: Sendable {
         init(_ message: String) { self.message = message }
     }
 
-    /// A skill made of `files`, at `path`.
+    /// Creates a skill package from in-memory `files` at `path`.
     ///
+    /// - Parameters:
+    ///   - path: See ``path``.
+    ///   - files: See ``files``.
+    ///   - scheme: See ``scheme``. Defaults to `"skill"`.
+    ///   - enforcesLimits: Whether to enforce the SEP-2640 file count and total size limits. Defaults to `true`.
     /// - Throws: ``ValidationError`` when the skill does not follow SEP-2640.
     public init(path: String, files: [String: Data], scheme: String = "skill", enforcesLimits: Bool = true) throws {
         try Self.checkScheme(scheme)
@@ -156,7 +215,7 @@ public struct SkillPackage: Sendable {
             uri: root + "/" + Skill.manifestFileName, frontmatter: frontmatter, resources: .manifest(entries))
     }
 
-    /// The skill in `directory`, at `path`.
+    /// Creates a skill package from the files in `directory` at `path`.
     ///
     /// Reads every regular file under the directory. Names that start with
     /// `.` (`.git`, `.DS_Store`) are skipped, and so is a symbolic link that
@@ -164,7 +223,13 @@ public struct SkillPackage: Sendable {
     /// (`config -> .git/config`). With `enforcesLimits`, the file count and
     /// sizes are checked before any file is read.
     ///
-    /// - Throws: ``ValidationError``, or the error reading a file.
+    /// - Parameters:
+    ///   - path: See ``path``.
+    ///   - directory: The root directory on disk containing the skill's files.
+    ///   - scheme: See ``scheme``. Defaults to `"skill"`.
+    ///   - enforcesLimits: Whether to enforce the SEP-2640 file count and total size limits. Defaults to `true`.
+    /// - Throws: ``ValidationError`` when the skill does not follow SEP-2640, or
+    ///   any error thrown while reading `directory` or its files.
     public init(path: String, directory: URL, scheme: String = "skill", enforcesLimits: Bool = true) throws {
         try self.init(
             path: path, files: try Self.readFiles(in: directory, path: path, enforcesLimits: enforcesLimits),
@@ -351,8 +416,14 @@ public actor InMemorySkillCatalog: SkillCatalog {
     private var bySkillURI: [String: SkillPackage] = [:]
     private var directories: [String: [Resource]] = [:]
 
-    /// A catalog of `skills`, listed `pageSize` at a time. A later package
-    /// with the same skill URI as an earlier one replaces it.
+    /// Creates a catalog of `skills`, listed `pageSize` at a time.
+    ///
+    /// A later package with the same skill URI as an earlier one replaces it.
+    ///
+    /// - Parameters:
+    ///   - skills: The initial skill packages in listing order.
+    ///   - pageSize: The maximum number of entries returned per page. Values less
+    ///     than `1` are clamped to `1`. Defaults to `100`.
     public init(_ skills: [SkillPackage] = [], pageSize: Int = 100) {
         self.pageSize = max(1, pageSize)
         let skills = Self.deduplicated(skills)
@@ -362,8 +433,11 @@ public actor InMemorySkillCatalog: SkillCatalog {
         self.directories = directories
     }
 
-    /// Replaces the skills. A later package with the same skill URI as an
-    /// earlier one replaces it.
+    /// Replaces the catalog's skills.
+    ///
+    /// A later package with the same skill URI as an earlier one replaces it.
+    ///
+    /// - Parameter skills: The replacement skill packages in listing order.
     public func replaceSkills(with skills: [SkillPackage]) {
         self.skills = Self.deduplicated(skills)
         (bySkillURI, directories) = Self.index(self.skills)
@@ -375,7 +449,13 @@ public actor InMemorySkillCatalog: SkillCatalog {
         return skills.reversed().filter { seen.insert($0.skill.uri).inserted }.reversed()
     }
 
-    /// A page of the skills, in order.
+    /// Returns a page of the skills, in listing order.
+    ///
+    /// - Parameters:
+    ///   - cursor: The offset cursor from a previous result, or `nil` for the first page.
+    ///   - context: The context of the incoming `skills/list` request.
+    /// - Returns: A page of skills and an optional cursor for the next page.
+    /// - Throws: ``MCPError/invalidParams(_:)`` when `cursor` is not a valid page offset.
     public func listSkills(cursor: String?, context: Server.HandlerContext) async throws -> ListSkills.Result {
         let start = try offset(cursor, count: skills.count)
         let end = start + min(pageSize, skills.count - start)
@@ -383,12 +463,22 @@ public actor InMemorySkillCatalog: SkillCatalog {
             skills: skills[start..<end].map(\.skill), nextCursor: end < skills.count ? String(end) : nil)
     }
 
-    /// The entry of the skill whose `SKILL.md` is at `uri`.
+    /// Returns the entry of the skill whose `SKILL.md` is at `uri`, or `nil`.
+    ///
+    /// - Parameters:
+    ///   - uri: The `SKILL.md` URI of the skill to look up.
+    ///   - context: The context of the incoming `skills/get` request.
+    /// - Returns: The matching ``Skill``, or `nil` when no skill has that URI.
     public func skill(uri: String, context: Server.HandlerContext) async -> Skill? {
         bySkillURI[uri]?.skill
     }
 
-    /// The contents of the skill file at `uri`.
+    /// Returns the contents of the skill file at `uri`, or `nil`.
+    ///
+    /// - Parameters:
+    ///   - uri: The URI of the resource to read.
+    ///   - context: The context of the incoming `resources/read` request.
+    /// - Returns: The file contents, or `nil` if no skill in this catalog owns `uri`.
     public func readResource(uri: String, context: Server.HandlerContext) async -> ReadResource.Result? {
         for package in skills {
             if let (data, mimeType) = package.file(at: uri) {
@@ -398,7 +488,14 @@ public actor InMemorySkillCatalog: SkillCatalog {
         return nil
     }
 
-    /// A page of the children of the directory at `uri`.
+    /// Returns a page of the children of the directory at `uri`, or `nil`.
+    ///
+    /// - Parameters:
+    ///   - uri: The directory URI to read.
+    ///   - cursor: The offset cursor from a previous result, or `nil` for the first page.
+    ///   - context: The context of the incoming `resources/directory/read` request.
+    /// - Returns: A page of child resources, or `nil` if `uri` is not a directory in this catalog.
+    /// - Throws: ``MCPError/invalidParams(_:)`` when `cursor` is not a valid page offset.
     public func readDirectory(uri: String, cursor: String?, context: Server.HandlerContext) async throws -> ReadResourceDirectory.Result? {
         guard let children = directories[uri] else { return nil }
         let start = try offset(cursor, count: children.count)
@@ -467,6 +564,11 @@ extension Server {
     /// page sees both; the cursors are the server's own.
     ///
     /// Call it before the server starts.
+    ///
+    /// - Parameters:
+    ///   - catalog: The skill catalog serving skills and skill files.
+    ///   - listsInResources: Whether `resources/list` includes the skills'
+    ///     `SKILL.md` resources alongside application resources. Defaults to `true`.
     public func serveSkills(from catalog: some SkillCatalog, listsInResources: Bool = true) {
         precondition(!isRunning, "Call serveSkills(from:listsInResources:) before start(transport:)")
         installSkills(catalog, listInResources: listsInResources)

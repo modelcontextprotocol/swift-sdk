@@ -41,6 +41,8 @@ public struct Tool: Hashable, Codable, Sendable {
         public var taskSupport: TaskSupport?
 
         /// Creates the execution properties of a tool.
+        ///
+        /// - Parameter taskSupport: See ``taskSupport``.
         public init(taskSupport: TaskSupport? = nil) {
             self.taskSupport = taskSupport
         }
@@ -92,6 +94,13 @@ public struct Tool: Hashable, Codable, Sendable {
         }
 
         /// Creates tool annotations.
+        ///
+        /// - Parameters:
+        ///   - title: See ``title``.
+        ///   - readOnlyHint: See ``readOnlyHint``.
+        ///   - destructiveHint: See ``destructiveHint``.
+        ///   - idempotentHint: See ``idempotentHint``.
+        ///   - openWorldHint: See ``openWorldHint``.
         public init(
             title: String? = nil,
             readOnlyHint: Bool? = nil,
@@ -110,7 +119,18 @@ public struct Tool: Hashable, Codable, Sendable {
     /// Annotations that provide display-facing and operational information
     public var annotations: Annotations
 
-    /// Initialize a tool with a name, description, input schema, annotations, and optional icons
+    /// Creates a tool with a name, description, input schema, and optional metadata.
+    ///
+    /// - Parameters:
+    ///   - name: See ``name``.
+    ///   - description: See ``description``.
+    ///   - inputSchema: See ``inputSchema``.
+    ///   - title: See ``title``.
+    ///   - annotations: See ``annotations``.
+    ///   - outputSchema: See ``outputSchema``.
+    ///   - icons: See ``icons``.
+    ///   - meta: See ``meta``.
+    ///   - execution: See ``execution``.
     public init(
         name: String,
         description: String?,
@@ -200,13 +220,18 @@ extension Tool {
     /// The longest tool name the specification recommends.
     static let maximumNameLength = 128
 
-    /// Whether `name` has the format the specification recommends for tool
-    /// names: 1 to 128 characters, each an ASCII letter (`A-Z`, `a-z`), a
-    /// digit, `_`, `-` or `.`.
+    /// Returns whether `name` has the format the specification recommends for
+    /// tool names.
     ///
-    /// The specification says SHOULD, so the SDK does not refuse other names.
-    /// It logs a warning when a server lists a tool with such a name.
-    /// Names are case-sensitive: `getUser` and `GetUser` are two names.
+    /// Valid names have 1 to 128 characters, each an ASCII letter (`A-Z`,
+    /// `a-z`), a digit, `_`, `-` or `.`. The specification says SHOULD, so the
+    /// SDK does not refuse other names. It logs a warning when a server lists
+    /// a tool with such a name. Names are case-sensitive: `getUser` and
+    /// `GetUser` are two names.
+    ///
+    /// - Parameter name: The tool name to validate.
+    /// - Returns: `true` if `name` conforms to the recommended format;
+    ///   otherwise `false`.
     public static func isValidName(_ name: String) -> Bool {
         nameProblem(name) == nil
     }
@@ -317,6 +342,8 @@ public enum ListTools: Method {
         }
 
         /// Creates the parameters of a request for the page at `cursor`.
+        ///
+        /// - Parameter cursor: See ``cursor``.
         public init(cursor: String) {
             self.cursor = cursor
         }
@@ -344,6 +371,13 @@ public enum ListTools: Method {
         public var cacheScope: CacheScope?
 
         /// Creates the result of a `tools/list` request.
+        ///
+        /// - Parameters:
+        ///   - tools: See ``tools``.
+        ///   - nextCursor: See ``nextCursor``.
+        ///   - meta: See ``meta``.
+        ///   - timeToLive: See ``timeToLive``.
+        ///   - cacheScope: See ``cacheScope``.
         public init(
             tools: [Tool],
             nextCursor: String? = nil,
@@ -420,6 +454,14 @@ public enum CallTool: Method {
         public var task: TaskMetadata?
 
         /// Creates the parameters of a `tools/call` request.
+        ///
+        /// - Parameters:
+        ///   - name: See ``name``.
+        ///   - arguments: See ``arguments``.
+        ///   - meta: See ``meta``.
+        ///   - inputResponses: See ``inputResponses``.
+        ///   - requestState: See ``requestState``.
+        ///   - task: See ``task``.
         public init(
             name: String,
             arguments: [String: Value]? = nil,
@@ -499,6 +541,12 @@ public enum CallTool: Method {
         private var declaredResultType: ResultType?
 
         /// Creates the result of a `tools/call` request.
+        ///
+        /// - Parameters:
+        ///   - content: See ``content``.
+        ///   - structuredContent: See ``structuredContent``.
+        ///   - isError: See ``isError``.
+        ///   - meta: See ``meta``.
         public init(
             content: [Tool.Content] = [],
             structuredContent: Value? = nil,
@@ -513,7 +561,12 @@ public enum CallTool: Method {
 
         /// Creates a result whose structured content is `structuredContent` encoded as JSON.
         ///
-        /// - Throws: An error when `structuredContent` cannot be encoded.
+        /// - Parameters:
+        ///   - content: See ``content``.
+        ///   - structuredContent: An encodable value serialized into ``structuredContent``.
+        ///   - isError: See ``isError``.
+        ///   - meta: See ``meta``.
+        /// - Throws: An error thrown while encoding `structuredContent` as JSON.
         @_disfavoredOverload
         public init(
             content: [Tool.Content] = [],
@@ -530,10 +583,16 @@ public enum CallTool: Method {
             )
         }
 
-        /// A result that asks the client for input and a retry (SEP-2322).
+        /// Creates a result that asks the client for input and a retry (SEP-2322).
         ///
         /// For clients before 2026-07-28 the server sends the requests itself
         /// and calls the handler again with the responses.
+        ///
+        /// - Parameters:
+        ///   - requirement: The input requests and optional state for the next round.
+        ///   - meta: See ``meta``.
+        /// - Returns: A `tools/call` result whose ``resultType`` is
+        ///   ``ResultType/inputRequired``.
         public static func inputRequired(
             _ requirement: InputRequirement,
             meta: Metadata? = nil

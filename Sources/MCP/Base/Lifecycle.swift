@@ -28,6 +28,11 @@ public enum Initialize: Method {
         /// Creates `initialize` parameters.
         ///
         /// `protocolVersion` defaults to ``Version/latestHandshake``.
+        ///
+        /// - Parameters:
+        ///   - capabilities: See ``capabilities``.
+        ///   - clientInfo: See ``clientInfo``.
+        ///   - protocolVersion: See ``protocolVersion``.
         public init(
             capabilities: Client.Capabilities,
             clientInfo: Implementation,
@@ -85,6 +90,13 @@ public enum Initialize: Method {
         }
 
         /// Creates an `initialize` result.
+        ///
+        /// - Parameters:
+        ///   - protocolVersion: See ``protocolVersion``.
+        ///   - capabilities: See ``capabilities``.
+        ///   - serverInfo: See ``serverInfo``.
+        ///   - instructions: See ``instructions``.
+        ///   - meta: See ``meta``.
         public init(
             protocolVersion: String,
             capabilities: Server.Capabilities,

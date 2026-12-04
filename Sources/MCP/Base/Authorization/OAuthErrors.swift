@@ -33,17 +33,24 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
     public struct Code: RawRepresentable, Hashable, Sendable, CustomStringConvertible,
         ExpressibleByStringLiteral
     {
+        /// The error code identifier.
         public let rawValue: String
 
+        /// Creates an error code from its raw string identifier.
+        ///
+        /// - Parameter rawValue: The string identifier for the error code.
         public init(rawValue: String) {
             self.rawValue = rawValue
         }
 
         /// Creates an error code from a string literal.
+        ///
+        /// - Parameter value: The string identifier for the error code.
         public init(stringLiteral value: String) {
             self.rawValue = value
         }
 
+        /// The error code identifier.
         public var description: String { rawValue }
 
         /// No authorization server URL could be found in the Protected Resource Metadata.
@@ -192,7 +199,18 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
     /// What it found instead, or the values the server advertised.
     public let actual: [String]
 
-    /// Creates an error, for example in a custom ``OAuthMetadataDiscovering`` or in tests.
+    /// Creates an authorization error, for example in a custom ``OAuthMetadataDiscovering`` or in tests.
+    ///
+    /// - Parameters:
+    ///   - code: The ``Code`` identifying what failed.
+    ///   - statusCode: The HTTP status code of the failed response, if applicable.
+    ///   - oauthError: The OAuth `error` field returned by the server, if any.
+    ///   - context: A short label identifying which URL or endpoint failed (for example, `"Token endpoint"`).
+    ///   - url: The redacted URL that failed validation or the request, if any.
+    ///   - clientID: The client identifier involved in the failure, if any.
+    ///   - detail: Additional diagnostic detail explaining why a value failed, if any.
+    ///   - expected: The expected value or values required by the SDK.
+    ///   - actual: The actual value or values observed or advertised by the server.
     public init(
         code: Code,
         statusCode: Int? = nil,
@@ -215,20 +233,33 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
         self.actual = actual
     }
 
-    /// Whether `error` is an `OAuthAuthorizationError` with the code of `pattern`, so that
+    /// Returns whether `error` is an `OAuthAuthorizationError` with the code of `pattern`, so that
     /// `catch OAuthAuthorizationError.dpopRequired` and `case .dpopRequired:` match by code.
     ///
     /// Only the code is compared; inspect ``statusCode``, ``oauthError``, or the other
     /// properties in a `where` clause or inside the `catch` body to filter by detail.
+    ///
+    /// - Parameters:
+    ///   - pattern: The error value whose ``code`` is matched against.
+    ///   - error: The thrown error to test.
+    /// - Returns: `true` if `error` is an ``OAuthAuthorizationError`` with the same ``code`` as `pattern`.
     public static func ~= (pattern: OAuthAuthorizationError, error: any Error) -> Bool {
         (error as? OAuthAuthorizationError)?.code == pattern.code
     }
 
-    /// Whether `error` has the code of `pattern`. Only the code is compared.
+    /// Returns whether `error` has the same ``code`` as `pattern`.
+    ///
+    /// Only the code is compared.
+    ///
+    /// - Parameters:
+    ///   - pattern: The error value whose ``code`` is matched against.
+    ///   - error: The error to test.
+    /// - Returns: `true` if `error.code == pattern.code`.
     public static func ~= (pattern: OAuthAuthorizationError, error: OAuthAuthorizationError) -> Bool {
         error.code == pattern.code
     }
 
+    /// A localized human-readable description of the authorization failure.
     public var errorDescription: String? {
         let expected = expected.joined(separator: ", ")
         let actual = actual.joined(separator: ", ")

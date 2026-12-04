@@ -322,11 +322,15 @@ extension Tool {
             public let rawValue: String
 
             /// Creates a parameter type from a JSON Schema type name.
+            ///
+            /// - Parameter rawValue: The JSON Schema type name.
             public init(rawValue: String) {
                 self.rawValue = rawValue
             }
 
             /// Creates a parameter type from a string literal.
+            ///
+            /// - Parameter value: The JSON Schema type name.
             public init(stringLiteral value: String) {
                 self.rawValue = value
             }
@@ -348,6 +352,8 @@ extension Tool {
             public let description: String
 
             /// Creates an invalid-annotation error with a readable description.
+            ///
+            /// - Parameter description: A human-readable explanation of why the annotation is invalid.
             public init(description: String) {
                 self.description = description
             }
@@ -363,6 +369,11 @@ extension Tool {
         public var type: ParameterType
 
         /// Creates a header parameter descriptor.
+        ///
+        /// - Parameters:
+        ///   - nameSuffix: The header name suffix after `Mcp-Param-`, as given by `x-mcp-header`.
+        ///   - path: The property path of the argument in `arguments`.
+        ///   - type: The JSON Schema type of the argument.
         public init(nameSuffix: String, path: [String], type: ParameterType) {
             self.nameSuffix = nameSuffix
             self.path = path
@@ -370,8 +381,9 @@ extension Tool {
         }
     }
 
-    /// The arguments this tool mirrors into `Mcp-Param-*` headers (SEP-2243).
+    /// Extracts the arguments this tool mirrors into `Mcp-Param-*` headers (SEP-2243).
     ///
+    /// - Returns: The header parameter descriptors declared by `x-mcp-header` annotations in ``inputSchema``.
     /// - Throws: ``HeaderParameter/InvalidAnnotation`` for an invalid `x-mcp-header` annotation.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#schema-extension
     public func headerParameters() throws -> [HeaderParameter] {

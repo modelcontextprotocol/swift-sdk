@@ -48,6 +48,8 @@ public enum SetLoggingLevel: Method {
         public var level: LogLevel
 
         /// Creates the parameters of a `logging/setLevel` request.
+        ///
+        /// - Parameter level: See ``level``.
         public init(level: LogLevel) {
             self.level = level
         }
@@ -77,6 +79,11 @@ public enum LogMessageNotification: Notification {
         public var data: Value
 
         /// Creates the parameters of a `notifications/message` notification.
+        ///
+        /// - Parameters:
+        ///   - level: See ``level``.
+        ///   - logger: See ``logger``.
+        ///   - data: See ``data``.
         public init(
             level: LogLevel,
             logger: String? = nil,

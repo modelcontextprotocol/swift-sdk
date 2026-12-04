@@ -55,7 +55,12 @@ struct AnyMethod: Method, Sendable {
 }
 
 extension Method where Parameters == Empty {
-    /// Create a request for a method that takes no parameters.
+    /// Creates a request for a method that takes no parameters.
+    ///
+    /// - Parameters:
+    ///   - id: The JSON-RPC request ID. Defaults to a random ID.
+    ///   - meta: Optional request-level metadata, sent as `params._meta`.
+    /// - Returns: A request with empty parameters.
     public static func request(
         id: ID = .random,
         meta: Metadata? = nil
@@ -65,14 +70,23 @@ extension Method where Parameters == Empty {
 }
 
 extension Method where Result == Empty {
-    /// Create an empty success response for a method that returns no result.
+    /// Creates an empty success response for a method that returns no result.
+    ///
+    /// - Parameter id: The ID of the request being answered.
+    /// - Returns: A success response with an ``Empty`` result.
     public static func response(id: ID) -> Response<Self> {
         Response(id: id, result: Empty())
     }
 }
 
 extension Method {
-    /// Create a request with the given parameters.
+    /// Creates a request with the given parameters.
+    ///
+    /// - Parameters:
+    ///   - parameters: The request parameters.
+    ///   - id: The JSON-RPC request ID. Defaults to a random ID.
+    ///   - meta: Optional request-level metadata, sent as `params._meta`.
+    /// - Returns: A request carrying `parameters`.
     public static func request(
         _ parameters: Self.Parameters,
         id: ID = .random,
@@ -89,7 +103,12 @@ extension Method {
         _meta: Metadata? = nil
     ) -> Request<Self> { fatalError() }
 
-    /// Create a response with the given result.
+    /// Creates a response with the given result.
+    ///
+    /// - Parameters:
+    ///   - id: The ID of the request being answered.
+    ///   - result: The successful result of the method.
+    /// - Returns: A success response carrying `result`.
     public static func response(
         id: ID,
         result: Self.Result
@@ -97,7 +116,13 @@ extension Method {
         Response(id: id, result: result)
     }
 
-    /// Create a response with the given error.
+    /// Creates a response with the given error.
+    ///
+    /// - Parameters:
+    ///   - id: The ID of the request being answered, or `nil` for an unattributed
+    ///     JSON-RPC error response.
+    ///   - error: The error to report.
+    /// - Returns: An error response carrying `error`.
     public static func response(
         id: ID?,
         error: MCPError
@@ -322,6 +347,10 @@ public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
     public var result: Swift.Result<M.Result, MCPError>
 
     /// Creates a response with a result or an error.
+    ///
+    /// - Parameters:
+    ///   - id: See ``id``.
+    ///   - result: See ``result``.
     public init(
         id: ID?,
         result: Swift.Result<M.Result, MCPError>
@@ -331,6 +360,10 @@ public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
     }
 
     /// Creates a success response.
+    ///
+    /// - Parameters:
+    ///   - id: See ``id``.
+    ///   - result: The successful result of the method.
     public init(
         id: ID?,
         result: M.Result
@@ -339,6 +372,10 @@ public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
     }
 
     /// Creates an error response.
+    ///
+    /// - Parameters:
+    ///   - id: See ``id``.
+    ///   - error: The error to report.
     public init(
         id: ID?,
         error: MCPError
@@ -475,6 +512,10 @@ public struct Message<N: Notification>: Hashable, Codable, Sendable {
     public var meta: Metadata?
 
     /// Creates a notification message.
+    ///
+    /// - Parameters:
+    ///   - params: See ``params``.
+    ///   - meta: See ``meta``.
     public init(_ params: N.Parameters, meta: Metadata? = nil) {
         self.method = N.name
         self.params = params
@@ -565,14 +606,19 @@ public struct Message<N: Notification>: Hashable, Codable, Sendable {
 typealias AnyMessage = Message<AnyNotification>
 
 extension Notification where Parameters == Empty {
-    /// Create a message with empty parameters.
+    /// Creates a message with empty parameters.
+    ///
+    /// - Returns: A notification message with ``Empty`` parameters.
     public static func message() -> Message<Self> {
         Message(Empty())
     }
 }
 
 extension Notification {
-    /// Create a message with the given parameters.
+    /// Creates a message with the given parameters.
+    ///
+    /// - Parameter parameters: The notification parameters.
+    /// - Returns: A notification message carrying `parameters`.
     public static func message(_ parameters: Parameters) -> Message<Self> {
         Message(parameters)
     }

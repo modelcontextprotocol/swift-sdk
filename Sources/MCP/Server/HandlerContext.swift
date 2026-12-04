@@ -118,6 +118,17 @@ extension Server {
         /// Creates a context, for testing a handler without a server.
         ///
         /// Its operations throw ``MCPError/notConnected``.
+        ///
+        /// - Parameters:
+        ///   - requestID: See ``requestID``.
+        ///   - method: See ``method``.
+        ///   - meta: See ``meta``.
+        ///   - httpRequest: See ``httpRequest``.
+        ///   - protocolVersion: See ``protocolVersion``.
+        ///   - clientCapabilities: See ``clientCapabilities``.
+        ///   - clientInfo: See ``clientInfo``.
+        ///   - logLevel: See ``logLevel``.
+        ///   - isStateless: See ``isStateless``.
         public init(
             requestID: ID,
             method: String,
@@ -180,6 +191,8 @@ extension Server.HandlerContext {
     /// be shared between clients: give it the ``CacheScope/private`` cache
     /// scope. It is simpler to give tools their ``Tool/ui`` for every client,
     /// with meaningful `content` for clients without views.
+    ///
+    /// - Complexity: O(*n*) in the size of the client's `io.modelcontextprotocol/ui` settings.
     public var clientUISettings: UIExtensionSettings? {
         UIExtensionSettings(extensions: clientCapabilities?.extensions)
     }

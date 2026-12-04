@@ -63,7 +63,13 @@ public struct AppResourceContents: Hashable, Sendable {
     /// The content item as the server sent it.
     public var content: Resource.Content
 
-    /// Creates the contents of a view.
+    /// Creates the contents of an app view.
+    ///
+    /// - Parameters:
+    ///   - uri: The URI of the view.
+    ///   - html: The HTML document.
+    ///   - content: The content item as the server sent it.
+    ///   - ui: The effective UI metadata, if any.
     public init(uri: String, html: String, content: Resource.Content, ui: UIResourceMetadata? = nil) {
         self.uri = uri
         self.html = html
@@ -72,6 +78,8 @@ public struct AppResourceContents: Hashable, Sendable {
     }
 
     /// The Content Security Policy for the view, from ``ui``.
+    ///
+    /// - Complexity: O(*n*), where *n* is the number of declared domains in ``ui``.
     public var contentSecurityPolicy: String {
         ui?.contentSecurityPolicy ?? UIResourceMetadata.CSP.restrictiveDefault
     }
@@ -95,11 +103,16 @@ extension Client {
     ///
     /// Render the view in a sandbox with ``AppResourceContents/contentSecurityPolicy``.
     ///
+    /// - Parameters:
+    ///   - uri: The `ui://` URI of the view to read.
+    ///   - listing: The `resources/list` entry for `uri`, if already known.
+    /// - Returns: The view's HTML, raw content item, and effective UI metadata.
     /// - Throws: ``AppResourceError`` when `uri` is not a `ui://` URI (in
     ///   lowercase, as ``UIResource`` requires), or the content is not an
     ///   HTML view; ``ResultDecodingError`` when the server's content item
     ///   has neither `text` nor `blob`, has both, or has a `blob` that is not
-    ///   base64; the server's error otherwise.
+    ///   base64; or any ``MCPError``, transport, or cancellation error from
+    ///   reading the resource.
     public func readAppResource(uri: String, listing: Resource? = nil) async throws -> AppResourceContents {
         guard uri.count > 5, uri.hasPrefix("ui://") else {
             throw AppResourceError(.notUIResource, uri: uri, message: "\(uri) is not a ui:// URI")

@@ -16,6 +16,13 @@ public struct SubscriptionFilter: Hashable, Codable, Sendable {
     public var taskIDs: [String]?
 
     /// Creates a filter. Flags default to `false`, and a `nil` list is not requested.
+    ///
+    /// - Parameters:
+    ///   - toolsListChanged: See ``toolsListChanged``.
+    ///   - promptsListChanged: See ``promptsListChanged``.
+    ///   - resourcesListChanged: See ``resourcesListChanged``.
+    ///   - resourceSubscriptions: See ``resourceSubscriptions``.
+    ///   - taskIDs: See ``taskIDs``.
     public init(
         toolsListChanged: Bool = false,
         promptsListChanged: Bool = false,
@@ -82,6 +89,8 @@ public enum OpenSubscriptionStream: Method {
         public var notifications: SubscriptionFilter
 
         /// Creates listen parameters for the given filter.
+        ///
+        /// - Parameter notifications: See ``notifications``.
         public init(notifications: SubscriptionFilter) {
             self.notifications = notifications
         }
@@ -93,6 +102,8 @@ public enum OpenSubscriptionStream: Method {
         public var meta: Metadata?
 
         /// Creates a listen result.
+        ///
+        /// - Parameter meta: See ``meta``.
         public init(meta: Metadata? = nil) {
             self.meta = meta
         }
@@ -114,6 +125,8 @@ public enum SubscriptionsAcknowledgedNotification: Notification {
         public var notifications: SubscriptionFilter
 
         /// Creates acknowledgement parameters for the honored filter.
+        ///
+        /// - Parameter notifications: See ``notifications``.
         public init(notifications: SubscriptionFilter) {
             self.notifications = notifications
         }

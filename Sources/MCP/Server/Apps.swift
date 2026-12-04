@@ -43,6 +43,13 @@ public struct UIResource: Hashable, Sendable {
 
     /// Creates a view.
     ///
+    /// - Parameters:
+    ///   - uri: See ``uri``.
+    ///   - name: See ``name``.
+    ///   - body: See ``body``.
+    ///   - title: See ``title``.
+    ///   - description: See ``description``.
+    ///   - ui: See ``ui``.
     /// - Throws: ``ValidationError`` when `uri` does not start with `ui://`
     ///   (lowercase) or has nothing after it.
     public init(
@@ -65,6 +72,13 @@ public struct UIResource: Hashable, Sendable {
 
     /// Creates a view from an HTML document as text.
     ///
+    /// - Parameters:
+    ///   - uri: See ``uri``.
+    ///   - name: See ``name``.
+    ///   - html: The HTML document text for ``body``.
+    ///   - title: See ``title``.
+    ///   - description: See ``description``.
+    ///   - ui: See ``ui``.
     /// - Throws: ``ValidationError`` when `uri` does not start with `ui://`
     ///   (lowercase) or has nothing after it.
     public init(
@@ -75,6 +89,9 @@ public struct UIResource: Hashable, Sendable {
     }
 
     /// The `resources/list` entry of the view.
+    ///
+    /// - Complexity: O(*n*) in the size of ``ui`` (encodes ``ui`` through JSON
+    ///   when non-`nil`).
     public var listing: Resource {
         var resource = Resource(
             name: name, uri: uri, title: title, description: description, mimeType: Self.mimeType)
@@ -83,6 +100,9 @@ public struct UIResource: Hashable, Sendable {
     }
 
     /// The `resources/read` content item of the view.
+    ///
+    /// - Complexity: O(*n*) in the size of ``ui`` (encodes ``ui`` through JSON
+    ///   when non-`nil`).
     public var content: Resource.Content {
         var content = Resource.Content(uri: uri, body: body, mimeType: Self.mimeType)
         content.ui = ui
@@ -143,6 +163,12 @@ extension Server {
     ///
     /// Give each tool that renders a view a ``Tool/ui`` with the view's URI,
     /// and results with meaningful `content` for hosts without views.
+    ///
+    /// - Parameters:
+    ///   - resources: The UI resources to serve. A later view with the same URI
+    ///     replaces an earlier one.
+    ///   - listsInResources: Whether `resources/list` includes the views alongside
+    ///     application resources. Defaults to `true`.
     public func serveAppResources(_ resources: [UIResource], listsInResources: Bool = true) {
         installAppResources(AppResourceCatalog(resources), listInResources: listsInResources)
     }

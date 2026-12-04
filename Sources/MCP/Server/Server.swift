@@ -57,6 +57,14 @@ public actor Server {
         public var maximumResourceSubscriptions: Int
 
         /// Creates a server configuration.
+        ///
+        /// - Parameters:
+        ///   - isStrict: See ``isStrict``.
+        ///   - protocolVersions: See ``protocolVersions``.
+        ///   - cacheHints: See ``cacheHints``.
+        ///   - defaultCacheHint: See ``defaultCacheHint``.
+        ///   - maximumSubscriptionStreams: See ``maximumSubscriptionStreams``.
+        ///   - maximumResourceSubscriptions: See ``maximumResourceSubscriptions``.
         public init(
             isStrict: Bool = false,
             protocolVersions: [String] = Version.stateless + Version.handshake,
@@ -266,6 +274,8 @@ public actor Server {
                     public var call: Call?
 
                     /// Creates the tool requests that may run as tasks.
+                    ///
+                    /// - Parameter call: See ``call``.
                     public init(call: Call? = nil) {
                         self.call = call
                     }
@@ -275,6 +285,8 @@ public actor Server {
                 public var tools: Tools?
 
                 /// Creates the requests that may run as tasks.
+                ///
+                /// - Parameter tools: See ``tools``.
                 public init(tools: Tools? = nil) {
                     self.tools = tools
                 }
@@ -288,6 +300,11 @@ public actor Server {
             public var requests: Requests?
 
             /// Creates the `tasks` capability.
+            ///
+            /// - Parameters:
+            ///   - list: See ``list``.
+            ///   - cancel: See ``cancel``.
+            ///   - requests: See ``requests``.
             public init(
                 list: List? = nil, cancel: Cancel? = nil, requests: Requests? = nil
             ) {
@@ -334,6 +351,16 @@ public actor Server {
         }
 
         /// Creates server capabilities.
+        ///
+        /// - Parameters:
+        ///   - completions: See ``completions``.
+        ///   - logging: See ``logging``.
+        ///   - prompts: See ``prompts``.
+        ///   - resources: See ``resources``.
+        ///   - tools: See ``tools``.
+        ///   - experimental: See ``experimental``.
+        ///   - extensions: See ``extensions``.
+        ///   - tasks: See ``tasks``.
         public init(
             completions: Completions? = nil,
             logging: Logging? = nil,
@@ -574,7 +601,7 @@ public actor Server {
         fatalError()
     }
 
-    /// Start the server
+    /// Starts the server on `transport`.
     ///
     /// `start` adds the SDK's handlers for `initialize`, `ping`,
     /// `logging/setLevel` (with the `logging` capability),
@@ -591,9 +618,8 @@ public actor Server {
     /// A call while ``stop()`` is in progress waits until that `stop()` has
     /// disconnected its transport, and then begins a new run.
     ///
-    /// - Parameters:
-    ///   - transport: The transport to use for the server. `start` calls its
-    ///     ``Transport/connect()``, so pass one that is not connected yet.
+    /// - Parameter transport: The transport to use for the server. `start` calls its
+    ///   ``Transport/connect()``, so pass one that is not connected yet.
     /// - Throws: The error ``Transport/connect()`` throws;
     ///   ``MCPError/alreadyConnected`` when the server is already starting or running;
     ///   or ``MCPError/connectionClosed`` when ``stop()`` is called while `start` is
@@ -848,7 +874,7 @@ public actor Server {
         }
     }
 
-    /// Stop the server
+    /// Stops the server.
     ///
     /// Open `subscriptions/listen` streams end with their result, as with
     /// ``closeSubscriptions()``, and `stop()` waits until those results are
@@ -1050,6 +1076,11 @@ public actor Server {
     /// replaces the SDK's, whether registered before or after
     /// ``start(transport:)``. Any ``AdmissionCheck`` passed to `Server.init`
     /// still runs before an application `Initialize` handler.
+    ///
+    /// - Parameters:
+    ///   - method: The protocol method type to handle.
+    ///   - handler: An asynchronous closure receiving the decoded request
+    ///     parameters and ``HandlerContext``, and returning the method's result.
     public func setHandler<M: Method>(
         for method: M.Type,
         _ handler: @escaping @Sendable (M.Parameters, HandlerContext) async throws -> M.Result
@@ -1101,6 +1132,9 @@ public actor Server {
     ///
     /// Servers that serve the same clients, such as the per-session servers
     /// of a stateful HTTP transport, should share one manager.
+    ///
+    /// - Parameter manager: The task manager that runs and stores tasks. Defaults
+    ///   to a new ``TaskManager``.
     public func serveTasks(with manager: TaskManager = TaskManager()) {
         precondition(!isRunning, "Call serveTasks(with:) before start(transport:)")
         taskManager = manager
@@ -1782,6 +1816,11 @@ public actor Server {
     }
 
     /// Adds a handler for `notification`; handlers of one notification run in the order added.
+    ///
+    /// - Parameters:
+    ///   - notification: The notification type to observe.
+    ///   - handler: An asynchronous closure invoked whenever a matching notification arrives.
+    /// - Returns: A ``NotificationHandlerRegistration`` that removes the handler when cancelled.
     @discardableResult
     public func addNotificationHandler<N: Notification>(
         for notification: N.Type,
@@ -1835,7 +1874,7 @@ public actor Server {
         try await connection.send(responseData)
     }
 
-    /// Send a notification to connected clients without attaching it to a client request.
+    /// Sends a notification to connected clients without attaching it to a client request.
     ///
     /// List-changed and resource-updated notifications are published to open
     /// `subscriptions/listen` streams and, on an initialized handshake
@@ -1844,6 +1883,7 @@ public actor Server {
     /// Every caller's matching stream receives them; use ``notify(_:where:)``
     /// to reach only some callers.
     ///
+    /// - Parameter notification: The notification message to send.
     /// - Throws: ``MCPError/notConnected`` when the server is not started, or
     ///   the error of encoding or sending the notification.
     public func notify<N: Notification>(_ notification: Message<N>) async throws {
@@ -1857,6 +1897,10 @@ public actor Server {
     /// On an `initialize` session the notification is also sent on the
     /// connection, as ``notify(_:)`` does: that session has one client.
     ///
+    /// - Parameters:
+    ///   - notification: The notification message to send.
+    ///   - recipients: A predicate receiving each listener's ``HandlerContext`` and
+    ///     returning `true` if that stream should receive the notification.
     /// - Throws: ``MCPError/notConnected`` when the server is not started, or
     ///   the error of encoding or sending the notification.
     public func notify<N: Notification>(
@@ -2147,6 +2191,10 @@ public actor Server {
     /// Without one, any caller can listen to every list change and to any
     /// resource URI, and ``notify(_:)`` reaches every caller's matching
     /// stream.
+    ///
+    /// - Parameter authorize: An asynchronous closure receiving the requested
+    ///   ``SubscriptionFilter`` and caller ``HandlerContext``, returning the
+    ///   authorized filter or throwing an ``MCPError`` to refuse the stream.
     public func setSubscriptionAuthorizer(
         _ authorize: @escaping @Sendable (SubscriptionFilter, HandlerContext) async throws -> SubscriptionFilter
     ) {
@@ -2470,7 +2518,7 @@ public actor Server {
 
     // MARK: - Sampling
 
-    /// Request sampling from the connected client
+    /// Requests sampling from the connected client.
     ///
     /// Sampling allows servers to request LLM completions through the client,
     /// enabling sophisticated agentic behaviors while maintaining human-in-the-loop control.
@@ -2580,7 +2628,7 @@ public actor Server {
 
     // MARK: - Elicitation
 
-    /// Request user input from the client using form-based elicitation.
+    /// Requests user input from the client using form-based elicitation.
     ///
     /// Sends `elicitation/create` without attaching it to a client request, logging
     /// one SEP-2260 warning for the method. From a request handler, call
@@ -2642,7 +2690,7 @@ public actor Server {
         fatalError()
     }
 
-    /// Request user input from the client using URL-based elicitation.
+    /// Requests user input from the client using URL-based elicitation.
     ///
     /// Sends `elicitation/create` without attaching it to a client request, logging
     /// one SEP-2260 warning for the method. From a request handler, call
@@ -2708,7 +2756,7 @@ public actor Server {
 
     // MARK: - Logging
 
-    /// Send a log message notification to connected clients without attaching it to a request.
+    /// Sends a log message notification to connected clients without attaching it to a request.
     ///
     /// On handshake connections the built-in `logging/setLevel` handler records the client's
     /// level, and messages below it are not sent; before the client sets a level, every message
@@ -2738,7 +2786,7 @@ public actor Server {
         try await notify(notification)
     }
 
-    /// Send a log message notification with codable data.
+    /// Sends a log message notification with codable data.
     ///
     /// Convenience method that encodes data to JSON before sending.
     ///
@@ -2761,7 +2809,7 @@ public actor Server {
 
     // MARK: - Roots
 
-    /// Request the list of roots from the connected client
+    /// Requests the list of roots from the connected client.
     ///
     /// Roots define filesystem boundaries that servers can operate within.
     /// The client must have declared the `roots` capability and registered

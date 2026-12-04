@@ -124,6 +124,7 @@ extension HTTPClientAuthorizer {
     /// - Parameters:
     ///   - endpoint: The MCP endpoint the request goes to.
     ///   - session: Not used.
+    /// - Throws: Does not throw in the default implementation.
     public func prepare(for endpoint: URL, session: URLSession) async throws {}
 
     /// Does nothing.
@@ -1062,8 +1063,9 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     ///   - endpoint: The MCP endpoint the request goes to.
     ///   - session: The `URLSession` for token requests.
     /// - Throws: ``OAuthAuthorizationError/insecureEndpoint`` for an
-    ///   insecure endpoint, an error of the token storage when it can't load the
-    ///   token, or `CancellationError`.
+    ///   insecure endpoint, ``OAuthAuthorizationError/invalidResourceURI`` for a
+    ///   URL with a fragment or missing host, an error of the token storage when
+    ///   it can't load the token, or `CancellationError`.
     public func prepare(for endpoint: URL, session: URLSession) async throws {
         try validateEndpoint(endpoint)
         servedEndpoint = endpoint

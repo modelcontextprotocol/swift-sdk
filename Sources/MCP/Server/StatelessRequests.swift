@@ -152,6 +152,10 @@ public struct CacheHint: Hashable, Codable, Sendable {
     public var scope: CacheScope
 
     /// Creates a cache hint.
+    ///
+    /// - Parameters:
+    ///   - timeToLive: See ``timeToLive``.
+    ///   - scope: See ``scope``.
     public init(timeToLive: Duration, scope: CacheScope) {
         self.timeToLive = timeToLive
         self.scope = scope

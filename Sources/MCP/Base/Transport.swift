@@ -76,6 +76,8 @@ public protocol Transport: Actor {
     /// iterators of an `AsyncThrowingStream` trap. Each element is one JSON-RPC message or
     /// batch. The stream finishes when the peer sends nothing more: at ``disconnect()``, and,
     /// normally or with an error, when the peer closes its side or the connection fails.
+    ///
+    /// - Returns: The stream of raw JSON-RPC message payloads received from the peer.
     func receive() async -> AsyncThrowingStream<Data, Swift.Error>
 
     /// Tells the transport the protocol version of the connection.
@@ -149,16 +151,27 @@ extension Transport {
     }
 
     /// Does nothing.
+    ///
+    /// - Parameter version: The negotiated protocol version, ignored by this default implementation.
     public func didNegotiate(protocolVersion version: String) async {}
 
     /// Does nothing and returns `false`.
+    ///
+    /// - Parameter id: The JSON-RPC ID of the request, ignored by this default implementation.
+    /// - Returns: Always `false`.
     @discardableResult
     public func abandonRequest(_ id: ID) async -> Bool { false }
 
     /// Returns `nil`.
+    ///
+    /// - Parameter id: The JSON-RPC ID of the request, ignored by this default implementation.
+    /// - Returns: Always `nil`.
     public func authorizationEnd(of id: ID) async -> ContinuousClock.Instant? { nil }
 
     /// Does nothing.
+    ///
+    /// - Parameter versions: The server's supported protocol versions, ignored by this default
+    ///   implementation.
     public func prepare(servingProtocolVersions versions: [String]) async {}
 
     /// Whether messages share no connection or session; `false` unless a transport says
@@ -166,6 +179,9 @@ extension Transport {
     public nonisolated var isSessionless: Bool { false }
 
     /// Returns `nil`.
+    ///
+    /// - Parameter id: The JSON-RPC ID of the request, ignored by this default implementation.
+    /// - Returns: Always `nil`.
     public func httpRequest(for id: ID) async -> HTTPRequest? { nil }
 }
 

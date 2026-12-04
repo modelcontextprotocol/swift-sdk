@@ -30,6 +30,14 @@ public struct Prompt: Hashable, Codable, Sendable {
     }
 
     /// Creates a prompt.
+    ///
+    /// - Parameters:
+    ///   - name: See ``name``.
+    ///   - title: See ``title``.
+    ///   - description: See ``description``.
+    ///   - arguments: See ``arguments``.
+    ///   - icons: See ``icons``.
+    ///   - meta: See ``meta``.
     public init(
         name: String,
         title: String? = nil,
@@ -87,6 +95,12 @@ public struct Prompt: Hashable, Codable, Sendable {
         public var required: Bool? { fatalError() }
 
         /// Creates a prompt argument.
+        ///
+        /// - Parameters:
+        ///   - name: See ``name``.
+        ///   - title: See ``title``.
+        ///   - description: See ``description``.
+        ///   - isRequired: See ``isRequired``.
         public init(
             name: String,
             title: String? = nil,
@@ -142,7 +156,11 @@ public struct Prompt: Hashable, Codable, Sendable {
         /// The message content
         public var content: Content
 
-        /// Creates a message with the specified role and content
+        /// Creates a message with the specified role and content.
+        ///
+        /// - Parameters:
+        ///   - role: See ``role``.
+        ///   - content: See ``content``.
         @available(
             *, deprecated, message: "Use static factory methods .user(_:) or .assistant(_:) instead"
         )
@@ -157,12 +175,18 @@ public struct Prompt: Hashable, Codable, Sendable {
             self.content = content
         }
 
-        /// Creates a user message with the specified content
+        /// Creates a user message with the specified content.
+        ///
+        /// - Parameter content: The content of the message.
+        /// - Returns: A prompt message with the ``MCP/Role/user`` role.
         public static func user(_ content: Content) -> Message {
             return Message(_role: .user, _content: content)
         }
 
-        /// Creates an assistant message with the specified content
+        /// Creates an assistant message with the specified content.
+        ///
+        /// - Parameter content: The content of the message.
+        /// - Returns: A prompt message with the ``MCP/Role/assistant`` role.
         public static func assistant(_ content: Content) -> Message {
             return Message(_role: .assistant, _content: content)
         }
@@ -179,6 +203,10 @@ public struct Prompt: Hashable, Codable, Sendable {
         public var title: String?
 
         /// Creates a reference to the prompt named `name`.
+        ///
+        /// - Parameters:
+        ///   - name: See ``name``.
+        ///   - title: See ``title``.
         public init(name: String, title: String? = nil) {
             self.name = name
             self.title = title
@@ -222,6 +250,8 @@ public enum ListPrompts: Method {
         }
 
         /// Creates the parameters of a request for the page at `cursor`.
+        ///
+        /// - Parameter cursor: See ``cursor``.
         public init(cursor: String) {
             self.cursor = cursor
         }
@@ -249,6 +279,13 @@ public enum ListPrompts: Method {
         public var cacheScope: CacheScope?
 
         /// Creates the result of a `prompts/list` request.
+        ///
+        /// - Parameters:
+        ///   - prompts: See ``prompts``.
+        ///   - nextCursor: See ``nextCursor``.
+        ///   - meta: See ``meta``.
+        ///   - timeToLive: See ``timeToLive``.
+        ///   - cacheScope: See ``cacheScope``.
         public init(
             prompts: [Prompt],
             nextCursor: String? = nil,
@@ -311,6 +348,12 @@ public enum GetPrompt: Method {
         public var requestState: String?
 
         /// Creates the parameters of a `prompts/get` request.
+        ///
+        /// - Parameters:
+        ///   - name: See ``name``.
+        ///   - arguments: See ``arguments``.
+        ///   - inputResponses: See ``inputResponses``.
+        ///   - requestState: See ``requestState``.
         public init(
             name: String,
             arguments: [String: String]? = nil,
@@ -367,6 +410,11 @@ public enum GetPrompt: Method {
         private var declaredResultType: ResultType?
 
         /// Creates a result with the prompt's messages.
+        ///
+        /// - Parameters:
+        ///   - messages: See ``messages``.
+        ///   - description: See ``description``.
+        ///   - meta: See ``meta``.
         public init(
             messages: [Prompt.Message],
             description: String? = nil,
@@ -385,10 +433,16 @@ public enum GetPrompt: Method {
             _meta: Metadata? = nil
         ) { fatalError() }
 
-        /// A result that asks the client for input and a retry (SEP-2322).
+        /// Creates a result that asks the client for input and a retry (SEP-2322).
         ///
         /// For clients before 2026-07-28 the server sends the requests itself
         /// and calls the handler again with the responses.
+        ///
+        /// - Parameters:
+        ///   - requirement: The input requests and optional state for the next round.
+        ///   - meta: See ``meta``.
+        /// - Returns: A `prompts/get` result whose ``resultType`` is
+        ///   ``ResultType/inputRequired``.
         public static func inputRequired(
             _ requirement: InputRequirement,
             meta: Metadata? = nil

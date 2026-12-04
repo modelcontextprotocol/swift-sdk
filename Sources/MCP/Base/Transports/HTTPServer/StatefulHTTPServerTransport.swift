@@ -365,10 +365,12 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         }
     }
 
-    /// The JSON-RPC messages that clients POST to the session.
+    /// Returns the stream of JSON-RPC messages that clients POST to the session.
     ///
     /// Every call returns the same stream; iterate it from one task only. It
     /// finishes when the session terminates.
+    ///
+    /// - Returns: A stream yielding incoming JSON-RPC message payloads.
     public func receive() -> AsyncThrowingStream<Data, Swift.Error> {
         incomingStream
     }
@@ -386,6 +388,9 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     /// The transport handles other requests while this one's validators
     /// suspend. A request whose session ends while its validators run gets
     /// the answer of a terminated session.
+    ///
+    /// - Parameter request: The incoming HTTP request from the framework adapter.
+    /// - Returns: The HTTP response to write back to the client.
     public func handleRequest(_ request: HTTPRequest) async -> HTTPResponse {
         if terminated {
             let response = await validate(request) {

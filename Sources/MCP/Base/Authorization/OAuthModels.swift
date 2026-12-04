@@ -38,6 +38,8 @@ public struct OAuthBearerChallenge: Sendable {
     /// Points to the server's RFC 9728 Protected Resource Metadata document.
     /// When present, ``OAuthAuthorizer`` uses this URL as the highest-priority
     /// discovery candidate.
+    ///
+    /// - Complexity: O(*n*), where *n* is the length of the `resource_metadata` parameter value.
     public var resourceMetadataURL: URL? {
         guard let value = parameters["resource_metadata"] else { return nil }
         return URL(string: value)
@@ -47,6 +49,8 @@ public struct OAuthBearerChallenge: Sendable {
     ///
     /// Specifies the scopes required or recommended for this resource.
     /// ``OAuthAuthorizer`` uses this value as the highest-priority scope hint.
+    ///
+    /// - Complexity: O(*n*), where *n* is the length of the `scope` parameter value.
     public var scopes: Set<String>? {
         guard let value = parameters["scope"] else { return nil }
         let parsed = Set(value.split(whereSeparator: { $0.isWhitespace }).map(String.init))
@@ -200,11 +204,15 @@ public struct OAuthAccessToken: Hashable, Codable, Sendable {
         public let rawValue: String
 
         /// Creates a token type from its wire string.
+        ///
+        /// - Parameter rawValue: The wire `token_type` string.
         public init(rawValue: String) {
             self.rawValue = rawValue
         }
 
         /// Creates a token type from a string literal.
+        ///
+        /// - Parameter value: The wire `token_type` string.
         public init(stringLiteral value: String) {
             self.rawValue = value
         }
@@ -213,11 +221,18 @@ public struct OAuthAccessToken: Hashable, Codable, Sendable {
         public var description: String { rawValue }
 
         /// Compares token types case-insensitively (RFC 6749 §5.1, RFC 9449 §5).
+        ///
+        /// - Parameters:
+        ///   - lhs: A token type to compare.
+        ///   - rhs: Another token type to compare.
+        /// - Returns: `true` if `lhs` and `rhs` match case-insensitively.
         public static func == (lhs: TokenType, rhs: TokenType) -> Bool {
             lhs.rawValue.caseInsensitiveCompare(rhs.rawValue) == .orderedSame
         }
 
         /// Hashes the token type case-insensitively to match ``==(_:_:)``.
+        ///
+        /// - Parameter hasher: The hasher to use when combining the components of this instance.
         public func hash(into hasher: inout Hasher) {
             hasher.combine(rawValue.lowercased())
         }
@@ -273,7 +288,17 @@ public struct OAuthAccessToken: Hashable, Codable, Sendable {
         case keyThumbprint
     }
 
-    /// Creates a new access token record.
+    /// Creates an access token record.
+    ///
+    /// - Parameters:
+    ///   - value: The raw access token string for use in the `Authorization` header.
+    ///   - tokenType: The token type returned by the authorization server. Defaults to ``TokenType/bearer``.
+    ///   - expiresAt: The UTC date after which the token is considered expired, or `nil` if unknown.
+    ///   - scopes: The set of OAuth scopes granted with this token. Defaults to an empty set.
+    ///   - authorizationServer: The issuer URL of the authorization server that issued this token, if known.
+    ///   - refreshToken: The refresh token issued alongside the access token, if any.
+    ///   - clientID: The OAuth `client_id` the token was issued to, if known.
+    ///   - keyThumbprint: The RFC 7638 JWK thumbprint of the bound DPoP key, or `nil` for a Bearer token.
     public init(
         value: String,
         tokenType: TokenType = .bearer,
@@ -344,7 +369,12 @@ public struct BearerTokenInfo: Sendable, Equatable {
     /// `nil` means no expiry information is available and the expiry check is skipped.
     public let expiresAt: Date?
 
-    /// Creates token information.
+    /// Creates token introspection information.
+    ///
+    /// - Parameters:
+    ///   - audience: The token's audience values (`aud` claim or introspection response), or `nil` if unavailable.
+    ///   - scopes: The scopes granted by the token, or `nil` if unavailable.
+    ///   - expiresAt: The UTC date after which the token is considered expired, or `nil` if unavailable.
     public init(
         audience: [String]? = nil,
         scopes: Set<String>? = nil,
@@ -445,6 +475,22 @@ public struct OAuthProtectedResourceMetadata: Codable, Hashable, Sendable {
     }
 
     /// Creates protected resource metadata.
+    ///
+    /// - Parameters:
+    ///   - resource: The canonical RFC 8707 resource identifier (`resource`).
+    ///   - authorizationServers: Authorization server issuer identifiers protecting this resource (`authorization_servers`).
+    ///   - jwksURI: URL of the protected resource's JSON Web Key Set document (`jwks_uri`).
+    ///   - scopesSupported: OAuth scope values supported by this resource server (`scopes_supported`).
+    ///   - bearerMethodsSupported: Supported methods of sending Bearer tokens (`bearer_methods_supported`).
+    ///   - resourceSigningAlgValuesSupported: JWS signing algorithms supported by this resource server (`resource_signing_alg_values_supported`).
+    ///   - resourceName: Human-readable name of the protected resource (`resource_name`).
+    ///   - resourceDocumentation: URL of developer documentation for the protected resource (`resource_documentation`).
+    ///   - resourcePolicyURI: URL of the protected resource's data usage policy (`resource_policy_uri`).
+    ///   - resourceTOSURI: URL of the protected resource's terms of service (`resource_tos_uri`).
+    ///   - tlsClientCertificateBoundAccessTokens: Whether mutual-TLS certificate-bound tokens are supported (`tls_client_certificate_bound_access_tokens`).
+    ///   - authorizationDetailsTypesSupported: Supported RFC 9396 `authorization_details` type values (`authorization_details_types_supported`).
+    ///   - dpopSigningAlgValuesSupported: JWS algorithms supported for validating DPoP proofs (`dpop_signing_alg_values_supported`).
+    ///   - dpopBoundAccessTokensRequired: Whether the resource requires DPoP-bound access tokens (`dpop_bound_access_tokens_required`).
     public init(
         resource: String,
         authorizationServers: [String]? = nil,
@@ -477,7 +523,10 @@ public struct OAuthProtectedResourceMetadata: Codable, Hashable, Sendable {
         self.dpopBoundAccessTokensRequired = dpopBoundAccessTokensRequired
     }
 
-    /// Decodes protected resource metadata leniently: unparsable optional URL strings decode as `nil`.
+    /// Decodes protected resource metadata leniently, decoding unparsable optional URL strings as `nil`.
+    ///
+    /// - Parameter decoder: The decoder to read data from.
+    /// - Throws: `DecodingError` if the required `resource` field is missing or any typed field has an invalid type.
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         resource = try container.decode(String.self, forKey: .resource)

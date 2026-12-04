@@ -117,6 +117,8 @@ public struct TaskMetadata: Hashable, Codable, Sendable {
     public var timeToLive: Duration?
 
     /// Creates the `task` member of a request.
+    ///
+    /// - Parameter timeToLive: See ``timeToLive``.
     public init(timeToLive: Duration? = nil) {
         self.timeToLive = timeToLive
     }
@@ -176,6 +178,19 @@ public struct TaskSnapshot: Hashable, Sendable {
     @EqualityIgnored var generation: TaskGeneration
 
     /// Creates a task in its 2026-07-28 form.
+    ///
+    /// - Parameters:
+    ///   - taskID: See ``taskID``.
+    ///   - status: See ``status``.
+    ///   - createdAt: See ``createdAt``.
+    ///   - statusMessage: See ``statusMessage``.
+    ///   - lastUpdatedAt: See ``lastUpdatedAt``. Defaults to `createdAt`.
+    ///   - timeToLive: See ``timeToLive``.
+    ///   - pollInterval: See ``pollInterval``.
+    ///   - inputRequests: See ``inputRequests``.
+    ///   - result: See ``result``.
+    ///   - error: See ``error``.
+    ///   - meta: See ``meta``.
     public init(
         taskID: String,
         status: TaskStatus,
@@ -204,6 +219,8 @@ public struct TaskSnapshot: Hashable, Sendable {
     }
 
     /// ``result`` as a tool call result; `nil` when absent or of another shape.
+    ///
+    /// - Complexity: Decodes ``result`` through JSON into `CallTool.Result` on each read.
     public var callToolResult: CallTool.Result? {
         try? decodedCallToolResult()
     }
@@ -319,6 +336,8 @@ public enum GetTask: Method {
         public var taskID: String
 
         /// Creates the parameters of a `tasks/get` request.
+        ///
+        /// - Parameter taskID: See ``taskID``.
         public init(taskID: String) {
             self.taskID = taskID
         }
@@ -347,6 +366,10 @@ public enum UpdateTask: Method {
         public var inputResponses: [String: InputResponse]
 
         /// Creates the parameters of a `tasks/update` request.
+        ///
+        /// - Parameters:
+        ///   - taskID: See ``taskID``.
+        ///   - inputResponses: See ``inputResponses``.
         public init(taskID: String, inputResponses: [String: InputResponse]) {
             self.taskID = taskID
             self.inputResponses = inputResponses
@@ -380,6 +403,8 @@ public enum CancelTask: Method {
         public var taskID: String
 
         /// Creates the parameters of a `tasks/cancel` request.
+        ///
+        /// - Parameter taskID: See ``taskID``.
         public init(taskID: String) {
             self.taskID = taskID
         }
@@ -396,6 +421,8 @@ public enum CancelTask: Method {
         public var task: TaskSnapshot?
 
         /// Creates the result of a `tasks/cancel` request.
+        ///
+        /// - Parameter task: See ``task``.
         public init(task: TaskSnapshot? = nil) {
             self.task = task
         }
@@ -434,6 +461,8 @@ public enum GetTaskPayload: Method {
         public var taskID: String
 
         /// Creates the parameters of a `tasks/result` request.
+        ///
+        /// - Parameter taskID: See ``taskID``.
         public init(taskID: String) {
             self.taskID = taskID
         }
@@ -461,6 +490,8 @@ public enum ListTasks: Method {
         }
 
         /// Creates the parameters of a request for the page at `cursor`.
+        ///
+        /// - Parameter cursor: See ``cursor``.
         public init(cursor: String) {
             self.cursor = cursor
         }
@@ -476,6 +507,11 @@ public enum ListTasks: Method {
         public var meta: Metadata?
 
         /// Creates the result of a `tasks/list` request.
+        ///
+        /// - Parameters:
+        ///   - tasks: See ``tasks``.
+        ///   - nextCursor: See ``nextCursor``.
+        ///   - meta: See ``meta``.
         public init(tasks: [TaskSnapshot], nextCursor: String? = nil, meta: Metadata? = nil) {
             self.tasks = tasks
             self.nextCursor = nextCursor

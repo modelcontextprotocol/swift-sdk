@@ -26,13 +26,22 @@ public struct HTTPStatusError: LocalizedError, Hashable, Sendable {
     public let isSessionExpired: Bool
 
     /// Creates an HTTP status error.
+    ///
+    /// - Parameters:
+    ///   - statusCode: The HTTP status code of the reply.
+    ///   - headers: The response headers as received.
+    ///   - isSessionExpired: Whether the server ended the session with a `404` for a request
+    ///     that carried `Mcp-Session-Id`.
     public init(statusCode: Int, headers: [String: String] = [:], isSessionExpired: Bool = false) {
         self.statusCode = statusCode
         self.headers = headers
         self.isSessionExpired = isSessionExpired
     }
 
-    /// The value of the header `name`, compared case-insensitively.
+    /// Looks up a header value case-insensitively.
+    ///
+    /// - Parameter name: The header field name to look up.
+    /// - Returns: The matching header value, or `nil` if the header is absent.
     public func value(forHeader name: String) -> String? {
         headers.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
     }
@@ -68,6 +77,8 @@ extension HTTPStatusError: CustomDebugStringConvertible {
     /// The status code, ``isSessionExpired`` and the names of the headers.
     /// Header values, such as `Set-Cookie` or `WWW-Authenticate`, are left
     /// out, so the error can be logged; read them from ``headers``.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``headers``.
     public var debugDescription: String {
         let names = headers.keys.sorted { $0.lowercased() < $1.lowercased() }
         return

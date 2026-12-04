@@ -37,6 +37,7 @@ public struct OAuthConfiguration: Sendable {
             self.rawValue = rawValue
         }
 
+        /// The `grant_type` string.
         public var description: String { rawValue }
 
         /// OAuth 2.1 authorization_code flow with PKCE (RFC 6749 §4.1).
@@ -84,17 +85,30 @@ public struct OAuthConfiguration: Sendable {
             self.method = method
         }
 
-        /// `client_secret_basic` authentication using the Authorization header (RFC 6749 §2.3.1).
+        /// Creates `client_secret_basic` authentication using the `Authorization` header (RFC 6749 §2.3.1).
+        ///
+        /// - Parameters:
+        ///   - clientID: The OAuth client identifier.
+        ///   - clientSecret: The OAuth client secret.
+        /// - Returns: A token endpoint authentication using HTTP Basic credentials.
         public static func clientSecretBasic(clientID: String, clientSecret: String) -> Self {
             Self(clientID: clientID, method: .clientSecretBasic(clientSecret: clientSecret))
         }
 
-        /// `client_secret_post` authentication using form parameters (RFC 6749 §2.3.1).
+        /// Creates `client_secret_post` authentication using form parameters (RFC 6749 §2.3.1).
+        ///
+        /// - Parameters:
+        ///   - clientID: The OAuth client identifier.
+        ///   - clientSecret: The OAuth client secret.
+        /// - Returns: A token endpoint authentication that sends credentials in the request body.
         public static func clientSecretPost(clientID: String, clientSecret: String) -> Self {
             Self(clientID: clientID, method: .clientSecretPost(clientSecret: clientSecret))
         }
 
-        /// Pre-registered public client authentication (`token_endpoint_auth_method=none`).
+        /// Creates pre-registered public client authentication (`token_endpoint_auth_method=none`).
+        ///
+        /// - Parameter clientID: The pre-registered OAuth client identifier.
+        /// - Returns: A public client token endpoint authentication.
         public static func publicClient(clientID: String) -> Self {
             Self(clientID: clientID, method: .publicClient)
         }
@@ -104,12 +118,20 @@ public struct OAuthConfiguration: Sendable {
             Self(clientID: "", method: .dynamicRegistration)
         }
 
-        /// Public client identified by a Client ID Metadata Document URL (SEP-991).
+        /// Creates public client authentication identified by a Client ID Metadata Document URL (SEP-991).
+        ///
+        /// - Parameter url: The HTTPS URL of the client's metadata document.
+        /// - Returns: A token endpoint authentication using `url` as the client identifier.
         public static func clientIDMetadataDocument(_ url: URL) -> Self {
             Self(clientID: url.absoluteString, method: .clientIDMetadataDocument(url))
         }
 
-        /// `private_key_jwt` authentication using a custom ``OAuthConfiguration/ClientAssertionProvider`` (RFC 7523 §2.2).
+        /// Creates `private_key_jwt` authentication using a custom ``OAuthConfiguration/ClientAssertionProvider`` (RFC 7523 §2.2).
+        ///
+        /// - Parameters:
+        ///   - clientID: The OAuth client identifier.
+        ///   - assertionProvider: A closure that produces a signed JWT client assertion for each token request.
+        /// - Returns: A `private_key_jwt` token endpoint authentication.
         public static func privateKeyJWT(
             clientID: String,
             assertionProvider: @escaping ClientAssertionProvider
@@ -117,7 +139,7 @@ public struct OAuthConfiguration: Sendable {
             Self(clientID: clientID, method: .privateKeyJWT(assertionProvider))
         }
 
-        /// `private_key_jwt` authentication signed with an ES256 ``OAuthSigningKey`` (RFC 7523 §3).
+        /// Creates `private_key_jwt` authentication signed with an ES256 ``OAuthSigningKey`` (RFC 7523 §3).
         ///
         /// The built-in signer sets `iss` and `sub` to `clientID`, `aud` to the authorization
         /// server's issuer identifier when known (falling back to the token endpoint URL when
@@ -129,6 +151,7 @@ public struct OAuthConfiguration: Sendable {
         ///   - privateKey: A P-256 signing key (for example `P256.Signing.PrivateKey` or
         ///     `SecureEnclave.P256.Signing.PrivateKey` on Apple platforms).
         ///   - lifetime: Lifetime of each signed assertion. Defaults to 300 seconds; must be greater than `.zero`.
+        /// - Returns: A `private_key_jwt` token endpoint authentication backed by `privateKey`.
         public static func privateKeyJWT(
             clientID: String,
             privateKey: some OAuthSigningKey,
@@ -245,8 +268,15 @@ public struct OAuthConfiguration: Sendable {
             }
         }
 
-        /// Whether both use the same method, client ID and secret. Two `private_key_jwt`
-        /// values with the same client ID are equal: closures cannot be compared.
+        /// Returns whether two authentication values use the same method, client ID, and secret.
+        ///
+        /// Two `private_key_jwt` values with the same client ID are equal because closures cannot
+        /// be compared.
+        ///
+        /// - Parameters:
+        ///   - lhs: A token endpoint authentication value to compare.
+        ///   - rhs: Another token endpoint authentication value to compare.
+        /// - Returns: `true` if `lhs` and `rhs` represent the same authentication method and credentials.
         public static func == (lhs: Self, rhs: Self) -> Bool {
             guard lhs.clientID == rhs.clientID else { return false }
             switch (lhs.method, rhs.method) {
@@ -278,6 +308,11 @@ public struct OAuthConfiguration: Sendable {
         public let issuer: String?
 
         /// Creates a client assertion context.
+        ///
+        /// - Parameters:
+        ///   - clientID: The OAuth client identifier (`iss` and `sub`).
+        ///   - tokenEndpoint: The token endpoint URL the assertion is sent to.
+        ///   - issuer: The authorization server's issuer identifier (`aud`), or `nil` when configured without discovery.
         public init(clientID: String, tokenEndpoint: URL, issuer: String?) {
             self.clientID = clientID
             self.tokenEndpoint = tokenEndpoint
@@ -405,7 +440,15 @@ public struct OAuthConfiguration: Sendable {
         /// resource, so the first request after a launch finds its token.
         public let resource: URL?
 
-        /// Creates endpoint overrides. A `nil` value is not overridden.
+        /// Creates endpoint overrides for OAuth discovery.
+        ///
+        /// A `nil` parameter leaves the corresponding endpoint to automatic discovery.
+        ///
+        /// - Parameters:
+        ///   - protectedResourceMetadataURL: Override for the protected resource metadata URL, or `nil`.
+        ///   - authorizationServer: Override for the authorization server issuer URL, or `nil`.
+        ///   - tokenEndpoint: Override for the token endpoint URL, or `nil`.
+        ///   - resource: Override for the RFC 8707 resource indicator URL, or `nil`.
         public init(
             protectedResourceMetadataURL: URL? = nil,
             authorizationServer: URL? = nil,
@@ -474,6 +517,18 @@ public struct OAuthConfiguration: Sendable {
         public var challengedScope: String? { fatalError() }
 
         /// Creates an access token provider context.
+        ///
+        /// - Parameters:
+        ///   - statusCode: The HTTP status code that triggered authorization (`401`, `403`, or `0` for proactive refresh).
+        ///   - endpoint: The target MCP endpoint URL.
+        ///   - resource: The canonical RFC 8707 resource URI for token audience binding.
+        ///   - authorizationServer: The selected authorization server issuer URL, if discovered.
+        ///   - authorizationEndpoint: The authorization endpoint from server metadata, if available.
+        ///   - tokenEndpoint: The token endpoint from server metadata or configuration override, if available.
+        ///   - registrationEndpoint: The dynamic registration endpoint from server metadata, if available.
+        ///   - challengedScopes: The scopes from the latest challenge header's `scope` parameter, if present.
+        ///   - scopesSupported: The `scopes_supported` values from protected resource metadata, if present.
+        ///   - requestedScopes: The scope set selected by the SDK for the pending authorization attempt, if any.
         public init(
             statusCode: Int,
             endpoint: URL,
@@ -528,6 +583,12 @@ public struct OAuthConfiguration: Sendable {
         public let requestedScopes: Set<String>?
 
         /// Creates an assertion context.
+        ///
+        /// - Parameters:
+        ///   - audience: The issuer identifier of the authorization server.
+        ///   - resource: The canonical RFC 8707 resource URI of the MCP server.
+        ///   - tokenEndpoint: The token endpoint URL the assertion is sent to.
+        ///   - requestedScopes: The scopes requested for the token, if any.
         public init(audience: String, resource: URL, tokenEndpoint: URL, requestedScopes: Set<String>?) {
             self.audience = audience
             self.resource = resource
@@ -645,12 +706,13 @@ public struct OAuthConfiguration: Sendable {
 
     // MARK: - Grant Factories
 
-    /// The authorization code grant with PKCE (RFC 6749 §4.1): the user signs in through `delegate`.
+    /// Creates a configuration for the authorization code grant with PKCE (RFC 6749 §4.1), where the user signs in through `delegate`.
     ///
     /// - Parameters:
     ///   - authentication: How the client authenticates to the token endpoint.
     ///   - redirectURI: Redirect URI registered for this client.
     ///   - delegate: Delegate that presents the authorization URL to the user and returns the callback URL.
+    /// - Returns: An ``OAuthConfiguration`` configured for the authorization code grant.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#authorization-flow-steps
     public static func authorizationCode(
         authentication: TokenEndpointAuthentication,
@@ -665,9 +727,10 @@ public struct OAuthConfiguration: Sendable {
         )
     }
 
-    /// The client credentials grant (RFC 6749 §4.4), for a client acting on its own behalf.
+    /// Creates a configuration for the client credentials grant (RFC 6749 §4.4), for a client acting on its own behalf.
     ///
     /// - Parameter authentication: How the client authenticates to the token endpoint.
+    /// - Returns: An ``OAuthConfiguration`` configured for the client credentials grant.
     /// - SeeAlso: https://modelcontextprotocol.io/extensions/auth/oauth-client-credentials
     public static func clientCredentials(
         authentication: TokenEndpointAuthentication
@@ -678,11 +741,12 @@ public struct OAuthConfiguration: Sendable {
         )
     }
 
-    /// The JWT bearer grant (RFC 7523): the token request presents `assertionProvider`'s JWT.
+    /// Creates a configuration for the JWT bearer grant (RFC 7523), presenting `assertionProvider`'s JWT at the token endpoint.
     ///
     /// - Parameters:
     ///   - assertionProvider: Returns a fresh JWT assertion for each token request.
     ///   - authentication: How the client authenticates to the token endpoint. Defaults to ``TokenEndpointAuthentication/dynamicRegistration`` (no client credentials sent; the jwt-bearer grant performs no dynamic registration).
+    /// - Returns: An ``OAuthConfiguration`` configured for the JWT bearer grant.
     public static func jwtBearer(
         assertionProvider: @escaping AssertionProvider,
         authentication: TokenEndpointAuthentication = .dynamicRegistration
@@ -762,6 +826,8 @@ public protocol OAuthAuthorizationDelegate: Sendable {
     /// - Parameters:
     ///   - url: The full authorization request URL to present to the user.
     ///   - redirectURI: The redirect URI the authorization server will redirect back to.
+    /// - Returns: The callback redirect URL containing the authorization code and `state` query parameters.
+    /// - Throws: An error if the user cancels authorization or the interactive flow fails.
     func presentAuthorizationURL(_ url: URL, redirectURI: URL) async throws -> URL
 }
 

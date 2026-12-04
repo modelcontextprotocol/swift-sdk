@@ -23,6 +23,14 @@ public struct Implementation: Hashable, Codable, Sendable {
     }
 
     /// Creates implementation information.
+    ///
+    /// - Parameters:
+    ///   - name: See ``name``.
+    ///   - version: See ``version``.
+    ///   - title: See ``title``.
+    ///   - description: See ``description``.
+    ///   - websiteURL: See ``websiteURL``.
+    ///   - icons: See ``icons``.
     public init(
         name: String,
         version: String,

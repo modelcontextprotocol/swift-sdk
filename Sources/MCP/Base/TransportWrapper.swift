@@ -43,6 +43,8 @@ extension TransportWrapper {
     public nonisolated var logger: Logger { wrapped.logger }
 
     /// Forwards to ``wrapped``.
+    ///
+    /// - Throws: What ``Transport/connect()`` on ``wrapped`` throws.
     public func connect() async throws {
         try await wrapped.connect()
     }
@@ -53,32 +55,50 @@ extension TransportWrapper {
     }
 
     /// Forwards to ``wrapped``.
+    ///
+    /// - Parameters:
+    ///   - data: The encoded message, without framing.
+    ///   - options: The send options forwarded to ``wrapped``.
+    /// - Throws: What ``Transport/send(_:options:)`` on ``wrapped`` throws.
     public func send(_ data: Data, options: TransportSendOptions) async throws {
         try await wrapped.send(data, options: options)
     }
 
     /// Forwards to ``wrapped``.
+    ///
+    /// - Returns: The message stream returned by ``wrapped``.
     public func receive() async -> AsyncThrowingStream<Data, Swift.Error> {
         await wrapped.receive()
     }
 
     /// Forwards to ``wrapped``.
+    ///
+    /// - Parameter version: The negotiated protocol version.
     public func didNegotiate(protocolVersion version: String) async {
         await wrapped.didNegotiate(protocolVersion: version)
     }
 
     /// Forwards to ``wrapped``.
+    ///
+    /// - Parameter id: The JSON-RPC ID of the request to abandon.
+    /// - Returns: The result from ``Transport/abandonRequest(_:)`` on ``wrapped``.
     @discardableResult
     public func abandonRequest(_ id: ID) async -> Bool {
         await wrapped.abandonRequest(id)
     }
 
     /// Forwards to ``wrapped``.
+    ///
+    /// - Parameter id: The JSON-RPC ID of the request.
+    /// - Returns: The instant returned by ``Transport/authorizationEnd(of:)`` on ``wrapped``,
+    ///   or `nil`.
     public func authorizationEnd(of id: ID) async -> ContinuousClock.Instant? {
         await wrapped.authorizationEnd(of: id)
     }
 
     /// Forwards to ``wrapped``.
+    ///
+    /// - Parameter versions: The server's supported protocol versions, newest first.
     public func prepare(servingProtocolVersions versions: [String]) async {
         await wrapped.prepare(servingProtocolVersions: versions)
     }
@@ -87,6 +107,10 @@ extension TransportWrapper {
     public nonisolated var isSessionless: Bool { wrapped.isSessionless }
 
     /// Forwards to ``wrapped``.
+    ///
+    /// - Parameter id: The JSON-RPC ID of the received request.
+    /// - Returns: The HTTP request returned by ``Transport/httpRequest(for:)`` on ``wrapped``,
+    ///   or `nil`.
     public func httpRequest(for id: ID) async -> HTTPRequest? {
         await wrapped.httpRequest(for: id)
     }

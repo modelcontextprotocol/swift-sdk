@@ -27,12 +27,18 @@ extension Metadata {
     }
 
     /// `io.modelcontextprotocol/clientCapabilities`; `nil` when absent or invalid.
+    ///
+    /// - Complexity: Decodes ``Client/Capabilities`` from ``fields`` through JSON on
+    ///   each read, and encodes on each write.
     public var clientCapabilities: Client.Capabilities? {
         get { decodeField(MetaKey.clientCapabilities) }
         set { encodeField(newValue, MetaKey.clientCapabilities) }
     }
 
     /// `io.modelcontextprotocol/clientInfo`; `nil` when absent or invalid.
+    ///
+    /// - Complexity: Decodes ``Implementation`` from ``fields`` through JSON on
+    ///   each read, and encodes on each write.
     public var clientInfo: Implementation? {
         get { decodeField(MetaKey.clientInfo) }
         set { encodeField(newValue, MetaKey.clientInfo) }
@@ -49,6 +55,9 @@ extension Metadata {
     }
 
     /// `io.modelcontextprotocol/serverInfo`; `nil` when absent or invalid.
+    ///
+    /// - Complexity: Decodes ``Implementation`` from ``fields`` through JSON on
+    ///   each read, and encodes on each write.
     public var serverInfo: Implementation? {
         get { decodeField(MetaKey.serverInfo) }
         set { encodeField(newValue, MetaKey.serverInfo) }

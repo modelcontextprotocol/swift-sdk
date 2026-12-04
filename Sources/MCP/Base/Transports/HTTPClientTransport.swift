@@ -215,7 +215,7 @@ public actor HTTPClientTransport: Transport {
         return configuration
     }
 
-    /// Creates a new HTTP transport client with the specified endpoint
+    /// Creates a new HTTP transport client with the specified endpoint.
     ///
     /// - Parameters:
     ///   - endpoint: The server URL to connect to
@@ -1129,6 +1129,8 @@ public actor HTTPClientTransport: Transport {
     ///
     /// Every call returns the same stream; iterate it from one task only. It
     /// finishes at ``disconnect()``.
+    ///
+    /// - Returns: A stream yielding incoming JSON-RPC message payloads from the server.
     public func receive() -> AsyncThrowingStream<Data, Swift.Error> {
         return messageStream
     }

@@ -54,7 +54,7 @@ public struct HTTPAuthorizationChallenge: Hashable, Sendable {
         self.sentAuthorization = sentAuthorization
     }
 
-    /// The value of the header `name`, compared case-insensitively.
+    /// Returns the value of the header `name`, compared case-insensitively.
     ///
     /// - Parameter name: The header name, such as `WWW-Authenticate`.
     /// - Returns: The header's value, or `nil` when the response has none.

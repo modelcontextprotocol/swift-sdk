@@ -741,14 +741,14 @@ import Logging
 
         // MARK: - Sending
 
-        /// Sends data through the network connection
+        /// Sends data through the network connection.
         ///
         /// This sends a JSON-RPC message through the NWConnection, adding a newline
         /// delimiter to mark the end of the message. A failed send doesn't reconnect: the
         /// receive loop sees the same loss.
         ///
         /// - Parameters:
-        ///   - message: The JSON-RPC message to send
+        ///   - message: The JSON-RPC message to send.
         ///   - options: Ignored: the connection has no streams per request and no headers.
         /// - Throws: ``MCPError/connectionClosed`` after ``disconnect()`` or once the
         ///   connection ended; ``MCPError/notConnected`` before ``connect()`` returns, and
@@ -792,7 +792,7 @@ import Logging
 
         // MARK: - Receiving
 
-        /// Receives data in an async sequence
+        /// Receives data in an async sequence.
         ///
         /// This returns an AsyncThrowingStream that emits Data objects representing
         /// each JSON-RPC message received from the network connection. Every call returns
@@ -803,7 +803,7 @@ import Logging
         /// `maximumMessageLength`, and with `MCPError.transportError` when the connection fails
         /// and reconnection is off or doesn't succeed.
         ///
-        /// - Returns: An AsyncThrowingStream of Data objects
+        /// - Returns: An `AsyncThrowingStream` of `Data` objects.
         public func receive() -> AsyncThrowingStream<Data, Swift.Error> {
             return messageStream
         }

@@ -31,6 +31,11 @@ public struct Root: Hashable, Codable, Sendable {
     }
 
     /// Creates a root.
+    ///
+    /// - Parameters:
+    ///   - uri: The root URI (must use the `file://` scheme).
+    ///   - name: An optional human-readable name for the root.
+    ///   - meta: Optional metadata for the root.
     public init(
         uri: String,
         name: String? = nil,
@@ -90,6 +95,10 @@ public enum ListRoots: Method {
         }
 
         /// Creates a `roots/list` result.
+        ///
+        /// - Parameters:
+        ///   - roots: The roots the client exposes.
+        ///   - meta: Optional metadata about this result.
         public init(
             roots: [Root],
             meta: Metadata? = nil

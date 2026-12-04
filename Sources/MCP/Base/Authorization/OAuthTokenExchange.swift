@@ -28,11 +28,15 @@ public enum OAuthTokenExchange {
         public let rawValue: String
 
         /// Creates a token type from its URI.
+        ///
+        /// - Parameter rawValue: The token type URI.
         public init(rawValue: String) {
             self.rawValue = rawValue
         }
 
         /// Creates a token type from a string literal.
+        ///
+        /// - Parameter value: The token type URI.
         public init(stringLiteral value: String) {
             self.rawValue = value
         }
@@ -71,6 +75,14 @@ public enum OAuthTokenExchange {
         public var scopes: Set<String>?
 
         /// Creates a token exchange request.
+        ///
+        /// - Parameters:
+        ///   - subjectToken: The security token to exchange, such as an ID token.
+        ///   - subjectTokenType: The ``OAuthTokenExchange/TokenType`` of `subjectToken`.
+        ///   - requestedTokenType: The ``OAuthTokenExchange/TokenType`` of the token to issue.
+        ///   - audience: The target audience for the issued token (for an ID-JAG, the MCP authorization server's issuer), if any.
+        ///   - resource: The RFC 8707 target resource URL for the issued token, if any.
+        ///   - scopes: The scopes to request for the issued token, if any.
         public init(
             subjectToken: String,
             subjectTokenType: TokenType,
@@ -114,6 +126,10 @@ public enum OAuthTokenExchange {
             case refreshToken = "refresh_token"
         }
 
+        /// Decodes a token exchange response.
+        ///
+        /// - Parameter decoder: The decoder to read data from.
+        /// - Throws: `DecodingError` if `access_token` is missing or any field has an invalid type.
         public init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             accessToken = try container.decode(String.self, forKey: .accessToken)
@@ -226,11 +242,16 @@ public enum OAuthTokenExchange {
     }
 
     /// Discovers the token endpoint of `issuer` from its authorization server
-    /// metadata (RFC 8414) or OpenID configuration. The metadata's `issuer`
-    /// must match. The endpoint it names must be `https`, may be on a loopback
-    /// host only when `issuer` is, and never on a private IP literal (host names
-    /// are not resolved).
+    /// metadata (RFC 8414) or OpenID configuration.
     ///
+    /// The metadata's `issuer` must match. The endpoint it names must be `https`,
+    /// may be on a loopback host only when `issuer` is, and never on a private IP
+    /// literal (host names are not resolved).
+    ///
+    /// - Parameters:
+    ///   - issuer: The authorization server or identity provider issuer URL.
+    ///   - session: The `URLSession` used for metadata discovery requests. Defaults to `.shared`.
+    /// - Returns: The validated token endpoint URL from the server's metadata.
     /// - Throws: ``OAuthAuthorizationError/invalidResourceURI`` when `issuer` is not an
     ///   absolute URL with a host, or has a fragment, and
     ///   ``OAuthAuthorizationError/insecureAuthorizationServerEndpoint``
@@ -299,7 +320,11 @@ extension OAuthConfiguration {
         /// Accepts loopback `http` endpoints (local tests).
         package var allowsLoopbackHTTP = false
 
-        /// Creates an identity provider description.
+        /// Creates an enterprise identity provider description.
+        ///
+        /// - Parameters:
+        ///   - endpoint: The identity provider's token endpoint or issuer URL for discovery.
+        ///   - authentication: How the client authenticates to the identity provider's token endpoint.
         public init(endpoint: Endpoint, authentication: TokenEndpointAuthentication) {
             self.endpoint = endpoint
             self.authentication = authentication
@@ -310,7 +335,7 @@ extension OAuthConfiguration {
     /// application obtains it by signing the user in at the identity provider.
     public typealias IDTokenProvider = @Sendable (_ session: URLSession) async throws -> String
 
-    /// A configuration for enterprise-managed authorization (SEP-990).
+    /// Creates a configuration for enterprise-managed authorization (SEP-990).
     ///
     /// For each token request the authorizer:
     /// 1. asks `idTokenProvider` for the user's ID token;
@@ -336,6 +361,8 @@ extension OAuthConfiguration {
     ///   - additionalTokenRequestParameters: Extra form fields for the jwt-bearer request.
     ///   - allowsDiscoveredAuthorizationServer: With `authorizationServer: nil`, lets the
     ///     MCP server's metadata choose the authorization server. Off by default.
+    /// - Returns: An ``OAuthConfiguration`` using the ``OAuthConfiguration/GrantType/jwtBearer``
+    ///   grant backed by RFC 8693 token exchange at `identityProvider`.
     /// - SeeAlso: https://modelcontextprotocol.io/extensions/auth/enterprise-managed-authorization
     /// - SeeAlso: [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693.html)
     /// - SeeAlso: [RFC 7523](https://www.rfc-editor.org/rfc/rfc7523.html)

@@ -59,7 +59,11 @@ public struct ServerCardResponder: HTTPRequestValidator {
         cacheControl = "public, max-age=\(maxAgeSeconds)"
     }
 
-    /// The response to a request for the card's path, or `nil` for another path.
+    /// Returns the HTTP response for a request targeting the card's path.
+    ///
+    /// - Parameter request: The incoming HTTP request.
+    /// - Returns: The server card, `304 Not Modified`, CORS preflight, or `405 Method Not Allowed`
+    ///   response when `request.path` matches ``path``; otherwise `nil`.
     public func response(to request: HTTPRequest) -> HTTPResponse? {
         guard request.path == path else { return nil }
         let cors = [
@@ -90,7 +94,12 @@ public struct ServerCardResponder: HTTPRequestValidator {
         }
     }
 
-    /// Returns ``response(to:)``.
+    /// Responds to requests targeting ``path`` by delegating to ``response(to:)``.
+    ///
+    /// - Parameters:
+    ///   - request: The incoming HTTP request.
+    ///   - context: The transport's state the request is validated against.
+    /// - Returns: The response from ``response(to:)``, or `nil` for another path.
     public func validate(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
         response(to: request)
     }

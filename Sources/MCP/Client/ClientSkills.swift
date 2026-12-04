@@ -62,7 +62,12 @@ public struct SkillVerificationError: Swift.Error, Hashable, Sendable, CustomStr
     /// What happened.
     public let message: String
 
-    /// Creates the error.
+    /// Creates a skill verification error.
+    ///
+    /// - Parameters:
+    ///   - reason: Why verification failed.
+    ///   - uri: The URI of the file or skill concerned.
+    ///   - message: A human-readable description of the failure.
     public init(_ reason: Reason, uri: String, message: String) {
         self.reason = reason
         self.uri = uri
@@ -76,6 +81,8 @@ extension Skill {
     /// A SHA-256 over the entry's files and digests, for binding an approval
     /// to the content approved: it changes when any file does. `nil` when
     /// `resources` is not a manifest.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of files in the manifest.
     public var manifestFingerprint: String? {
         guard case .manifest(let files) = resources else { return nil }
         let lines = files.map { "\($0.uri)\u{0}\($0.digest)\n" }.sorted().joined()
@@ -91,6 +98,10 @@ public struct SkillDirectoryContents: Hashable, Sendable {
     public var directories: [String]
 
     /// Creates directory contents from direct child files and subdirectory names.
+    ///
+    /// - Parameters:
+    ///   - files: The files directly in the directory, in manifest order.
+    ///   - directories: The names of the directory's direct subdirectories.
     public init(files: [SkillResource] = [], directories: [String] = []) {
         self.files = files
         self.directories = directories
@@ -130,12 +141,17 @@ public actor LoadedSkill {
         return nil
     }
 
-    /// The URI of `path`, relative to the skill's root (`references/FORMS.md`):
-    /// the URI the entry lists for it, when it lists the file.
+    /// Resolves `path`, relative to the skill's root (`references/FORMS.md`),
+    /// to its resource URI.
     ///
+    /// Returns the URI the entry lists for the file when it is listed in the
+    /// manifest, or resolves the path against ``rootURI`` otherwise.
+    ///
+    /// - Parameter path: A path relative to the skill's root directory.
+    /// - Returns: The resolved resource URI.
     /// - Throws: ``SkillVerificationError`` with
-    ///   ``SkillVerificationError/Reason/unlistedFile`` for a path that leaves
-    ///   the skill.
+    ///   ``SkillVerificationError/Reason/unlistedFile`` when `path` escapes
+    ///   the skill's root or names the root itself.
     public nonisolated func uri(of path: String) throws -> String {
         let components = try Self.components(of: path)
         guard !components.isEmpty else {
@@ -179,15 +195,28 @@ public actor LoadedSkill {
     /// Reads the file at `path`, relative to the skill's root, and verifies
     /// it against the entry.
     ///
-    /// - Throws: ``SkillVerificationError``, for a file the entry does not
-    ///   list (without reading it) or content that does not match; or the
-    ///   error of the read.
+    /// - Parameter path: A path relative to the skill's root directory.
+    /// - Returns: The verified bytes of the file.
+    /// - Throws: ``SkillVerificationError`` when `path` escapes the skill,
+    ///   names a file the entry does not list (without reading it), fails
+    ///   verification, or exceeds ``Skill/maximumTotalByteCount`` for a
+    ///   dynamic skill; or any ``MCPError``, transport, or cancellation error
+    ///   from reading the resource.
     public func read(path: String) async throws -> Data {
         try await read(uri: uri(of: path))
     }
 
-    /// Reads the file at `uri`, which must be one of the skill's, and
-    /// verifies it against the entry.
+    /// Reads the file at `uri`, which must belong to the skill, and verifies
+    /// it against the entry.
+    ///
+    /// - Parameter uri: The resource URI of the file to read.
+    /// - Returns: The verified bytes of the file.
+    /// - Throws: ``SkillVerificationError`` when `uri` is not listed in the
+    ///   manifest (or is outside ``rootURI`` for a dynamic skill), fails size
+    ///   or digest verification, exceeds ``Skill/maximumTotalByteCount`` for a
+    ///   dynamic skill, or the entry has invalid resources; or any
+    ///   ``MCPError``, transport, or cancellation error from reading the
+    ///   resource.
     public func read(uri: String) async throws -> Data {
         switch skill.resources {
         case .manifest(let files):
@@ -213,9 +242,18 @@ public actor LoadedSkill {
         }
     }
 
-    /// The direct children of the directory at `path` (empty, `.` or `/` for
-    /// the root), from the entry: files as their entries in manifest order,
-    /// subdirectories by name sorted lexicographically.
+    /// Lists the direct children of the directory at `path` from the skill's
+    /// manifest.
+    ///
+    /// Pass an empty string, `.`, or `/` for the skill's root directory.
+    /// Returns an empty listing for a dynamic skill.
+    ///
+    /// - Parameter path: A directory path relative to the skill's root.
+    /// - Returns: The direct child files in manifest order and direct
+    ///   subdirectory names sorted lexicographically.
+    /// - Throws: ``SkillVerificationError`` with
+    ///   ``SkillVerificationError/Reason/unlistedFile`` when `path` escapes
+    ///   the skill's root.
     public nonisolated func contents(ofDirectory path: String = "") throws -> SkillDirectoryContents {
         guard let files else { return SkillDirectoryContents() }
         let components = try Self.components(of: path)
@@ -238,17 +276,25 @@ public actor LoadedSkill {
 extension Client {
     /// How ``loadSkill(_:options:)`` treats a skill.
     public struct SkillLoadingOptions: Hashable, Sendable {
-        /// Load skills whose `resources` is `dynamic`, which have no digests:
-        /// their content cannot be verified or bound to an approval.
+        /// Whether to load skills whose `resources` is `dynamic`, which have no
+        /// digests so their content cannot be verified or bound to an approval.
         public var allowsDynamic: Bool
-        /// Also accept frontmatter that matches the entry when read as YAML
-        /// 1.1, as from a server that used PyYAML (`yes` for `true`).
+        /// Whether to also accept frontmatter that matches the entry when read
+        /// as YAML 1.1, as from a server that used PyYAML (`yes` for `true`).
         public var acceptsYAML11Frontmatter: Bool
-        /// Refuse skills of more than 512 files or 16 MiB, which hosts need
-        /// not accept.
+        /// Whether to refuse skills of more than 512 files or 16 MiB, which
+        /// hosts need not accept.
         public var enforcesLimits: Bool
 
-        /// Creates the options.
+        /// Creates skill-loading options.
+        ///
+        /// - Parameters:
+        ///   - allowsDynamic: Whether to allow skills with `dynamic` resources;
+        ///     defaults to `false`.
+        ///   - acceptsYAML11Frontmatter: Whether to also accept YAML 1.1
+        ///     frontmatter; defaults to `false`.
+        ///   - enforcesLimits: Whether to enforce the 512-file and 16 MiB size
+        ///     limits; defaults to `true`.
         public init(allowsDynamic: Bool = false, acceptsYAML11Frontmatter: Bool = false, enforcesLimits: Bool = true) {
             self.allowsDynamic = allowsDynamic
             self.acceptsYAML11Frontmatter = acceptsYAML11Frontmatter
@@ -263,21 +309,33 @@ extension Client {
         return settings
     }
 
-    /// Lists one page of the server's skills (`skills/list`). The listing may
-    /// be empty or partial: a skill that is not listed can still be loaded by
-    /// URI.
+    /// Lists one page of the server's skills (`skills/list`).
     ///
-    /// - Throws: -32601, without a request, when the server does not declare
-    ///   the skills extension.
+    /// The listing may be empty or partial: a skill that is not listed can
+    /// still be loaded by URI.
+    ///
+    /// - Parameter cursor: The pagination cursor from a previous result's
+    ///   `nextCursor`, or `nil` for the first page.
+    /// - Returns: One page of skills and an optional `nextCursor`.
+    /// - Throws: ``MCPError/methodNotFound(_:)`` without sending a request
+    ///   when the server does not declare the skills extension;
+    ///   ``MCPError/notConnected`` when the client is not connected; or any
+    ///   transport, cancellation, or server error.
     public func listSkills(cursor: String? = nil) async throws -> ListSkills.Result {
         _ = try requireSkills(ListSkills.name)
         return try await send(ListSkills.request(.init(cursor: cursor))).value
     }
 
-    /// Gets the entry of the skill whose `SKILL.md` is at `uri`
-    /// (`skills/get`), listed or not.
+    /// Gets the entry of the skill whose `SKILL.md` is at `uri` (`skills/get`),
+    /// listed or not.
     ///
-    /// - Throws: -32602 from the server when it serves no such skill.
+    /// - Parameter uri: The URI of the skill's `SKILL.md`.
+    /// - Returns: The server's ``Skill`` entry.
+    /// - Throws: ``MCPError/methodNotFound(_:)`` without sending a request
+    ///   when the server does not declare the skills extension;
+    ///   ``MCPError/invalidParams(_:)`` from the server when it serves no such
+    ///   skill; ``MCPError/notConnected`` when the client is not connected; or
+    ///   any transport, cancellation, or server error.
     public func getSkill(uri: String) async throws -> Skill {
         _ = try requireSkills(GetSkill.name)
         return try await send(GetSkill.request(.init(uri: uri))).value.skill
@@ -286,8 +344,15 @@ extension Client {
     /// Lists the direct children of a directory resource
     /// (`resources/directory/read`).
     ///
-    /// - Throws: -32601, without a request, when the server does not declare
-    ///   `directoryRead`.
+    /// - Parameters:
+    ///   - uri: The URI of the directory resource to read.
+    ///   - cursor: The pagination cursor from a previous result's
+    ///     `nextCursor`, or `nil` for the first page.
+    /// - Returns: One page of directory entries and an optional `nextCursor`.
+    /// - Throws: ``MCPError/methodNotFound(_:)`` without sending a request
+    ///   when the server does not declare the skills extension with
+    ///   `directoryRead`; ``MCPError/notConnected`` when the client is not
+    ///   connected; or any transport, cancellation, or server error.
     public func readResourceDirectory(uri: String, cursor: String? = nil) async throws
         -> ReadResourceDirectory.Result
     {
@@ -298,6 +363,15 @@ extension Client {
     }
 
     /// Gets the entry of the skill at `uri` and loads the skill under it.
+    ///
+    /// - Parameters:
+    ///   - uri: The URI of the skill's `SKILL.md`.
+    ///   - options: Options controlling how the skill is validated and loaded.
+    /// - Returns: The verified ``LoadedSkill``.
+    /// - Throws: Any error thrown by ``getSkill(uri:)`` or
+    ///   ``loadSkill(_:options:)``, including ``MCPError/methodNotFound(_:)``
+    ///   when the server does not declare skills and
+    ///   ``SkillVerificationError`` when verification fails.
     public func loadSkill(uri: String, options: SkillLoadingOptions = .init()) async throws -> LoadedSkill {
         try await loadSkill(try await getSkill(uri: uri), options: options)
     }
@@ -314,8 +388,13 @@ extension Client {
     /// Loading is the host's skill-loading path: deciding whether the user
     /// approves the skill, and showing where it comes from, is the host's.
     ///
-    /// - Throws: ``SkillVerificationError`` when the content is not the
-    ///   entry's or the entry cannot be loaded; the error of the read.
+    /// - Parameters:
+    ///   - skill: The skill entry to load and verify against.
+    ///   - options: Options controlling how the skill is validated and loaded.
+    /// - Returns: The verified ``LoadedSkill``.
+    /// - Throws: ``SkillVerificationError`` when the entry cannot be loaded or
+    ///   `SKILL.md` fails size, digest, or frontmatter verification; or any
+    ///   ``MCPError``, transport, or cancellation error from reading `SKILL.md`.
     public func loadSkill(_ skill: Skill, options: SkillLoadingOptions = .init()) async throws -> LoadedSkill {
         guard let rootURI = skill.rootURI, Self.isSkillRoot(rootURI) else {
             throw SkillVerificationError(

@@ -23,6 +23,14 @@ public enum DiscoverServer: Method {
         public var cacheScope: CacheScope?
 
         /// Creates a discovery result.
+        ///
+        /// - Parameters:
+        ///   - supportedVersions: See ``supportedVersions``.
+        ///   - capabilities: See ``capabilities``.
+        ///   - instructions: See ``instructions``.
+        ///   - meta: See ``meta``.
+        ///   - timeToLive: See ``timeToLive``.
+        ///   - cacheScope: See ``cacheScope``.
         public init(
             supportedVersions: [String],
             capabilities: Server.Capabilities,
@@ -66,6 +74,8 @@ public enum DiscoverServer: Method {
         }
 
         /// The server that produced the result, from `_meta`.
+        ///
+        /// - Complexity: Decodes ``Implementation`` from ``meta`` through JSON on each read.
         public var serverInfo: Implementation? { meta?.serverInfo }
     }
 }

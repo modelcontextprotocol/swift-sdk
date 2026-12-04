@@ -69,9 +69,17 @@ public struct HTTPValidationContext: Sendable {
     /// The set of protocol versions this server supports.
     public let supportedProtocolVersions: Set<String>
 
-    /// Creates a context. `supportedProtocolVersions` defaults to the
-    /// handshake revisions, which session-based transports serve; a
-    /// stateless transport passes `Version.stateless` too.
+    /// Creates a validation context.
+    ///
+    /// `supportedProtocolVersions` defaults to the handshake revisions, which
+    /// session-based transports serve; a stateless transport passes
+    /// `Version.stateless` too.
+    ///
+    /// - Parameters:
+    ///   - method: The HTTP method of the request (for example, `"GET"`, `"POST"`, or `"DELETE"`).
+    ///   - sessionID: The current session ID, or `nil` in stateless mode or before initialization.
+    ///   - isInitializeRequest: Whether the request body contains an `initialize` JSON-RPC request.
+    ///   - supportedProtocolVersions: The set of protocol versions this server supports.
     public init(
         method: String,
         sessionID: String? = nil,
@@ -134,11 +142,19 @@ public struct AcceptHeaderValidator: HTTPRequestValidator {
     public let mode: Mode
 
     /// Creates a validator for the given response mode.
+    ///
+    /// - Parameter mode: The response mode determining which media types `POST` requests must accept.
     public init(mode: Mode) {
         self.mode = mode
     }
 
-    /// Returns 406 when the `Accept` header lacks a required content type.
+    /// Validates the request's `Accept` header against the configured response mode.
+    ///
+    /// - Parameters:
+    ///   - request: The incoming HTTP request.
+    ///   - context: The transport's state the request is validated against.
+    /// - Returns: A `406 Not Acceptable` response when the `Accept` header lacks a required
+    ///   content type, or `nil` to allow the request through.
     public func validate(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
         let accept = request.value(forHeader: HTTPHeaderName.accept) ?? ""
         let acceptTypes = accept.split(separator: ",").map {
@@ -197,7 +213,13 @@ public struct ContentTypeValidator: HTTPRequestValidator {
     /// Creates a content type validator.
     public init() {}
 
-    /// Returns 415 when a POST request's media type is not `application/json`.
+    /// Validates that a `POST` request has a `Content-Type` of `application/json`.
+    ///
+    /// - Parameters:
+    ///   - request: The incoming HTTP request.
+    ///   - context: The transport's state the request is validated against.
+    /// - Returns: A `415 Unsupported Media Type` response when a `POST` request's media type
+    ///   is not `application/json`, or `nil` to allow the request through.
     public func validate(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
         guard context.method == "POST" else { return nil }
 
@@ -231,11 +253,17 @@ public struct ProtocolVersionValidator: HTTPRequestValidator {
     /// Creates a protocol version validator.
     public init() {}
 
-    /// Returns 400 with ``MCPError/unsupportedProtocolVersion(supported:requested:)``
-    /// when the header names a version outside
-    /// ``HTTPValidationContext/supportedProtocolVersions``, and 400 with
-    /// ``MCPError/headerMismatch(_:)`` when it was sent more than once and
-    /// names a revision that defines that error (2026-07-28 and later).
+    /// Validates the `MCP-Protocol-Version` header against supported protocol versions.
+    ///
+    /// - Parameters:
+    ///   - request: The incoming HTTP request.
+    ///   - context: The transport's state the request is validated against.
+    /// - Returns: A `400 Bad Request` response with
+    ///   ``MCPError/unsupportedProtocolVersion(supported:requested:)`` when the header names
+    ///   a version outside ``HTTPValidationContext/supportedProtocolVersions``; a `400 Bad Request`
+    ///   response with ``MCPError/headerMismatch(_:)`` when it was sent more than once and
+    ///   names a revision that defines that error (2026-07-28 and later); or `nil` to allow
+    ///   the request through.
     public func validate(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
         // Skip for initialization requests (version is in the body, not the header)
         guard !context.isInitializeRequest else { return nil }
@@ -289,8 +317,14 @@ public struct SessionValidator: HTTPRequestValidator {
     /// Creates a session validator.
     public init() {}
 
-    /// Returns 400 when no session exists or the header is missing, and 404
-    /// when the session ID does not match.
+    /// Validates the `Mcp-Session-Id` header against the active session.
+    ///
+    /// - Parameters:
+    ///   - request: The incoming HTTP request.
+    ///   - context: The transport's state the request is validated against.
+    /// - Returns: A `400 Bad Request` response when no session exists or the header is missing,
+    ///   a `404 Not Found` response when the session ID does not match, or `nil` to allow
+    ///   the request through.
     public func validate(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
         // Skip validation for initialization requests
         guard !context.isInitializeRequest else { return nil }
@@ -344,6 +378,10 @@ public struct OriginValidator: HTTPRequestValidator {
     private let enabled: Bool
 
     /// Creates a validator that allows the given hosts and origins.
+    ///
+    /// - Parameters:
+    ///   - allowedHosts: The allowed `Host` header values; a trailing `:*` matches any numeric port.
+    ///   - allowedOrigins: The allowed `Origin` header values; a trailing `:*` matches any numeric port.
     public init(allowedHosts: [String], allowedOrigins: [String]) {
         self.allowedHosts = allowedHosts
         self.allowedOrigins = allowedOrigins
@@ -356,9 +394,13 @@ public struct OriginValidator: HTTPRequestValidator {
         self.enabled = false
     }
 
-    /// Protection for localhost-bound servers.
+    /// Creates a validator configured for localhost-bound servers.
+    ///
     /// Allows requests from `localhost`, `127.0.0.1`, and `[::1]` on the given port.
-    /// Pass `nil` to allow any port, including none. Port 80 also accepts a request with no port.
+    /// Port 80 also accepts a request with no port.
+    ///
+    /// - Parameter port: The localhost port to allow, or `nil` to allow any port (including none).
+    /// - Returns: An origin validator restricted to loopback hosts and origins.
     public static func localhost(port: Int? = nil) -> OriginValidator {
         let portPattern = port.map { String($0) } ?? "*"
         // A request without a port uses the scheme's default (RFC 9110 §4.2.1): 80 for `http`.
@@ -383,9 +425,16 @@ public struct OriginValidator: HTTPRequestValidator {
         OriginValidator(disabled: ())
     }
 
-    /// Returns 421 for a disallowed `Host` and 403 for a disallowed `Origin`.
+    /// Validates the request's `Host` and `Origin` headers against the allowed lists.
     ///
     /// A request without either header passes that check.
+    ///
+    /// - Parameters:
+    ///   - request: The incoming HTTP request.
+    ///   - context: The transport's state the request is validated against.
+    /// - Returns: A `421 Misdirected Request` response for a disallowed `Host`,
+    ///   a `403 Forbidden` response for a disallowed `Origin`, or `nil` to allow
+    ///   the request through.
     public func validate(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
         guard enabled else { return nil }
 
@@ -466,13 +515,19 @@ public struct ProtectedResourceMetadataResponder: HTTPRequestValidator {
     private let encodedMetadata: Data
 
     /// Creates a responder serving the given RFC 9728 metadata.
+    ///
+    /// - Parameter metadata: The RFC 9728 Protected Resource Metadata document to serve.
     public init(metadata: OAuthProtectedResourceMetadata) {
         self.encodedMetadata = (try? JSONEncoder().encode(metadata)) ?? Data()
     }
 
-    /// Returns the metadata as JSON for a GET of
-    /// `/.well-known/oauth-protected-resource` or a path below it, and `nil`
-    /// for any other request.
+    /// Serves the protected resource metadata document for matching discovery requests.
+    ///
+    /// - Parameters:
+    ///   - request: The incoming HTTP request.
+    ///   - context: The transport's state the request is validated against.
+    /// - Returns: A `200 OK` JSON response containing the encoded metadata for a `GET` of
+    ///   `/.well-known/oauth-protected-resource` or a path below it, or `nil` for any other request.
     public func validate(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
         guard context.method == "GET",
             let path = request.path,
@@ -552,26 +607,40 @@ public struct BearerTokenValidator: HTTPRequestValidator {
             return nil
         }
 
-        /// Access token is valid for this request, with its extracted claims.
+        /// Creates a result indicating the access token is valid for this request.
         ///
         /// Supply a ``BearerTokenInfo`` with `audience` and `expiresAt` populated so that
         /// ``BearerTokenValidator`` can enforce expiry and audience checks automatically.
         /// Pass `BearerTokenInfo()` (all `nil`) to delegate all enforcement to the caller.
+        ///
+        /// - Parameter info: The extracted token claims for audience and expiry enforcement.
+        /// - Returns: A valid token verification result.
         public static func valid(_ info: BearerTokenInfo) -> Self {
             Self(outcome: .valid(info))
         }
 
-        /// Access token is missing required privileges, and new scopes are required.
+        /// Creates a result indicating the access token lacks required scopes.
+        ///
+        /// - Parameters:
+        ///   - requiredScopes: The scopes required to authorize the request.
+        ///   - errorDescription: An optional human-readable description included in the `WWW-Authenticate` challenge.
+        /// - Returns: An insufficient-scope verification result.
         public static func insufficientScope(requiredScopes: Set<String>, errorDescription: String? = nil) -> Self {
             Self(outcome: .insufficientScope(requiredScopes: requiredScopes, errorDescription: errorDescription))
         }
 
-        /// Access token is invalid or expired.
+        /// Creates a result indicating the access token is invalid or expired.
+        ///
+        /// - Parameter errorDescription: An optional human-readable description included in the `WWW-Authenticate` challenge.
+        /// - Returns: An invalid-token verification result.
         public static func invalidToken(errorDescription: String? = nil) -> Self {
             Self(outcome: .invalidToken(errorDescription: errorDescription))
         }
 
-        /// Authorization request is malformed.
+        /// Creates a result indicating the authorization request is malformed.
+        ///
+        /// - Parameter errorDescription: An optional human-readable description included in the `WWW-Authenticate` challenge and error body.
+        /// - Returns: A malformed-request verification result.
         public static func malformedRequest(errorDescription: String? = nil) -> Self {
             Self(outcome: .malformedRequest(errorDescription: errorDescription))
         }
@@ -669,12 +738,17 @@ public struct BearerTokenValidator: HTTPRequestValidator {
 
     /// Checks the Bearer token of a request that requires authentication.
     ///
-    /// Returns 401 with a `WWW-Authenticate` challenge for a request without
-    /// Bearer credentials (no `Authorization` header, or another scheme) and
-    /// for an invalid, expired or wrong-audience token, 403 for insufficient
-    /// scope, and 400 with an `error="invalid_request"` challenge for a
-    /// malformed Bearer `Authorization` header (RFC 6750 §3.1). Awaits the
-    /// token verifier.
+    /// Awaits the token verifier when Bearer credentials are present.
+    ///
+    /// - Parameters:
+    ///   - request: The incoming HTTP request.
+    ///   - context: The transport's state the request is validated against.
+    /// - Returns: A `401 Unauthorized` response with a `WWW-Authenticate` challenge for a
+    ///   request without Bearer credentials (no `Authorization` header, or another scheme) or
+    ///   with an invalid, expired, or wrong-audience token; a `403 Forbidden` response for
+    ///   insufficient scope; a `400 Bad Request` response with an `error="invalid_request"`
+    ///   challenge for a malformed Bearer `Authorization` header (RFC 6750 §3.1); or `nil`
+    ///   when authentication is not required or succeeds.
     public func validate(_ request: HTTPRequest, context: HTTPValidationContext) async -> HTTPResponse? {
         guard requiresAuthentication(request, context) else { return nil }
 
@@ -881,6 +955,8 @@ public struct StandardValidationPipeline: HTTPRequestValidator {
     private let validators: [any HTTPRequestValidator]
 
     /// Creates a validator that runs `validators` in the order given.
+    ///
+    /// - Parameter validators: The validators to run in order.
     public init(validators: [any HTTPRequestValidator]) {
         // Running a nested pipeline's members in its place gives the same
         // responses, and lets `validateInline` see each member.
@@ -889,8 +965,15 @@ public struct StandardValidationPipeline: HTTPRequestValidator {
         }
     }
 
-    /// Awaits each validator in order and returns the first response, or `nil` when every
-    /// validator lets the request through. Validators after the one that responds don't run.
+    /// Runs each validator in order until one produces a response.
+    ///
+    /// Validators after the one that responds do not run.
+    ///
+    /// - Parameters:
+    ///   - request: The incoming HTTP request.
+    ///   - context: The transport's state the request is validated against.
+    /// - Returns: The first response returned by a validator, or `nil` when every
+    ///   validator lets the request through.
     public func validate(_ request: HTTPRequest, context: HTTPValidationContext) async -> HTTPResponse? {
         for validator in validators {
             if let response = await validator.validate(request, context: context) {

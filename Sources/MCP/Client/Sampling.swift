@@ -30,7 +30,12 @@ public enum Sampling {
             set { fatalError() }
         }
 
-        /// Creates a message with the specified role and content
+        /// Creates a message with the specified role and content.
+        ///
+        /// - Parameters:
+        ///   - role: The message role.
+        ///   - content: The message content.
+        ///   - meta: Optional metadata for the message.
         @available(
             *, deprecated, message: "Use static factory methods .user(_:) or .assistant(_:) instead"
         )
@@ -47,12 +52,22 @@ public enum Sampling {
             self.meta = meta
         }
 
-        /// Creates a user message with the specified content
+        /// Creates a user message with the specified content.
+        ///
+        /// - Parameters:
+        ///   - content: The message content.
+        ///   - meta: Optional metadata for the message.
+        /// - Returns: A message with ``MCP/Role/user`` role.
         public static func user(_ content: Content, meta: Metadata? = nil) -> Message {
             return Message(_role: .user, _content: content, meta: meta)
         }
 
-        /// Creates an assistant message with the specified content
+        /// Creates an assistant message with the specified content.
+        ///
+        /// - Parameters:
+        ///   - content: The message content.
+        ///   - meta: Optional metadata for the message.
+        /// - Returns: A message with ``MCP/Role/assistant`` role.
         public static func assistant(_ content: Content, meta: Metadata? = nil) -> Message {
             return Message(_role: .assistant, _content: content, meta: meta)
         }
@@ -108,13 +123,13 @@ public enum Sampling {
                 }
             }
 
-            /// Returns true if this is a single content block
+            /// Whether this value holds a single content block.
             public var isSingle: Bool {
                 if case .single = self { return true }
                 return false
             }
 
-            /// Returns content as an array of blocks
+            /// The content blocks as an array.
             public var blocks: [ContentBlock] {
                 switch self {
                 case .single(let block):
@@ -128,12 +143,20 @@ public enum Sampling {
             @available(*, unavailable, renamed: "blocks")
             public var asArray: [ContentBlock] { fatalError() }
 
-            /// Creates content from a text string (convenience)
+            /// Creates content from a text string.
+            ///
+            /// - Parameter text: The text content.
+            /// - Returns: A single-block text ``Sampling/Message/Content``.
             public static func text(_ text: String) -> Content {
                 .single(.text(text))
             }
 
             /// Creates content from an image's bytes, sent base64-encoded.
+            ///
+            /// - Parameters:
+            ///   - data: The raw image bytes.
+            ///   - mimeType: The image's MIME type (for example `image/png`).
+            /// - Returns: A single-block image ``Sampling/Message/Content``.
             public static func image(_ data: Data, mimeType: String) -> Content {
                 .single(.image(data, mimeType: mimeType))
             }
@@ -145,6 +168,11 @@ public enum Sampling {
             }
 
             /// Creates content from audio bytes, sent base64-encoded.
+            ///
+            /// - Parameters:
+            ///   - data: The raw audio bytes.
+            ///   - mimeType: The audio's MIME type (for example `audio/wav`).
+            /// - Returns: A single-block audio ``Sampling/Message/Content``.
             public static func audio(_ data: Data, mimeType: String) -> Content {
                 .single(.audio(data, mimeType: mimeType))
             }
@@ -165,6 +193,8 @@ public enum Sampling {
             public var name: String?
 
             /// Creates a model hint.
+            ///
+            /// - Parameter name: The suggested model name or family.
             public init(name: String? = nil) {
                 self.name = name
             }
@@ -180,6 +210,12 @@ public enum Sampling {
         public var intelligencePriority: UnitInterval?
 
         /// Creates model preferences.
+        ///
+        /// - Parameters:
+        ///   - hints: Model name suggestions the client can use to choose a model.
+        ///   - costPriority: The importance of minimizing cost, normalized to `0...1`.
+        ///   - speedPriority: The importance of low latency, normalized to `0...1`.
+        ///   - intelligencePriority: The importance of model capability, normalized to `0...1`.
         public init(
             hints: [Hint]? = nil,
             costPriority: UnitInterval? = nil,
@@ -203,10 +239,10 @@ public enum Sampling {
     public enum ContextInclusion: String, Hashable, Codable, Sendable, Comparable {
         /// No additional context
         case none
-        /// Include context from the requesting server
+        /// Context from the requesting server.
         @available(*, deprecated, message: "Deprecated by the specification (SEP-2596): omit includeContext, or use .none")
         case thisServer
-        /// Include context from all connected MCP servers
+        /// Context from all connected MCP servers.
         @available(*, deprecated, message: "Deprecated by the specification (SEP-2596): omit includeContext, or use .none")
         case allServers
 
@@ -269,6 +305,12 @@ public enum Sampling {
         }
 
         /// Creates tool use content.
+        ///
+        /// - Parameters:
+        ///   - id: The unique identifier for this tool use.
+        ///   - name: The name of the tool being invoked.
+        ///   - input: The input arguments for the tool.
+        ///   - meta: Optional metadata for this content block.
         public init(id: String, name: String, input: [String: Value], meta: Metadata? = nil) {
             self.id = id
             self.name = name
@@ -311,6 +353,13 @@ public enum Sampling {
         public typealias ContentBlock = MCP.ContentBlock
 
         /// Creates tool result content.
+        ///
+        /// - Parameters:
+        ///   - toolUseID: The identifier of the tool use this result corresponds to.
+        ///   - content: The content blocks produced by executing the tool.
+        ///   - structuredContent: Optional structured data produced by executing the tool.
+        ///   - isError: Whether the tool execution resulted in an error; defaults to `false`.
+        ///   - meta: Optional metadata for this content block.
         public init(
             toolUseID: String,
             content: [ContentBlock],
@@ -551,11 +600,11 @@ public enum CreateSamplingMessage: Method {
 
             public var description: String { rawValue }
 
-            /// Automatically decide whether to use tools
+            /// Lets the model decide whether to use tools.
             public static let auto: Mode = "auto"
-            /// Require using at least one tool
+            /// Requires the model to use at least one tool.
             public static let required: Mode = "required"
-            /// Do not use any tools
+            /// Prevents the model from using tools.
             public static let none: Mode = "none"
         }
 
@@ -568,6 +617,8 @@ public enum CreateSamplingMessage: Method {
         /// Creates a tool choice.
         ///
         /// A mode of `.auto` is omitted from the wire, where it is the default.
+        ///
+        /// - Parameter mode: The tool choice mode; defaults to ``Mode/auto``.
         public init(mode: Mode = .auto) {
             self.mode = mode
         }
@@ -629,6 +680,19 @@ public enum CreateSamplingMessage: Method {
         public var metadata: [String: Value]?
 
         /// Creates `sampling/createMessage` parameters.
+        ///
+        /// - Parameters:
+        ///   - messages: The conversation history to send to the model.
+        ///   - modelPreferences: Optional model selection preferences.
+        ///   - systemPrompt: An optional system prompt.
+        ///   - includeContext: What MCP server context to include, if any.
+        ///   - temperature: Sampling temperature controlling randomness.
+        ///   - maxTokens: The maximum number of tokens to generate.
+        ///   - stopSequences: Sequences that stop generation when encountered.
+        ///   - meta: Optional request metadata.
+        ///   - tools: Tools made available for the model to call.
+        ///   - toolChoice: Controls how the model chooses among `tools`.
+        ///   - metadata: Provider-specific metadata to pass to the model.
         public init(
             messages: [Sampling.Message],
             modelPreferences: Sampling.ModelPreferences? = nil,
@@ -687,6 +751,13 @@ public enum CreateSamplingMessage: Method {
         }
 
         /// Creates a `sampling/createMessage` result.
+        ///
+        /// - Parameters:
+        ///   - model: The name of the model that produced the completion.
+        ///   - stopReason: Why generation stopped, if reported.
+        ///   - role: The role of the completion message.
+        ///   - content: The completion content.
+        ///   - meta: Optional metadata about this result.
         public init(
             model: String,
             stopReason: Sampling.StopReason? = nil,

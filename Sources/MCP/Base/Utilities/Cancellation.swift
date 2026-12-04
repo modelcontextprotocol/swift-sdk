@@ -33,6 +33,10 @@ public enum CancelledNotification: Notification {
         public var reason: String?
 
         /// Creates cancellation parameters.
+        ///
+        /// - Parameters:
+        ///   - requestID: See ``requestID``.
+        ///   - reason: See ``reason``.
         public init(requestID: ID? = nil, reason: String? = nil) {
             self.requestID = requestID
             self.reason = reason

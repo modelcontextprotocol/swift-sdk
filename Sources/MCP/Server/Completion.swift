@@ -18,6 +18,8 @@ public struct ResourceReference: Hashable, Codable, Sendable {
     public var uri: String
 
     /// Creates a reference to the resource or resource template at `uri`.
+    ///
+    /// - Parameter uri: See ``uri``.
     public init(uri: String) {
         self.uri = uri
     }
@@ -108,6 +110,11 @@ public enum Complete: Method {
         public var ref: CompletionReference { fatalError() }
 
         /// Creates the parameters of a `completion/complete` request.
+        ///
+        /// - Parameters:
+        ///   - reference: See ``reference``.
+        ///   - argument: See ``argument``.
+        ///   - context: See ``context``.
         public init(
             reference: CompletionReference,
             argument: Argument,
@@ -141,6 +148,10 @@ public enum Complete: Method {
             public var value: String
 
             /// Creates an argument with its name and current value.
+            ///
+            /// - Parameters:
+            ///   - name: See ``name``.
+            ///   - value: See ``value``.
             public init(name: String, value: String) {
                 self.name = name
                 self.value = value
@@ -153,6 +164,8 @@ public enum Complete: Method {
             public var arguments: [String: String]
 
             /// Creates a context from the already-resolved arguments.
+            ///
+            /// - Parameter arguments: See ``arguments``.
             public init(arguments: [String: String]) {
                 self.arguments = arguments
             }
@@ -174,6 +187,10 @@ public enum Complete: Method {
         }
 
         /// Creates the result of a `completion/complete` request.
+        ///
+        /// - Parameters:
+        ///   - completion: See ``completion``.
+        ///   - meta: See ``meta``.
         public init(completion: Completion, meta: Metadata? = nil) {
             self.completion = completion
             self.meta = meta
@@ -206,6 +223,11 @@ public enum Complete: Method {
             public var hasMore: Bool
 
             /// Creates a completion with suggested values.
+            ///
+            /// - Parameters:
+            ///   - values: See ``values``.
+            ///   - total: See ``total``.
+            ///   - hasMore: See ``hasMore``.
             public init(
                 values: [String],
                 total: Int? = nil,

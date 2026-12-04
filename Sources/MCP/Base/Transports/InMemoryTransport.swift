@@ -67,14 +67,14 @@ public actor InMemoryTransport: Transport {
         (messageStream, messageContinuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
     }
 
-    /// Creates a connected pair of in-memory transports
+    /// Creates a connected pair of in-memory transports.
     ///
     /// This is the recommended way to create transports for client-server communication
     /// within the same process. The returned transports are already paired and ready
     /// to be connected.
     ///
-    /// - Parameter logger: Optional logger instance shared by both transports
-    /// - Returns: A tuple of (clientTransport, serverTransport) ready for use
+    /// - Parameter logger: Optional logger instance shared by both transports.
+    /// - Returns: A tuple of `(client, server)` transports ready for use.
     public static func makePair(
         logger: Logger? = nil
     ) -> (client: InMemoryTransport, server: InMemoryTransport) {
@@ -114,7 +114,7 @@ public actor InMemoryTransport: Transport {
         fatalError()
     }
 
-    /// Establishes connection with the transport
+    /// Establishes connection with the transport.
     ///
     /// For in-memory transports, this validates that the transport is properly
     /// paired. Messages the peer sends before this are dropped.
@@ -138,7 +138,7 @@ public actor InMemoryTransport: Transport {
         logger.info("Transport connected successfully")
     }
 
-    /// Disconnects from the transport
+    /// Disconnects from the transport.
     ///
     /// This finishes the message stream and marks the transport as closed. It
     /// also closes the paired transport, connected or not: its stream finishes
@@ -170,13 +170,13 @@ public actor InMemoryTransport: Transport {
         logger.info("Peer transport disconnected")
     }
 
-    /// Sends a message to the paired transport
+    /// Sends a message to the paired transport.
     ///
     /// Messages are delivered directly to the paired transport's receive queue
     /// without any additional encoding or framing. `options` are ignored.
     ///
     /// - Parameters:
-    ///   - data: The message data to send
+    ///   - data: The message data to send.
     ///   - options: Ignored: the transport has no streams per request and no headers.
     /// - Throws: ``MCPError/connectionClosed`` after ``disconnect()`` or once
     ///   the peer disconnected; ``MCPError/notConnected`` before ``connect()``
@@ -210,14 +210,14 @@ public actor InMemoryTransport: Transport {
         messageContinuation.yield(data)
     }
 
-    /// Receives messages from the paired transport
+    /// Receives messages from the paired transport.
     ///
     /// Every call returns the same stream, which buffers the messages that
     /// arrive before it is read; iterate it from one task only. It finishes at
     /// ``disconnect()``, and with ``MCPError/connectionClosed`` when the peer
     /// disconnects.
     ///
-    /// - Returns: An AsyncThrowingStream of Data objects representing messages
+    /// - Returns: An `AsyncThrowingStream` of `Data` objects representing messages.
     public func receive() -> AsyncThrowingStream<Data, Swift.Error> {
         messageStream
     }

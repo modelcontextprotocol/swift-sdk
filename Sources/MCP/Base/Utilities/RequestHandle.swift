@@ -29,6 +29,9 @@ public struct RequestHandle<Output: Sendable & Decodable>: Sendable {
             }
 
             /// Returns the next progress update, or `nil` when the request has finished.
+            ///
+            /// - Returns: The next progress notification parameters, or `nil` when the
+            ///   sequence finishes.
             public mutating func next() async -> Element? {
                 await base.next()
             }
@@ -46,6 +49,8 @@ public struct RequestHandle<Output: Sendable & Decodable>: Sendable {
         }
 
         /// Creates an iterator over the progress notifications.
+        ///
+        /// - Returns: An iterator that yields each progress update in order.
         public func makeAsyncIterator() -> AsyncIterator {
             AsyncIterator(stream.makeAsyncIterator())
         }
@@ -82,6 +87,10 @@ public struct RequestHandle<Output: Sendable & Decodable>: Sendable {
     /// let handle = try await client.send(request)
     /// let result = try await handle.value
     /// ```
+    ///
+    /// - Throws: `CancellationError` if the request is cancelled, ``MCPError`` if the
+    ///   server responds with an error or the connection closes, ``ResultDecodingError``
+    ///   if the response cannot be decoded as `Output`, or a transport error.
     public var value: Output {
         get async throws {
             try await withTaskCancellationHandler {

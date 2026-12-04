@@ -86,6 +86,25 @@ public actor Client {
         public var maximumContextInclusion: Sampling.ContextInclusion
 
         /// Creates a client configuration.
+        ///
+        /// - Parameters:
+        ///   - isStrict: Whether to reject requests whose required server
+        ///     capabilities were not declared; defaults to `false`.
+        ///   - protocolMode: How the client opens a connection; defaults to
+        ///     ``ProtocolMode/automatic``.
+        ///   - logLevel: The initial lowest log level requested on stateless
+        ///     connections, or `nil` for none.
+        ///   - discoveryTimeout: How long ``ProtocolMode/automatic`` waits for
+        ///     `server/discover` before falling back to `initialize`, or `nil`
+        ///     to wait indefinitely; defaults to 10 seconds.
+        ///   - multiRoundTrip: Options controlling automatic retries for
+        ///     input-required results.
+        ///   - maximumConcurrentServerRequests: The maximum number of
+        ///     server-to-client request handlers run concurrently; defaults to 4.
+        ///   - tasks: Task options, or `nil` to disable task support.
+        ///   - maximumContextInclusion: The highest `includeContext` level
+        ///     passed to a sampling handler; defaults to
+        ///     ``Sampling/ContextInclusion/none``.
         public init(
             isStrict: Bool = false,
             protocolMode: ProtocolMode = .automatic,
@@ -229,6 +248,18 @@ public actor Client {
             }
 
             /// Creates task options.
+            ///
+            /// - Parameters:
+            ///   - minimumPollInterval: The shortest wait between task polls;
+            ///     defaults to 100 milliseconds.
+            ///   - maximumPollInterval: The longest wait between task polls;
+            ///     defaults to 30 seconds.
+            ///   - defaultPollInterval: The wait between polls when the server
+            ///     suggests none; defaults to 1 second.
+            ///   - augmentation: When to request task execution for tool calls
+            ///     at 2025-11-25; defaults to ``Augmentation/whenRequired``.
+            ///   - requestedTimeToLive: The task lifetime to request at
+            ///     2025-11-25, or `nil` to leave it to the server.
             public init(
                 minimumPollInterval: Duration = .milliseconds(100),
                 maximumPollInterval: Duration = .seconds(30),
@@ -308,6 +339,14 @@ public actor Client {
             public var maximumInputRequests: Int
 
             /// Creates multi round-trip options.
+            ///
+            /// - Parameters:
+            ///   - isEnabled: Whether the client automatically answers
+            ///     input-required results and retries; defaults to `true`.
+            ///   - maximumRounds: The maximum number of retry rounds before
+            ///     failing; defaults to 10.
+            ///   - maximumInputRequests: The maximum number of input requests
+            ///     accepted in a single result; defaults to 16.
             public init(isEnabled: Bool = true, maximumRounds: Int = 10, maximumInputRequests: Int = 16) {
                 self.isEnabled = isEnabled
                 self.maximumRounds = maximumRounds
@@ -338,10 +377,10 @@ public actor Client {
     ///
     /// Frozen: no case is added in 1.x (a new protocol era is a major release).
     public enum ProtocolMode: Hashable, Codable, Sendable {
-        /// Use the `initialize` handshake (2025-11-25 and earlier).
+        /// Uses the `initialize` handshake (2025-11-25 and earlier).
         case handshake
-        /// Send `server/discover` at the newest stateless revision, retry once
-        /// with a version the server lists on -32022, and fall back to
+        /// Sends `server/discover` at the newest stateless revision, retries
+        /// once with a version the server lists on -32022, and falls back to
         /// `initialize` when the server does not serve a stateless revision:
         /// it answers with a JSON-RPC error, lists only handshake revisions,
         /// refuses the request with HTTP 400, 404 or 405, or does not answer
@@ -349,7 +388,7 @@ public actor Client {
         /// such as authorization failures, 429 or 5xx, are rethrown.
         /// The default.
         case automatic
-        /// Use one stateless revision; fail with
+        /// Uses one stateless revision; fails with
         /// ``MCPError/unsupportedProtocolVersion(supported:requested:)`` if the
         /// server does not serve it. Never retries or falls back.
         case stateless(version: String)
@@ -374,6 +413,9 @@ public actor Client {
             public var listChanged: Bool
 
             /// Creates a roots capability.
+            ///
+            /// - Parameter listChanged: Whether the client declares support for
+            ///   `notifications/roots/list_changed`; defaults to `false`.
             public init(listChanged: Bool = false) {
                 self.listChanged = listChanged
             }
@@ -413,6 +455,10 @@ public actor Client {
             public var context: Context?
 
             /// Creates a sampling capability.
+            ///
+            /// - Parameters:
+            ///   - tools: Non-`nil` if the client supports tools in sampling.
+            ///   - context: Non-`nil` if the client supports context inclusion in sampling.
             public init(tools: Tools? = nil, context: Context? = nil) {
                 self.tools = tools
                 self.context = context
@@ -445,6 +491,11 @@ public actor Client {
             /// Creates an elicitation capability.
             ///
             /// By default only form-based elicitation is declared.
+            ///
+            /// - Parameters:
+            ///   - form: Non-`nil` if the client supports form-based elicitation;
+            ///     defaults to an empty ``Form``.
+            ///   - url: Non-`nil` if the client supports URL-based elicitation.
             public init(form: Form? = Form(), url: URLMode? = nil) {
                 self.form = form
                 self.url = url
@@ -474,6 +525,13 @@ public actor Client {
         public var extensions: [String: Value]?
 
         /// Creates client capabilities.
+        ///
+        /// - Parameters:
+        ///   - sampling: Sampling capabilities, if supported.
+        ///   - elicitation: Elicitation capabilities, if supported.
+        ///   - experimental: Experimental capabilities keyed by feature name.
+        ///   - roots: Roots capabilities, if supported.
+        ///   - extensions: Protocol extensions keyed by extension identifier.
         public init(
             sampling: Sampling? = nil,
             elicitation: Elicitation? = nil,
@@ -726,8 +784,14 @@ public actor Client {
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
-    /// Creates a client with its implementation information, capabilities
+    /// Creates a client with its implementation information, capabilities,
     /// and configuration.
+    ///
+    /// - Parameters:
+    ///   - info: The client's implementation information sent to servers.
+    ///   - capabilities: The capabilities the client declares to servers.
+    ///   - configuration: Options controlling protocol negotiation, strictness,
+    ///     concurrency, and tasks.
     public init(
         info: Implementation,
         capabilities: Capabilities = Capabilities(),
@@ -776,6 +840,14 @@ public actor Client {
         public let isStateless: Bool
 
         /// Creates connection information.
+        ///
+        /// - Parameters:
+        ///   - protocolVersion: The negotiated protocol version.
+        ///   - capabilities: The server's declared capabilities.
+        ///   - serverInfo: The server's implementation information, if provided.
+        ///   - isStateless: Whether the connection uses a stateless revision
+        ///     (2026-07-28 or later).
+        ///   - instructions: Optional server instructions for the client.
         public init(
             protocolVersion: String,
             capabilities: Server.Capabilities,
@@ -810,6 +882,8 @@ public actor Client {
     /// ``MCPError``. Call `connect(transport:)` again with a new transport to
     /// reconnect.
     ///
+    /// - Parameter transport: The transport to connect with. Pass a transport
+    ///   that is not connected yet.
     /// - Returns: What the client learned about the server.
     /// - Throws: The error the pending requests fail with when the connection
     ///   closes before the server answered; ``MCPError/connectionClosed`` if
@@ -979,11 +1053,14 @@ public actor Client {
     /// Returns at once when the client is not connected. Otherwise, returns when
     /// ``disconnect()`` finishes, when another ``connect(transport:)`` replaces the
     /// connection, when the transport finishes its receive stream, or when the stream
-    /// throws ``MCPError/connectionClosed``. Throws any other error the receive stream
-    /// threw, wrapped in ``MCPError/transportError(_:)`` unless it is an ``MCPError``.
+    /// throws ``MCPError/connectionClosed``.
     ///
     /// The wait does not end when the calling task is cancelled: to close the connection
     /// on cancellation, call ``disconnect()`` from a cancellation handler.
+    ///
+    /// - Throws: Any error other than ``MCPError/connectionClosed`` that the
+    ///   transport's receive stream threw, wrapped in
+    ///   ``MCPError/transportError(_:)`` unless it is already an ``MCPError``.
     public func waitUntilDisconnected() async throws {
         guard isConnected else { return }
         try await withCheckedThrowingContinuation {
@@ -992,7 +1069,7 @@ public actor Client {
         }
     }
 
-    /// Disconnect the client and cancel all pending requests.
+    /// Disconnects the client and cancels all pending requests.
     ///
     /// Call this when done with a connected client: until then, or until the
     /// transport closes the connection, the client's receive loop keeps the
@@ -1248,6 +1325,11 @@ public actor Client {
         public let meta: Metadata?
 
         /// Creates a handler context, for testing a client handler without a connection.
+        ///
+        /// - Parameters:
+        ///   - origin: Where the request came from.
+        ///   - protocolVersion: The protocol version of the connection, if any.
+        ///   - meta: The request's `_meta`, if any.
         public init(origin: Origin, protocolVersion: String? = nil, meta: Metadata? = nil) {
             self.origin = origin
             self.protocolVersion = protocolVersion
@@ -1269,6 +1351,12 @@ public actor Client {
     ///
     /// At 2026-07-28, adding or removing a list-changed handler updates the
     /// background `subscriptions/listen` stream.
+    ///
+    /// - Parameters:
+    ///   - notification: The notification type to observe.
+    ///   - handler: A closure called for each received notification of type `N`.
+    /// - Returns: A ``NotificationHandlerRegistration`` whose
+    ///   ``NotificationHandlerRegistration/remove()`` removes the handler.
     @discardableResult
     public func addNotificationHandler<N: Notification>(
         for notification: N.Type,
@@ -1319,6 +1407,11 @@ public actor Client {
     /// ``capabilities`` has no `sampling.tools`, or when its messages break the
     /// rules for tool uses and tool results. It lowers an `includeContext`
     /// above ``Configuration/maximumContextInclusion`` to that level.
+    ///
+    /// - Parameters:
+    ///   - method: The request method type to handle.
+    ///   - handler: A closure that receives the decoded parameters and
+    ///     ``HandlerContext`` and returns the method's result.
     public func setHandler<M: Method>(
         for method: M.Type,
         _ handler: @escaping @Sendable (M.Parameters, HandlerContext) async throws -> M.Result
@@ -1364,10 +1457,11 @@ public actor Client {
         params.capping(includeContext: configuration.maximumContextInclusion)
     }
 
-    /// Send a notification to the server.
+    /// Sends a notification to the server.
     ///
+    /// - Parameter notification: The notification message to send.
     /// - Throws: ``MCPError/notConnected`` when the client is not connected, or
-    ///   the error of encoding or sending the notification.
+    ///   any error from encoding or sending the notification.
     public func notify<N: Notification>(_ notification: Message<N>) async throws {
         guard let connection = connection else {
             throw MCPError.notConnected
@@ -1392,7 +1486,7 @@ public actor Client {
 
     // MARK: - Requests
 
-    /// Send a request and return a ``RequestHandle`` that wraps both the request ID and the Task.
+    /// Sends a request and returns a ``RequestHandle`` that wraps both the request ID and the task.
     ///
     /// Cancel the request with ``cancelRequest(_:reason:)``, passing the
     /// handle's `id`, or by cancelling the task that awaits its `value`.
@@ -1406,8 +1500,8 @@ public actor Client {
     /// let result = try await handle.value
     /// ```
     ///
-    /// - Parameter request: The request to send
-    /// - Returns: A ``RequestHandle`` containing the request ID and Task
+    /// - Parameter request: The request to send.
+    /// - Returns: A ``RequestHandle`` containing the request ID and task.
     /// - Throws: ``MCPError/notConnected`` when the client is not connected, or an
     ///   encoding error.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation
@@ -1730,8 +1824,13 @@ public actor Client {
             try? await client.cancelRequest(id, reason: "Subscription cancelled")
         }
 
-        /// Waits for the stream to end. Returns when the server closes it
-        /// gracefully; throws when it fails or is cancelled.
+        /// Waits for the stream to end.
+        ///
+        /// Returns normally when the server closes the stream gracefully.
+        ///
+        /// - Throws: `CancellationError` if the stream is cancelled,
+        ///   ``MCPError/connectionClosed`` if the connection closes, or any
+        ///   ``MCPError`` or transport error the stream ends with.
         public func waitUntilFinished() async throws {
             _ = try await request.value
         }
@@ -1946,8 +2045,15 @@ public actor Client {
     /// are sent only on these streams. Register handlers with
     /// ``addNotificationHandler(for:_:)`` before listening.
     ///
-    /// - Throws: ``MCPError/invalidRequest(_:)`` on handshake connections,
-    ///   or the server's error.
+    /// - Parameter notifications: The notification types and resource URIs to
+    ///   subscribe to.
+    /// - Returns: An open ``Subscription`` whose ``Subscription/notifications``
+    ///   reflects the filter the server honored.
+    /// - Throws: ``MCPError/invalidRequest(_:)`` on handshake connections;
+    ///   ``MCPError/notConnected`` when the client is not connected;
+    ///   ``MCPError/internalError(_:)`` if the stream ends before the server
+    ///   acknowledges it; `CancellationError` if the calling task is cancelled
+    ///   while waiting; or any transport or server error.
     public func listen(for notifications: SubscriptionFilter) async throws -> Subscription {
         guard isStateless else {
             throw MCPError.invalidRequest(
@@ -2003,9 +2109,10 @@ public actor Client {
     /// ensuring that any response arriving after cancellation is ignored.
     ///
     /// - Parameters:
-    ///   - requestID: The ID of the request to cancel
-    ///   - reason: An optional human-readable reason for the cancellation
-    /// - Throws: MCPError if the notification cannot be sent
+    ///   - requestID: The ID of the request to cancel.
+    ///   - reason: An optional human-readable reason for the cancellation.
+    /// - Throws: ``MCPError/notConnected`` when the client is not connected, or
+    ///   any error from encoding or sending the cancellation notification.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/cancellation#transport-specific-cancellation
     public func cancelRequest(_ requestID: ID, reason: String? = nil) async throws {
@@ -2671,6 +2778,9 @@ public actor Client {
     ///
     /// On stateless connections, where `ping` does not exist, this sends
     /// `server/discover` instead.
+    ///
+    /// - Throws: ``MCPError/notConnected`` when the client is not connected, or
+    ///   any transport, cancellation, or server error.
     public func ping() async throws {
         if isStateless {
             _ = try await send(DiscoverServer.request(.init())).value
@@ -2686,6 +2796,16 @@ public actor Client {
     ///
     /// When the server asks for input, the client answers with its handlers
     /// (``Configuration/multiRoundTrip``) and returns the final result.
+    ///
+    /// - Parameters:
+    ///   - name: The name of the prompt to retrieve.
+    ///   - arguments: Optional arguments used to render the prompt.
+    /// - Returns: The rendered prompt messages and optional description.
+    /// - Throws: ``MCPError/methodNotFound(_:)`` in strict mode when the server
+    ///   does not declare prompts; ``MCPError/notConnected`` when the client is
+    ///   not connected; ``MCPError/invalidRequest(_:)`` when the server
+    ///   requires input and ``Configuration/MultiRoundTripOptions/isEnabled``
+    ///   is `false`; or any transport, cancellation, or server error.
     public func getPrompt(name: String, arguments: [String: String]? = nil) async throws
         -> GetPrompt.Result
     {
@@ -2694,8 +2814,16 @@ public actor Client {
         return try Self.complete(try await send(request).value, GetPrompt.name)
     }
 
-    /// Lists one page of the server's prompts (`prompts/list`). Pass the
-    /// result's `nextCursor` to get the next page.
+    /// Lists one page of the server's prompts (`prompts/list`).
+    ///
+    /// Pass the result's `nextCursor` to get the next page.
+    ///
+    /// - Parameter cursor: The pagination cursor from a previous result's
+    ///   `nextCursor`, or `nil` for the first page.
+    /// - Returns: One page of prompts and an optional `nextCursor`.
+    /// - Throws: ``MCPError/methodNotFound(_:)`` in strict mode when the server
+    ///   does not declare prompts; ``MCPError/notConnected`` when the client is
+    ///   not connected; or any transport, cancellation, or server error.
     public func listPrompts(cursor: String? = nil) async throws -> ListPrompts.Result {
         try validateServerCapability(\.prompts, "Prompts")
         return try await send(ListPrompts.request(cursor.map { .init(cursor: $0) } ?? .init())).value
@@ -2707,14 +2835,30 @@ public actor Client {
     ///
     /// When the server asks for input, the client answers with its handlers
     /// (``Configuration/multiRoundTrip``) and returns the final result.
+    ///
+    /// - Parameter uri: The URI of the resource to read.
+    /// - Returns: The resource's contents and optional metadata.
+    /// - Throws: ``MCPError/methodNotFound(_:)`` in strict mode when the server
+    ///   does not declare resources; ``MCPError/notConnected`` when the client
+    ///   is not connected; ``MCPError/invalidRequest(_:)`` when the server
+    ///   requires input and ``Configuration/MultiRoundTripOptions/isEnabled``
+    ///   is `false`; or any transport, cancellation, or server error.
     public func readResource(uri: String) async throws -> ReadResource.Result {
         try validateServerCapability(\.resources, "Resources")
         let request = ReadResource.request(.init(uri: uri))
         return try Self.complete(try await send(request).value, ReadResource.name)
     }
 
-    /// Lists one page of the server's resources (`resources/list`). Pass the
-    /// result's `nextCursor` to get the next page.
+    /// Lists one page of the server's resources (`resources/list`).
+    ///
+    /// Pass the result's `nextCursor` to get the next page.
+    ///
+    /// - Parameter cursor: The pagination cursor from a previous result's
+    ///   `nextCursor`, or `nil` for the first page.
+    /// - Returns: One page of resources and an optional `nextCursor`.
+    /// - Throws: ``MCPError/methodNotFound(_:)`` in strict mode when the server
+    ///   does not declare resources; ``MCPError/notConnected`` when the client
+    ///   is not connected; or any transport, cancellation, or server error.
     public func listResources(cursor: String? = nil) async throws -> ListResources.Result {
         try validateServerCapability(\.resources, "Resources")
         return try await send(ListResources.request(cursor.map { .init(cursor: $0) } ?? .init())).value
@@ -2732,14 +2876,17 @@ public actor Client {
     /// `CancellationError`; at 2026-07-28 the URI is dropped again when no
     /// stream has served it yet and no other call waits for it.
     ///
+    /// - Parameter uri: The URI of the resource to subscribe to.
     /// - Throws:
     ///   - **At handshake revisions (`2025-11-25` and earlier):**
     ///     - When ``Configuration/isStrict`` is `true`: ``MCPError/methodNotFound(_:)``
     ///       before anything is sent if the server capabilities are not initialized or
-    ///       `resources?.subscribe` is not `true`; otherwise any transport, disconnection,
-    ///       cancellation, or server response error from `resources/subscribe`.
-    ///     - When ``Configuration/isStrict`` is `false`: any transport, disconnection,
-    ///       cancellation, or server response error from `resources/subscribe`.
+    ///       `resources?.subscribe` is not `true`; otherwise ``MCPError/notConnected``
+    ///       when not connected, or any transport, disconnection, cancellation, or
+    ///       server response error from `resources/subscribe`.
+    ///     - When ``Configuration/isStrict`` is `false`: ``MCPError/notConnected`` when
+    ///       not connected, or any transport, disconnection, cancellation, or server
+    ///       response error from `resources/subscribe`.
     ///   - **At `2026-07-28` (stateless):**
     ///     - When ``Configuration/isStrict`` is `true`: ``MCPError/methodNotFound(_:)``
     ///       before touching the stream if the server capabilities are not initialized or
@@ -2819,16 +2966,19 @@ public actor Client {
     /// arrive until the server acknowledges the replacement, and it does
     /// nothing when the URI is not subscribed.
     ///
+    /// - Parameter uri: The URI of the resource to unsubscribe from.
     /// - Throws:
     ///   - **At handshake revisions (`2025-11-25` and earlier):**
     ///     - When ``Configuration/isStrict`` is `true`: ``MCPError/methodNotFound(_:)``
     ///       before anything is sent if the server capabilities are not initialized or
-    ///       `resources?.subscribe` is not `true`; otherwise any transport, disconnection,
-    ///       cancellation, or server response error from `resources/unsubscribe` (the URI
-    ///       then stays in ``subscribedResourceURIs``).
-    ///     - When ``Configuration/isStrict`` is `false`: any transport, disconnection,
-    ///       cancellation, or server response error from `resources/unsubscribe` (the URI
-    ///       then stays in ``subscribedResourceURIs``).
+    ///       `resources?.subscribe` is not `true`; otherwise ``MCPError/notConnected``
+    ///       when not connected, or any transport, disconnection, cancellation, or
+    ///       server response error from `resources/unsubscribe` (the URI then stays in
+    ///       ``subscribedResourceURIs``).
+    ///     - When ``Configuration/isStrict`` is `false`: ``MCPError/notConnected`` when
+    ///       not connected, or any transport, disconnection, cancellation, or server
+    ///       response error from `resources/unsubscribe` (the URI then stays in
+    ///       ``subscribedResourceURIs``).
     ///   - **At `2026-07-28` (stateless):** Does not throw, whether ``Configuration/isStrict``
     ///     is `true` or `false`.
     public func unsubscribeFromResource(uri: String) async throws {
@@ -2871,14 +3021,24 @@ public actor Client {
     /// and unsubscribed independently. Because the returned `Set<String>` uses
     /// Swift `String` equality, two canonically equivalent subscribed URIs
     /// appear as one element here while both remain subscribed.
+    ///
+    /// - Complexity: O(*n*), where *n* is the number of active subscriptions.
     public var subscribedResourceURIs: Set<String> {
         guard isStateless else { return Set(handshakeSubscriptions.map(\.value)) }
         return Set(servedResourceURIs.map(\.value))
     }
 
     /// Lists one page of the server's resource templates
-    /// (`resources/templates/list`). Pass the result's `nextCursor` to get the
-    /// next page.
+    /// (`resources/templates/list`).
+    ///
+    /// Pass the result's `nextCursor` to get the next page.
+    ///
+    /// - Parameter cursor: The pagination cursor from a previous result's
+    ///   `nextCursor`, or `nil` for the first page.
+    /// - Returns: One page of resource templates and an optional `nextCursor`.
+    /// - Throws: ``MCPError/methodNotFound(_:)`` in strict mode when the server
+    ///   does not declare resources; ``MCPError/notConnected`` when the client
+    ///   is not connected; or any transport, cancellation, or server error.
     public func listResourceTemplates(cursor: String? = nil) async throws -> ListResourceTemplates.Result {
         try validateServerCapability(\.resources, "Resources")
         return try await send(ListResourceTemplates.request(cursor.map { .init(cursor: $0) } ?? .init())).value
@@ -2886,8 +3046,16 @@ public actor Client {
 
     // MARK: - Tools
 
-    /// Lists one page of the server's tools (`tools/list`). Pass the result's
-    /// `nextCursor` to get the next page.
+    /// Lists one page of the server's tools (`tools/list`).
+    ///
+    /// Pass the result's `nextCursor` to get the next page.
+    ///
+    /// - Parameter cursor: The pagination cursor from a previous result's
+    ///   `nextCursor`, or `nil` for the first page.
+    /// - Returns: One page of tools and an optional `nextCursor`.
+    /// - Throws: ``MCPError/methodNotFound(_:)`` in strict mode when the server
+    ///   does not declare tools; ``MCPError/notConnected`` when the client is
+    ///   not connected; or any transport, cancellation, or server error.
     public func listTools(cursor: String? = nil) async throws -> ListTools.Result {
         try validateServerCapability(\.tools, "Tools")
         return try await send(ListTools.request(cursor.map { .init(cursor: $0) } ?? .init())).value
@@ -2910,6 +3078,13 @@ public actor Client {
     ///           Use `addNotificationHandler(for: ProgressNotification.self)` to receive progress updates.
     /// - Returns: The result: `content`, `structuredContent`, `isError` and `meta`. `isError`
     ///   means the tool ran and failed; a protocol failure is thrown.
+    /// - Throws: ``MCPError/methodNotFound(_:)`` in strict mode when the server
+    ///   does not declare tools; ``MCPError/notConnected`` when the client is
+    ///   not connected; ``MCPError/invalidRequest(_:)`` when the server
+    ///   requires input and ``Configuration/MultiRoundTripOptions/isEnabled``
+    ///   is `false`; ``TaskCancelledError`` or ``ResultDecodingError`` if the
+    ///   call runs as a task that is cancelled or whose result does not decode;
+    ///   or any transport, cancellation, or server error.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools#calling-tools
     public func callTool(
         name: String,
@@ -2931,6 +3106,15 @@ public actor Client {
     /// input-required result is returned as is when multi round-trip is off,
     /// and a result that creates a task is returned as is: pass its
     /// `task` to ``taskHandle(for:)`` to follow it.
+    ///
+    /// - Parameters:
+    ///   - name: The name of the tool to call.
+    ///   - arguments: Arguments to use for the tool call.
+    ///   - meta: Optional request metadata, such as a progress token.
+    /// - Returns: A ``RequestHandle`` for the in-flight tool call.
+    /// - Throws: ``MCPError/methodNotFound(_:)`` in strict mode when the server
+    ///   does not declare tools; ``MCPError/notConnected`` when the client is
+    ///   not connected; or an encoding error.
     public func startToolCall(
         name: String,
         arguments: [String: Value]? = nil,
@@ -2963,7 +3147,7 @@ public actor Client {
 
     // MARK: - Sampling
 
-    /// Register a handler for sampling requests from servers
+    /// Registers a handler for sampling requests from servers.
     ///
     /// Sampling allows servers to request LLM completions through the client,
     /// enabling sophisticated agentic behaviors while maintaining human-in-the-loop control.
@@ -2981,8 +3165,8 @@ public actor Client {
     /// also answers -32602 when the messages break the rules for tool uses and
     /// tool results.
     ///
-    /// - Parameter handler: A closure that processes sampling requests and returns completions
-    /// - Returns: Self for method chaining
+    /// - Parameter handler: A closure that processes sampling requests and returns completions.
+    /// - Returns: `self` for method chaining.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/sampling
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/deprecated
     @available(*, deprecated, message: "Sampling is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, call the API of an LLM provider from the server.")
@@ -3029,14 +3213,14 @@ public actor Client {
 
     // MARK: - Roots
 
-    /// Register a handler for roots/list requests from servers
+    /// Registers a handler for `roots/list` requests from servers.
     ///
     /// Roots define filesystem boundaries that servers can operate within.
     /// Unlike other MCP features, roots use bidirectional communication where
     /// servers send requests TO clients to discover available roots.
     ///
-    /// - Parameter handler: A closure that returns the list of available roots
-    /// - Returns: Self for method chaining
+    /// - Parameter handler: A closure that returns the list of available roots.
+    /// - Returns: `self` for method chaining.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/roots
     @available(*, deprecated, message: "Roots is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, pass directories or files in tool arguments, resource URIs or server configuration.")
     @discardableResult
@@ -3055,7 +3239,8 @@ public actor Client {
     /// Send it when roots are added, removed or modified. Does nothing on
     /// stateless connections, where servers ask for roots per request.
     ///
-    /// - Throws: ``MCPError/notConnected`` if the client is not connected
+    /// - Throws: ``MCPError/notConnected`` if the client is not connected, or
+    ///   any error from encoding or sending the notification.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/roots
     @available(*, deprecated, message: "Roots is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, pass directories or files in tool arguments, resource URIs or server configuration.")
     public func notifyRootsChanged() async throws {
@@ -3073,9 +3258,11 @@ public actor Client {
     /// `_meta` of every following request instead. Either way it becomes
     /// ``logLevel``; ``configuration`` does not change.
     ///
-    /// - Parameter level: The minimum log level to receive
-    /// - Throws: ``MCPError/notConnected`` if the client is not connected, or
-    ///   ``MCPError/methodNotFound(_:)`` if the server doesn't support logging
+    /// - Parameter level: The minimum log level to receive.
+    /// - Throws: ``MCPError/methodNotFound(_:)`` in strict mode when the server
+    ///   does not declare logging; ``MCPError/notConnected`` on handshake
+    ///   connections when the client is not connected; or any transport,
+    ///   cancellation, or server error.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/logging
     @available(*, deprecated, message: "Logging is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, log to stderr (stdio) or use OpenTelemetry.")
     public func setLoggingLevel(_ level: LogLevel) async throws {
@@ -3088,19 +3275,21 @@ public actor Client {
 
     // MARK: - Completions
 
-    /// Request completion suggestions for a prompt argument.
+    /// Requests completion suggestions for a prompt argument.
     ///
     /// Servers that declare the `completions` capability can provide autocompletion
     /// suggestions for prompt arguments as users type.
     ///
     /// - Parameters:
-    ///   - promptName: The name of the prompt
-    ///   - argumentName: The name of the argument being completed
-    ///   - argumentValue: The current (partial) value of the argument
-    ///   - resolvedArguments: Optional context with already-resolved arguments
-    /// - Returns: The completion response result containing suggested values and optional metadata
-    /// - Throws: ``MCPError/notConnected`` if the client is not connected, or
-    ///   ``MCPError/methodNotFound(_:)`` if the server doesn't support completions
+    ///   - promptName: The name of the prompt.
+    ///   - argumentName: The name of the argument being completed.
+    ///   - argumentValue: The current (partial) value of the argument.
+    ///   - resolvedArguments: Optional context with already-resolved arguments.
+    /// - Returns: The completion response result containing suggested values and optional metadata.
+    /// - Throws: ``MCPError/methodNotFound(_:)`` in strict mode when the server
+    ///   does not declare completions; ``MCPError/notConnected`` when the
+    ///   client is not connected; or any transport, cancellation, or server
+    ///   error.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/completion
     public func complete(
         promptName: String,
@@ -3134,19 +3323,21 @@ public actor Client {
         fatalError()
     }
 
-    /// Request completion suggestions for a resource template argument.
+    /// Requests completion suggestions for a resource template argument.
     ///
     /// Servers that declare the `completions` capability can provide autocompletion
     /// suggestions for resource template arguments as users type.
     ///
     /// - Parameters:
-    ///   - resourceURI: The URI of the resource template
-    ///   - argumentName: The name of the argument being completed
-    ///   - argumentValue: The current (partial) value of the argument
-    ///   - resolvedArguments: Optional context with already-resolved arguments
-    /// - Returns: The completion response result containing suggested values and optional metadata
-    /// - Throws: ``MCPError/notConnected`` if the client is not connected, or
-    ///   ``MCPError/methodNotFound(_:)`` if the server doesn't support completions
+    ///   - resourceURI: The URI of the resource template.
+    ///   - argumentName: The name of the argument being completed.
+    ///   - argumentValue: The current (partial) value of the argument.
+    ///   - resolvedArguments: Optional context with already-resolved arguments.
+    /// - Returns: The completion response result containing suggested values and optional metadata.
+    /// - Throws: ``MCPError/methodNotFound(_:)`` in strict mode when the server
+    ///   does not declare completions; ``MCPError/notConnected`` when the
+    ///   client is not connected; or any transport, cancellation, or server
+    ///   error.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/completion
     public func complete(
         resourceURI: String,

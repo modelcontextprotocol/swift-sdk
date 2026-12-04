@@ -35,6 +35,13 @@ public enum Elicitation {
         public var type: SchemaType
 
         /// Creates a requested schema.
+        ///
+        /// - Parameters:
+        ///   - title: An optional title presented to users.
+        ///   - description: An optional description providing additional guidance.
+        ///   - properties: Raw JSON Schema fragments describing the requested fields.
+        ///   - requiredProperties: The keys of required fields, if any.
+        ///   - type: The top-level schema type; defaults to ``SchemaType/object``.
         public init(
             title: String? = nil,
             description: String? = nil,
@@ -140,6 +147,12 @@ public enum CreateElicitation: Method {
             /// Creates form elicitation parameters.
             ///
             /// A `nil` mode omits `mode` from the wire, which receivers read as `form`.
+            ///
+            /// - Parameters:
+            ///   - message: The message displayed to the user describing the request.
+            ///   - mode: The elicitation mode, or `nil` to omit `mode` on the wire.
+            ///   - requestedSchema: The schema describing the expected response content.
+            ///   - meta: Optional request metadata.
             public init(
                 message: String,
                 mode: Elicitation.Mode? = nil,
@@ -191,6 +204,12 @@ public enum CreateElicitation: Method {
             }
 
             /// Creates URL elicitation parameters, with `mode` set to `url`.
+            ///
+            /// - Parameters:
+            ///   - message: The message displayed to the user describing the request.
+            ///   - url: The URL for the user to visit.
+            ///   - elicitationID: The unique identifier for this elicitation.
+            ///   - meta: Optional request metadata.
             public init(
                 message: String,
                 url: String,
@@ -256,6 +275,11 @@ public enum CreateElicitation: Method {
         }
 
         /// Creates an elicitation result.
+        ///
+        /// - Parameters:
+        ///   - action: How the user responded to the request.
+        ///   - content: The submitted content when `action` is ``Action/accept``.
+        ///   - meta: Optional metadata about this result.
         public init(
             action: Action,
             content: [String: Value]? = nil,
@@ -372,6 +396,8 @@ public enum ElicitationCompleteNotification: Notification {
         }
 
         /// Creates the parameters for a completed elicitation.
+        ///
+        /// - Parameter elicitationID: The identifier of the completed elicitation.
         public init(elicitationID: String) {
             self.elicitationID = elicitationID
         }

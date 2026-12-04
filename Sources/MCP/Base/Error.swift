@@ -10,6 +10,11 @@ public struct URLElicitationInfo: Hashable, Sendable {
     public var message: String
 
     /// Creates the information for a required URL elicitation.
+    ///
+    /// - Parameters:
+    ///   - elicitationID: See ``elicitationID``.
+    ///   - url: See ``url``.
+    ///   - message: See ``message``.
     public init(elicitationID: String, url: String, message: String) {
         self.elicitationID = elicitationID
         self.url = url
@@ -141,6 +146,10 @@ public enum MCPError: Swift.Error, Sendable {
     }
 
     /// The `data` member sent with the error, if any.
+    ///
+    /// - Complexity: Constructs the ``Value`` on each read, encoding associated
+    ///   values through JSON for ``missingRequiredClientCapabilities(_:message:)``
+    ///   and ``urlElicitationRequired(message:elicitations:)``.
     public var data: Value? {
         switch self {
         case .parseError(let detail),
@@ -331,7 +340,13 @@ extension MCPError {
 
         public var description: String { String(rawValue) }
 
-        /// Orders codes by their numeric ``rawValue``.
+        /// Returns a Boolean value indicating whether the first code is less than the second
+        /// by numeric ``rawValue``.
+        ///
+        /// - Parameters:
+        ///   - lhs: A code to compare.
+        ///   - rhs: Another code to compare.
+        /// - Returns: `true` if `lhs.rawValue` is less than `rhs.rawValue`; otherwise, `false`.
         public static func < (lhs: Code, rhs: Code) -> Bool {
             lhs.rawValue < rhs.rawValue
         }
@@ -370,8 +385,14 @@ extension MCPError {
 }
 
 extension MCPError.Code {
-    /// Whether `error` is an ``MCPError`` with code `code`, so that
+    /// Returns whether `error` is an ``MCPError`` with code `code`, so that
     /// `catch MCPError.Code.unsupportedProtocolVersion` matches by code.
+    ///
+    /// - Parameters:
+    ///   - code: The error code to match.
+    ///   - error: The error to check.
+    /// - Returns: `true` if `error` is an ``MCPError`` whose ``MCPError/code`` equals `code`;
+    ///   otherwise, `false`.
     public static func ~= (code: Self, error: any Swift.Error) -> Bool {
         (error as? MCPError)?.code == code
     }
@@ -572,6 +593,11 @@ public struct ResultDecodingError: LocalizedError, Sendable, CustomStringConvert
     public let underlyingError: any Swift.Error
 
     /// Creates the error for a result that did not decode as `expectedTypeName`.
+    ///
+    /// - Parameters:
+    ///   - expectedTypeName: See ``expectedTypeName``.
+    ///   - rawResult: See ``rawResult``.
+    ///   - underlyingError: See ``underlyingError``.
     public init(expectedTypeName: String, rawResult: Value, underlyingError: any Swift.Error) {
         self.expectedTypeName = expectedTypeName
         self.rawResult = rawResult

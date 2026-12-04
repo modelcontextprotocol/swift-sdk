@@ -56,6 +56,9 @@ public enum Version {
     /// Versions are compared as `YYYY-MM-DD` strings, so an unknown future
     /// version gets the profile of the newest known revision before it. A
     /// string that is not a `YYYY-MM-DD` date gets the profile of ``latestHandshake``.
+    ///
+    /// - Parameter version: The protocol revision string, such as `"2026-07-28"`.
+    /// - Returns: The ``ProtocolProfile`` describing the feature flags for `version`.
     public static func profile(for version: String) -> ProtocolProfile {
         ProtocolProfile(version: version)
     }

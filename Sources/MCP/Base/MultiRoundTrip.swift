@@ -45,7 +45,12 @@ public enum InputRequest: Hashable, Sendable {
         }
     }
 
-    /// A form elicitation.
+    /// Creates a form elicitation input request.
+    ///
+    /// - Parameters:
+    ///   - message: The prompt shown to the user.
+    ///   - requestedSchema: The schema describing the requested form fields.
+    /// - Returns: An ``elicitation(_:)`` input request configured for form mode.
     public static func elicitation(
         message: String, requestedSchema: Elicitation.RequestedSchema = .init()
     ) -> InputRequest {

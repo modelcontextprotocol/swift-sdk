@@ -38,6 +38,12 @@ public enum ProgressNotification: Notification {
         public var message: String?
 
         /// Creates progress parameters.
+        ///
+        /// - Parameters:
+        ///   - progressToken: See ``progressToken``.
+        ///   - progress: See ``progress``.
+        ///   - total: See ``total``.
+        ///   - message: See ``message``.
         public init(
             progressToken: ProgressToken,
             progress: Double,
@@ -75,11 +81,15 @@ public enum ProgressToken: Hashable, Codable, Sendable,
     case number(Int)
 
     /// Creates a string progress token from a string literal.
+    ///
+    /// - Parameter value: The string token value.
     public init(stringLiteral value: String) {
         self = .string(value)
     }
 
     /// Creates a numeric progress token from an integer literal.
+    ///
+    /// - Parameter value: The integer token value.
     public init(integerLiteral value: Int) {
         self = .number(value)
     }
@@ -112,7 +122,7 @@ public enum ProgressToken: Hashable, Codable, Sendable,
         }
     }
 
-    /// Creates a random progress token using UUID.
+    /// A random progress token generated from a UUID.
     public static var random: ProgressToken {
         .string(UUID().uuidString)
     }
@@ -124,6 +134,11 @@ public enum ProgressToken: Hashable, Codable, Sendable,
     /// Returns whether two tokens are the same token: integers that are
     /// equal, or strings with the same Unicode scalars.
     ///
+    /// - Parameters:
+    ///   - lhs: A progress token to compare.
+    ///   - rhs: Another progress token to compare.
+    /// - Returns: `true` if both tokens are equal integers or strings with the
+    ///   same Unicode scalars; otherwise, `false`.
     /// - Complexity: O(*n*), where *n* is the length of the strings in UTF-8.
     public static func == (lhs: ProgressToken, rhs: ProgressToken) -> Bool {
         switch (lhs, rhs) {
@@ -138,6 +153,8 @@ public enum ProgressToken: Hashable, Codable, Sendable,
 
     /// Hashes the case and the integer, or the string's UTF-8 bytes, so
     /// tokens that are equal hash alike.
+    ///
+    /// - Parameter hasher: The hasher to use when combining the components of this token.
     public func hash(into hasher: inout Hasher) {
         switch self {
         case .number(let integer):

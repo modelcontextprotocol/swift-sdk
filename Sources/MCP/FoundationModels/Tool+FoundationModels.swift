@@ -25,6 +25,15 @@ import Foundation
         /// Decode the arguments of a call with
         /// ``CallTool/Parameters/arguments(as:)``.
         ///
+        /// - Parameters:
+        ///   - name: See ``name``.
+        ///   - description: See ``description``.
+        ///   - arguments: The `Generable` type whose generation schema defines ``inputSchema``.
+        ///   - title: See ``title``.
+        ///   - annotations: See ``annotations``.
+        ///   - icons: See ``icons``.
+        ///   - meta: See ``meta``.
+        ///   - execution: See ``execution``.
         /// - Throws: ``FoundationModels/GenerationSchema/JSONSchemaError``
         ///   when the schema of `arguments` is not an object, as MCP requires
         ///   (a `@Generable` enum or a `String` cannot be the arguments), or
@@ -57,6 +66,16 @@ import Foundation
         /// ``CallTool/Result/init(_:isError:meta:)``, which fills
         /// `structuredContent`.
         ///
+        /// - Parameters:
+        ///   - name: See ``name``.
+        ///   - description: See ``description``.
+        ///   - arguments: The `Generable` type whose generation schema defines ``inputSchema``.
+        ///   - output: The `Generable` type whose generation schema defines ``outputSchema``.
+        ///   - title: See ``title``.
+        ///   - annotations: See ``annotations``.
+        ///   - icons: See ``icons``.
+        ///   - meta: See ``meta``.
+        ///   - execution: See ``execution``.
         /// - Throws: ``FoundationModels/GenerationSchema/JSONSchemaError``
         ///   when the schema of `arguments` or `output` is not an object, as
         ///   MCP requires, or `EncodingError` when a schema contains a
@@ -91,6 +110,13 @@ import Foundation
         /// that schema is the output schema. Serve calls with
         /// `call(_:)` on the tool.
         ///
+        /// - Parameters:
+        ///   - tool: The FoundationModels tool to expose over MCP.
+        ///   - title: See ``title``.
+        ///   - annotations: See ``annotations``.
+        ///   - icons: See ``icons``.
+        ///   - meta: See ``meta``.
+        ///   - execution: See ``execution``.
         /// - Throws: ``FoundationModels/GenerationSchema/JSONSchemaError``
         ///   when the tool's parameters are not an object, as MCP requires, or
         ///   `EncodingError` when a schema contains a non-finite bound.
@@ -135,8 +161,8 @@ import Foundation
     @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
     @available(tvOS, unavailable)
     extension CallTool.Parameters {
-        /// The arguments of the call, decoded into a FoundationModels type
-        /// such as a `@Generable` struct.
+        /// Decodes the call's arguments into a FoundationModels type, such as a
+        /// `@Generable` struct.
         ///
         /// Missing arguments are decoded as an empty object. Decoding checks
         /// the structure and property types of `T`; `@Guide` constraints
@@ -148,6 +174,8 @@ import Foundation
         /// is decoded by ``Value`` as a `Double` before this check, so it is
         /// already rounded.
         ///
+        /// - Parameter type: The target type to decode from the call arguments.
+        /// - Returns: The decoded arguments value of type `T`.
         /// - Throws: ``MCPError/invalidParams(_:)`` when the arguments do not
         ///   match `type`, contain an ``Value/int(_:)`` outside exact `Double`
         ///   precision, or contain a non-finite number, so that the call is
@@ -213,6 +241,10 @@ import Foundation
         /// becomes one text block. Any other value becomes one text block with
         /// its JSON.
         ///
+        /// - Parameters:
+        ///   - output: The FoundationModels output value to encode into the tool result.
+        ///   - isError: See ``isError``.
+        ///   - meta: See ``meta``.
         /// - Throws: `EncodingError` when `output` contains a non-finite
         ///   floating-point value (`NaN` or `Infinity`) that cannot be encoded
         ///   as JSON.
@@ -280,8 +312,11 @@ import Foundation
         /// catch errors in the tool) to send a specific message. `MCPError` and
         /// `CancellationError` are thrown unchanged.
         ///
-        /// - Throws: `MCPError.invalidParams` when the arguments do not match
-        ///   the tool's `Arguments`.
+        /// - Parameter parameters: The incoming `tools/call` parameters.
+        /// - Returns: The encoded tool call result, or an error result with `isError` set when the tool throws a non-MCP error.
+        /// - Throws: ``MCPError/invalidParams(_:)`` when the arguments do not match
+        ///   the tool's `Arguments`, or any ``MCPError`` or `CancellationError`
+        ///   thrown while executing the tool.
         public func call(_ parameters: CallTool.Parameters) async throws -> CallTool.Result {
             let arguments = try parameters.arguments(as: Arguments.self)
             do {

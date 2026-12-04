@@ -289,11 +289,13 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
         }
     }
 
-    /// The JSON-RPC messages that clients POST, each request carrying an
-    /// internal id in place of the client's.
+    /// Returns the stream of JSON-RPC messages that clients POST, each request
+    /// carrying an internal id in place of the client's.
     ///
     /// Every call returns the same stream; iterate it from one task only. It
     /// finishes at ``disconnect()``.
+    ///
+    /// - Returns: A stream yielding incoming JSON-RPC message payloads.
     public func receive() -> AsyncThrowingStream<Data, Swift.Error> {
         incomingStream
     }
@@ -311,6 +313,9 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
     /// The transport handles other requests while this one's validators
     /// suspend. A request whose validators finish after ``disconnect()`` gets
     /// 404, as one that arrives after it.
+    ///
+    /// - Parameter request: The incoming HTTP request from the framework adapter.
+    /// - Returns: The HTTP response to write back to the client.
     public func handleRequest(_ request: HTTPRequest) async -> HTTPResponse {
         if terminated {
             return Self.terminatedResponse

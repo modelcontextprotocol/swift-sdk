@@ -18,21 +18,30 @@ public struct UIExtensionSettings: Hashable, Codable, Sendable {
     /// ``UIResource/mimeType``.
     public var mimeTypes: [String]
 
-    /// Creates the settings. The default is the HTML views of the
-    /// specification.
+    /// Creates the settings.
+    ///
+    /// The default is the HTML views of the specification.
+    ///
+    /// - Parameter mimeTypes: See ``mimeTypes``.
     public init(mimeTypes: [String] = [UIResource.mimeType]) {
         self.mimeTypes = mimeTypes
     }
 
-    /// The settings that `extensions` declares, or `nil` when it does not
-    /// declare the extension with an object. Entries of `mimeTypes` that are
-    /// not strings are ignored.
+    /// Creates settings from a capabilities `extensions` dictionary, or returns
+    /// `nil` when it does not declare the extension with an object.
+    ///
+    /// Entries of `mimeTypes` that are not strings are ignored.
+    ///
+    /// - Parameter extensions: The capabilities `extensions` dictionary to read from.
     public init?(extensions: [String: Value]?) {
         guard let value = extensions?[ExtensionID.ui]?.objectValue else { return nil }
         mimeTypes = value["mimeTypes"]?.arrayValue?.compactMap(\.stringValue) ?? []
     }
 
-    /// Whether the host renders views of `mimeType`.
+    /// Returns whether the host renders views of `mimeType`.
+    ///
+    /// - Parameter mimeType: The view MIME type to check.
+    /// - Returns: `true` if ``mimeTypes`` contains `mimeType`; otherwise, `false`.
     public func supports(_ mimeType: String = UIResource.mimeType) -> Bool {
         mimeTypes.contains(mimeType)
     }
@@ -45,8 +54,13 @@ public struct UIExtensionSettings: Hashable, Codable, Sendable {
 
 extension Client.Capabilities {
     /// The MCP Apps extension settings in ``extensions``; `nil` when the
-    /// client does not declare the extension. Set it to declare the extension;
-    /// setting it replaces the extension's settings object.
+    /// client does not declare the extension.
+    ///
+    /// Set it to declare the extension; setting it replaces the extension's
+    /// settings object.
+    ///
+    /// - Complexity: O(*n*), where *n* is the number of entries in `mimeTypes`;
+    ///   reads and decodes ``extensions`` on each access.
     public var ui: UIExtensionSettings? {
         get { UIExtensionSettings(extensions: extensions) }
         set {
@@ -78,6 +92,12 @@ public struct UIResourceMetadata: Hashable, Codable, Sendable {
     public var prefersBorder: Bool?
 
     /// Creates resource metadata.
+    ///
+    /// - Parameters:
+    ///   - csp: See ``csp``.
+    ///   - permissions: See ``permissions``.
+    ///   - domain: See ``domain``.
+    ///   - prefersBorder: See ``prefersBorder``.
     public init(csp: CSP? = nil, permissions: Permissions? = nil, domain: String? = nil, prefersBorder: Bool? = nil) {
         self.csp = csp
         self.permissions = permissions
@@ -87,6 +107,9 @@ public struct UIResourceMetadata: Hashable, Codable, Sendable {
 
     /// The Content Security Policy for the view: ``CSP/contentSecurityPolicy`` of
     /// ``csp``, or ``CSP/restrictiveDefault`` when ``csp`` is `nil`.
+    ///
+    /// - Complexity: O(*n*), where *n* is the number of declared domains in ``csp``
+    ///   (or O(1) when ``csp`` is `nil`); builds the policy string on each read.
     public var contentSecurityPolicy: String {
         csp?.contentSecurityPolicy ?? CSP.restrictiveDefault
     }
@@ -132,6 +155,12 @@ public struct UIResourceMetadata: Hashable, Codable, Sendable {
         public var baseURIDomains: [String]?
 
         /// Creates the origins of a view.
+        ///
+        /// - Parameters:
+        ///   - connectDomains: See ``connectDomains``.
+        ///   - resourceDomains: See ``resourceDomains``.
+        ///   - frameDomains: See ``frameDomains``.
+        ///   - baseURIDomains: See ``baseURIDomains``.
         public init(
             connectDomains: [String]? = nil, resourceDomains: [String]? = nil, frameDomains: [String]? = nil,
             baseURIDomains: [String]? = nil
@@ -164,7 +193,8 @@ public struct UIResourceMetadata: Hashable, Codable, Sendable {
         /// ``connectDomains`` and the other lists first. A host can make the
         /// policy more restrictive, but must not allow more origins.
         ///
-        /// - Complexity: O(*n*), where *n* is the number of declared domains.
+        /// - Complexity: O(*n*), where *n* is the number of declared domains;
+        ///   filters and joins the policy string on each read.
         public var contentSecurityPolicy: String {
             func sources(_ domains: [String]?) -> String {
                 (domains ?? []).filter(Self.isSafeSource).joined(separator: " ")
@@ -236,6 +266,12 @@ public struct UIResourceMetadata: Hashable, Codable, Sendable {
         public var clipboardWrite: Bool
 
         /// Creates the features of a view.
+        ///
+        /// - Parameters:
+        ///   - camera: See ``camera``.
+        ///   - microphone: See ``microphone``.
+        ///   - geolocation: See ``geolocation``.
+        ///   - clipboardWrite: See ``clipboardWrite``.
         public init(camera: Bool = false, microphone: Bool = false, geolocation: Bool = false, clipboardWrite: Bool = false)
         {
             self.camera = camera
@@ -299,6 +335,10 @@ public struct UIToolMetadata: Hashable, Codable, Sendable {
     public var visibility: [Visibility]?
 
     /// Creates tool metadata.
+    ///
+    /// - Parameters:
+    ///   - resourceURI: See ``resourceURI``.
+    ///   - visibility: See ``visibility``.
     public init(resourceURI: String? = nil, visibility: [Visibility]? = nil) {
         self.resourceURI = resourceURI
         self.visibility = visibility
@@ -362,6 +402,9 @@ extension Tool {
     /// when `_meta.ui` has no `resourceUri`. The setter writes the known
     /// fields of `_meta.ui`, keeps its other top-level keys, and removes the
     /// flat key. Setting `nil` removes `_meta.ui`.
+    ///
+    /// - Complexity: Decodes `_meta.ui` through JSON on each read, and encodes
+    ///   on each write.
     public var ui: UIToolMetadata? {
         get {
             var ui: UIToolMetadata? = UIMetaField.read(meta)
@@ -380,6 +423,8 @@ extension Tool {
     /// ``UIToolMetadata/Visibility/model``, or it has no visibility.
     ///
     /// A host must not give the agent a tool for which this is `false`.
+    ///
+    /// - Complexity: Reads ``ui``, decoding `_meta.ui` through JSON on each read.
     public var isVisibleToModel: Bool {
         ui?.visibility?.contains(.model) ?? true
     }
@@ -389,6 +434,8 @@ extension Tool {
     ///
     /// A host must refuse a view's `tools/call` of a tool for which this is
     /// `false`, and of any tool of another server.
+    ///
+    /// - Complexity: Reads ``ui``, decoding `_meta.ui` through JSON on each read.
     public var isCallableFromApp: Bool {
         ui?.visibility?.contains(.app) ?? true
     }
@@ -401,6 +448,9 @@ extension Resource {
     /// The setter writes the known fields of `_meta.ui` and keeps its other
     /// top-level keys; `csp` and `permissions` are written as the SDK models
     /// them. Setting `nil` removes `_meta.ui`.
+    ///
+    /// - Complexity: Decodes `_meta.ui` through JSON on each read, and encodes
+    ///   on each write.
     public var ui: UIResourceMetadata? {
         get { UIMetaField.read(meta) }
         set { UIMetaField.write(newValue, keys: UIResourceMetadata.keys, into: &meta) }
@@ -415,6 +465,9 @@ extension Resource.Content {
     /// The setter writes the known fields of `_meta.ui` and keeps its other
     /// top-level keys; `csp` and `permissions` are written as the SDK models
     /// them. Setting `nil` removes `_meta.ui`.
+    ///
+    /// - Complexity: Decodes `_meta.ui` through JSON on each read, and encodes
+    ///   on each write.
     public var ui: UIResourceMetadata? {
         get { UIMetaField.read(meta) }
         set { UIMetaField.write(newValue, keys: UIResourceMetadata.keys, into: &meta) }

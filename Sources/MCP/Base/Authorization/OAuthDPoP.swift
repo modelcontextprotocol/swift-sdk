@@ -78,7 +78,9 @@ extension OAuthConfiguration {
             self.key = privateKey
         }
 
-        /// Returns a DPoP configuration with a new software key, which lives as long as the configuration.
+        /// Returns a DPoP configuration with a new software key that lives as long as the configuration.
+        ///
+        /// - Returns: An ``OAuthConfiguration/DPoP`` configuration backed by a freshly generated P-256 private key.
         public static func ephemeral() -> DPoP {
             DPoP(privateKey: P256.Signing.PrivateKey())
         }

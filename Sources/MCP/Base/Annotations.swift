@@ -27,6 +27,11 @@ public struct Annotations: Hashable, Codable, Sendable {
     public var lastModified: String?
 
     /// Creates annotations.
+    ///
+    /// - Parameters:
+    ///   - audience: See ``audience``.
+    ///   - priority: See ``priority``.
+    ///   - lastModified: See ``lastModified``.
     public init(
         audience: [Role]? = nil,
         priority: Double? = nil,

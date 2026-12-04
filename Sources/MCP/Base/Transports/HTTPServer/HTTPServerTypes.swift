@@ -11,6 +11,8 @@ import Foundation
 /// A default implementation using UUID is provided via ``UUIDSessionIDGenerator``.
 public protocol SessionIDGenerator: Sendable {
     /// Generates a new unique session identifier.
+    ///
+    /// - Returns: A unique session identifier containing only visible ASCII characters (0x21–0x7E).
     func makeSessionID() -> String
 }
 
@@ -28,7 +30,9 @@ public struct UUIDSessionIDGenerator: SessionIDGenerator {
     /// Creates a UUID session ID generator.
     public init() {}
 
-    /// Returns a new random UUID string.
+    /// Generates a new random UUID string as a session identifier.
+    ///
+    /// - Returns: A newly generated UUID string.
     public func makeSessionID() -> String {
         UUID().uuidString
     }
@@ -73,6 +77,12 @@ public struct HTTPRequest: Sendable {
     ///
     /// The transports cannot tell how many field lines a value came from;
     /// prefer ``init(method:headerFields:body:path:)`` in an adapter.
+    ///
+    /// - Parameters:
+    ///   - method: The HTTP method, such as `"POST"`.
+    ///   - headers: The HTTP headers as key-value pairs.
+    ///   - body: The request body, if any.
+    ///   - path: The request path without the query, such as `"/mcp"`.
     public init(method: String, headers: [String: String] = [:], body: Data? = nil, path: String? = nil) {
         self.method = method
         self.headers = headers
@@ -110,11 +120,14 @@ public struct HTTPRequest: Sendable {
         self.fieldLines = headerFields
     }
 
-    /// Case-insensitive header lookup.
+    /// Looks up a header value case-insensitively.
     ///
     /// Keys that differ only in case are one field (RFC 9110 §5.1): their
     /// values are joined with `", "` in the order of their keys, so the
     /// result does not depend on the dictionary's order.
+    ///
+    /// - Parameter name: The header field name to look up.
+    /// - Returns: The header value, or `nil` if no header with that name is present.
     public func value(forHeader name: String) -> String? {
         let lowercased = name.lowercased()
         let matches = headers.filter { $0.key.lowercased() == lowercased }
@@ -126,12 +139,15 @@ public struct HTTPRequest: Sendable {
     @available(*, unavailable, renamed: "value(forHeader:)")
     public func header(_ name: String) -> String? { fatalError() }
 
-    /// The value of each field line named `name`, compared
-    /// case-insensitively, in the order received; empty when there is none.
+    /// Returns the values of all header field lines named `name`, compared
+    /// case-insensitively, in the order received.
     ///
-    /// For a request built from a dictionary, the value of each key that
+    /// For a request built from a dictionary, returns the value of each key that
     /// matches, in the order of the keys: a value the adapter joined from
     /// several lines counts once.
+    ///
+    /// - Parameter name: The header field name to look up.
+    /// - Returns: The matching header values in the order received, or an empty array when there are none.
     public func values(forHeader name: String) -> [String] {
         let lowercased = name.lowercased()
         if let fieldLines {
@@ -155,6 +171,8 @@ public struct HTTPRequest: Sendable {
     /// Use it to route a request: a non-`nil` value belongs to
     /// ``StatelessHTTPServerTransport``; anything else to the session-based
     /// transport.
+    ///
+    /// - Complexity: O(*n*), where *n* is the number of entries in ``headers``.
     public var statelessProtocolVersion: String? {
         guard let version = value(forHeader: HTTPHeaderName.protocolVersion)?
             .trimmingCharacters(in: .whitespaces), !version.isEmpty,
@@ -182,6 +200,9 @@ enum JSONRPCErrorStatus {
 /// A server transport an HTTP adapter feeds with requests.
 public protocol HTTPServerTransport: Transport {
     /// Handles one HTTP request and returns the response to write.
+    ///
+    /// - Parameter request: The incoming HTTP request from the framework adapter.
+    /// - Returns: The HTTP response for the adapter to write.
     func handleRequest(_ request: HTTPRequest) async -> HTTPResponse
 }
 
@@ -224,6 +245,11 @@ public struct HTTPResponse: Sendable {
     private var errorContext: (error: MCPError, id: ID?)?
 
     /// Creates an HTTP response.
+    ///
+    /// - Parameters:
+    ///   - statusCode: The HTTP status code of the response.
+    ///   - headers: The response headers.
+    ///   - body: The response body.
     public init(statusCode: Int, headers: [String: String] = [:], body: Body = .empty) {
         self.statusCode = statusCode
         self.headers = headers
@@ -231,22 +257,43 @@ public struct HTTPResponse: Sendable {
         self.errorContext = nil
     }
 
-    /// 202 Accepted, no body. Used for notifications and client responses.
+    /// Creates a `202 Accepted` response with an empty body.
+    ///
+    /// Used for notifications and client responses.
+    ///
+    /// - Parameter headers: The response headers.
+    /// - Returns: An HTTP response with status code `202` and an empty body.
     public static func accepted(headers: [String: String] = [:]) -> Self {
         HTTPResponse(statusCode: 202, headers: headers, body: .empty)
     }
 
-    /// 200 OK, no body. Used for DELETE confirmation.
+    /// Creates a `200 OK` response with an empty body.
+    ///
+    /// Used for `DELETE` confirmation.
+    ///
+    /// - Parameter headers: The response headers.
+    /// - Returns: An HTTP response with status code `200` and an empty body.
     public static func ok(headers: [String: String] = [:]) -> Self {
         HTTPResponse(statusCode: 200, headers: headers, body: .empty)
     }
 
-    /// A data body, 200 OK unless `statusCode` says otherwise.
+    /// Creates an HTTP response with an in-memory data body.
+    ///
+    /// - Parameters:
+    ///   - data: The raw bytes of the response body.
+    ///   - statusCode: The HTTP status code. Defaults to `200`.
+    ///   - headers: The response headers.
+    /// - Returns: An HTTP response carrying `data` as its body.
     public static func data(_ data: Data, statusCode: Int = 200, headers: [String: String] = [:]) -> Self {
         HTTPResponse(statusCode: statusCode, headers: headers, body: .data(data))
     }
 
-    /// 200 OK with a server-sent event stream.
+    /// Creates a `200 OK` response backed by a server-sent event stream.
+    ///
+    /// - Parameters:
+    ///   - stream: The asynchronous stream of server-sent event chunks to send.
+    ///   - headers: The response headers.
+    /// - Returns: An HTTP response with status code `200` and a streamed body.
     public static func stream(
         _ stream: AsyncThrowingStream<Data, any Swift.Error>,
         headers: [String: String] = [:]
@@ -254,8 +301,18 @@ public struct HTTPResponse: Sendable {
         HTTPResponse(statusCode: 200, headers: headers, body: .stream(stream))
     }
 
-    /// A JSON-RPC error body with `Content-Type`, `MCP-Session-Id` when `sessionID` is set,
-    /// and `extraHeaders`.
+    /// Creates an HTTP response carrying a JSON-RPC error body.
+    ///
+    /// Sets `Content-Type: application/json`, includes `MCP-Session-Id` when `sessionID`
+    /// is set, and merges `extraHeaders`.
+    ///
+    /// - Parameters:
+    ///   - statusCode: The HTTP status code of the response.
+    ///   - error: The JSON-RPC error to encode in the response body.
+    ///   - id: The JSON-RPC request ID, or `nil` when absent or unknown.
+    ///   - sessionID: The active session ID to send in `MCP-Session-Id`, if any.
+    ///   - extraHeaders: Additional response headers merged into the response.
+    /// - Returns: An HTTP response carrying the encoded JSON-RPC error body.
     public static func error(
         statusCode: Int,
         _ error: MCPError,

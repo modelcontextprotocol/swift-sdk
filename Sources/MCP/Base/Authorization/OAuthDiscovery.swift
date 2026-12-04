@@ -57,8 +57,12 @@ public struct DefaultOAuthScopeSelector: OAuthScopeSelecting {
     /// Creates the default scope selector.
     public init() {}
 
-    /// Returns the challenge scope when the challenge has one, otherwise
-    /// `scopes_supported`; `nil` when the chosen source has no scopes.
+    /// Returns the challenge scope when the challenge has one, otherwise `scopes_supported`.
+    ///
+    /// - Parameters:
+    ///   - challengeScope: Space-separated scope string from the `WWW-Authenticate` header, or `nil`.
+    ///   - scopesSupported: Array of supported scopes from Protected Resource Metadata, or `nil`.
+    /// - Returns: The set of scopes to request, or `nil` when the chosen source has no scopes.
     public func selectScopes(challengeScope: String?, scopesSupported: [String]?) -> Set<String>? {
         if let challengeScope {
             let parsed = parseScopeString(challengeScope)
@@ -73,7 +77,10 @@ public struct DefaultOAuthScopeSelector: OAuthScopeSelecting {
         return nil
     }
 
-    /// Splits a scope string on whitespace.
+    /// Splits a scope string on whitespace into individual scope tokens.
+    ///
+    /// - Parameter scope: A space-separated OAuth scope string.
+    /// - Returns: A set of non-empty scope tokens.
     public func parseScopeString(_ scope: String) -> Set<String> {
         Set(
             scope
@@ -83,7 +90,10 @@ public struct DefaultOAuthScopeSelector: OAuthScopeSelecting {
         )
     }
 
-    /// Joins the scopes in sorted order with spaces; `nil` for an empty set.
+    /// Joins the scopes in sorted order with spaces.
+    ///
+    /// - Parameter scopes: The set of scope tokens to serialize.
+    /// - Returns: A sorted, space-separated scope string, or `nil` if `scopes` is empty.
     public func serialize(_ scopes: Set<String>) -> String? {
         guard !scopes.isEmpty else { return nil }
         return scopes.sorted().joined(separator: " ")
@@ -203,7 +213,9 @@ public struct DefaultOAuthMetadataDiscovery: OAuthMetadataDiscovering {
     /// Returns `/.well-known/oauth-protected-resource` followed by the endpoint
     /// path, then at the root (RFC 9728 §3.1).
     ///
-    /// Returns no URLs when the endpoint is neither HTTPS nor loopback HTTP.
+    /// - Parameter endpoint: The MCP endpoint URL.
+    /// - Returns: Ordered candidate Protected Resource Metadata URLs, or an empty array when
+    ///   `endpoint` is neither HTTPS nor loopback HTTP.
     public func protectedResourceMetadataURLs(for endpoint: URL) -> [URL] {
         guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false),
             let scheme = components.scheme?.lowercased(),
@@ -246,8 +258,11 @@ public struct DefaultOAuthMetadataDiscovery: OAuthMetadataDiscovering {
     /// `/.well-known/oauth-authorization-server/<path>`,
     /// `/.well-known/openid-configuration/<path>`, then
     /// `/<path>/.well-known/openid-configuration`; for one without, the two
-    /// well-known paths at the root. Returns no URLs when the issuer is neither
-    /// HTTPS nor loopback HTTP.
+    /// well-known paths at the root.
+    ///
+    /// - Parameter issuer: The authorization server issuer URL.
+    /// - Returns: Ordered candidate Authorization Server Metadata URLs, or an empty array when
+    ///   `issuer` is neither HTTPS nor loopback HTTP.
     public func authorizationServerMetadataURLs(for issuer: URL) -> [URL] {
         guard var components = URLComponents(url: issuer, resolvingAgainstBaseURL: false),
             let scheme = components.scheme?.lowercased(),
@@ -303,12 +318,16 @@ public struct DefaultOAuthMetadataDiscovery: OAuthMetadataDiscovering {
         return urls
     }
 
+    /// Returns the canonical RFC 8707 resource URI for `endpoint`.
+    ///
     /// Lowercases the scheme and the ASCII letters of the host, drops user
     /// information, a default port, the query and trailing slashes, normalizes
-    /// percent-encodings and removes dot segments.
+    /// percent-encodings, and removes dot segments.
     ///
-    /// Throws ``OAuthAuthorizationError/invalidResourceURI`` for a fragment
-    /// or for a URL that is neither HTTPS nor loopback HTTP.
+    /// - Parameter endpoint: The MCP endpoint URL to canonicalize.
+    /// - Returns: The canonical resource URI.
+    /// - Throws: ``OAuthAuthorizationError/invalidResourceURI`` if `endpoint` contains a
+    ///   fragment, is neither HTTPS nor loopback HTTP, or cannot be normalized into a URL.
     public func canonicalResourceURI(from endpoint: URL) throws -> URL {
         guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false),
             let scheme = components.scheme?.lowercased(),
@@ -453,7 +472,12 @@ public struct DefaultOAuthMetadataDiscovery: OAuthMetadataDiscovering {
         }
     }
 
-    /// Returns the endpoint's scheme, host and port, without a path.
+    /// Returns the endpoint's scheme, host, and port without a path.
+    ///
+    /// - Parameter endpoint: The MCP endpoint URL.
+    /// - Returns: The fallback authorization server issuer URL.
+    /// - Throws: ``OAuthAuthorizationError/invalidResourceURI`` if `endpoint` is neither
+    ///   HTTPS nor loopback HTTP, or cannot be normalized into a URL.
     public func authorizationServerFallbackIssuer(from endpoint: URL) throws -> URL {
         guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false),
             let scheme = components.scheme?.lowercased(),
@@ -480,13 +504,19 @@ public struct DefaultOAuthMetadataDiscovery: OAuthMetadataDiscovering {
         return url
     }
 
-    /// Compares scheme, host and port (with the scheme's default port), then
-    /// requires the endpoint path to equal the resource path or lie under it.
+    /// Returns whether `resource` covers `endpoint` by origin and path prefix.
     ///
+    /// Compares scheme, host, and port (with the scheme's default port), then
+    /// requires the endpoint path to equal the resource path or lie under it.
     /// The paths are compared percent-encoded, so `%2F` is not a `/`: `/a%2Fb`
     /// doesn't cover `/a/b/mcp`. Trailing slashes are ignored, and a resource
     /// without a path matches every endpoint on its origin. Pass canonical URIs
     /// (``canonicalResourceURI(from:)``), whose dot segments are removed.
+    ///
+    /// - Parameters:
+    ///   - resource: The canonical resource URI from Protected Resource Metadata.
+    ///   - endpoint: The canonical endpoint URI being requested.
+    /// - Returns: `true` if `endpoint` shares `resource`'s origin and falls within its path prefix.
     public func protectedResourceMatches(resource: URL, endpoint: URL) -> Bool {
         guard let resourceComponents = URLComponents(
             url: resource,

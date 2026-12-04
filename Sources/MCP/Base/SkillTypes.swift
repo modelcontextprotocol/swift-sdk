@@ -17,12 +17,16 @@ public struct SkillsExtensionSettings: Hashable, Codable, Sendable {
     public var directoryRead: Bool?
 
     /// Creates the settings.
+    ///
+    /// - Parameter directoryRead: See ``directoryRead``.
     public init(directoryRead: Bool? = nil) {
         self.directoryRead = directoryRead
     }
 
-    /// The settings `extensions` declares, or `nil` when it does not
-    /// declare the extension with an object.
+    /// Creates settings from a capabilities `extensions` dictionary, or returns
+    /// `nil` when it does not declare the extension with an object.
+    ///
+    /// - Parameter extensions: The capabilities `extensions` dictionary to read from.
     public init?(extensions: [String: Value]?) {
         guard let value = extensions?[ExtensionID.skills]?.objectValue else { return nil }
         directoryRead = value["directoryRead"]?.boolValue
@@ -49,6 +53,12 @@ public struct Skill: Hashable, Codable, Sendable {
     public var meta: Metadata?
 
     /// Creates a skill entry.
+    ///
+    /// - Parameters:
+    ///   - uri: See ``uri``.
+    ///   - frontmatter: See ``frontmatter``.
+    ///   - resources: See ``resources``.
+    ///   - meta: See ``meta``.
     public init(
         uri: String, frontmatter: [String: Value], resources: Resources, meta: Metadata? = nil
     ) {
@@ -136,18 +146,32 @@ public struct SkillResource: Hashable, Codable, Sendable {
     public var size: Int
 
     /// Creates a file entry.
+    ///
+    /// - Parameters:
+    ///   - uri: See ``uri``.
+    ///   - digest: See ``digest``.
+    ///   - size: See ``size``.
     public init(uri: String, digest: String, size: Int) {
         self.uri = uri
         self.digest = digest
         self.size = size
     }
 
-    /// The entry of `data`, a file at `uri`.
+    /// Creates a file entry for `data` at `uri`, computing its SHA-256 digest
+    /// and byte count.
+    ///
+    /// - Parameters:
+    ///   - uri: See ``uri``.
+    ///   - data: The raw file bytes used to compute ``digest`` and ``size``.
     public init(uri: String, data: Data) {
         self.init(uri: uri, digest: Self.digest(of: data), size: data.count)
     }
 
-    /// The digest of `data`: `sha256:` and its SHA-256 in lowercase hexadecimal.
+    /// Computes the digest of `data` as `sha256:` followed by its SHA-256 hash
+    /// in lowercase hexadecimal.
+    ///
+    /// - Parameter data: The bytes to hash.
+    /// - Returns: A digest string formatted as `sha256:<64 hex digits>`.
     public static func digest(of data: Data) -> String {
         "sha256:" + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
@@ -169,6 +193,8 @@ public enum ListSkills: Method {
         public init() {}
 
         /// Creates the parameters of a request for the page at `cursor`.
+        ///
+        /// - Parameter cursor: See ``cursor``.
         public init(cursor: String?) {
             self.cursor = cursor
         }
@@ -188,6 +214,13 @@ public enum ListSkills: Method {
         public var cacheScope: CacheScope?
 
         /// Creates the result of a `skills/list` request.
+        ///
+        /// - Parameters:
+        ///   - skills: See ``skills``.
+        ///   - nextCursor: See ``nextCursor``.
+        ///   - meta: See ``meta``.
+        ///   - timeToLive: See ``timeToLive``.
+        ///   - cacheScope: See ``cacheScope``.
         public init(
             skills: [Skill], nextCursor: String? = nil, meta: Metadata? = nil, timeToLive: Duration? = nil,
             cacheScope: CacheScope? = nil
@@ -236,6 +269,8 @@ public enum GetSkill: Method {
         public var uri: String
 
         /// Creates the parameters of a `skills/get` request.
+        ///
+        /// - Parameter uri: See ``uri``.
         public init(uri: String) {
             self.uri = uri
         }
@@ -253,6 +288,12 @@ public enum GetSkill: Method {
         public var cacheScope: CacheScope?
 
         /// Creates the result of a `skills/get` request.
+        ///
+        /// - Parameters:
+        ///   - skill: See ``skill``.
+        ///   - meta: See ``meta``.
+        ///   - timeToLive: See ``timeToLive``.
+        ///   - cacheScope: See ``cacheScope``.
         public init(skill: Skill, meta: Metadata? = nil, timeToLive: Duration? = nil, cacheScope: CacheScope? = nil) {
             self.skill = skill
             self.meta = meta
@@ -301,6 +342,10 @@ public enum ReadResourceDirectory: Method {
         public var cursor: String?
 
         /// Creates the parameters of a `resources/directory/read` request.
+        ///
+        /// - Parameters:
+        ///   - uri: See ``uri``.
+        ///   - cursor: See ``cursor``.
         public init(uri: String, cursor: String? = nil) {
             self.uri = uri
             self.cursor = cursor
@@ -318,6 +363,11 @@ public enum ReadResourceDirectory: Method {
         public var meta: Metadata?
 
         /// Creates the result of a `resources/directory/read` request.
+        ///
+        /// - Parameters:
+        ///   - resources: See ``resources``.
+        ///   - nextCursor: See ``nextCursor``.
+        ///   - meta: See ``meta``.
         public init(resources: [Resource], nextCursor: String? = nil, meta: Metadata? = nil) {
             self.resources = resources
             self.nextCursor = nextCursor

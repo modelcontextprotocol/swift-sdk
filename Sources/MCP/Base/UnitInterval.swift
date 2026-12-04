@@ -17,10 +17,9 @@
 public struct UnitInterval: Hashable, Sendable {
     private let value: Double
 
-    /// Creates a unit interval value from a `Double`.
+    /// Creates a unit interval value from a `Double`, returning `nil` if `value` is outside `0.0...1.0`.
     ///
-    /// - Parameter value: A double value that must be in the range 0.0...1.0
-    /// - Returns: A `UnitInterval` instance if the value is valid, `nil` otherwise
+    /// - Parameter value: A double value that must be in the range `0.0...1.0`.
     ///
     /// - Example:
     ///   ```swift
@@ -33,12 +32,7 @@ public struct UnitInterval: Hashable, Sendable {
         self.value = value
     }
 
-    /// The underlying double value.
-    ///
-    /// This property provides access to the raw double value that is guaranteed
-    /// to be within the range [0, 1].
-    ///
-    /// - Returns: The double value between 0.0 and 1.0, inclusive
+    /// The underlying double value, guaranteed to be in `0.0...1.0`.
     public var doubleValue: Double { value }
 }
 
@@ -87,7 +81,7 @@ extension UnitInterval: ExpressibleByFloatLiteral {
     /// floating-point literals. The literal value must be in the range [0, 1]
     /// or a runtime error will occur.
     ///
-    /// - Parameter value: A floating-point literal between 0.0 and 1.0
+    /// - Parameter value: A floating-point literal between 0.0 and 1.0.
     ///
     /// - Warning: This initializer will crash if the literal is outside the valid range.
     ///   Use the failable initializer `init(_:)` for runtime validation.
@@ -110,7 +104,7 @@ extension UnitInterval: ExpressibleByIntegerLiteral {
     /// This initializer allows you to create `UnitInterval` instances using
     /// integer literals. Only the values 0 and 1 are valid.
     ///
-    /// - Parameter value: An integer literal, either 0 or 1
+    /// - Parameter value: An integer literal, either 0 or 1.
     ///
     /// - Warning: This initializer will crash if the literal is outside the valid range.
     ///   Use the failable initializer `init(_:)` for runtime validation.
