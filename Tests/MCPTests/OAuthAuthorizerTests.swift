@@ -927,6 +927,89 @@ struct OAuthAuthorizerTests {
         #expect(storage.load(for: endpoint)?.value == "mock-access-token")
     }
 
+    @Test("AccessTokenProvider throwing during prepare does not fall through to OAuth grant")
+    func testAccessTokenProviderThrowingInPrepareDoesNotFallThrough() async throws {
+        struct ProviderFailure: Error {}
+        actor ProviderCalls {
+            var count = 0
+            func next() throws -> OAuthAccessToken? {
+                count += 1
+                if count == 1 {
+                    // Within the 60 s default proactive refresh window, outside 30 s expiry skew.
+                    return OAuthAccessToken(
+                        value: "ext-token-1",
+                        expiresAt: Date().addingTimeInterval(45),
+                        scopes: ["read"]
+                    )
+                }
+                throw ProviderFailure()
+            }
+        }
+        let calls = ProviderCalls()
+        let storage = InMemoryOAuthTokenStorage()
+        let tokenClient = MockTokenClient()
+        var config = OAuthConfiguration.clientCredentials(
+            authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"))
+        config.accessTokenProvider = { _, _ in
+            try await calls.next()
+        }
+        let authorizer = OAuthAuthorizer(
+            configuration: config,
+            tokenStorage: storage,
+            urlValidator: MockURLValidator(),
+            discoveryClient: MockDiscoveryClient(),
+            tokenEndpointClient: tokenClient,
+            clientRegistrar: MockClientRegistrar(),
+            authCodeFlow: MockAuthCodeFlow()
+        )
+
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared))
+        #expect(storage.load(for: endpoint)?.value == "ext-token-1")
+        #expect(tokenClient.requestCallCount == 0)
+
+        // Proactive renewal sees provider failure; it must NOT fall through to client_credentials.
+        try await authorizer.prepare(for: endpoint, session: .shared)
+        #expect(await calls.count == 2)
+        #expect(tokenClient.requestCallCount == 0)
+        #expect(storage.load(for: endpoint)?.value == "ext-token-1")
+    }
+
+    @Test("Large expires_in (Int.max) does not trap during proactive renewal in prepare")
+    func testLargeExpiresInDoesNotTrapInPrepare() async throws {
+        let storage = InMemoryOAuthTokenStorage()
+        let tokenClient = MockTokenClient()
+        tokenClient.tokenResponse = OAuthTokenResponse(
+            accessToken: "huge-lifetime-token",
+            tokenType: "Bearer",
+            expiresIn: Int.max,
+            scope: nil,
+            refreshToken: "refresh-token"
+        )
+        let config = OAuthConfiguration.clientCredentials(
+            authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"))
+        let authorizer = OAuthAuthorizer(
+            configuration: config,
+            tokenStorage: storage,
+            urlValidator: MockURLValidator(),
+            discoveryClient: MockDiscoveryClient(),
+            tokenEndpointClient: tokenClient,
+            clientRegistrar: MockClientRegistrar(),
+            authCodeFlow: MockAuthCodeFlow()
+        )
+
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared))
+        #expect(storage.load(for: endpoint)?.value == "huge-lifetime-token")
+
+        // Previously trapped in Duration.seconds(Double(Int.max)) due to 2^63 rounding.
+        try await authorizer.prepare(for: endpoint, session: .shared)
+        #expect(tokenClient.requestCallCount == 1)
+        #expect(storage.load(for: endpoint)?.value == "huge-lifetime-token")
+    }
+
     @Test("AccessTokenProvider token is always presented as Bearer even when DPoP is configured")
     func testAccessTokenProviderAlwaysPresentedAsBearer() async throws {
         let dpop = OAuthConfiguration.DPoP.ephemeral()

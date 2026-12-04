@@ -239,7 +239,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         var refreshedTokenValue: String?
         var completedChallenges = 0
         var lastChallengeError: (any Error)?
-        var storedTokenLifetime: (value: String, seconds: TimeInterval)?
+        var storedTokenLifetime: (value: String, lifetime: Duration)?
         var proactivelyRenewedToken: String?
         /// The MCP endpoint of the last `prepare(for:session:)` or challenge.
         var servedEndpoint: URL?
@@ -297,7 +297,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         }
     }
     /// The `expires_in` of the token this authorizer stored last.
-    private var storedTokenLifetime: (value: String, seconds: TimeInterval)? {
+    private var storedTokenLifetime: (value: String, lifetime: Duration)? {
         get { state.withLock { $0.storedTokenLifetime } }
         set { state.withLock { $0.storedTokenLifetime = newValue } }
     }
@@ -1084,7 +1084,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             else { return }
             if configuration.accessTokenProvider != nil, let metadata = protectedResourceMetadata {
                 proactivelyRenewedToken = token.value
-                var providerHandled = false
+                var shouldFallThrough = false
                 try await ignoringRenewalFailure {
                     let providerContext = try await makeAccessTokenProviderContext(
                         statusCode: 0,
@@ -1104,10 +1104,11 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                             authorizationServer: providerContext.authorizationServer,
                             for: providerContext.resource
                         )
-                        providerHandled = true
+                    } else {
+                        shouldFallThrough = true
                     }
                 }
-                if providerHandled { return }
+                guard shouldFallThrough else { return }
             }
             guard let asMeta = authorizationServerMetadata,
                 configuration.endpointOverrides.tokenEndpoint != nil || asMeta.tokenEndpoint != nil
@@ -1166,7 +1167,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         guard token.value != proactivelyRenewedToken else { return false }
         var window = configuration.proactiveRefreshWindow
         if let stored = storedTokenLifetime, stored.value == token.value {
-            let lifetime = Duration.seconds(stored.seconds)
+            let lifetime = stored.lifetime
             if lifetime < window {
                 let skew = OAuthAccessToken.defaultExpirySkew
                 guard lifetime > skew else { return false }
@@ -1777,7 +1778,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         )
         try await tokens.save(token, for: resource)
         state.withLock { state in
-            state.storedTokenLifetime = decoded.expiresIn.map { (decoded.accessToken, TimeInterval($0)) }
+            state.storedTokenLifetime = decoded.expiresIn.map { (decoded.accessToken, Duration.seconds($0)) }
             // A stored token is new, even with the value of the one tried.
             state.proactivelyRenewedToken = nil
             if state.pendingKeyChangeResource == resource {

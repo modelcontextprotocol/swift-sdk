@@ -227,7 +227,7 @@ public struct OAuthAccessToken: Hashable, Codable, Sendable {
         ///   - rhs: Another token type to compare.
         /// - Returns: `true` if `lhs` and `rhs` match case-insensitively.
         public static func == (lhs: TokenType, rhs: TokenType) -> Bool {
-            lhs.rawValue.caseInsensitiveCompare(rhs.rawValue) == .orderedSame
+            lhs.rawValue.lowercased() == rhs.rawValue.lowercased()
         }
 
         /// Hashes the token type case-insensitively to match ``==(_:_:)``.
@@ -564,5 +564,8 @@ public struct OAuthProtectedResourceMetadata: Codable, Hashable, Sendable {
 }
 
 /// Renamed to ``OAuthProtectedResourceMetadata``.
-@available(*, unavailable, renamed: "OAuthProtectedResourceMetadata")
+@available(
+    *, unavailable, renamed: "OAuthProtectedResourceMetadata",
+    message: "authorizationServers is now [String]? instead of [URL]"
+)
 public typealias OAuthProtectedResourceServerMetadata = OAuthProtectedResourceMetadata

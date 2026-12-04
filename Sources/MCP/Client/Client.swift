@@ -1658,9 +1658,18 @@ public actor Client {
         case let params as CancelTask.Parameters:
             return params.taskID
         default:
-            return MCPRequestHeaders.nameValue(method: request.method, params: try? Value(encoding: request.params))
+            switch request.method {
+            case CallTool.name, GetPrompt.name, ReadResource.name,
+                GetTask.name, UpdateTask.name, CancelTask.name:
+                return MCPRequestHeaders.nameValue(
+                    method: request.method, params: try? Value(encoding: request.params))
+            default:
+                return nil
+            }
         }
     }
+
+    private static let progressTokenKeyBytes = Data("\"progressToken\"".utf8)
 
     /// A request encoded and registered, ready to be handed to the transport.
     struct OutgoingRequest: Sendable {
@@ -1708,10 +1717,17 @@ public actor Client {
         if Client.isHandlingNotification {
             immediateResponses.insert(request.id)
         }
-        let token = Self.progressToken(ofRequest: data)
-        if notificationHandlers[ExactString(ProgressNotification.name)]?.isEmpty == false,
-            let token
-        {
+        let hasProgressHandlers =
+            notificationHandlers[ExactString(ProgressNotification.name)]?.isEmpty == false
+        let token: ProgressToken? =
+            if (trackProgressStream || hasProgressHandlers),
+                data.range(of: Self.progressTokenKeyBytes) != nil
+            {
+                Self.progressToken(ofRequest: data)
+            } else {
+                nil
+            }
+        if hasProgressHandlers, let token {
             progressTokens[request.id] = token
         }
         let progress: RequestHandle<M.Result>.Progress

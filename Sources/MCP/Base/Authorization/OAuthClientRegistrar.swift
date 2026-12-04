@@ -59,6 +59,9 @@ struct OAuthClientRegistrar: Sendable {
         switch configuration.authentication.method {
         case .publicClient:
             clientID = configuration.authentication.clientID
+            if !clientID.isEmpty {
+                return nil
+            }
             isCIMD = false
         case .dynamicRegistration:
             clientID = ""
@@ -70,22 +73,14 @@ struct OAuthClientRegistrar: Sendable {
             return nil
         }
 
-        let hasClientIDMetadataDocument = isHTTPSURLWithPath(clientID)
+        let hasClientIDMetadataDocument = isCIMD && isHTTPSURLWithPath(clientID)
         let supportsClientIDMetadataDocument = asMetadata.clientIDMetadataDocumentSupported == true
 
-        if supportsClientIDMetadataDocument,
-            isCIMD || clientIDLooksLikeURL(clientID),
-            !hasClientIDMetadataDocument
-        {
+        if isCIMD, !hasClientIDMetadataDocument {
             throw OAuthAuthorizationError.makeInvalidClientIDMetadataURL(clientID)
         }
 
         if hasClientIDMetadataDocument, supportsClientIDMetadataDocument {
-            return nil
-        }
-
-        // A plain client ID was issued by the authorization server in advance.
-        if !isCIMD, !clientID.isEmpty, !clientIDLooksLikeURL(clientID) {
             return nil
         }
 
@@ -94,10 +89,7 @@ struct OAuthClientRegistrar: Sendable {
                 throw OAuthAuthorizationError.makeClientIDMetadataDocumentNotSupported(clientID: clientID)
             }
             // No client ID, and no way to get one: do not send an empty client_id.
-            if clientID.isEmpty {
-                throw OAuthAuthorizationError.registrationInformationRequired
-            }
-            return nil
+            throw OAuthAuthorizationError.registrationInformationRequired
         }
         try urlValidator.validateAuthorizationServerAndHost(
             registrationEndpoint, context: "Client registration endpoint", allowingLoopback: allowingLoopback)
@@ -184,16 +176,6 @@ struct OAuthClientRegistrar: Sendable {
         return components.scheme?.lowercased() == OAuthURLScheme.https
             && !components.path.isEmpty
             && components.path != "/"
-    }
-
-    private func clientIDLooksLikeURL(_ value: String) -> Bool {
-        guard let url = URL(string: value),
-            let scheme = url.scheme,
-            !scheme.isEmpty
-        else {
-            return false
-        }
-        return true
     }
 }
 

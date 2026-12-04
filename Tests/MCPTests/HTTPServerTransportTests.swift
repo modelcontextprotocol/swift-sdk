@@ -1176,6 +1176,15 @@ struct StatefulHTTPServerTransportTests {
         await transport.disconnect()
     }
 
+    @Test("Mutating HTTPResponse.body clears errorContext so withRequestID does not overwrite it")
+    func testMutatingHTTPResponseBodyClearsErrorContext() {
+        var response = HTTPResponse.error(statusCode: 400, .invalidRequest("original"))
+        let custom = Data(#"{"custom":"body"}"#.utf8)
+        response.body = .data(custom)
+        let afterWithID = response.withRequestID(42)
+        #expect(afterWithID.bodyData == custom)
+    }
+
     @Test("Empty body returns 400")
     func testEmptyBodyReturns400() async throws {
         let transport = makeStatefulTransport()

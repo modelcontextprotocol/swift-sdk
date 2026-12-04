@@ -424,11 +424,11 @@ struct OAuthJWTBearerGrantTests {
             _ = try await OAuthTokenExchange.exchange(
                 request,
                 tokenEndpoint: idpToken,
-                issuer: "https://idp.example.com",
                 authentication: .privateKeyJWT(clientID: "idp-client") { context in
                     await contexts.append(context)
                     return "assertion-jwt"
                 },
+                issuer: "https://idp.example.com",
                 session: session)
             let captured = try #require(await contexts.values.first)
             #expect(captured.clientID == "idp-client")

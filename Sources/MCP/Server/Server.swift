@@ -1461,7 +1461,7 @@ public actor Server {
                 fields["execution"] = nil
                 return .object(fields)
             })
-        return Response(id: response.id, result: .object(object))
+        return Response(id: response.id, result: Swift.Result.success(.object(object)))
     }
 
     // MARK: - Skills (SEP-2640)
@@ -3214,8 +3214,9 @@ public actor Server {
             }
             return Response(
                 id: response.id,
-                result: StatelessRequests.annotate(
-                    value, method: request.method, serverInfo: info, cacheHint: cacheHint))
+                result: Swift.Result.success(
+                    StatelessRequests.annotate(
+                        value, method: request.method, serverInfo: info, cacheHint: cacheHint)))
         }
 
         // The admission check runs for `initialize`, for every 2026-07-28 request,
@@ -3568,7 +3569,7 @@ public actor Server {
         }
         guard valid.count != tools.count else { return response }
         object["tools"] = .array(valid)
-        return Response(id: response.id, result: .object(object))
+        return Response(id: response.id, result: Swift.Result.success(.object(object)))
     }
 
     private func handleMessage(_ message: Message<AnyNotification>) async throws {

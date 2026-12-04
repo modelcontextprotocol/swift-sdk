@@ -513,6 +513,19 @@ struct OAuthAuthorizationTests {
         }
     }
 
+    @Test("privateKeyJWT throws EncodingError when lifetime overflows Int64 expiration")
+    func testPrivateKeyJWTLifetimeOverflowThrows() async throws {
+        let key = P256.Signing.PrivateKey()
+        let auth = OAuthConfiguration.TokenEndpointAuthentication.privateKeyJWT(
+            clientID: "test-client",
+            privateKey: key,
+            lifetime: .seconds(Int64.max)
+        )
+        await #expect(throws: EncodingError.self) {
+            _ = try await Self.makeClientAssertion(auth: auth)
+        }
+    }
+
     #if canImport(CryptoKit)
         @Test("privateKeyJWT signs assertions with SecureEnclave.P256.Signing.PrivateKey when available")
         func testPrivateKeyJWTWithSecureEnclaveKey() async throws {

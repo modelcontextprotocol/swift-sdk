@@ -247,7 +247,9 @@ public struct HTTPResponse: Sendable {
     /// The response headers.
     public var headers: [String: String]
     /// The response body.
-    public var body: Body
+    public var body: Body {
+        didSet { errorContext = nil }
+    }
 
     /// Retained so internal ``withRequestID(_:)`` can re-encode an error body that had no id.
     private var errorContext: (error: MCPError, id: ID?)?

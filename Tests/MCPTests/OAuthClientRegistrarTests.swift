@@ -142,23 +142,53 @@ import Testing
         func testRegisterThrowsInvalidCIMDURL() async throws {
             let invalidURL = URL(string: "http://client.example.com/metadata.json")!
             let config = makeConfig(authentication: .clientIDMetadataDocument(invalidURL))
-            let asMetadata = OAuthAuthorizationServerMetadata(
-                issuer: URL(string: "https://auth.example.com"),
-                authorizationEndpoint: nil, tokenEndpoint: nil,
-                registrationEndpoint: nil, codeChallengeMethodsSupported: nil,
-                tokenEndpointAuthMethodsSupported: nil, clientIDMetadataDocumentSupported: true
-            )
             let (session, _) = makeIsolatedSession()
 
-            let error = await #expect(throws: OAuthAuthorizationError.self) {
-                try await registrar.register(
-                    configuration: config,
+            // Must reject invalid CIMD URLs whether or not the server advertises CIMD support.
+            for supportsCIMD in [true, false] {
+                let asMetadata = OAuthAuthorizationServerMetadata(
+                    issuer: URL(string: "https://auth.example.com"),
+                    authorizationEndpoint: nil, tokenEndpoint: nil,
+                    registrationEndpoint: nil, codeChallengeMethodsSupported: nil,
+                    tokenEndpointAuthMethodsSupported: nil, clientIDMetadataDocumentSupported: supportsCIMD
+                )
+                let error = await #expect(throws: OAuthAuthorizationError.self) {
+                    try await registrar.register(
+                        configuration: config,
+                        asMetadata: asMetadata,
+                        allowingLoopback: false,
+                        session: session
+                    )
+                }
+                #expect(error == .makeInvalidClientIDMetadataURL(invalidURL.absoluteString))
+            }
+        }
+
+        @Test("Pre-registered publicClient skips registration even when clientID has a URL or URN scheme")
+        func testRegisterSkipsPublicClientWithURLShapedID() async throws {
+            let (session, key) = makeIsolatedSession()
+            await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                Issue.record("the registration endpoint must not be called for a pre-registered publicClient")
+                let response = HTTPURLResponse(
+                    url: self.registrationEndpoint, statusCode: 201,
+                    httpVersion: nil, headerFields: nil)!
+                return (response, try self.successRegistrationBody())
+            }
+            for clientID in ["urn:example:client:123", "http://legacy-client.example.com"] {
+                let asMetadata = OAuthAuthorizationServerMetadata(
+                    issuer: URL(string: "https://auth.example.com"),
+                    authorizationEndpoint: nil, tokenEndpoint: nil,
+                    registrationEndpoint: registrationEndpoint, codeChallengeMethodsSupported: nil,
+                    tokenEndpointAuthMethodsSupported: nil, clientIDMetadataDocumentSupported: true
+                )
+                let result = try await registrar.register(
+                    configuration: makeConfig(authentication: .publicClient(clientID: clientID)),
                     asMetadata: asMetadata,
                     allowingLoopback: false,
                     session: session
                 )
+                #expect(result == nil)
             }
-            #expect(error == .makeInvalidClientIDMetadataURL(invalidURL.absoluteString))
         }
 
         @Test("Throws when clientID is HTTPS URL with path but server does not support CIMD")

@@ -156,9 +156,9 @@ public enum OAuthTokenExchange {
     /// - Parameters:
     ///   - request: The tokens and their types, the audience, resource and scopes.
     ///   - tokenEndpoint: The token endpoint of the server that issues the token.
+    ///   - authentication: How the client authenticates to that server.
     ///   - issuer: The authorization server's issuer identifier, passed to
     ///     `private_key_jwt` authentication (RFC 7523 §3). `nil` when not known.
-    ///   - authentication: How the client authenticates to that server.
     ///   - session: The URL session for the request.
     /// - Returns: The issued token.
     /// - Throws: ``OAuthAuthorizationError/tokenRequestFailed``
@@ -169,15 +169,15 @@ public enum OAuthTokenExchange {
     public static func exchange(
         _ request: Request,
         tokenEndpoint: URL,
-        issuer: String? = nil,
         authentication: OAuthConfiguration.TokenEndpointAuthentication,
+        issuer: String? = nil,
         session: URLSession = .shared
     ) async throws -> Response {
         try await exchange(
             request,
             tokenEndpoint: tokenEndpoint,
-            issuer: issuer,
             authentication: authentication,
+            issuer: issuer,
             session: session,
             urlPolicy: OAuthURLPolicy())
     }
@@ -185,8 +185,8 @@ public enum OAuthTokenExchange {
     static func exchange(
         _ request: Request,
         tokenEndpoint: URL,
-        issuer: String? = nil,
         authentication: OAuthConfiguration.TokenEndpointAuthentication,
+        issuer: String? = nil,
         session: URLSession = .shared,
         urlPolicy: OAuthURLPolicy
     ) async throws -> Response {
@@ -413,8 +413,8 @@ extension OAuthConfiguration {
                             resource: context.resource,
                             scopes: context.requestedScopes),
                         tokenEndpoint: tokenEndpoint,
-                        issuer: idpIssuer,
                         authentication: identityProvider.authentication,
+                        issuer: idpIssuer,
                         session: session,
                         urlPolicy: urlPolicy)
                     return response.accessToken

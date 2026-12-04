@@ -211,6 +211,19 @@ struct ResponseTests {
         }
     }
 
+    @Test("Encoding a success response with a null id throws EncodingError.invalidValue")
+    func encodingNullIDSuccessThrows() {
+        let response = Response<EmptyMethod>(id: nil, result: .success(Empty()))
+        do {
+            _ = try JSONEncoder().encode(response)
+            Issue.record("Expected EncodingError.invalidValue")
+        } catch EncodingError.invalidValue(_, let context) {
+            #expect(context.codingPath.map(\.stringValue) == ["id"])
+        } catch {
+            Issue.record("Expected EncodingError.invalidValue, got \(error)")
+        }
+    }
+
     @Test("A response missing the id key throws DecodingError.keyNotFound")
     func missingIDThrowsKeyNotFound() {
         let data = #"{"jsonrpc":"2.0","error":{"code":-32600,"message":"Invalid Request"}}"#.data(using: .utf8)!

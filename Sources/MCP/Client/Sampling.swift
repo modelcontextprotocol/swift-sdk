@@ -375,7 +375,7 @@ public enum Sampling {
         }
 
         /// Replaced by ``init(toolUseID:content:structuredContent:isError:meta:)``.
-        @available(*, unavailable, renamed: "init(toolUseID:content:structuredContent:isError:meta:)")
+        @available(*, unavailable, message: "Use init(toolUseID:content:structuredContent:isError:meta:); isError is now Bool")
         public init(
             toolUseId: String,
             content: [ContentBlock],

@@ -305,8 +305,8 @@ extension Int {
 }
 
 extension Double {
-    /// Removed in 1.0: read ``Value/doubleValue`` instead.
-    @available(*, unavailable, message: "Use value.doubleValue")
+    /// Removed in 1.0: read ``Value/numberValue`` instead.
+    @available(*, unavailable, message: "Use value.numberValue (or value.doubleValue for floating-point values only)")
     public init?(_ value: Value, strict: Bool = true) { fatalError() }
 }
 

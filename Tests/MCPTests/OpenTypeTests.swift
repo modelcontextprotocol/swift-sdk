@@ -62,6 +62,12 @@ struct OpenTypeTests {
         #expect(TokenType.bearer != .dpop)
         #expect(Set<TokenType>([.bearer, "bearer", "BEARER"]).count == 1)
         #expect(Set<TokenType>([.dpop, "dpop", "DPOP"]).count == 1)
+        // Equality and hashing must agree on default-ignorable code points (no ICU collation divergence).
+        let softHyphen: TokenType = "Bea\u{00AD}rer"
+        let zeroWidth: TokenType = "Bea\u{200B}rer"
+        #expect(softHyphen != .bearer)
+        #expect(zeroWidth != .bearer)
+        #expect(Set<TokenType>([.bearer, softHyphen, zeroWidth]).count == 3)
         let custom = try JSONDecoder().decode(TokenType.self, from: Data(#""MAC""#.utf8))
         #expect(custom.rawValue == "MAC")
         #expect(custom == "mac")

@@ -165,9 +165,14 @@ public struct OAuthConfiguration: Sendable {
                     // RFC 7519 §2 NumericDate as Int64: `Int` is 32 bits on watchOS.
                     let issuedAtSeconds = try Date().jwtNumericDate()
                     let (expirationSeconds, overflow) = issuedAtSeconds.addingReportingOverflow(lifetimeSeconds)
-                    precondition(
-                        !overflow,
-                        "private_key_jwt assertion lifetime produces an unrepresentable expiration time")
+                    if overflow {
+                        throw EncodingError.invalidValue(
+                            lifetime,
+                            EncodingError.Context(
+                                codingPath: [],
+                                debugDescription:
+                                    "private_key_jwt assertion lifetime produces an unrepresentable expiration time"))
+                    }
 
                     // RFC 7523 §3: use the authorization server's issuer as `aud` when known,
                     // falling back to the token endpoint URL when configured without discovery.
@@ -551,6 +556,27 @@ public struct OAuthConfiguration: Sendable {
             self.challengedScopes = challengedScopes
             self.scopesSupported = scopesSupported
             self.requestedScopes = requestedScopes
+        }
+
+        /// Replaced by ``init(statusCode:endpoint:resource:authorizationServer:authorizationEndpoint:tokenEndpoint:registrationEndpoint:challengedScopes:scopesSupported:requestedScopes:)``.
+        @available(
+            *, unavailable,
+            message:
+                "Use init(statusCode:endpoint:resource:authorizationServer:authorizationEndpoint:tokenEndpoint:registrationEndpoint:challengedScopes:scopesSupported:requestedScopes:) with challengedScopes: Set<String>?"
+        )
+        public init(
+            statusCode: Int,
+            endpoint: URL,
+            resource: URL,
+            authorizationServer: URL?,
+            authorizationEndpoint: URL?,
+            tokenEndpoint: URL?,
+            registrationEndpoint: URL?,
+            challengedScope: String?,
+            scopesSupported: [String]?,
+            requestedScopes: Set<String>?
+        ) {
+            fatalError()
         }
     }
 

@@ -324,7 +324,7 @@ struct RequestHandlerBox<Context: Sendable>: Sendable {
             // Convert result to AnyMethod response
             switch response.result {
             case .success(let result):
-                return Response(id: response.id, result: try Value(encoding: result))
+                return Response(id: response.id, result: Swift.Result.success(try Value(encoding: result)))
             case .failure(let error):
                 return Response(id: response.id, error: error)
             }
@@ -362,10 +362,10 @@ public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
     /// Creates a success response.
     ///
     /// - Parameters:
-    ///   - id: See ``id``.
+    ///   - id: The JSON-RPC request identifier this response answers.
     ///   - result: The successful result of the method.
     public init(
-        id: ID?,
+        id: ID,
         result: M.Result
     ) {
         self.init(id: id, result: .success(result))
@@ -393,6 +393,13 @@ public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
         if let id {
             try container.encode(id, forKey: .id)
         } else {
+            if case .success = result {
+                throw EncodingError.invalidValue(
+                    self,
+                    EncodingError.Context(
+                        codingPath: container.codingPath + [CodingKeys.id],
+                        debugDescription: "A success response cannot have a null ID"))
+            }
             try container.encodeNil(forKey: .id)
         }
 
