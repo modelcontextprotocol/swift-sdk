@@ -534,7 +534,7 @@ struct TransportWrapperForwardingTests {
 
     /// The body of `response`, read until it holds a JSON-RPC response.
     private func responseText(of response: HTTPResponse) async throws -> String {
-        guard case .stream(let stream, _) = response else {
+        guard case .stream(let stream) = response.body else {
             return String(decoding: response.bodyData ?? Data(), as: UTF8.self)
         }
         var text = ""

@@ -2,7 +2,7 @@
 // whatever decodes must encode again.
 
 import Foundation
-import MCP
+@testable import MCP
 
 private let decoder = JSONDecoder()
 private let encoder = JSONEncoder()

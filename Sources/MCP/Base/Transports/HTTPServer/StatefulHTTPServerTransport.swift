@@ -28,7 +28,7 @@ import Logging
 /// and receive `HTTPResponse` values to convert to your framework's native types.
 /// For SSE responses, the `.stream` case provides an `AsyncThrowingStream<Data, Error>`
 /// to pipe to the client.
-public actor StatefulHTTPServerTransport: Transport {
+public actor StatefulHTTPServerTransport: HTTPServerTransport {
     /// The logger of the transport; a no-op logger unless one was passed to `init`.
     public nonisolated let logger: Logger
 
@@ -992,22 +992,11 @@ public actor StatefulHTTPServerTransport: Transport {
     }
 
     private func withoutSessionHeader(_ response: HTTPResponse) -> HTTPResponse {
-        func filtered(_ headers: [String: String]) -> [String: String] {
-            headers.filter { $0.key.caseInsensitiveCompare(HTTPHeaderName.sessionID) != .orderedSame }
+        var copy = response
+        copy.headers = copy.headers.filter {
+            $0.key.caseInsensitiveCompare(HTTPHeaderName.sessionID) != .orderedSame
         }
-
-        switch response {
-        case .accepted(let headers):
-            return .accepted(headers: filtered(headers))
-        case .ok(let headers):
-            return .ok(headers: filtered(headers))
-        case .data(let data, let statusCode, let headers):
-            return .data(data, statusCode: statusCode, headers: filtered(headers))
-        case .stream(let stream, let headers):
-            return .stream(stream, headers: filtered(headers))
-        case .error(let statusCode, let error, let id, _, let extraHeaders):
-            return .error(statusCode: statusCode, error, id: id, extraHeaders: filtered(extraHeaders))
-        }
+        return copy
     }
 
     private func isValidSessionID(_ id: String) -> Bool {

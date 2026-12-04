@@ -511,11 +511,11 @@ struct StatelessHTTPTests {
         let body =
             #"{"jsonrpc":"2.0","id":"p","method":"tools/call","params":{"name":"echo","_meta":{"progressToken":"t","io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
         let response = await transport.handleRequest(statelessRequest(body))
-        guard case .stream(let stream, let headers) = response else {
+        guard case .stream(let stream) = response.body else {
             Issue.record("Expected an SSE stream, got \(response.statusCode)")
             return
         }
-        #expect(headers[HTTPHeaderName.contentType] == "text/event-stream")
+        #expect(response.headers[HTTPHeaderName.contentType] == "text/event-stream")
         var text = ""
         for try await chunk in stream { text += String(decoding: chunk, as: UTF8.self) }
         let progress = try #require(text.range(of: "notifications/progress"))
@@ -540,7 +540,7 @@ struct StatelessHTTPTests {
         let handshake = await transport.handleRequest(
             statelessRequest(
                 #"{"jsonrpc":"2.0","id":"h","method":"tools/call","params":{"name":"echo"}}"#, version: "2025-11-25"))
-        guard case .stream(let stream, _) = handshake else {
+        guard case .stream(let stream) = handshake.body else {
             Issue.record("Expected an SSE stream, got \(handshake.statusCode)")
             return
         }
@@ -576,7 +576,7 @@ struct StatelessHTTPTests {
                 statelessRequest(
                     #"{"jsonrpc":"2.0","id":"h","method":"tools/call","params":{"name":"echo"}}"#,
                     version: "2025-11-25", extraHeaders: ["X-Tenant": tenant]))
-            guard case .stream(let stream, _) = response else {
+            guard case .stream(let stream) = response.body else {
                 return String(decoding: try #require(response.bodyData), as: UTF8.self)
             }
             var text = ""
@@ -925,7 +925,7 @@ struct StatelessHTTPTests {
             statelessRequest(
                 #"{"jsonrpc":"2.0","id":"L1","method":"subscriptions/listen","params":\#(statelessParams(#""notifications":{"toolsListChanged":true,"promptsListChanged":true}"#))}"#
             ))
-        guard case .stream(let stream, _) = response else {
+        guard case .stream(let stream) = response.body else {
             Issue.record("Expected an SSE stream, got \(response.statusCode)")
             return
         }
@@ -1001,7 +1001,7 @@ struct StatelessHTTPTests {
             statelessRequest(
                 #"{"jsonrpc":"2.0","id":"L3","method":"subscriptions/listen","params":\#(statelessParams(#""notifications":{"toolsListChanged":true}"#))}"#
             ))
-        guard case .stream(let stream, _) = response else {
+        guard case .stream(let stream) = response.body else {
             Issue.record("Expected an SSE stream, got \(response.statusCode)")
             return
         }

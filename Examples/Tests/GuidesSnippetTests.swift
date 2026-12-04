@@ -247,7 +247,10 @@ struct GuidesSnippetTests {
     func migratedTypes() throws {
         #expect(migratedCapabilities.experimental?["com.example/feature"]?.objectValue?["level"] == 2)
         #expect(responseBody(.data(Data("x".utf8))) == Data("x".utf8))
-        #expect(responseBody(.error(statusCode: 404, .methodNotFound(nil))) == Data("404 -32601".utf8))
+        #expect(responseBody(.accepted()) == nil)
+        let errorData = try #require(responseBody(.error(statusCode: 404, .methodNotFound(nil))))
+        let errorJSON = try JSONDecoder().decode(Value.self, from: errorData)
+        #expect(errorJSON.objectValue?["error"]?.objectValue?["code"] == -32601)
 
         let saved = try JSONDecoder().decode(Server.Configuration.self, from: Data(#"{"strict":true}"#.utf8))
         #expect(saved.isStrict)
@@ -554,7 +557,7 @@ struct GuidesSnippetTests {
 
         var wrongMethod = try statelessPOST(id: 1, method: "tools/list")
         var headers = wrongMethod.headers
-        headers[MCPRequestHeaders.method] = "tools/call"
+        headers[HTTPHeaderName.mcpMethod] = "tools/call"
         wrongMethod = HTTPRequest(method: "POST", headers: headers, body: wrongMethod.body)
         let mismatch = await transport.handleRequest(wrongMethod)
         #expect(mismatch.statusCode == 400)

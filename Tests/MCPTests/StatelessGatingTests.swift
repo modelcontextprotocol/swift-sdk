@@ -496,7 +496,7 @@ struct StatefulStatelessBoundaryTests {
         let body =
             #"{"jsonrpc":"2.0","id":"e","method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"","io.modelcontextprotocol/clientCapabilities":{}}}}"#
         let response = await transport.handleRequest(post(body, sessionID: sessionID, version: "2025-11-25"))
-        guard case .stream(let stream, _) = response else {
+        guard case .stream(let stream) = response.body else {
             Issue.record("Expected the request to reach the server, got \(response.statusCode)")
             return
         }
@@ -680,7 +680,7 @@ struct StatelessTransportExchangeTests {
         try await transport.send(
             Data(#"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"x"}}"#.utf8),
             options: TransportSendOptions(relatedRequestID: .string(internalID)))
-        guard case .stream(let stream, _) = await pending.value else {
+        guard case .stream(let stream) = await pending.value.body else {
             Issue.record("Expected an SSE stream")
             return
         }
@@ -767,7 +767,7 @@ struct StatelessTransportExchangeTests {
         let internalID = try #require(forwarded.objectValue?["id"]?.stringValue)
         let notification = Data(#"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"x"}}"#.utf8)
         try await transport.send(notification, options: TransportSendOptions(relatedRequestID: .string(internalID)))
-        guard case .stream(let stream, _) = await pending.value else {
+        guard case .stream(let stream) = await pending.value.body else {
             Issue.record("Expected an SSE stream")
             return
         }

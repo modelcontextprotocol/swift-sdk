@@ -162,7 +162,7 @@ A transport moves JSON-RPC messages between a client and a server. In the SDK a 
 | `InMemoryTransport` | both | both | Same process; tests and embedding. |
 | `NetworkTransport` | both | both | Network.framework `NWConnection`; Apple platforms only. A peer on the local network needs Local Network access (`NSLocalNetworkUsageDescription`); on watchOS, use `HTTPClientTransport`. |
 
-The HTTP server transports do not open sockets. They take a framework-neutral `HTTPRequest` and return an `HTTPResponse`; an adapter for your HTTP framework converts between the two. [`Examples/http-server/main.swift`](../Examples/http-server/main.swift) is a complete adapter for SwiftNIO that serves both eras.
+The HTTP server transports (`StatefulHTTPServerTransport` and `StatelessHTTPServerTransport`, both conforming to `HTTPServerTransport`) do not open sockets. They take a framework-neutral `HTTPRequest` and return an `HTTPResponse` (`statusCode`, `headers`, and a `body` of `.empty`, `.data`, or `.stream`); an adapter for your HTTP framework converts between the two. [`Examples/http-server/main.swift`](../Examples/http-server/main.swift) is a complete adapter for SwiftNIO that serves both eras.
 
 Build the request with `HTTPRequest(method:headerFields:body:path:)`, passing the header field lines as received (with SwiftNIO, `Array(head.headers)`). The transports then see how many times each header was sent: at 2026-07-28, a repeated `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` or `Mcp-Param-*` header is refused with -32020, even when the copies are equal (a repeated handshake `MCP-Protocol-Version` gets -32022). `HTTPRequest(method:headers:body:path:)` takes a dictionary instead; join repeated lines into one value with `", "` (RFC 9110 §5.3). The transports then catch only repeated `MCP-Protocol-Version` and `Mcp-Method` headers, whose values never contain a comma.
 
@@ -305,9 +305,9 @@ At 2026-07-28 the HTTP transports mirror parts of the body in headers so that pr
 | `Mcp-Name` | `params.name` (`tools/call`, `prompts/get`) or `params.uri` (`resources/read`) | those methods |
 | `Mcp-Param-<Name>` | a `tools/call` argument whose input schema property has `"x-mcp-header": "<Name>"` | `tools/call` |
 
-The client adds `Mcp-Method` and `Mcp-Name` in `HTTPClientTransport` when `Version.profile(for:).usesStandardHeaders` is `true`. It adds `Mcp-Param-*` from the schemas it saw in `tools/list` results, and passes them to the transport in `send(_:options:)`'s `options.headers` (see [custom transports](#custom-transports)); call `listTools()` before `callTool` to get them. Values that are empty, contain characters outside printable ASCII, have a leading or trailing space, or look like an encoded value are sent as `=?base64?<base64 of UTF-8>?=`. Annotated properties must be `string`, `integer` or `boolean`, reached only through `properties`, with header names made of token characters and unique without regard to case. At 2026-07-28 a tool with an invalid annotation is dropped from `tools/list` results, by the server before it sends them and by the client when it receives them, with a logged warning.
+`Client` computes `Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*` (from the schemas it saw in `tools/list` results; call `listTools()` before `callTool` to get them) when `Version.profile(for:).usesStandardHeaders` is `true`, and passes them to the transport in `send(_:options:)`'s `options.headers` (see [custom transports](#custom-transports)). `HTTPClientTransport` sends `options.headers` as-is. Values that are empty, contain characters outside printable ASCII, have a leading or trailing space, or look like an encoded value are sent as `=?base64?<base64 of UTF-8>?=`. Annotated properties must be `string`, `integer` or `boolean`, reached only through `properties`, with header names made of token characters and unique without regard to case. At 2026-07-28 a tool with an invalid annotation is dropped from `tools/list` results, by the server before it sends them and by the client when it receives them, with a logged warning.
 
-`MCPRequestHeaders` exposes the codec for custom transports and gateways:
+`HTTPHeaderName` defines the header names (`HTTPHeaderName.mcpMethod`, `HTTPHeaderName.mcpName`, `HTTPHeaderName.mcpParameterPrefix`), and `Tool.headerParameters()` parses a tool's `x-mcp-header` annotations into `Tool.HeaderParameter` values (throwing `Tool.HeaderParameter.InvalidAnnotation` if invalid):
 
 %include Examples/Snippets/Protocol/Transports.swift transport-request-headers
 
@@ -334,7 +334,7 @@ A transport is an actor with a `nonisolated` `logger`, `connect()`, `disconnect(
 `send(_:options:)` gets what the transport needs besides the bytes, in `TransportSendOptions`:
 
 - `relatedRequestID`: the server passes the id of the request whose handler produced a notification or a server-to-client request. A transport with a stream per request, as the HTTP server transports have, delivers the message on that request's stream.
-- `headers`: at 2026-07-28 the client passes the `Mcp-Param-*` headers of a `tools/call` (see [request headers](#request-headers-sep-2243)). A Streamable HTTP transport sends them on the request's POST, as `HTTPClientTransport` does. A server that serves 2026-07-28 answers a call without its headers with -32020.
+- `headers`: at 2026-07-28 the client passes the SEP-2243 request headers (`Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*`, see [request headers](#request-headers-sep-2243)). A Streamable HTTP transport sends them on the request's POST, as `HTTPClientTransport` does. A server that serves 2026-07-28 answers a request without its headers with -32020.
 
 A transport that is not HTTP ignores both. `send(_:)`, without options, is a convenience that calls `send(_:options:)`.
 

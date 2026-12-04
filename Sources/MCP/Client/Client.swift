@@ -585,7 +585,7 @@ public actor Client {
     private var listenAcknowledgements:
         [ID: AsyncStream<Result<SubscriptionFilter, Swift.Error>>.Continuation] = [:]
     /// `x-mcp-header` arguments of listed tools, by tool name.
-    private(set) var toolHeaderParameters: [String: [MCPRequestHeaders.Parameter]] = [:]
+    private(set) var toolHeaderParameters: [String: [Tool.HeaderParameter]] = [:]
     /// The `execution.taskSupport` of each listed tool, for 2025-11-25 augmentation.
     private(set) var toolTaskSupport: [String: TaskSupport] = [:]
     /// Tool names logged as invalid (SEP-986).
@@ -1383,7 +1383,13 @@ public actor Client {
         }
 
         let notificationData = try encoder.encode(notification)
-        try await connection.send(notificationData)
+        if let version = negotiatedProtocolVersion, Version.profile(for: version).usesStandardHeaders {
+            try await connection.send(
+                notificationData,
+                options: TransportSendOptions(headers: [HTTPHeaderName.mcpMethod: notification.method]))
+        } else {
+            try await connection.send(notificationData)
+        }
     }
 
     /// Send a response back to the server for a server-to-client request, on
@@ -1551,11 +1557,31 @@ public actor Client {
         }
     }
 
+    /// The `Mcp-Name` value of `request` (SEP-2243), or `nil` when the method has none.
+    private static func headerNameValue<M: Method>(for request: Request<M>) -> String? {
+        switch request.params {
+        case let params as CallTool.Parameters:
+            return params.name
+        case let params as GetPrompt.Parameters:
+            return params.name
+        case let params as ReadResource.Parameters:
+            return params.uri
+        case let params as GetTask.Parameters:
+            return params.taskID
+        case let params as UpdateTask.Parameters:
+            return params.taskID
+        case let params as CancelTask.Parameters:
+            return params.taskID
+        default:
+            return MCPRequestHeaders.nameValue(method: request.method, params: try? Value(encoding: request.params))
+        }
+    }
+
     /// A request encoded and registered, ready to be handed to the transport.
     struct OutgoingRequest: Sendable {
         let id: ID
         let data: Data
-        /// SEP-2243 `Mcp-Param-*` headers, for HTTP.
+        /// SEP-2243 standard and parameter headers, for HTTP.
         let headers: [String: String]
     }
 
@@ -1563,7 +1589,7 @@ public actor Client {
     /// response slot. The request is not sent: it is in `unsentRequests`.
     ///
     /// Registration happens before this returns, so a response or a
-    /// `cancelRequest(_:)` that follows always finds the request.
+    /// `cancelRequest(_:reason:)` that follows always finds the request.
     private func register<M: Method>(
         _ request: Request<M>,
         trackProgressStream: Bool = false
@@ -1572,11 +1598,19 @@ public actor Client {
         var headers: [String: String] = [:]
         if isStateless, let version = negotiatedProtocolVersion {
             request.meta = requestMeta(version: version, merging: request.meta)
+        }
+        let effectiveVersion = request.meta?.protocolVersion ?? negotiatedProtocolVersion
+        if let effectiveVersion, Version.profile(for: effectiveVersion).usesStandardHeaders {
+            headers[HTTPHeaderName.mcpMethod] = request.method
+            if let name = Self.headerNameValue(for: request) {
+                headers[HTTPHeaderName.mcpName] = MCPRequestHeaders.encode(name)
+            }
             if let call = request.params as? CallTool.Parameters,
                 let parameters = toolHeaderParameters[call.name]
             {
-                headers = MCPRequestHeaders.parameterHeaders(
+                let paramHeaders = MCPRequestHeaders.parameterHeaders(
                     parameters, arguments: call.arguments.map(Value.object))
+                headers.merge(paramHeaders) { _, new in new }
             }
         }
         let data = try encoder.encode(request)

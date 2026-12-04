@@ -120,7 +120,7 @@ let queryTool = Tool(
 func headerFields(of tools: [Tool]) throws -> [String: [String]] {
     var fields: [String: [String]] = [:]
     for tool in tools {
-        fields[tool.name] = try tool.headerParameters().map(\.fieldName)
+        fields[tool.name] = try tool.headerParameters().map(\.headerName)
     }
     return fields
 }

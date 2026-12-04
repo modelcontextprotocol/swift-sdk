@@ -78,7 +78,7 @@ func describeHeaderParameters(_ client: Client) async throws -> [String: [String
     let tools = try await client.listTools().tools
     for tool in tools {
         let parameters = try tool.headerParameters()
-        mirrored[tool.name] = parameters.map { "\($0.fieldName) <- \($0.path.joined(separator: "."))" }
+        mirrored[tool.name] = parameters.map { "\($0.headerName) <- \($0.path.joined(separator: "."))" }
     }
     // mirrored["search"] == ["Mcp-Param-Region <- region"]
     // endsnippet

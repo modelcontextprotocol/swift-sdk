@@ -90,10 +90,50 @@ struct RequestHeadersTests {
         let parameters = try MCPRequestHeaders.parameters(in: schema)
         #expect(
             parameters == [
-                .init(headerName: "Level", path: ["options", "level"], type: "integer"),
-                .init(headerName: "Region", path: ["region"], type: "string"),
+                .init(nameSuffix: "Level", path: ["options", "level"], type: .integer),
+                .init(nameSuffix: "Region", path: ["region"], type: .string),
             ])
-        #expect(parameters.map(\.fieldName) == ["Mcp-Param-Level", "Mcp-Param-Region"])
+        #expect(parameters.map(\.headerName) == ["Mcp-Param-Level", "Mcp-Param-Region"])
+    }
+
+    @Test("HTTPHeaderName exposes SEP-2243 request header constants")
+    func testHTTPHeaderNameConstants() {
+        #expect(HTTPHeaderName.mcpMethod == "Mcp-Method")
+        #expect(HTTPHeaderName.mcpName == "Mcp-Name")
+        #expect(HTTPHeaderName.mcpParameterPrefix == "Mcp-Param-")
+    }
+
+    @Test("Tool.HeaderParameter properties, open ParameterType, and InvalidAnnotation")
+    func testToolHeaderParameterTypes() throws {
+        let stringParam = Tool.HeaderParameter(nameSuffix: "Region", path: ["region"], type: .string)
+        let intParam = Tool.HeaderParameter(nameSuffix: "Count", path: ["opts", "count"], type: .integer)
+        let boolParam = Tool.HeaderParameter(nameSuffix: "Verbose", path: ["verbose"], type: .boolean)
+        let customType: Tool.HeaderParameter.ParameterType = "number"
+        let customParam = Tool.HeaderParameter(nameSuffix: "Ratio", path: ["ratio"], type: customType)
+
+        #expect(stringParam.nameSuffix == "Region")
+        #expect(stringParam.headerName == "Mcp-Param-Region")
+        #expect(stringParam.path == ["region"])
+        #expect(stringParam.type == .string)
+        #expect(stringParam.type.rawValue == "string")
+        #expect(stringParam.type.description == "string")
+
+        #expect(intParam.headerName == "Mcp-Param-Count")
+        #expect(intParam.type == .integer)
+        #expect(intParam.type.rawValue == "integer")
+
+        #expect(boolParam.headerName == "Mcp-Param-Verbose")
+        #expect(boolParam.type == .boolean)
+        #expect(boolParam.type.rawValue == "boolean")
+
+        #expect(customParam.type == Tool.HeaderParameter.ParameterType(rawValue: "number"))
+        #expect(customParam.type.description == "number")
+        let encodedType = try JSONEncoder().encode(customParam.type)
+        #expect(try JSONDecoder().decode(Tool.HeaderParameter.ParameterType.self, from: encodedType) == customType)
+
+        let annotationError = Tool.HeaderParameter.InvalidAnnotation(description: "region: bad annotation")
+        #expect(annotationError.description == "region: bad annotation")
+        #expect("\(annotationError)" == "region: bad annotation")
     }
 
     @Test("Invalid x-mcp-header annotations are rejected", arguments: [
@@ -112,7 +152,7 @@ struct RequestHeadersTests {
     ] as [[String: Value]])
     func testInvalidAnnotations(properties: [String: Value]) {
         let tool = Tool(name: "t", description: nil, inputSchema: ["type": "object", "properties": .object(properties)])
-        #expect(throws: MCPRequestHeaders.InvalidAnnotation.self) { try tool.headerParameters() }
+        #expect(throws: Tool.HeaderParameter.InvalidAnnotation.self) { try tool.headerParameters() }
     }
 
     @Test("An annotation off the properties chain is rejected", arguments: [
@@ -127,7 +167,7 @@ struct RequestHeadersTests {
     ] as [Value])
     func testUnreachableAnnotations(property: Value) {
         let schema: Value = ["type": "object", "properties": ["value": property]]
-        #expect(throws: MCPRequestHeaders.InvalidAnnotation.self) { try MCPRequestHeaders.parameters(in: schema) }
+        #expect(throws: Tool.HeaderParameter.InvalidAnnotation.self) { try MCPRequestHeaders.parameters(in: schema) }
     }
 
     @Test("An annotation in $defs, or on the root, is rejected")
@@ -137,9 +177,9 @@ struct RequestHeadersTests {
             "properties": ["region": ["$ref": "#/$defs/region"]],
             "$defs": ["region": ["type": "string", "x-mcp-header": "Region"]],
         ]
-        #expect(throws: MCPRequestHeaders.InvalidAnnotation.self) { try MCPRequestHeaders.parameters(in: defs) }
+        #expect(throws: Tool.HeaderParameter.InvalidAnnotation.self) { try MCPRequestHeaders.parameters(in: defs) }
         let root: Value = ["type": "string", "x-mcp-header": "Root"]
-        #expect(throws: MCPRequestHeaders.InvalidAnnotation.self) { try MCPRequestHeaders.parameters(in: root) }
+        #expect(throws: Tool.HeaderParameter.InvalidAnnotation.self) { try MCPRequestHeaders.parameters(in: root) }
     }
 
     @Test("Values and names that are not subschemas are not read for annotations")
@@ -156,7 +196,8 @@ struct RequestHeadersTests {
             ],
             "examples": [["x-mcp-header": "Example"]],
         ]
-        #expect(try MCPRequestHeaders.parameters(in: schema).map(\.headerName) == ["Region"])
+        #expect(try MCPRequestHeaders.parameters(in: schema).map(\.nameSuffix) == ["Region"])
+        #expect(try MCPRequestHeaders.parameters(in: schema).map(\.headerName) == ["Mcp-Param-Region"])
     }
 
     @Test("An annotation count above the limit is rejected")
@@ -169,7 +210,7 @@ struct RequestHeadersTests {
             return ["type": "object", "properties": .object(properties)]
         }
         #expect(try MCPRequestHeaders.parameters(in: schema(MCPRequestHeaders.maxAnnotations)).count == 64)
-        #expect(throws: MCPRequestHeaders.InvalidAnnotation.self) {
+        #expect(throws: Tool.HeaderParameter.InvalidAnnotation.self) {
             try MCPRequestHeaders.parameters(in: schema(MCPRequestHeaders.maxAnnotations + 1))
         }
     }
@@ -184,7 +225,7 @@ struct RequestHeadersTests {
             return schema
         }
         #expect(try MCPRequestHeaders.parameters(in: schema(depth: 30)).count == 1)
-        #expect(throws: MCPRequestHeaders.InvalidAnnotation.self) {
+        #expect(throws: Tool.HeaderParameter.InvalidAnnotation.self) {
             try MCPRequestHeaders.parameters(in: schema(depth: 40))
         }
     }
@@ -198,7 +239,7 @@ struct RequestHeadersTests {
             }
             return schema
         }
-        #expect(throws: MCPRequestHeaders.InvalidAnnotation.self) {
+        #expect(throws: Tool.HeaderParameter.InvalidAnnotation.self) {
             try MCPRequestHeaders.parameters(in: schema(depth: MCPRequestHeaders.maxSchemaDepth))
         }
         // Not inspected, so neither rejected nor mirrored.
@@ -252,12 +293,12 @@ struct RequestHeadersTests {
 
     @Test("Mcp-Param headers mirror present, non-null arguments")
     func testParameterHeaders() throws {
-        let parameters: [MCPRequestHeaders.Parameter] = [
-            .init(headerName: "Region", path: ["region"], type: "string"),
-            .init(headerName: "Priority", path: ["priority"], type: "integer"),
-            .init(headerName: "Verbose", path: ["verbose"], type: "boolean"),
-            .init(headerName: "Note", path: ["note"], type: "string"),
-            .init(headerName: "Level", path: ["options", "level"], type: "integer"),
+        let parameters: [Tool.HeaderParameter] = [
+            .init(nameSuffix: "Region", path: ["region"], type: .string),
+            .init(nameSuffix: "Priority", path: ["priority"], type: .integer),
+            .init(nameSuffix: "Verbose", path: ["verbose"], type: .boolean),
+            .init(nameSuffix: "Note", path: ["note"], type: .string),
+            .init(nameSuffix: "Level", path: ["options", "level"], type: .integer),
         ]
         let arguments: Value = [
             "region": "us west", "priority": 42, "verbose": .null, "note": " x", "options": ["level": 2],

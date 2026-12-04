@@ -60,6 +60,10 @@ public struct HTTPValidationContext: Sendable {
     public let sessionID: String?
 
     /// Whether the request body contains an `initialize` JSON-RPC request.
+    ///
+    /// ``SessionValidator`` exempts `initialize` requests from requiring a session header,
+    /// and ``ProtocolVersionValidator`` exempts them because the protocol version is
+    /// negotiated in the request body.
     public let isInitializeRequest: Bool
 
     /// The set of protocol versions this server supports.

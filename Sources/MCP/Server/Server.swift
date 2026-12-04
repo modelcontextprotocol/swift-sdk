@@ -3327,9 +3327,9 @@ public actor Server {
             // Single-valued, and a value may contain commas: only separate
             // field lines count as a repeat.
             if let repeated = parameters.first(where: {
-                http.isRepeated($0.fieldName, valuesMayContainCommas: true)
+                http.isRepeated($0.headerName, valuesMayContainCommas: true)
             }) {
-                return .headerMismatch("\(repeated.fieldName) header appears more than once")
+                return .headerMismatch("\(repeated.headerName) header appears more than once")
             }
             return MCPRequestHeaders.validate(parameters, arguments: arguments, header: http.value(forHeader:))
                 .map { MCPError.headerMismatch($0) }
@@ -3342,7 +3342,7 @@ public actor Server {
 
     /// The `x-mcp-header` parameters of a listed tool.
     enum ToolHeaders: Sendable {
-        case valid([MCPRequestHeaders.Parameter])
+        case valid([Tool.HeaderParameter])
         /// Hidden from `tools/list` for an invalid annotation.
         case invalid
     }

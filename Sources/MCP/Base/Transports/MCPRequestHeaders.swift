@@ -12,17 +12,17 @@ import Foundation
 ///
 /// Values that are not printable ASCII, or that have leading or trailing
 /// whitespace, are sent as `=?base64?<Base64 of UTF-8>?=`.
-public enum MCPRequestHeaders {
+enum MCPRequestHeaders {
     /// The `Mcp-Method` header: the JSON-RPC method of the request.
-    public static let method = "Mcp-Method"
+    static let method = HTTPHeaderName.mcpMethod
     /// The `Mcp-Name` header: the tool or prompt name, the resource URI, or
     /// the task identifier.
-    public static let name = "Mcp-Name"
+    static let name = HTTPHeaderName.mcpName
     /// The prefix of `Mcp-Param-<Name>` headers, which mirror tool arguments.
-    public static let parameterPrefix = "Mcp-Param-"
+    static let parameterPrefix = HTTPHeaderName.mcpParameterPrefix
 
     /// The JSON Schema keyword that designates a mirrored argument.
-    public static let schemaKeyword = "x-mcp-header"
+    static let schemaKeyword = "x-mcp-header"
 
     private static let base64Prefix = "=?base64?"
     private static let base64Suffix = "?="
@@ -30,7 +30,7 @@ public enum MCPRequestHeaders {
     // MARK: - Value encoding
 
     /// Encodes a header value, wrapping it in Base64 when it is not safe as-is.
-    public static func encode(_ value: String) -> String {
+    static func encode(_ value: String) -> String {
         // Some HTTP stacks drop empty header values; send them wrapped.
         let safe =
             !value.isEmpty
@@ -46,7 +46,7 @@ public enum MCPRequestHeaders {
 
     /// Decodes a header value: unwraps `=?base64?...?=` and trims surrounding
     /// whitespace. Returns `nil` for malformed Base64 or invalid UTF-8.
-    public static func decode(_ header: String) -> String? {
+    static func decode(_ header: String) -> String? {
         let value = header.trimmingCharacters(in: .whitespaces)
         guard value.hasPrefix(base64Prefix), value.hasSuffix(base64Suffix),
             value.count >= base64Prefix.count + base64Suffix.count
@@ -64,7 +64,7 @@ public enum MCPRequestHeaders {
     /// The header text of a primitive argument: strings as-is, booleans as
     /// `true`/`false`, integers in decimal. `nil` for null, non-integral
     /// numbers, arrays and objects.
-    public static func render(_ value: Value) -> String? {
+    static func render(_ value: Value) -> String? {
         switch value {
         case .string(let string): return string
         case .bool(let bool): return bool ? "true" : "false"
@@ -81,7 +81,7 @@ public enum MCPRequestHeaders {
     /// The `Mcp-Name` value of a request: `params.name` for `tools/call` and
     /// `prompts/get`, `params.uri` for `resources/read`, `params.taskId` for
     /// `tasks/get`, `tasks/update` and `tasks/cancel`.
-    public static func nameValue(method: String, params: Value?) -> String? {
+    static func nameValue(method: String, params: Value?) -> String? {
         let object = params?.objectValue
         return nameValue(
             method: method, name: object?["name"]?.stringValue, uri: object?["uri"]?.stringValue,
@@ -101,58 +101,23 @@ public enum MCPRequestHeaders {
 
     // MARK: - Custom headers
 
-    /// An argument mirrored into an `Mcp-Param-<Name>` header.
-    public struct Parameter: Hashable, Sendable {
-        /// The header name suffix from `x-mcp-header`.
-        public let headerName: String
-        /// The path of the argument in `arguments`.
-        public let path: [String]
-        /// The schema `type` of the argument: `string`, `integer` or `boolean`.
-        public let type: String
-
-        /// The full header name, `Mcp-Param-<Name>`.
-        public var fieldName: String { parameterPrefix + headerName }
-    }
-
-    /// Why an `x-mcp-header` annotation is invalid.
-    public struct InvalidAnnotation: Error, CustomStringConvertible, Sendable {
-        /// A readable reason, prefixed with the property path when one applies.
-        public let description: String
-    }
-
     /// The most `x-mcp-header` annotations of one tool.
-    public static let maxAnnotations = 64
+    static let maxAnnotations = 64
 
     /// The deepest `properties` nesting searched for annotations, and the
     /// deepest subschema nesting inspected for misplaced ones: a subschema
     /// nested deeper is not read, so an annotation there is ignored.
-    public static let maxSchemaDepth = 32
+    static let maxSchemaDepth = 32
 
     /// The mirrored arguments of a tool input schema.
-    ///
-    /// Annotations are read on properties reachable through `properties`
-    /// from the schema root. `$ref` is not followed. An annotation anywhere
-    /// else (under `items`, `prefixItems`, `additionalProperties`,
-    /// `anyOf`/`oneOf`/`allOf`, `not`, `if`/`then`/`else`, `$defs`,
-    /// `patternProperties` or another subschema keyword, or on the root)
-    /// makes the schema invalid, down to ``maxSchemaDepth`` subschemas from
-    /// the root; below that it is neither rejected nor mirrored.
-    ///
-    /// - Throws: ``InvalidAnnotation`` when a header name is empty, not an
-    ///   HTTP token, or duplicated (case-insensitively), when the property
-    ///   type is not `string`, `integer` or `boolean`, when an annotation is
-    ///   not statically reachable through `properties`, when the schema has
-    ///   more than ``maxAnnotations`` annotations, or when `properties` nest
-    ///   deeper than ``maxSchemaDepth``. Descriptions name the property path,
-    ///   escaped and truncated, never the annotation itself.
-    /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#schema-extension
-    public static func parameters(in schema: Value) throws -> [Parameter] {
-        var found: [Parameter] = []
+    static func parameters(in schema: Value) throws -> [Tool.HeaderParameter] {
+        var found: [Tool.HeaderParameter] = []
         var names: Set<String> = []
         func walk(_ schema: Value, path: [String]) throws {
             guard let properties = schema.objectValue?["properties"]?.objectValue else { return }
             guard path.count < maxSchemaDepth else {
-                throw InvalidAnnotation(description: "\(describe(path)): properties nested deeper than \(maxSchemaDepth)")
+                throw Tool.HeaderParameter.InvalidAnnotation(
+                    description: "\(describe(path)): properties nested deeper than \(maxSchemaDepth)")
             }
             for key in properties.keys.sorted() {
                 guard let property = properties[key]?.objectValue else { continue }
@@ -160,22 +125,31 @@ public enum MCPRequestHeaders {
                 if let annotation = property[schemaKeyword] {
                     let location = describe(propertyPath)
                     guard let name = annotation.stringValue, !name.isEmpty else {
-                        throw InvalidAnnotation(description: "\(location): empty or non-string \(schemaKeyword)")
+                        throw Tool.HeaderParameter.InvalidAnnotation(
+                            description: "\(location): empty or non-string \(schemaKeyword)")
                     }
                     guard name.unicodeScalars.allSatisfy(isTokenCharacter) else {
-                        throw InvalidAnnotation(description: "\(location): \(schemaKeyword) is not a valid HTTP header name")
+                        throw Tool.HeaderParameter.InvalidAnnotation(
+                            description: "\(location): \(schemaKeyword) is not a valid HTTP header name")
                     }
-                    let type = property["type"]?.stringValue ?? ""
-                    guard ["string", "integer", "boolean"].contains(type) else {
-                        throw InvalidAnnotation(description: "\(location): this type cannot be mirrored")
+                    let typeString = property["type"]?.stringValue ?? ""
+                    guard ["string", "integer", "boolean"].contains(typeString) else {
+                        throw Tool.HeaderParameter.InvalidAnnotation(
+                            description: "\(location): this type cannot be mirrored")
                     }
                     guard names.insert(name.lowercased()).inserted else {
-                        throw InvalidAnnotation(description: "\(location): duplicate header name")
+                        throw Tool.HeaderParameter.InvalidAnnotation(
+                            description: "\(location): duplicate header name")
                     }
                     guard names.count <= maxAnnotations else {
-                        throw InvalidAnnotation(description: "more than \(maxAnnotations) \(schemaKeyword) annotations")
+                        throw Tool.HeaderParameter.InvalidAnnotation(
+                            description: "more than \(maxAnnotations) \(schemaKeyword) annotations")
                     }
-                    found.append(Parameter(headerName: name, path: propertyPath, type: type))
+                    found.append(
+                        Tool.HeaderParameter(
+                            nameSuffix: name,
+                            path: propertyPath,
+                            type: Tool.HeaderParameter.ParameterType(rawValue: typeString)))
                 }
                 try walk(.object(property), path: propertyPath)
             }
@@ -207,7 +181,7 @@ public enum MCPRequestHeaders {
         func visit(_ schema: Value, path: [String], depth: Int, onChain: Bool) throws {
             guard let object = schema.objectValue else { return }
             if object[schemaKeyword] != nil, !onChain || path.isEmpty {
-                throw InvalidAnnotation(
+                throw Tool.HeaderParameter.InvalidAnnotation(
                     description: "\(describe(path)): \(schemaKeyword) is not statically reachable through properties")
             }
             guard depth < maxSchemaDepth else { return }
@@ -288,13 +262,13 @@ public enum MCPRequestHeaders {
     }
 
     /// The `Mcp-Param-*` headers for a `tools/call`.
-    public static func parameterHeaders(_ parameters: [Parameter], arguments: Value?) -> [String: String] {
+    static func parameterHeaders(_ parameters: [Tool.HeaderParameter], arguments: Value?) -> [String: String] {
         var headers: [String: String] = [:]
         for parameter in parameters {
             guard let value = argument(at: parameter.path, in: arguments),
                 let text = render(value)
             else { continue }
-            headers[parameter.fieldName] = encode(text)
+            headers[parameter.headerName] = encode(text)
         }
         return headers
     }
@@ -305,29 +279,29 @@ public enum MCPRequestHeaders {
     /// null, and its decoded value must equal the rendered argument.
     /// Returns a description of the first mismatch.
     static func validate(
-        _ parameters: [Parameter], arguments: Value?, header: (String) -> String?
+        _ parameters: [Tool.HeaderParameter], arguments: Value?, header: (String) -> String?
     ) -> String? {
         for parameter in parameters {
-            let raw = header(parameter.fieldName)
+            let raw = header(parameter.headerName)
             switch lookupArgument(at: parameter.path, in: arguments) {
             case .canonicalKeyMismatch:
-                return "\(parameter.fieldName) argument key spelling does not match the schema"
+                return "\(parameter.headerName) argument key spelling does not match the schema"
             case .absent:
                 if raw != nil {
-                    return "\(parameter.fieldName) header sent for an absent argument"
+                    return "\(parameter.headerName) header sent for an absent argument"
                 }
             case .value(let value):
                 guard let raw else {
-                    return "Missing \(parameter.fieldName) header"
+                    return "Missing \(parameter.headerName) header"
                 }
                 guard let decoded = decode(raw) else {
-                    return "\(parameter.fieldName) header has invalid Base64"
+                    return "\(parameter.headerName) header has invalid Base64"
                 }
                 guard let expected = render(value) else {
-                    return "\(parameter.fieldName) argument is not a primitive value"
+                    return "\(parameter.headerName) argument is not a primitive value"
                 }
                 guard decoded.isExactly(expected) else {
-                    return "\(parameter.fieldName) header does not match the argument"
+                    return "\(parameter.headerName) header does not match the argument"
                 }
             }
         }
@@ -336,11 +310,71 @@ public enum MCPRequestHeaders {
 }
 
 extension Tool {
+    /// An argument a tool mirrors into an `Mcp-Param-` header (SEP-2243).
+    public struct HeaderParameter: Hashable, Sendable {
+        /// A JSON Schema type a header parameter may have.
+        ///
+        /// Open to values added in a later revision.
+        public struct ParameterType: RawRepresentable, Hashable, Codable, Sendable,
+            CustomStringConvertible, ExpressibleByStringLiteral
+        {
+            /// The JSON Schema type name.
+            public let rawValue: String
+
+            /// Creates a parameter type from a JSON Schema type name.
+            public init(rawValue: String) {
+                self.rawValue = rawValue
+            }
+
+            /// Creates a parameter type from a string literal.
+            public init(stringLiteral value: String) {
+                self.rawValue = value
+            }
+
+            /// The JSON Schema type name.
+            public var description: String { rawValue }
+
+            /// JSON Schema `"string"`.
+            public static let string: ParameterType = "string"
+            /// JSON Schema `"integer"`.
+            public static let integer: ParameterType = "integer"
+            /// JSON Schema `"boolean"`.
+            public static let boolean: ParameterType = "boolean"
+        }
+
+        /// Why a schema's `x-mcp-header` annotation is invalid.
+        public struct InvalidAnnotation: Error, CustomStringConvertible, Sendable {
+            /// A readable reason, prefixed with the property path when one applies.
+            public let description: String
+
+            /// Creates an invalid-annotation error with a readable description.
+            public init(description: String) {
+                self.description = description
+            }
+        }
+
+        /// The header name after `Mcp-Param-`, as the schema's `x-mcp-header` gives it.
+        public var nameSuffix: String
+        /// The full header name, `Mcp-Param-` followed by ``nameSuffix``.
+        public var headerName: String { HTTPHeaderName.mcpParameterPrefix + nameSuffix }
+        /// The path of the argument in `arguments`.
+        public var path: [String]
+        /// The JSON Schema type of the argument.
+        public var type: ParameterType
+
+        /// Creates a header parameter descriptor.
+        public init(nameSuffix: String, path: [String], type: ParameterType) {
+            self.nameSuffix = nameSuffix
+            self.path = path
+            self.type = type
+        }
+    }
+
     /// The arguments this tool mirrors into `Mcp-Param-*` headers (SEP-2243).
     ///
-    /// - Throws: ``MCPRequestHeaders/InvalidAnnotation`` for an invalid
-    ///   `x-mcp-header` annotation.
-    public func headerParameters() throws -> [MCPRequestHeaders.Parameter] {
+    /// - Throws: ``HeaderParameter/InvalidAnnotation`` for an invalid `x-mcp-header` annotation.
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#schema-extension
+    public func headerParameters() throws -> [HeaderParameter] {
         try MCPRequestHeaders.parameters(in: inputSchema)
     }
 }

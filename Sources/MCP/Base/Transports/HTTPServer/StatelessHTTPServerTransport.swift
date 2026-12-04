@@ -55,7 +55,7 @@ import Logging
 /// To serve both session-based and stateless clients on one endpoint, route
 /// requests whose ``HTTPRequest/statelessProtocolVersion`` is non-`nil` to
 /// this transport and the rest to a ``StatefulHTTPServerTransport``.
-public actor StatelessHTTPServerTransport: Transport {
+public actor StatelessHTTPServerTransport: HTTPServerTransport {
     /// The logger of the transport; a no-op logger unless one was passed to `init`.
     public nonisolated let logger: Logger
 

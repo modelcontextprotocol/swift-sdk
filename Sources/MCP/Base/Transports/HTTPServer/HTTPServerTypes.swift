@@ -177,93 +177,117 @@ enum JSONRPCErrorStatus {
     }
 }
 
+// MARK: - HTTP Server Transport
+
+/// A server transport an HTTP adapter feeds with requests.
+public protocol HTTPServerTransport: Transport {
+    /// Handles one HTTP request and returns the response to write.
+    func handleRequest(_ request: HTTPRequest) async -> HTTPResponse
+}
+
 // MARK: - HTTP Response
 
-/// A framework-agnostic HTTP response.
-///
-/// The HTTP framework adapter converts this into its native response type.
-///
-/// Use computed properties (`statusCode`, `headers`, `bodyData`) for generic access,
-/// or switch on the enum for case-specific handling (e.g., streaming):
+/// An HTTP response a server transport returns for an adapter to write.
 ///
 /// ```swift
 /// let response = await transport.handleRequest(request)
-/// switch response {
-/// case .stream(let sseStream, _):
+/// switch response.body {
+/// case .empty:
+///     // Write status and headers with no body
+/// case .data(let data):
+///     // Write status, headers, and data
+/// case .stream(let sseStream):
 ///     // Pipe the async stream to the HTTP response body
-/// default:
-///     // Use response.bodyData for the body
 /// }
 /// ```
-///
-/// Frozen: no case is added in 1.x (a new case would need changes in every server adapter, so it is a major release).
-public enum HTTPResponse: Sendable {
-    /// 202 Accepted, no body. Used for notifications and client responses.
-    case accepted(headers: [String: String] = [:])
-
-    /// 200 OK, no body. Used for DELETE confirmation.
-    case ok(headers: [String: String] = [:])
-
-    /// A data body (typically JSON), 200 OK unless `statusCode` says otherwise.
-    case data(Data, statusCode: Int = 200, headers: [String: String] = [:])
-
-    /// 200 OK with SSE streaming body.
-    case stream(AsyncThrowingStream<Data, Swift.Error>, headers: [String: String] = [:])
-
-    /// Error response with a JSON-RPC error body.
-    /// The status code, headers, and body are derived automatically. `id` is
-    /// the JSON-RPC id of the rejected request, or `nil` when it is unknown.
-    case error(
-        statusCode: Int, MCPError, id: ID? = nil, sessionID: String? = nil,
-        extraHeaders: [String: String] = [:])
-
-    // MARK: - Computed Properties
+public struct HTTPResponse: Sendable {
+    /// The body of a response.
+    ///
+    /// Frozen: no case is added in 1.x (no body, bytes, or a stream of server-sent events).
+    public enum Body: Sendable {
+        /// No body.
+        case empty
+        /// A complete body in memory.
+        case data(Data)
+        /// A stream of server-sent events.
+        case stream(AsyncThrowingStream<Data, any Swift.Error>)
+    }
 
     /// The HTTP status code of the response.
-    public var statusCode: Int {
-        switch self {
-        case .accepted: 202
-        case .ok, .stream: 200
-        case .data(_, let code, _): code
-        case .error(let code, _, _, _, _): code
-        }
-    }
-
+    public var statusCode: Int
     /// The response headers.
-    ///
-    /// For `.error`, `Content-Type: application/json`, `MCP-Session-Id` when
-    /// a session ID is set, and the extra headers.
-    public var headers: [String: String] {
-        switch self {
-        case .accepted(let headers), .ok(let headers), .data(_, _, let headers), .stream(_, let headers):
-            return headers
-        case .error(_, _, _, let sessionID, let extraHeaders):
-            var headers: [String: String] = [HTTPHeaderName.contentType: ContentType.json]
-            if let sessionID { headers[HTTPHeaderName.sessionID] = sessionID }
-            headers.merge(extraHeaders) { _, new in new }
-            return headers
-        }
+    public var headers: [String: String]
+    /// The response body.
+    public var body: Body
+
+    /// Retained so internal ``withRequestID(_:)`` can re-encode an error body that had no id.
+    private var errorContext: (error: MCPError, id: ID?)?
+
+    /// Creates an HTTP response.
+    public init(statusCode: Int, headers: [String: String] = [:], body: Body = .empty) {
+        self.statusCode = statusCode
+        self.headers = headers
+        self.body = body
+        self.errorContext = nil
     }
 
-    /// The response body as data. `nil` for `.accepted`, `.ok`, and `.stream`.
+    /// 202 Accepted, no body. Used for notifications and client responses.
+    public static func accepted(headers: [String: String] = [:]) -> Self {
+        HTTPResponse(statusCode: 202, headers: headers, body: .empty)
+    }
+
+    /// 200 OK, no body. Used for DELETE confirmation.
+    public static func ok(headers: [String: String] = [:]) -> Self {
+        HTTPResponse(statusCode: 200, headers: headers, body: .empty)
+    }
+
+    /// A data body, 200 OK unless `statusCode` says otherwise.
+    public static func data(_ data: Data, statusCode: Int = 200, headers: [String: String] = [:]) -> Self {
+        HTTPResponse(statusCode: statusCode, headers: headers, body: .data(data))
+    }
+
+    /// 200 OK with a server-sent event stream.
+    public static func stream(
+        _ stream: AsyncThrowingStream<Data, any Swift.Error>,
+        headers: [String: String] = [:]
+    ) -> Self {
+        HTTPResponse(statusCode: 200, headers: headers, body: .stream(stream))
+    }
+
+    /// A JSON-RPC error body with `Content-Type`, `MCP-Session-Id` when `sessionID` is set,
+    /// and `extraHeaders`.
+    public static func error(
+        statusCode: Int,
+        _ error: MCPError,
+        id: ID? = nil,
+        sessionID: String? = nil,
+        extraHeaders: [String: String] = [:]
+    ) -> Self {
+        var headers: [String: String] = [HTTPHeaderName.contentType: ContentType.json]
+        if let sessionID { headers[HTTPHeaderName.sessionID] = sessionID }
+        headers.merge(extraHeaders) { _, new in new }
+        let body: Body = (try? JSONEncoder().encode(ErrorBody(id: id, error: error))).map(Body.data) ?? .empty
+        var response = HTTPResponse(statusCode: statusCode, headers: headers, body: body)
+        response.errorContext = (error, id)
+        return response
+    }
+
+    /// The body's bytes; `nil` for an empty or streamed body.
     public var bodyData: Data? {
-        switch self {
-        case .accepted, .ok, .stream:
-            return nil
-        case .data(let data, _, _):
-            return data
-        case .error(_, let error, let id, _, _):
-            return try? JSONEncoder().encode(ErrorBody(id: id, error: error))
-        }
+        if case .data(let data) = body { return data }
+        return nil
     }
 
     /// Returns the response with `id` as the JSON-RPC id of an error body
     /// that has none. Other responses are returned unchanged.
-    public func withRequestID(_ id: ID?) -> HTTPResponse {
-        guard let id, case .error(let code, let error, nil, let sessionID, let extra) = self else {
+    func withRequestID(_ id: ID?) -> HTTPResponse {
+        guard let id, let ctx = errorContext, ctx.id == nil else {
             return self
         }
-        return .error(statusCode: code, error, id: id, sessionID: sessionID, extraHeaders: extra)
+        var copy = self
+        copy.body = (try? JSONEncoder().encode(ErrorBody(id: id, error: ctx.error))).map(Body.data) ?? .empty
+        copy.errorContext = (ctx.error, id)
+        return copy
     }
 
     private struct ErrorBody: Encodable {
@@ -293,6 +317,12 @@ public enum HTTPHeaderName {
     public static let sessionID = "MCP-Session-Id"
     /// `MCP-Protocol-Version`: the protocol revision of a request.
     public static let protocolVersion = "MCP-Protocol-Version"
+    /// `Mcp-Method`: the JSON-RPC method of a 2026-07-28 POST (SEP-2243).
+    public static let mcpMethod = "Mcp-Method"
+    /// `Mcp-Name`: the tool or prompt name, resource URI, or task ID of a 2026-07-28 POST (SEP-2243).
+    public static let mcpName = "Mcp-Name"
+    /// `Mcp-Param-`: the prefix of custom tool-argument headers (SEP-2243).
+    public static let mcpParameterPrefix = "Mcp-Param-"
     /// `Last-Event-ID`: the last SSE event a client received, for resuming a stream.
     public static let lastEventID = "Last-Event-ID"
     /// `Accept`: the media types a client accepts.

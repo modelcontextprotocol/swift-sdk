@@ -147,7 +147,7 @@ func statelessListToolsRequest() throws -> HTTPRequest {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
             HTTPHeaderName.protocolVersion: Version.v2026_07_28,
-            MCPRequestHeaders.method: ListTools.name,
+            HTTPHeaderName.mcpMethod: ListTools.name,
         ],
         body: body,
         path: "/mcp")
@@ -155,8 +155,8 @@ func statelessListToolsRequest() throws -> HTTPRequest {
     return request
 }
 
-/// The SEP-2243 header values for a `tools/call` request.
-func callToolHeaders() throws -> [String: String] {
+/// Inspects the SEP-2243 header parameters declared by a tool's schema.
+func toolHeaderParameters() throws -> [Tool.HeaderParameter] {
     // snippet: transport-request-headers
     let tool = Tool(
         name: "deploy", description: "Deploy a service",
@@ -167,14 +167,13 @@ func callToolHeaders() throws -> [String: String] {
                 "service": ["type": "string"],
             ],
         ])
-    let parameters = try tool.headerParameters()  // throws for invalid annotations
-    let headers = MCPRequestHeaders.parameterHeaders(
-        parameters, arguments: ["region": "eu-west", "service": "api"])
-    print(headers)  // ["Mcp-Param-Region": "eu-west"]
-
-    print(MCPRequestHeaders.encode("Zürich"))  // =?base64?WsO8cmljaA==?=
+    let parameters = try tool.headerParameters()  // throws Tool.HeaderParameter.InvalidAnnotation
+    for parameter in parameters {
+        print("\(parameter.headerName) (\(parameter.type)) <- \(parameter.path.joined(separator: "."))")
+    }
+    // Mcp-Param-Region (string) <- region
     // endsnippet
-    return headers
+    return parameters
 }
 
 /// A client and server in one process.

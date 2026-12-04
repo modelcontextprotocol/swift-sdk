@@ -36,15 +36,13 @@ let migratedCapabilities = Client.Capabilities(
 // endsnippet
 
 // snippet: migration-http-response
-/// Reads the body of a response; `.data` and `.error` have new associated values.
+/// Reads the body of a response.
 func responseBody(_ response: HTTPResponse) -> Data? {
-    switch response {
-    case .data(let data, _, _):
+    switch response.body {
+    case .empty, .stream:
+        return nil
+    case .data(let data):
         return data
-    case .error(let statusCode, let error, _, _, _):
-        return Data("\(statusCode) \(error.code)".utf8)
-    default:
-        return response.bodyData
     }
 }
 // endsnippet

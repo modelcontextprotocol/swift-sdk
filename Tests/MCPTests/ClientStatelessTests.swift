@@ -277,7 +277,7 @@ struct ClientToolHeaderCacheTests {
 }
 
 /// A transport that wraps another one and records the headers the client
-/// passes in `options.headers`, by method, when there are any.
+/// passes in `options.headers`, by method.
 private actor HeaderForwardingTransport: TransportWrapper {
     nonisolated let wrapped: any Transport
     private(set) var headers: [String: [String: String]] = [:]
@@ -287,9 +287,9 @@ private actor HeaderForwardingTransport: TransportWrapper {
     }
 
     func send(_ data: Data, options: TransportSendOptions) async throws {
-        if !options.headers.isEmpty {
-            let method = try JSONDecoder().decode(Value.self, from: data).objectValue?["method"]?.stringValue
-            headers[method ?? ""] = options.headers
+        let method = try JSONDecoder().decode(Value.self, from: data).objectValue?["method"]?.stringValue
+        if let method {
+            headers[method] = options.headers
         }
         try await wrapped.send(data, options: options)
     }
@@ -297,10 +297,15 @@ private actor HeaderForwardingTransport: TransportWrapper {
 
 @Suite("Client request headers on custom transports")
 struct ClientCustomTransportHeaderTests {
-    @Test("A wrapping transport receives the Mcp-Param headers of a stateless tools/call")
-    func wrapperReceivesParameterHeaders() async throws {
+    private func makeHeaderTestServer() async -> Server {
         let server = Server(
-            info: .init(name: "headers", version: "1"), capabilities: .init(tools: .init()),
+            info: .init(name: "headers", version: "1"),
+            capabilities: .init(
+                prompts: .init(),
+                resources: .init(),
+                tools: .init(),
+                extensions: [ExtensionID.tasks: .object([:])],
+                tasks: .init()),
             configuration: .init(protocolVersions: Version.stateless + Version.handshake))
         await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [
@@ -317,6 +322,17 @@ struct ClientCustomTransportHeaderTests {
             ])
         }
         await server.setHandler(for: CallTool.self) { _, _ in .init(content: []) }
+        await server.setHandler(for: ReadResource.self) { _, _ in .init(contents: []) }
+        await server.setHandler(for: GetPrompt.self) { _, _ in .init(messages: []) }
+        await server.setHandler(for: GetTask.self) { params, _ in
+            TaskSnapshot(taskID: params.taskID, status: .working, createdAt: Date(timeIntervalSince1970: 0))
+        }
+        return server
+    }
+
+    @Test("A custom transport receives SEP-2243 standard and parameter headers on a stateless connection")
+    func wrapperReceivesStatelessHeaders() async throws {
+        let server = await makeHeaderTestServer()
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let transport = HeaderForwardingTransport(clientTransport)
@@ -326,12 +342,69 @@ struct ClientCustomTransportHeaderTests {
 
         _ = try await client.listTools()
         _ = try await client.callTool(name: "route", arguments: ["region": "Zürich", "count": 3, "note": "n"])
+        _ = try await client.readResource(uri: "file:///docs/guide.md")
+        _ = try await client.getPrompt(name: "summarize")
+        _ = try await client.getTask(id: "task-42")
+        try await client.notify(CancelledNotification.message(.init(requestID: .number(99), reason: "done")))
         await client.disconnect()
         await server.stop()
 
-        let call = try #require(await transport.headers["tools/call"])
-        #expect(call == ["Mcp-Param-Region": "=?base64?WsO8cmljaA==?=", "Mcp-Param-Count": "3"])
-        #expect(await transport.headers["tools/list"] == nil)
+        #expect(await transport.headers["server/discover"] == [HTTPHeaderName.mcpMethod: "server/discover"])
+        #expect(await transport.headers["tools/list"] == [HTTPHeaderName.mcpMethod: "tools/list"])
+        #expect(
+            await transport.headers["tools/call"] == [
+                HTTPHeaderName.mcpMethod: "tools/call",
+                HTTPHeaderName.mcpName: "route",
+                "Mcp-Param-Region": "=?base64?WsO8cmljaA==?=",
+                "Mcp-Param-Count": "3",
+            ])
+        #expect(
+            await transport.headers["resources/read"] == [
+                HTTPHeaderName.mcpMethod: "resources/read",
+                HTTPHeaderName.mcpName: "file:///docs/guide.md",
+            ])
+        #expect(
+            await transport.headers["prompts/get"] == [
+                HTTPHeaderName.mcpMethod: "prompts/get",
+                HTTPHeaderName.mcpName: "summarize",
+            ])
+        #expect(
+            await transport.headers["tasks/get"] == [
+                HTTPHeaderName.mcpMethod: "tasks/get",
+                HTTPHeaderName.mcpName: "task-42",
+            ])
+        #expect(
+            await transport.headers["notifications/cancelled"] == [
+                HTTPHeaderName.mcpMethod: "notifications/cancelled"
+            ])
+    }
+
+    @Test("A custom transport receives empty options.headers on a handshake connection")
+    func wrapperReceivesNoHeadersOnHandshake() async throws {
+        let server = await makeHeaderTestServer()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let transport = HeaderForwardingTransport(clientTransport)
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .handshake))
+        try await client.connect(transport: transport)
+        #expect(await client.connectionInfo?.isStateless == false)
+
+        _ = try await client.listTools()
+        _ = try await client.callTool(name: "route", arguments: ["region": "Zürich", "count": 3, "note": "n"])
+        _ = try await client.readResource(uri: "file:///docs/guide.md")
+        _ = try await client.getPrompt(name: "summarize")
+        _ = try await client.getTask(id: "task-42")
+        try await client.notify(CancelledNotification.message(.init(requestID: .number(99), reason: "done")))
+        await client.disconnect()
+        await server.stop()
+
+        for method in [
+            "initialize", "notifications/initialized", "tools/list", "tools/call",
+            "resources/read", "prompts/get", "tasks/get", "notifications/cancelled",
+        ] {
+            let sent = try #require(await transport.headers[method], "Missing recorded headers for \(method)")
+            #expect(sent.isEmpty, "Expected empty headers for handshake \(method), got \(sent)")
+        }
     }
 }
 
@@ -486,11 +559,22 @@ struct ClientDiscoveryNegotiationTests {
                 let message = try JSONDecoder().decode(Value.self, from: bodyData(of: request)).objectValue ?? [:]
                 let method = message["method"]?.stringValue ?? ""
                 await recorder.record(method, headers: request.allHTTPHeaderFields ?? [:])
+                if message["id"] == nil {
+                    let response = HTTPURLResponse(
+                        url: endpoint, statusCode: 202, httpVersion: "HTTP/1.1", headerFields: [:])!
+                    return (response, Data())
+                }
                 let result: Value
                 switch method {
                 case "server/discover":
                     result = [
-                        "supportedVersions": ["2026-07-28"], "capabilities": ["tools": [:]],
+                        "supportedVersions": ["2026-07-28"],
+                        "capabilities": [
+                            "tools": [:],
+                            "resources": [:],
+                            "prompts": [:],
+                            "extensions": [ExtensionID.tasks: [:]],
+                        ],
                         "serverInfo": ["name": "mock", "version": "1"],
                     ]
                 case "tools/list":
@@ -514,6 +598,16 @@ struct ClientDiscoveryNegotiationTests {
                             ],
                         ]
                     ]
+                case "resources/read":
+                    result = ["contents": []]
+                case "prompts/get":
+                    result = ["messages": []]
+                case "tasks/get":
+                    result = [
+                        "taskId": "task-42",
+                        "status": "working",
+                        "createdAt": "2026-07-28T00:00:00Z",
+                    ]
                 default:
                     result = ["content": []]
                 }
@@ -528,38 +622,179 @@ struct ClientDiscoveryNegotiationTests {
             try await client.connect(transport: transport)
             #expect(try await client.listTools().tools.map(\.name) == ["route"])
             _ = try await client.callTool(name: "route", arguments: ["region": "Zürich", "count": 3, "note": "n"])
+            _ = try await client.readResource(uri: "file:///docs/guide.md")
+            _ = try await client.getPrompt(name: "summarize")
+            _ = try await client.getTask(id: "task-42")
+            try await client.notify(CancelledNotification.message(.init(requestID: .number(99), reason: "done")))
             await client.disconnect()
 
             let discover = try #require(await recorder.headers["server/discover"])
             #expect(discover["Mcp-Method"] == "server/discover")
+            #expect(discover["Mcp-Name"] == nil)
+
             let list = try #require(await recorder.headers["tools/list"])
             #expect(list["Mcp-Method"] == "tools/list")
             #expect(list["Mcp-Name"] == nil)
+
             let call = try #require(await recorder.headers["tools/call"])
             #expect(call["Mcp-Method"] == "tools/call")
             #expect(call["Mcp-Name"] == "route")
             #expect(call["Mcp-Param-Region"] == "=?base64?WsO8cmljaA==?=")
             #expect(call["Mcp-Param-Count"] == "3")
             #expect(call.keys.filter { $0.hasPrefix("Mcp-Param-") }.count == 2)
+
+            let read = try #require(await recorder.headers["resources/read"])
+            #expect(read["Mcp-Method"] == "resources/read")
+            #expect(read["Mcp-Name"] == "file:///docs/guide.md")
+
+            let prompt = try #require(await recorder.headers["prompts/get"])
+            #expect(prompt["Mcp-Method"] == "prompts/get")
+            #expect(prompt["Mcp-Name"] == "summarize")
+
+            let task = try #require(await recorder.headers["tasks/get"])
+            #expect(task["Mcp-Method"] == "tasks/get")
+            #expect(task["Mcp-Name"] == "task-42")
+
+            let notification = try #require(await recorder.headers["notifications/cancelled"])
+            #expect(notification["Mcp-Method"] == "notifications/cancelled")
+            #expect(notification["Mcp-Name"] == nil)
         }
 
-        @Test("Handshake requests carry no SEP-2243 headers", .httpClientTransportSetup)
+        @Test("Handshake requests through Client carry no SEP-2243 headers", .httpClientTransportSetup)
         func testNoHeadersOnHandshake() async throws {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [MockURLProtocol.self]
             let transport = HTTPClientTransport(
                 endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
-            try await transport.connect()
+            let recorder = HeaderRecorder()
+
             await MockURLProtocol.requestHandlerStorage.setHandler { [endpoint] request in
-                #expect(request.value(forHTTPHeaderField: "Mcp-Method") == nil)
-                #expect(request.value(forHTTPHeaderField: "Mcp-Name") == nil)
+                let message = try JSONDecoder().decode(Value.self, from: bodyData(of: request)).objectValue ?? [:]
+                let method = message["method"]?.stringValue ?? ""
+                await recorder.record(method, headers: request.allHTTPHeaderFields ?? [:])
+                if message["id"] == nil {
+                    let response = HTTPURLResponse(
+                        url: endpoint, statusCode: 202, httpVersion: "HTTP/1.1", headerFields: [:])!
+                    return (response, Data())
+                }
+                let result: Value
+                var responseHeaders = ["Content-Type": "application/json"]
+                switch method {
+                case "initialize":
+                    responseHeaders[HTTPHeaderName.sessionID] = "handshake-session"
+                    result = [
+                        "protocolVersion": .string(Version.v2025_11_25),
+                        "capabilities": [
+                            "tools": [:],
+                            "resources": [:],
+                            "prompts": [:],
+                            "tasks": [:],
+                        ],
+                        "serverInfo": ["name": "mock", "version": "1"],
+                    ]
+                case "tools/list":
+                    result = [
+                        "tools": [
+                            [
+                                "name": "route", "inputSchema": [
+                                    "type": "object",
+                                    "properties": [
+                                        "region": ["type": "string", "x-mcp-header": "Region"],
+                                    ],
+                                ],
+                            ],
+                        ]
+                    ]
+                case "resources/read":
+                    result = ["contents": []]
+                case "prompts/get":
+                    result = ["messages": []]
+                case "tasks/get":
+                    result = [
+                        "taskId": "task-42",
+                        "status": "working",
+                        "createdAt": "2026-07-28T00:00:00Z",
+                    ]
+                default:
+                    result = ["content": []]
+                }
+                let body: Value = ["jsonrpc": "2.0", "id": message["id"] ?? .null, "result": result]
                 let response = HTTPURLResponse(
-                    url: endpoint, statusCode: 202, httpVersion: "HTTP/1.1", headerFields: [:])!
-                return (response, Data())
+                    url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: responseHeaders)!
+                return (response, try JSONEncoder().encode(body))
             }
+
+            let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .handshake))
+            try await client.connect(transport: transport)
+            _ = try await client.listTools()
+            _ = try await client.callTool(name: "route", arguments: ["region": "us"])
+            _ = try await client.readResource(uri: "file:///docs/guide.md")
+            _ = try await client.getPrompt(name: "summarize")
+            _ = try await client.getTask(id: "task-42")
+            try await client.notify(CancelledNotification.message(.init(requestID: .number(99), reason: "done")))
+            await client.disconnect()
+
+            for method in [
+                "initialize", "notifications/initialized", "tools/list", "tools/call",
+                "resources/read", "prompts/get", "tasks/get", "notifications/cancelled",
+            ] {
+                let headers = try #require(await recorder.headers[method], "Missing recorded headers for \(method)")
+                let lowercasedKeys = Set(headers.keys.map { $0.lowercased() })
+                #expect(!lowercasedKeys.contains("mcp-method"), "Unexpected Mcp-Method on handshake \(method)")
+                #expect(!lowercasedKeys.contains("mcp-name"), "Unexpected Mcp-Name on handshake \(method)")
+                #expect(
+                    lowercasedKeys.filter { $0.hasPrefix("mcp-param-") }.isEmpty,
+                    "Unexpected Mcp-Param-* on handshake \(method)")
+            }
+        }
+
+        @Test("Raw HTTPClientTransport sends options.headers as given without computing Mcp-Method or Mcp-Name", .httpClientTransportSetup)
+        func testRawTransportSendsOptionsHeadersAsGiven() async throws {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [MockURLProtocol.self]
+            let transport = HTTPClientTransport(
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
+            try await transport.connect()
+            await transport.didNegotiate(protocolVersion: Version.v2026_07_28)
+
+            let recorder = HeaderRecorder()
+            await MockURLProtocol.requestHandlerStorage.setHandler { [endpoint] request in
+                let message = try JSONDecoder().decode(Value.self, from: bodyData(of: request)).objectValue ?? [:]
+                let id = message["id"]?.intValue ?? 0
+                await recorder.record("req-\(id)", headers: request.allHTTPHeaderFields ?? [:])
+                let response = HTTPURLResponse(
+                    url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"])!
+                return (response, Data(#"{"jsonrpc":"2.0","id":\#(id),"result":{"content":[]}}"#.utf8))
+            }
+
+            let rawWithoutOptions = Data(
+                #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"route","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#
+                    .utf8)
+            try await transport.send(rawWithoutOptions)
+
+            let rawWithOptions = Data(
+                #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"route","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#
+                    .utf8)
             try await transport.send(
-                Data(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#.utf8))
+                rawWithOptions,
+                options: TransportSendOptions(headers: [
+                    HTTPHeaderName.mcpMethod: "tools/call",
+                    HTTPHeaderName.mcpName: "route",
+                    "Mcp-Param-Region": "us",
+                ]))
             await transport.disconnect()
+
+            let first = try #require(await recorder.headers["req-1"])
+            let firstLowerKeys = Set(first.keys.map { $0.lowercased() })
+            #expect(!firstLowerKeys.contains("mcp-method"))
+            #expect(!firstLowerKeys.contains("mcp-name"))
+            #expect(firstLowerKeys.filter { $0.hasPrefix("mcp-param-") }.isEmpty)
+
+            let second = try #require(await recorder.headers["req-2"])
+            #expect(second["Mcp-Method"] == "tools/call")
+            #expect(second["Mcp-Name"] == "route")
+            #expect(second["Mcp-Param-Region"] == "us")
         }
     }
 

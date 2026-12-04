@@ -717,9 +717,6 @@ public actor HTTPClientTransport: Transport {
         let operationKey = message.operationKey
         // A stateless request names its version in `_meta`; the header must match.
         let version = message.protocolVersion ?? protocolVersion
-        let standardHeaders =
-            version.map { Version.profile(for: $0).usesStandardHeaders } == true
-            ? Self.standardHeaders(for: message) : [:]
 
         while true {
             var request = URLRequest(url: endpoint)
@@ -736,9 +733,6 @@ public actor HTTPClientTransport: Transport {
 
             if let version {
                 request.addValue(version, forHTTPHeaderField: HTTPHeaderName.protocolVersion)
-            }
-            for (name, value) in standardHeaders {
-                request.setValue(value, forHTTPHeaderField: name)
             }
             for (name, value) in headers {
                 request.setValue(value, forHTTPHeaderField: name)
@@ -1070,16 +1064,6 @@ public actor HTTPClientTransport: Transport {
         for (key, value) in response.allHeaderFields {
             guard let key = key as? String, let value = value as? String else { continue }
             headers[key] = value
-        }
-        return headers
-    }
-
-    /// `Mcp-Method` and, where the method has one, `Mcp-Name` (SEP-2243).
-    private static func standardHeaders(for message: OutgoingMessage) -> [String: String] {
-        guard let method = message.method else { return [:] }
-        var headers = [MCPRequestHeaders.method: method]
-        if let name = message.nameValue {
-            headers[MCPRequestHeaders.name] = MCPRequestHeaders.encode(name)
         }
         return headers
     }

@@ -54,8 +54,9 @@ struct ProtocolSnippetTests {
     }
 
     @Test func requestHeaderParameters() throws {
-        #expect(try callToolHeaders() == ["Mcp-Param-Region": "eu-west"])
-        #expect(MCPRequestHeaders.encode("Zürich") == "=?base64?WsO8cmljaA==?=")
+        let parameters = try toolHeaderParameters()
+        #expect(parameters == [Tool.HeaderParameter(nameSuffix: "Region", path: ["region"], type: .string)])
+        #expect(parameters.first?.headerName == "Mcp-Param-Region")
     }
 
     @Test func endpointRoutesStatelessRequests() async throws {
@@ -90,7 +91,7 @@ struct ProtocolSnippetTests {
             body: try JSONEncoder().encode(initialize), path: "/mcp")
         let response = await endpoint.handle(request)
         #expect(response.headers[HTTPHeaderName.sessionID] != nil)
-        guard case .stream(let stream, _) = response else {
+        guard case .stream(let stream) = response.body else {
             Issue.record("expected an SSE stream, got \(response.statusCode)")
             return
         }

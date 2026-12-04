@@ -558,11 +558,11 @@ struct HandlerContextTests {
                 body: makeHandshakeInitializeJSON(id: "init")
             )
         )
-        guard case .stream(let initStream, let initHeaders) = initResponse else {
+        guard case .stream(let initStream) = initResponse.body else {
             Issue.record("Expected stream response for initialize, got \(initResponse)")
             return
         }
-        let sessionID = try #require(initHeaders[HTTPHeaderName.sessionID])
+        let sessionID = try #require(initResponse.headers[HTTPHeaderName.sessionID])
         _ = try await collectStreamData(initStream)
 
         // Open standalone GET stream to verify nothing leaks onto it after handler return.
@@ -575,7 +575,7 @@ struct HandlerContextTests {
                 ]
             )
         )
-        guard case .stream(let getStream, _) = getResponse else {
+        guard case .stream(let getStream) = getResponse.body else {
             Issue.record("Expected GET SSE stream, got \(getResponse)")
             return
         }
@@ -594,7 +594,7 @@ struct HandlerContextTests {
                 body: makeCallToolJSON(id: "h1", progressToken: "tok-http")
             )
         )
-        guard case .stream(let callStream, _) = callResponse else {
+        guard case .stream(let callStream) = callResponse.body else {
             Issue.record("Expected stream response for tools/call, got \(callResponse)")
             return
         }
@@ -649,12 +649,12 @@ struct HandlerContextTests {
             )
         )
         let bodyData: Data
-        switch response {
-        case .data(let data, _, _):
+        switch response.body {
+        case .data(let data):
             bodyData = data
-        case .stream(let stream, _):
+        case .stream(let stream):
             bodyData = try await collectStreamData(stream)
-        default:
+        case .empty:
             Issue.record("Unexpected HTTP response: \(response)")
             return
         }
@@ -1206,11 +1206,11 @@ struct HandlerContextTests {
                 body: makeHandshakeInitializeJSON(id: "init")
             )
         )
-        guard case .stream(let initStream, let initHeaders) = initResponse else {
+        guard case .stream(let initStream) = initResponse.body else {
             Issue.record("Expected stream response for initialize")
             return
         }
-        let sessionID = try #require(initHeaders[HTTPHeaderName.sessionID])
+        let sessionID = try #require(initResponse.headers[HTTPHeaderName.sessionID])
         _ = try await collectStreamData(initStream)
 
         let getResponse = await transport.handleRequest(
@@ -1222,7 +1222,7 @@ struct HandlerContextTests {
                 ]
             )
         )
-        guard case .stream(let getStream, _) = getResponse else {
+        guard case .stream(let getStream) = getResponse.body else {
             Issue.record("Expected GET stream")
             return
         }
@@ -1239,7 +1239,7 @@ struct HandlerContextTests {
                 body: makeCallToolJSON(id: "h-route")
             )
         )
-        guard case .stream(let callStream, _) = callResponse else {
+        guard case .stream(let callStream) = callResponse.body else {
             Issue.record("Expected POST stream")
             return
         }

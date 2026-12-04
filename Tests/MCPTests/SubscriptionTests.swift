@@ -271,7 +271,7 @@ struct SubscriptionTests {
                 body: Data(
                     #"{"jsonrpc":"2.0","id":"listen-1","method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
                         .utf8)))
-        guard case .stream(let events, _) = response else {
+        guard case .stream(let events) = response.body else {
             Issue.record("expected an SSE stream, got \(response.statusCode)")
             return
         }

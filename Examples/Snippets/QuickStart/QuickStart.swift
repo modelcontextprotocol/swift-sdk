@@ -48,12 +48,12 @@ func startHTTPGreetServer() async throws -> StatelessHTTPServerTransport {
 }
 
 /// Your HTTP framework calls this for each request to the MCP endpoint.
-func respond(to request: HTTPRequest, using transport: StatelessHTTPServerTransport) async
+func respond(to request: HTTPRequest, using transport: some HTTPServerTransport) async
     -> HTTPResponse
 {
     let response = await transport.handleRequest(request)
-    // Write response.statusCode and response.headers, then either
-    // response.bodyData or, for `.stream`, each chunk of the stream.
+    // Write response.statusCode and response.headers, then switch on
+    // response.body (.empty, .data, or .stream).
     return response
 }
 // endsnippet

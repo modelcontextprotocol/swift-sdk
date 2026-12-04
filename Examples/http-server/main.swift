@@ -157,7 +157,7 @@ actor Router {
         // A refused `initialize` (an initialize hook threw) is a stream with
         // the header too: the transport refuses later requests with its ID,
         // and the reaper closes the session once its stream has ended.
-        if let id = response.headers[HTTPHeaderName.sessionID], case .stream = response {
+        if let id = response.headers[HTTPHeaderName.sessionID], case .stream = response.body {
             sessions[id] = Session(server: server, transport: transport, inFlight: 1)
             return tracked(response) { await self.finished(id) }
         }
@@ -176,7 +176,7 @@ actor Router {
     private nonisolated func tracked(
         _ response: HTTPResponse, onEnd: @escaping @Sendable () async -> Void
     ) -> HTTPResponse {
-        guard case .stream(let events, let headers) = response else {
+        guard case .stream(let events) = response.body else {
             Task { await onEnd() }
             return response
         }
@@ -191,7 +191,9 @@ actor Router {
             await onEnd()
         }
         continuation.onTermination = { _ in forwarding.cancel() }
-        return .stream(forwarded, headers: headers)
+        var copy = response
+        copy.body = .stream(forwarded)
+        return copy
     }
 
     private func finished(_ id: String) {
@@ -307,10 +309,13 @@ final class HTTPHandler: ChannelInboundHandler, @unchecked Sendable {
         }
         do {
             try await send(.head(responseHead))
-            if case .stream(let events, _) = response {
-                for try await chunk in events { try await send(.body(.byteBuffer(ByteBuffer(bytes: chunk)))) }
-            } else if let data = response.bodyData {
+            switch response.body {
+            case .empty:
+                break
+            case .data(let data):
                 try await send(.body(.byteBuffer(ByteBuffer(bytes: data))))
+            case .stream(let events):
+                for try await chunk in events { try await send(.body(.byteBuffer(ByteBuffer(bytes: chunk)))) }
             }
         } catch {}  // the stream or a write failed: end the response
         context.eventLoop.execute {

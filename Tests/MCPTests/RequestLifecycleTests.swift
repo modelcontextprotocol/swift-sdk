@@ -1668,7 +1668,7 @@ struct ServerReplyTests {
                     body: Data(#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"sample"}}"#.utf8)))
         }
         let response = await sampling.value
-        guard case .stream(let events, _) = response else {
+        guard case .stream(let events) = response.body else {
             Issue.record("expected an SSE stream, got \(response.statusCode)")
             await server.stop()
             return
@@ -1711,7 +1711,7 @@ struct ServerReplyTests {
         let response = await sessionlessPost(
             transport, #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"confirm"}}"#,
             accept: "application/json, text/event-stream")
-        guard case .stream(let events, _) = response else {
+        guard case .stream(let events) = response.body else {
             Issue.record("expected an SSE stream, got \(response.statusCode): \(response.bodyData.map { String(decoding: $0, as: UTF8.self) } ?? "")")
             return
         }
@@ -1740,7 +1740,7 @@ struct ServerReplyTests {
         let response = await sessionlessPost(
             transport, #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"confirm"}}"#,
             accept: "application/json, text/event-stream")
-        guard case .stream(let events, _) = response else {
+        guard case .stream(let events) = response.body else {
             Issue.record("expected an SSE stream, got \(response.statusCode)")
             return
         }

@@ -145,14 +145,14 @@ The schemas come from your `tools/list`
 handler, called for each such `tools/call` with the caller's context: a tool
 missing from the list that caller sees is refused when headers are sent.
 
-`Client` with `HTTPClientTransport` sends these headers itself. A mismatch
-usually means a proxy changed or removed headers, or a hand-built request.
-A custom or wrapping transport receives the `Mcp-Param-*` headers in
-`options.headers` of `send(_:options:)`, and must pass `options` on; a wrapper
-that adopts `TransportWrapper` and doesn't implement `send(_:options:)` forwards
-them unchanged.
-Values that are not printable ASCII are sent as `=?base64?<Base64>?=`; build
-them with `MCPRequestHeaders.encode(_:)`.
+`Client` computes these headers into `options.headers` of `send(_:options:)`,
+and `HTTPClientTransport` sends them. A mismatch usually means a proxy changed
+or removed headers, or a hand-built request. A custom or wrapping transport
+receives `Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*` in `options.headers` of
+`send(_:options:)`, and must pass `options` on; a wrapper that adopts
+`TransportWrapper` and doesn't implement `send(_:options:)` forwards them
+unchanged. Values that are not printable ASCII are sent as
+`=?base64?<Base64>?=`.
 
 ### -32021 Missing required client capabilities
 

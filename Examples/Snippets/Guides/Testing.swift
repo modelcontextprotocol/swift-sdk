@@ -64,13 +64,19 @@ func statelessPOST(id: Int, method: String, params: [String: Value] = [:]) throw
     ]
     let body: Value = ["jsonrpc": "2.0", "id": .int(id), "method": .string(method), "params": .object(params)]
     var headers = [
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-        "MCP-Protocol-Version": Version.v2026_07_28,
-        MCPRequestHeaders.method: method,
+        HTTPHeaderName.contentType: "application/json",
+        HTTPHeaderName.accept: "application/json, text/event-stream",
+        HTTPHeaderName.protocolVersion: Version.v2026_07_28,
+        HTTPHeaderName.mcpMethod: method,
     ]
-    if let name = MCPRequestHeaders.nameValue(method: method, params: .object(params)) {
-        headers[MCPRequestHeaders.name] = MCPRequestHeaders.encode(name)
+    let name: String? = switch method {
+    case CallTool.name, GetPrompt.name: params["name"]?.stringValue
+    case ReadResource.name: params["uri"]?.stringValue
+    case GetTask.name, UpdateTask.name, CancelTask.name: params["taskId"]?.stringValue
+    default: nil
+    }
+    if let name {
+        headers[HTTPHeaderName.mcpName] = name
     }
     return HTTPRequest(method: "POST", headers: headers, body: try JSONEncoder().encode(body), path: "/mcp")
 }

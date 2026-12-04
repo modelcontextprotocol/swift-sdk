@@ -16,7 +16,7 @@ func makeServerCard() throws -> ServerCardResponder {
 }
 
 /// Answers card requests before the MCP endpoint.
-func route(_ request: HTTPRequest, card: ServerCardResponder, mcp: StatelessHTTPServerTransport) async
+func route(_ request: HTTPRequest, card: ServerCardResponder, mcp: some HTTPServerTransport) async
     -> HTTPResponse
 {
     if let response = card.response(to: request) { return response }
