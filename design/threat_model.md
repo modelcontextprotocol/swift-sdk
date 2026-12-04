@@ -44,15 +44,15 @@ POSTs. A deployed server replaces it with its own hosts and origins. `AcceptHead
 the transport would misread. The stateful transport adds `SessionValidator`. Authorization is
 opt-in: `BearerTokenValidator` and `ProtectedResourceMetadataResponder`.
 
-**Era confusion.** A request with a 2026-07-28 `_meta` version cannot bypass `initializeHook` or
-`isStrict`. With a hook and no `statelessRequestHook`, stateless requests are refused with -32022, as
-they are by the stateful transport. The stateless transport answers a header that differs from
+**Era confusion.** A request with a 2026-07-28 `_meta` version cannot bypass `admissionCheck`:
+the check runs in the dispatcher before `initialize` (including custom handlers), every 2026-07-28
+request, and every sessionless handshake request. The stateless transport answers a header that differs from
 `_meta` with -32020. Methods removed at 2026-07-28 are -32601 there, so a stateless request cannot change
 per-connection state ([stateless.md](stateless.md)).
 
 **Cross-client isolation.** `StatelessHTTPServerTransport` replaces each request id with
 `mcp-http-<uuid>` and restores it on the way out, so a client cannot address another's response,
-cancellation or listen stream. `withSubscriptionAuthorizer` narrows or refuses a listen filter, and
+cancellation or listen stream. `setSubscriptionAuthorizer` narrows or refuses a listen filter, and
 `notify(_:where:)` targets callers ([subscriptions.md](subscriptions.md)).
 
 **`requestState`.** Sealed with AES-GCM under a random nonce; the key id and version prefix are

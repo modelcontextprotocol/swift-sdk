@@ -82,9 +82,9 @@ listing, and the loader refuses it. The enum is frozen; the SEP defines no other
 
 ### Serving (`Server/Skills.swift`)
 
-`SkillCatalog` is the protocol the server consults: `listSkills(cursor:)`, `skill(uri:)`,
-`readResource(uri:)`, with defaults for `readDirectory(uri:cursor:)` (none),
-`supportsDirectoryRead` (false) and `listResources(cursor:)` (one `SKILL.md` resource per listed
+`SkillCatalog` is the protocol the server consults: `listSkills(cursor:context:)`, `skill(uri:context:)`,
+`readResource(uri:context:)`, with defaults for `readDirectory(uri:cursor:context:)` (none),
+`supportsDirectoryRead` (false) and `listResources(cursor:context:)` (one `SKILL.md` resource per listed
 skill). Results are wire types, so a catalog sets its own `_meta` and cache hints.
 
 `SkillPackage` is one skill, checked when it is created: `SKILL.md` at the root, UTF-8, with a
@@ -101,7 +101,7 @@ directories come from one package. Its cursors are offsets; one past the end is 
 UTF-8 with a textual MIME type is sent as `text`, anything else as `blob`; the digest covers the
 bytes either way. MIME types come from an extension table (no UTType on Linux).
 
-`Server.withSkills(_:listInResources:)`:
+`Server.serveSkills(from:listsInResources:)`:
 
 - Declares `extensions["io.modelcontextprotocol/skills"]` (`{"directoryRead": true}` or `{}`)
   and `resources`, which the SEP requires alongside.
@@ -111,8 +111,8 @@ bytes either way. MIME types come from an extension table (no UTType on Linux).
 - Answers `resources/read` of a skill file from the catalog before the application's handler,
   whatever the registration order. The check is in the dispatch, not a wrapper around the
   application's handler, which never sees a skill file: access control for skills belongs in
-  the catalog (it runs with `Server.currentHandlerContext`) or in the start hooks.
-- `resources/list`, with `listInResources`: the first page is the application's first page
+  the catalog (each method receives the request's `Server.HandlerContext`) or in `Server.init`'s `admissionCheck`.
+- `resources/list`, with `listsInResources`: the first page is the application's first page
   followed by the catalog's first page of `SKILL.md` resources (name, description,
   `text/markdown`, size); later pages continue the application's listing, then the catalog's.
   Many clients read one page, so neither listing may push the other off it. The server owns
@@ -127,7 +127,7 @@ clients declare none, and the SEP defines none.
 
 ### Loading (`Client/ClientSkills.swift`)
 
-`listSkills(cursor:)`, `listAllSkills()` (stops on a repeated cursor), `getSkill(uri:)` and
+`listSkills(cursor:)`, `getSkill(uri:)` and
 `readResourceDirectory(uri:cursor:)` throw -32601 locally when the server did not declare the
 extension or `directoryRead`; clients MUST NOT read directories otherwise.
 

@@ -64,11 +64,11 @@ decode as that kind (a result of a later kind may reuse the key), is `.unknown`.
 | Type | Added members |
 |---|---|
 | `Parameters` | `var inputResponses: [String: InputResponse]?`, `var requestState: String?` |
-| `Result` | `var inputRequests: [String: InputRequest]?`, `var requestState: String?`, `var resultType: ResultType { get }`, `static func inputRequired(_:requestState:meta:)` |
+| `Result` | `var inputRequirement: InputRequirement?`, `var resultType: ResultType { get }`, `static func inputRequired(_:meta:)` |
 
 - `resultType` is computed. A private `declaredResultType` stores the discriminator that
-  `inputRequired` sets. Without it, a result is `input_required` when `inputRequests` or
-  `requestState` is set, else `complete`.
+  `inputRequired` sets. Without it, a result is `input_required` when `inputRequirement` is set,
+  else `complete`.
 - The declared value keeps load-shedding results (`input_required` with neither field) intact
   when the client decodes them.
 - A decoded `"complete"` is stored as `nil`, so a decoded result and a constructed one compare
@@ -80,17 +80,17 @@ decode as that kind (a result of a later kind may reuse the key), is `.unknown`.
 A handler asks for input like this:
 
 ```swift
-await server.withMethodHandler(CallTool.self) { params in
+await server.setHandler(for: CallTool.self) { params, _ in
     if let answer = params.inputResponses?["confirm"]?.elicitation, answer.action == .accept {
-        return CallTool.Result(content: [.text(text: "Deployed \(params.requestState ?? "")", annotations: nil, meta: nil)])
+        return CallTool.Result(content: [.text("Deployed \(params.requestState ?? "")")])
     }
-    return .inputRequired(["confirm": .elicitation(message: "Deploy?")], requestState: "build-1234")
+    return .inputRequired(.requests(["confirm": .elicitation(message: "Deploy?")], requestState: "build-1234"))
 }
 ```
 
 ### Server boundary
 
-`withMethodHandler` wraps carrier handlers in `serveRoundTrips`, which runs outside the actor:
+`setHandler(for:_:)` wraps carrier handlers in `serveRoundTrips`, which runs outside the actor:
 
 | Step | Stateless request | Handshake request |
 |---|---|---|
@@ -206,26 +206,26 @@ Key rotation: `keys[0]` seals, every key verifies.
 Configuration:
 
 ```swift
-Server(name: "s", version: "1", requestStateProtection: .ephemeral())  // default
-Server(name: "s", version: "1",
+Server(info: .init(name: "s", version: "1"), requestStateProtection: .ephemeral())  // default
+Server(info: .init(name: "s", version: "1"),
        requestStateProtection: try RequestStateProtection(keys: [current, previous]))
-Server(name: "s", version: "1",
+Server(info: .init(name: "s", version: "1"),
        requestStateProtection: RequestStateProtection(codec: MyCodec()))
-Server(name: "s", version: "1", requestStateProtection: nil)            // no sealing
+Server(info: .init(name: "s", version: "1"), requestStateProtection: .unprotected) // no sealing
 ```
 
 `RequestStateCodec` is the extension point:
 
 ```swift
 public protocol RequestStateCodec: Sendable {
-    func seal(_ payload: Data) throws -> String
-    func unseal(_ token: String) throws -> Data
+    func seal(_ payload: Data) async throws -> String
+    func unseal(_ token: String) async throws -> Data
 }
 ```
 
 A codec must provide integrity and should provide confidentiality. `unseal` must throw
-`InvalidRequestStateError` for any token it did not mint unchanged. Both methods are synchronous:
-cache key material instead of calling a key service per token.
+`InvalidRequestStateError` for any token it did not mint unchanged. Both methods are `async throws`,
+so an actor or a key-service client can conform directly.
 
 Why sealing is on by default:
 
@@ -234,15 +234,15 @@ Why sealing is on by default:
 - The ephemeral key needs no configuration and suits one process (stdio, one HTTP instance).
 - The failure mode is safe: after a restart, or on another instance, the state does not verify,
   and the client starts the request again.
-- Servers with several instances pass shared keys. `nil` remains for state that cannot affect
+- Servers with several instances pass shared keys. `.unprotected` remains for state that cannot affect
   authorization, resource access or business logic.
 
 ## Alternatives considered
 
 Swift's choice is the Go proposal's main design: public fields on the existing result types, a
 private discriminator, a runtime check, a server bridge and an opt-out client loop. The
-discriminator is set by a static factory, `inputRequired(_:requestState:meta:)`, because Swift
-results are structs with `let` content.
+discriminator is set by a static factory, `inputRequired(_:meta:)`, because Swift
+results carry an `InputRequirement` value alongside content.
 
 - **A separate result type (`CallTool.Result | InputRequiredResult`)**, as in the Python SDK.
   `Method` has one associated `Result` type. A union would change `Result` for three methods to

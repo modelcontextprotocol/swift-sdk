@@ -56,7 +56,7 @@ scripts/ci-linux.sh fuzz
   client registration (RFC 7591), PKCE, token endpoint calls, `private_key_jwt` assertions, the
   RFC 7523 jwt-bearer grant (`assertionProvider`, no DCR, no retry), RFC 8693 token exchange
   (`OAuthTokenExchange`), `OAuthConfiguration.enterpriseManaged(...)` (SEP-990) and DPoP
-  (`OAuthConfiguration.dpop`, `OAuthDPoP.swift`, any `DPoPSigningKey`). For each POST and GET the
+  (`OAuthConfiguration.dpop`, `OAuthDPoP.swift`, any `OAuthSigningKey`). For each POST and GET the
   transport checks the endpoint itself (`https` or loopback `http`), awaits
   `prepare(for:session:)` (proactive renewal; an error fails the request), runs the async
   `requestModifier`, checks the final URL the same way, awaits
@@ -77,8 +77,9 @@ scripts/ci-linux.sh fuzz
   traps on a late delegate answer.
   This is opt-in — wired in via an `OAuthAuthorizer` passed to `HTTPClientTransport`.
 - `Utilities/` holds cross-cutting concerns used by both Client and Server: `Cancellation`,
-  `Progress`, `Ping`, and `RequestHandle` (the client's handle on a pending request: id and
-  task). Handler context is `Server.currentHandlerContext` (task-local).
+  `Progress`, `Ping`, and `RequestHandle` (the client's handle on a pending request: id, progress,
+  cancellation, and value). Handler contexts are passed explicitly to handlers as
+  `Server.HandlerContext` (`Server/HandlerContext.swift`) and `Client.HandlerContext`.
 
 **`Sources/MCP/Client/Client.swift`** — `Client` is an `actor`. Owns the transport, drives
 `initialize`/capability negotiation, and dispatches outgoing requests/notifications. Also registers
@@ -86,7 +87,7 @@ handlers for the server-initiated request types (sampling, elicitation, roots) s
 some requests to flow server→client.
 
 **`Sources/MCP/Server/Server.swift`** — `Server` is an `actor`. Owns capability negotiation and
-handler registration (`withMethodHandler`). `Tools.swift`, `Resources.swift`, `Prompts.swift`,
+handler registration (`setHandler(for:_:)`). `Tools.swift`, `Resources.swift`, `Prompts.swift`,
 `Completion.swift` and `Logging.swift` define the `Method` types and their wire models.
 `Configuration.isStrict` controls whether the server rejects requests from a client that hasn't sent
 `initialize` yet.
@@ -150,18 +151,19 @@ with a GET carrying that stream's own `Last-Event-ID` (-32603 when it cannot be)
 connections per host: server-to-client replies need a connection while each call holds
 one. The conformance client picks the mode from `MCP_CONFORMANCE_PROTOCOL_VERSION`.
 
-Request headers (SEP-2243): `MCPRequestHeaders` (`Base/Transports/MCPRequestHeaders.swift`)
-holds the codec and `x-mcp-header` rules. `HTTPClientTransport` adds `Mcp-Method`/`Mcp-Name`
-when the version's profile `usesStandardHeaders`; `Client` mirrors `Mcp-Param-*` from
-tool schemas cached on `tools/list`. `StatelessHTTPServerTransport` checks
-`Mcp-Method`/`Mcp-Name`; `Server` checks `Mcp-Param-*` against the `tools/list` handler's
+Request headers (SEP-2243): `MCPRequestHeaders` (`Base/Transports/MCPRequestHeaders.swift`,
+internal) holds the codec and `x-mcp-header` rules; the public surface is `HTTPHeaderName` and
+`Tool.HeaderParameter`. `Client` computes `Mcp-Method`/`Mcp-Name` and `Mcp-Param-*` (from tool
+schemas cached on `tools/list`) into `TransportSendOptions.headers` when the version's profile
+`usesStandardHeaders`, and `HTTPClientTransport` forwards them. `StatelessHTTPServerTransport`
+checks `Mcp-Method`/`Mcp-Name`; `Server` checks `Mcp-Param-*` against the `tools/list` handler's
 schema and drops tools with invalid annotations at stateless. Stateless HTTP tests must
 send these headers (the `statelessRequest` test helper derives them).
 
 Listen streams (SEP-2575): `Server.serveListen` is the built-in `subscriptions/listen`
 handler (`listeners` registry; ack first; events from `notify`, which sends list-changed and
 resource-updated notifications on the connection only for initialize sessions).
-`withSubscriptionAuthorizer` narrows or refuses filters; `notify(_:where:)` targets callers;
+`setSubscriptionAuthorizer` narrows or refuses filters; `notify(_:where:)` targets callers;
 `maximumSubscriptionStreams` / `maximumResourceSubscriptions` cap streams and URIs.
 `StatelessHTTPServerTransport` restores the client id in `subscriptionId`, cancels a request
 whose SSE consumer goes away, refuses listen without SSE (406) and sends `: keep-alive`
@@ -241,7 +243,7 @@ The SDK stays dual-era: a request carrying `io.modelcontextprotocol/protocolVers
 ## Multi round-trip requests (SEP-2322)
 
 `tools/call`, `prompts/get` and `resources/read` handlers may return
-`.inputRequired(requests, requestState:)`.
+`.inputRequired(.requests(requests, requestState: ...))`.
 - Server (`serveRoundTrips` in Server.swift): seals and verifies `requestState` at stateless
   (`RequestStateBoundary`, AES-GCM, failure -32602). It rejects content + input (-32603) and
   undeclared capabilities (-32021). For handshake clients it bridges by sending the requests
@@ -255,7 +257,7 @@ One model, two wire forms (`design/tasks.md`): v1 at 2025-11-25 (`task` param, `
 `tasks/list`) and v2, the `io.modelcontextprotocol/tasks` extension at 2026-07-28 (server
 decides, outcome inlined in `tasks/get`, `tasks/update`). `Base/TaskTypes.swift` has the wire
 types; `TaskSnapshot`'s internal `generation` picks the encoding.
-- Server: `withTasks(manager)`; a `tools/call` handler returns `runAsTask { task in ... }`.
+- Server: `serveTasks(with: manager)`; a `tools/call` handler returns `context.runAsTask { task in ... }`.
   `Server/TaskManager.swift`: `TaskManager` (work, limits, principal, input exchanges, ordered
   observers) over a `TaskStore`. `Server.taskRuntime` reads `execution.taskSupport` from the
   `tools/list` handler (`ToolInfo`, one pass per call) and refuses before the handler (-32601 v1, -32021
@@ -275,7 +277,7 @@ thread (Yams recursion), bounded (64 KiB, 10,000 nodes). `scripts/frontmatter-co
 regenerates `Tests/MCPTests/Generated/FrontmatterCorpus.swift` from the harness install;
 `fuzz/FuzzFrontmatter`. `Base/SkillTypes.swift`: `Skill`, `SkillResource`, `ListSkills`,
 `GetSkill`, `ReadResourceDirectory`, `SkillsExtensionSettings`.
-- Server (`Server/Skills.swift`): `withSkills(catalog)`; `SkillCatalog` protocol;
+- Server (`Server/Skills.swift`): `serveSkills(from: catalog)`; `SkillCatalog` protocol;
   `SkillPackage` (validated, digests); `InMemorySkillCatalog`. `Server.skillResources`
   answers `resources/read` of skill files before the app's handler and merges `resources/list`
   (first page: the app's and the catalog's; `SkillListingCursor` carries both). Gating in `StatelessRequests.isDeclared`; cache hints via
@@ -302,7 +304,7 @@ other methods. `scripts/server-card-examples.mjs` regenerates
 `UIExtensionSettings`, `UIResourceMetadata` (`CSP.contentSecurityPolicy`, `restrictiveDefault`, `Permissions`),
 `UIToolMetadata`; accessors `Tool.ui` (reads the flat `ui/resourceUri`, never writes it),
 `Resource.ui`, `Resource.Content.ui`, `Client.Capabilities.ui`. `Server/Apps.swift`:
-`UIResource`, `withAppResources`, `HandlerContext.clientUISettings`. Views and skills share
+`UIResource`, `serveAppResources`, `HandlerContext.clientUISettings`. Views and skills share
 `Server/BuiltInResources.swift` (ordered sources before the app's handler, one
 `mcp-resources:` listing cursor). `Client/ClientApps.swift`: `readAppResource(uri:listing:)`
 (content `_meta.ui` over the listing's). No View-Host bridge (ROADMAP "Planned").

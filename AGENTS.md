@@ -284,12 +284,12 @@ Outside `Sources/MCP`, in files that import Foundation, qualify `MCP.Method` and
   `Elicitation`).
 - Add a typed convenience method to `Client` or `Server` that callers use instead of building
   requests by hand. Requests are sent with `try await send(request).value`.
-- Server handlers are registered with `withMethodHandler(_:handler:)`, which replaces any existing
-  handler for that method. Notification handlers registered with `onNotification(_:handler:)` are
-  appended. `Server.start` registers default handlers (`initialize`, `ping`, `server/discover`,
-  `subscriptions/listen`, `logging/setLevel`), and `withTasks(_:)` and
-  `withSkills(_:listInResources:)` register those of their feature; an application handler for
-  the same method replaces the default.
+- Server handlers are registered with `setHandler(for:_:)`, which replaces any existing handler for
+  that method. Notification handlers registered with `addNotificationHandler(for:_:)` are appended
+  and return a `NotificationHandlerRegistration`. `Server.start` registers default handlers
+  (`initialize`, `ping`, `server/discover`, `subscriptions/listen`, `logging/setLevel`), and
+  `serveTasks(with:)` and `serveSkills(from:listsInResources:)` register those of their feature; an
+  application handler for the same method replaces the default.
 
 ### 4. Concurrency
 
@@ -360,11 +360,11 @@ struct ToolTests {
 
 ```swift
 let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-let server = Server(name: "test", version: "1.0", capabilities: .init(tools: .init()))
-await server.withMethodHandler(ListTools.self) { _ in .init(tools: []) }
+let server = Server(info: .init(name: "test", version: "1.0"), capabilities: .init(tools: .init()))
+await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
 try await server.start(transport: serverTransport)
 
-let client = Client(name: "test", version: "1.0")
+let client = Client(info: .init(name: "test", version: "1.0"))
 _ = try await client.connect(transport: clientTransport)
 // ... exercise and assert ...
 await client.disconnect()

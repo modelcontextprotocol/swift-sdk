@@ -41,7 +41,7 @@ or only unknown values, makes both `false`.
 
 ## Server
 
-`Server.withAppResources(_:listInResources:)` (`Server/Apps.swift`) serves `UIResource`s:
+`Server.serveAppResources(_:listsInResources:)` (`Server/Apps.swift`) serves `UIResource`s:
 validated `ui://` URIs (in lowercase, as the extension writes them: a view is found by its exact
 URI), HTML as text or bytes, and one
 `UIResourceMetadata`, which goes on both the listing entry and the content item. The specification
@@ -53,7 +53,7 @@ Views share the built-in resource path with skills (`Server/BuiltInResources.swi
 sources (views, then skills) answer `resources/read` before the application's handler, and join
 the first `resources/list` page. Later pages continue the application's listing, then each
 source in order. One cursor (`mcp-resources:` and base64 JSON) holds every position; it replaces
-the skills-only cursor. A merged page has the shortest `ttlMs` of the pages it joins, and
+the skills-only cursor. A merged page has the shortest `timeToLive` (`ttlMs`) of the pages it joins, and
 `cacheScope: private` when any of them is private, so no entry is cached longer or more widely
 than its own page allows. A `ui://` URI that no view has goes to the application's handler, which
 can serve views that change.

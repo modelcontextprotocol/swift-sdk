@@ -145,8 +145,8 @@ The client's own handling of `notifications/cancelled` and
 `notifications/subscriptions/acknowledged` runs in the receive loop: it only updates client
 state. Handlers registered for them run on the inbound queue like any other.
 
-`OAuthAuthorizer` is a `final class` marked `@unchecked Sendable`. Concurrent requests reach it
-from several tasks: its state is behind a lock, and challenges and proactive refreshes run one at
+`OAuthAuthorizer` is a `final class` (checked `Sendable`). Concurrent requests reach it
+from several tasks: its state is behind a `Mutex`, and challenges and proactive refreshes run one at
 a time. One authorizer serves one resource.
 
 ### Handler context
@@ -159,7 +159,7 @@ public struct HandlerContext: Sendable {
     public let httpRequest: HTTPRequest?
     public let protocolVersion: String?
     public let clientCapabilities: Client.Capabilities?
-    public let clientInfo: Client.Info?
+    public let clientInfo: Implementation?
     public let logLevel: LogLevel?
     public let isStateless: Bool
     public var profile: ProtocolProfile? { get }
@@ -217,8 +217,8 @@ public protocol Transport: Actor {
 - `TransportSendOptions` carries what a message needs besides its bytes: `relatedRequestID`,
   which transports with per-request streams use to deliver progress, log and server-to-client
   messages on the stream of the request that produced them (SEP-1699 behavior at 2025-11-25),
-  and `headers`, the `Mcp-Param-*` headers of a 2026-07-28 `tools/call`. `send(_:)` is a
-  convenience in an extension.
+  and `headers`, the SEP-2243 request headers (`Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*`)
+  computed by `Client` at 2026-07-28. `send(_:)` is a convenience in an extension.
 - `Client` and `Server` call each hook on every transport, never a concrete transport type.
   Every hook is a protocol requirement: a method declared only in an extension is dispatched
   statically, so a call through `any Transport` would never reach a wrapper's version.
@@ -231,7 +231,7 @@ public protocol Transport: Actor {
 
 The server transports are not HTTP servers. An adapter in the application's HTTP framework
 converts its request to `HTTPRequest` (method, headers, body, path), calls
-`handleRequest(_:) async -> HTTPResponse`, and writes the response. `HTTPResponse.stream` carries
+`handleRequest(_:) async -> HTTPResponse`, and writes the response. `HTTPResponse.Body.stream` carries
 an SSE body as `AsyncThrowingStream<Data, Error>`. `conformance/everything-server/HTTPApp.swift`
 and `Examples/http-server` are SwiftNIO adapters.
 
@@ -278,9 +278,9 @@ Defaults (`defaultValidators`): localhost `OriginValidator`, `AcceptHeaderValida
 - `didNegotiate(protocolVersion:)` sets the version header. At a revision without sessions it
   also drops the session id and the GET stream. `Client` calls it after `initialize` and after a
   successful `server/discover`.
-- When the version's profile has `usesStandardHeaders`, every POST carries `Mcp-Method` and, for
-  `tools/call`, `prompts/get` and `resources/read`, `Mcp-Name`.
-- `options.headers` of `send(_:options:)` carry `Mcp-Param-*` headers.
+- `options.headers` of `send(_:options:)` carry the SEP-2243 request headers (`Mcp-Method`,
+  `Mcp-Name`, and `Mcp-Param-*`) that `Client` computes when `usesStandardHeaders` is true;
+  `HTTPClientTransport` sends them on the request's POST.
 - Each POST of a message with a JSON-RPC id runs in a task keyed by that id.
   `abandonRequest(_:)` cancels it, which closes the response stream. At 2026-07-28 this is how a
   request is cancelled, so it returns `true` there and `Client` sends no `notifications/cancelled`.
@@ -311,13 +311,13 @@ public struct Request<M: Method>: Hashable, Identifiable, Codable, Sendable {
 }
 
 public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
-    public let id: ID
+    public let id: ID?
     public let result: Swift.Result<M.Result, MCPError>
 }
 ```
 
 - A new MCP method is a new `Method` type. The envelope types do not change.
-- `M.request(_:meta:)` and `M.response(id:result:)` build envelopes. Parameters that conform to
+- `M.request(_:id:meta:)` and `M.response(id:result:)` build envelopes. Parameters that conform to
   `NotRequired` decode from a missing `params`.
 - Notifications are `Notification` types sent as `Message<N>`, with the same `_meta` support.
 - `ID` is a string or an integer. `ID.random` is the default for new requests.
@@ -546,18 +546,18 @@ Each change and the reason for it. [docs/migration.md](../docs/migration.md) has
 | `Transport.send(_:options:)` replaces `send(_:)` as the requirement; `send(_:)` is a convenience | Per-request streams and HTTP headers in one call. A 0.12 conformer fails to compile until it implements it. |
 | `Transport` hooks with no-op defaults; `TransportWrapper` | `Client` and `Server` stop downcasting to the SDK's transports; wrappers keep the wrapped behavior. |
 | `Transport.logger` is `nonisolated`; `receive()` is `async` | No `await` to log; a wrapper can await the wrapped stream. |
-| `Request.meta`, `Message.meta`; `Message.init(method:params:meta:)` | The stateless envelope on any request. |
+| `Request.meta`, `Message.meta`; `Message.init(_:meta:)` | The stateless envelope on any request. |
 | `Client.Configuration` gains `protocolMode`, `logLevel`, `multiRoundTrip` | 2026-07-28 client. All defaulted. |
 | List-changed and resource-updated notifications are not sent on a connection without `initialize` | At 2026-07-28 they go only to listen streams. |
 | The stateful HTTP transport answers 2026-07-28 requests with 400 -32022 | Lets `.automatic` clients fall back. |
 | OAuth: authorization server metadata whose `issuer` differs from the candidate is rejected; new `OAuthAuthorizationError` codes; DCR sends `application_type` | RFC 8414 §3.3, RFC 9207, SEP-2468, SEP-837 ([auth.md](auth.md)). |
-| `OAuthAuthorizationError`, `GrantType`, `TokenEndpointAuthentication`, `PrivateKeyJWTSigningAlgorithm`, `BearerTokenValidator.Result`, `Elicitation.Mode`, `ToolChoice.Mode` become structs | Their sets grew during 0.x or have registries; as structs, 1.x minors can add values. Static members keep construction and catch patterns compiling. The policy is in `VERSIONING.md` (Enums and open types). |
+| `OAuthAuthorizationError`, `GrantType`, `TokenEndpointAuthentication`, `BearerTokenValidator.Result`, `Elicitation.Mode`, `ToolChoice.Mode` become structs | Their sets grew during 0.x or have registries; as structs, 1.x minors can add values. Static members keep construction and catch patterns compiling. The policy is in `VERSIONING.md` (Enums and open types). |
 | Content blocks, `InputRequest`, `InputResponse`, `CreateElicitation.Parameters` gain `.unknown`; `MCPError.Code` | A peer on a later revision sent a block or request the SDK could not decode, and the whole result failed. Users match these with associated values, so they stay enums, frozen apart from the catch-all. |
 | `HTTPClientTransport` throws `transportError(HTTPStatusError)` and `transportError(OAuthAuthorizationError)` | Callers matched message strings to tell a session expiry from a rate limit, and could not read the OAuth error at all. |
 | `Client` convenience methods return result types; `startToolCall` replaces the `RequestHandle` overload of `callTool`; `Client.initialize()` is removed | Tuples dropped `structuredContent`, `meta` and the cache hints, and two `callTool` overloads differed only in return type. |
 | `Client.connect(transport:)` returns `Client.ConnectionInfo`, with an optional `serverInfo` | At 2026-07-28 `serverInfo` is optional; the client used to invent an empty one. |
 | `Version.latest` is renamed `Version.latestHandshake` | It is the newest revision `initialize` requests, not the newest supported one. |
-| `Tool.Content` cases have defaults for `annotations` and `meta`; the deprecated short forms are removed | One spelling per block. |
+| `ContentBlock` (`Tool.Content` typealias) cases have defaults for `annotations` and `meta`; the deprecated short forms are removed | One spelling per block. |
 | `Server.start(transport:)` keeps handlers registered before it; built-in `logging/setLevel` | `start` replaced the application's handlers, and a server with `logging` answered -32601. |
 | Swift 6.1 tools; `Package@swift-6.0.swift` is removed | No CI job used Swift 6.0, and the 2026-07-28 work no longer compiled with it. |
 

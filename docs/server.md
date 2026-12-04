@@ -285,7 +285,7 @@ What the SDK does at 2026-07-28:
 
 On macOS 26, iOS 26, visionOS 26 and watchOS 27 and later, a tool's schemas, arguments and results can be [Foundation Models](https://developer.apple.com/documentation/foundationmodels) `Generable` types instead of `Value`s. The API exists only where the framework does: it compiles out on Linux and with SDKs that do not have the framework, and it is unavailable on tvOS. An app that also runs on older systems keeps running there, because the framework is weak-linked; check with `if #available(macOS 26, iOS 26, visionOS 26, watchOS 27, *)` before using it.
 
-A file that imports both `MCP` and `FoundationModels` sees two types named `Tool`: write `MCP.Tool` and `FoundationModels.Tool`.
+A file that imports both `MCP` and `FoundationModels` sees two types named `Tool` and two named `Prompt`: write `MCP.Tool` / `FoundationModels.Tool` and `MCP.Prompt` / `FoundationModels.Prompt`.
 
 ```swift
 @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)

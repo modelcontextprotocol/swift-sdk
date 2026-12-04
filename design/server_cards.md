@@ -54,7 +54,7 @@ A card that does not encode as JSON (a non-finite number in `_meta`) is refused 
 responder is created, like one that breaks the format.
 
 `ServerCard(info:endpoint:protocolVersions:name:description:)` builds a card from
-`Server.Info`. `Server.Info.name` is often not reverse-DNS, and `Server.init` sets no
+`Implementation`. `Implementation.name` is often not reverse-DNS, and `Server.init` sets no
 description, so both can be passed.
 
 ## Fetching

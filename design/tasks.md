@@ -91,11 +91,11 @@ read from a new session, and 2026-07-28 has no sessions.
 ### The handler API
 
 ```swift
-await server.withTasks(manager)
-server.withMethodHandler(CallTool.self) { params in
-    try await Server.runAsTask { task in        // TaskContext
+await server.serveTasks(with: manager)
+await server.setHandler(for: CallTool.self) { params, context in
+    try await context.runAsTask { task in        // TaskContext
         let answer = try await task.requestElicitation(message: "Continue?")
-        return CallTool.Result(content: [.text(text: "done")])
+        return CallTool.Result(content: [.text("done")])
     }
 }
 ```
@@ -111,9 +111,9 @@ caller's context, so a per-caller list is honored:
 | `optional` | the client's choice | a task for declaring clients |
 | `required` | -32601 when not augmented | -32021 for non-declaring clients |
 
-`runAsTask` creates a task when the runtime accepts one and runs the body inline otherwise. The
-work runs without `Server.currentHandlerContext`; `TaskContext.handlerContext` carries the creating
-request's context. `requestInput` namespaces keys (`key`, `key#2`, ...) so a key is never
+`context.runAsTask` creates a task when the runtime accepts one and runs the body inline otherwise.
+`TaskContext.handlerContext` carries the creating request's context. `requestInput` namespaces keys
+(`key`, `key#2`, ...) so a key is never
 reused in a task's lifetime. Inline, the body asks through the handshake bridge (server
 requests), or fails with -32021 at 2026-07-28, where inline work cannot ask: tools that ask
 mid-run should be `required`. A `requestInput` call the work cancels withdraws its requests.
@@ -137,8 +137,9 @@ also cancel the work; the body waits with `TaskContext.waitUntilFinished()`.
   error, `stop()`) is released for the next `tasks/result`. Then the call's result with
   related-task `_meta`, or the stored error; cancelled: -32603.
 - `tools/list` keeps `execution` only at 2025-11-25.
-- `Mcp-Name` carries `params.taskId` for the three v2 methods (`MCPRequestHeaders`, the
-  stateless transport's probe and `HTTPClientTransport`).
+- `Mcp-Name` carries `params.taskId` for the three v2 methods (`Client` computes it via
+  `MCPRequestHeaders` into `options.headers`, `HTTPClientTransport` forwards it, and the stateless
+  transport's probe checks it).
 
 ### Notifications
 

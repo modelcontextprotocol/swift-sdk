@@ -115,7 +115,7 @@ After `connect`, `isConnected` is `true` and `connectionInfo` holds a `Client.Co
 When `connectionInfo?.isStateless` is `true`:
 
 - Every request carries `io.modelcontextprotocol/protocolVersion`, `clientCapabilities`, `clientInfo` and, when set, `logLevel` in `_meta`. Keys already present in the request's own `_meta` win.
-- `HTTPClientTransport` drops the session ID and the GET stream, and adds the `Mcp-Method` and `Mcp-Name` headers.
+- `Client` computes the `Mcp-Method`, `Mcp-Name` and `Mcp-Param-*` headers into `TransportSendOptions.headers`, and `HTTPClientTransport` drops the session ID and the GET stream and sends them.
 - `ping()` sends `server/discover`, because `ping` does not exist.
 - `setLoggingLevel(_:)` stores the level for later requests instead of sending `logging/setLevel`.
 - `notifyRootsChanged()` does nothing.
@@ -273,7 +273,7 @@ Errors:
 
 ### Tools in a Foundation Models session
 
-On macOS 26, iOS 26, visionOS 26 and watchOS 27 and later, `languageModelTools(approval:)` gives the server's tools to a [Foundation Models](https://developer.apple.com/documentation/foundationmodels) `LanguageModelSession` (note that `SystemLanguageModel` itself is unavailable on watchOS). The bridge is unavailable on tvOS, and compiles out where the framework does not exist. In a file that imports both modules, write `MCP.Tool` and `FoundationModels.Tool`.
+On macOS 26, iOS 26, visionOS 26 and watchOS 27 and later, `languageModelTools(approval:)` gives the server's tools to a [Foundation Models](https://developer.apple.com/documentation/foundationmodels) `LanguageModelSession` (note that `SystemLanguageModel` itself is unavailable on watchOS). The bridge is unavailable on tvOS, and compiles out where the framework does not exist. In a file that imports both modules, `Tool` and `Prompt` collide: write `MCP.Tool` / `FoundationModels.Tool` and `MCP.Prompt` / `FoundationModels.Prompt`.
 
 ```swift
 @available(macOS 26.0, iOS 26.0, visionOS 26.0, *)
@@ -938,7 +938,7 @@ At 2026-07-28 log notifications belong to the request that caused them. Set `log
 
 ### Cancellation
 
-`send(_:)` and `startToolCall(name:arguments:meta:)` return a `RequestHandle` with the `id` and the result (`value`). `cancelRequest(_:reason:)` cancels the request:
+`send(_:)` and `startToolCall(name:arguments:meta:)` return a `RequestHandle` with `id`, `progress`, `cancel(reason:)`, and the result (`value`). `handle.cancel(reason:)` or `cancelRequest(_:reason:)` cancels the request:
 
 ```swift
 var cancelled = false
@@ -969,7 +969,7 @@ A `notifications/cancelled` from the server stops the handler of the server-to-c
 
 ### Progress
 
-To receive progress for a request, put a progress token in its `_meta` and handle `ProgressNotification`:
+To receive progress for a request, put a progress token in its `_meta` and either iterate `handle.progress` on the `RequestHandle` or register a handler for `ProgressNotification`:
 
 ```swift
 let token = ProgressToken.random

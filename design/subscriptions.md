@@ -36,7 +36,7 @@ public struct SubscriptionFilter: Hashable, Codable, Sendable {
     public var resourceSubscriptions: [String]?
 }
 public enum OpenSubscriptionStream: Method { /* Parameters(notifications:), Result(meta:) */ }
-public struct SubscriptionsAcknowledgedNotification: Notification { /* Parameters(notifications:) */ }
+public enum SubscriptionsAcknowledgedNotification: Notification { /* Parameters(notifications:) */ }
 ```
 
 `Metadata.subscriptionID` reads and writes the `_meta` key as an `ID`. The internal
@@ -107,14 +107,14 @@ await subscription.cancel()
 ```
 
 - Throws -32600 on handshake connections.
-- `connect(transport:)` registers an `onNotification` handler for the acknowledgement, which
+- `connect(transport:)` registers an `addNotificationHandler(for:_:)` handler for the acknowledgement, which
   forwards it to the waiter for its `subscriptionId`.
 - `listen` sends the request with `send(_:)`, then waits for the first of two outcomes: the
   acknowledgement, or the request ending first (error or result). Both are yielded into one
   `AsyncStream<Result<SubscriptionFilter, Error>>`.
 - If the caller is cancelled while waiting, the `for await` loop ends, `listen` cancels the
   request and throws `CancellationError`.
-- Notifications on the stream go to the handlers registered with `onNotification`, like any
+- Notifications on the stream go to the handlers registered with `addNotificationHandler(for:_:)`, like any
   other notification.
 - `Subscription.cancel()` calls `Client.cancelRequest(id)`. On a stateless HTTP connection that
   aborts the POST (`Transport.abandonRequest(_:)`, which returns `true` there) and sends no
@@ -138,7 +138,7 @@ separate unstructured task that feeds it.
 One background stream carries everything the client listens for by itself: the list kinds that
 have at least one handler and that the server declares with `listChanged`, and the URIs passed to
 `subscribeToResource(uri:)`. `refreshNotificationStream()` runs after `connect`, when
-`onNotification` registers a list-changed handler, and on subscribe and unsubscribe. It does
+`addNotificationHandler(for:_:)` registers or removes a list-changed handler, and on subscribe and unsubscribe. It does
 nothing on handshake connections.
 
 - If the wanted filter equals the current one (open or opening), nothing happens. Otherwise the

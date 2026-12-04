@@ -84,8 +84,8 @@ reaches the peer as -32603 with the error's description.
 | `<method>: capability not declared by the server` | A stateless request for a feature whose capability the server does not declare. | Declare the capability in `Server(info:capabilities:)`. |
 | `<method> requires protocol version 2026-07-28 or later` | `server/discover` or `subscriptions/listen` in the handshake era. | Connect with `.automatic`, the default; see [protocol_versions.md](protocol_versions.md#protocol-modes). |
 | `Unknown method: <method>` | No handler is registered. `Server` has no built-in handler for `logging/setLevel`, `resources/subscribe` or `resources/unsubscribe`. On the client, a server request without a client handler: for example an elicitation the server sends for an input-required result. | Register the handler with `setHandler(for:_:)`, or on the client `setElicitationHandler(_:)`, `withSamplingHandler`, `withRootsHandler`. |
-| `<Feature> is not supported by the server` | A `strict` client checked the server's capabilities before sending. | Check `connectionInfo?.capabilities` first, or use the default configuration. |
-| `<Feature> is not supported by the client` | A `strict` server checked the client's capabilities before a server request. | Declare the capability in `Client(info:capabilities:)`. |
+| `<Feature> is not supported by the server` | A `.strict` client checked the server's capabilities before sending. | Check `connectionInfo?.capabilities` first, or use the default configuration. |
+| `<Feature> is not supported by the client` | A `.strict` server checked the client's capabilities before a server request. | Declare the capability in `Client(info:capabilities:)`. |
 | `No handler registered for <method>` | The client received an input request it has no handler for. | Register the handler. |
 
 ### -32602 Invalid params
@@ -122,7 +122,7 @@ the request again without `requestState`. See [server.md](server.md#protecting-r
 | `<method> cannot be sent at protocol version 2026-07-28` | A handler of a stateless request called `context.requestSampling` or `context.requestElicitation`, or code outside a handler called `Server.requestSampling`, `Server.requestElicitation` or `Server.listRoots` on a connection that served a stateless request or a server that serves no handshake revision. | Return an input-required result; see [Era mix-ups](#era-mix-ups). |
 | `<method> cannot be sent outside a client request: the transport has no stream for it` | Code called `Server.requestSampling`, `Server.requestElicitation` or `Server.listRoots` behind a `StatelessHTTPServerTransport`. | Call `context.requestSampling` or `context.requestElicitation` from the handler of the request that needs the answer. |
 | `Server is already initialized` | A second `initialize` reached the same `Server` on a connection or session. | Use one `Server` per session or connection. |
-| `Server is not initialized` | A `strict` server received a request before `initialize`. | Connect with `connect(transport:)`, which initializes. |
+| `Server is not initialized` | A `.strict` server received a request before `initialize`. | Connect with `connect(transport:)`, which initializes. |
 | `<method> requires input; enable Configuration.multiRoundTrip or use send(_:)` | `callTool`, `getPrompt` or `readResource` received an input-required result while `multiRoundTrip.isEnabled` is `false`. | Enable it, or call `send(_:)` and run the rounds. |
 | `subscriptions/listen requires protocol version 2026-07-28 or later` | `Client.listen(for:)` on a handshake connection. | Register list-changed handlers instead; the server sends the notifications on the connection. |
 

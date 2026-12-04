@@ -75,15 +75,15 @@ does.
 
 | Setting | Default |
 |---|---|
-| `grantType` | `.clientCredentials`; or `.authorizationCode`, `.jwtBearer` |
-| `authentication` | required: `.clientSecretBasic`, `.clientSecretPost`, `.none(clientID:)`, `.privateKeyJWT` |
+| `grantType` | set by the factory: `.clientCredentials(...)`, `.authorizationCode(...)`, `.jwtBearer(...)` |
+| `authentication` | `.clientSecretBasic`, `.clientSecretPost`, `.publicClient(clientID:)`, `.dynamicRegistration`, `.clientIDMetadataDocument(_:)`, `.privateKeyJWT` |
 | `retryPolicy` | 3 authorization attempts, 2 scope step-ups |
 | `endpointOverrides` | `.discovered`; PRM URL, AS issuer, token endpoint, resource |
 | `authorizationRedirectURI` | random loopback `http://127.0.0.1:<port>/callback` |
 | `clientName`, `applicationType` | `"mcp-swift-sdk"`, inferred |
 | `accessTokenProvider` | none; supplies an external token after discovery |
 | `assertionProvider` | none; the JWT of the `.jwtBearer` grant |
-| `dpop` | none (Bearer); `DPoP.ephemeral()`, `DPoP(privateKey:)` or `DPoP(key:)` (any `DPoPSigningKey`, e.g. Secure Enclave) binds tokens to a P-256 key |
+| `dpop` | none (Bearer); `DPoP.ephemeral()`, `DPoP(privateKey:)` or `DPoP(key:)` (any `OAuthSigningKey`, e.g. Secure Enclave) binds tokens to a P-256 key |
 | `authorizationDelegate` | none; presents the authorization URL |
 | `proactiveRefreshWindow` | `.seconds(60)` |
 
@@ -196,7 +196,7 @@ cancelled. A cancelled challenge is not counted.
 0. With DPoP, a `DPoP-Nonce` header is stored for the MCP server's origin (`didReceiveResponse`
    stores it for the origin each request went to). A `DPoP` challenge
    with `error="use_dpop_nonce"` while a valid DPoP token is stored retries with the nonce and
-   keeps the token; the result is `.retryWithDPoPNonce`, read with `challengeParser`. The
+   keeps the token; the result is `.retryWithDPoPNonce`, parsed from `WWW-Authenticate`. The
    transport retries a request once for such a challenge without counting it; a second one
    fails the request.
 1. If the stored token has a refresh token, the challenge names no other PRM URL, the token is
@@ -287,17 +287,16 @@ Metadata URLs per candidate:
 
 ### Registration: DCR and CIMD
 
-Registration runs only when `authentication` is `.none(clientID:)`, once per AS:
+Registration runs only for `.dynamicRegistration` or `.clientIDMetadataDocument(_:)`, once per AS:
 
 | Condition | Action |
 |---|---|
-| AS supports CIMD and `clientID` is a URL but not `https` with a path | `invalidClientIDMetadataURL` |
-| `clientID` is an `https` URL with a path and the AS supports CIMD | no registration; the URL is the client id |
-| `clientID` is not empty and not a URL | no registration; a pre-registered public client |
-| no `registration_endpoint`, `clientID` is a CIMD URL | `clientIDMetadataDocumentNotSupported` |
-| no `registration_endpoint`, `clientID` is empty | `registrationInformationRequired` |
-| no `registration_endpoint` otherwise | no registration |
-| `registration_endpoint` present | DCR |
+| `.clientIDMetadataDocument(url)` is not `https` with a path and AS supports CIMD | `invalidClientIDMetadataURL` |
+| `.clientIDMetadataDocument(url)` is `https` with a path and AS supports CIMD | no registration; the URL is the client id |
+| `.publicClient(clientID:)` | no registration; a pre-registered public client |
+| no `registration_endpoint`, `.clientIDMetadataDocument(_:)` | `clientIDMetadataDocumentNotSupported` |
+| no `registration_endpoint`, `.dynamicRegistration` | `registrationInformationRequired` |
+| `registration_endpoint` present (`.dynamicRegistration`, or `.clientIDMetadataDocument(_:)` when AS does not support CIMD) | DCR |
 
 The DCR body has `client_name`, `application_type`, `grant_types`, `token_endpoint_auth_method`,
 and for the authorization code grant `response_types: ["code"]` and `redirect_uris`. The returned
@@ -361,7 +360,7 @@ no PRM) and leaves leg 1 to the application; the Go SDK has both legs (`Enterpri
 
 ### DPoP (RFC 9449, SEP-1932)
 
-`DPoPProofSigner` (internal, checked `Sendable`) holds the key (`any DPoPSigningKey`:
+`DPoPProofSigner` (internal, checked `Sendable`) holds the key (`any OAuthSigningKey`:
 `publicKey` and an `async throws` `signature(for:)`; `P256.Signing.PrivateKey` and, with
 CryptoKit, `SecureEnclave.P256.Signing.PrivateKey` conform, their synchronous methods witnessing
 the requirement), its JWK and RFC 7638 thumbprint, and the nonces, keyed by kind (authorization
@@ -423,7 +422,7 @@ Comparison: the Python and Go SDKs declare the DPoP metadata fields only.
 - A refresh token is used only at the AS that issued it.
 - Registered credentials are bound to `registrationIssuer`. When the AS changes, authentication
   returns to the configured value and registration runs again at the new AS.
-- Pre-registered credentials (anything other than `.none`) are kept, as in the Python SDK.
+- Pre-registered credentials (`.publicClient`, `.clientSecretBasic`, `.clientSecretPost`, `.privateKeyJWT`) are kept, as in the Python SDK.
 
 ### 2025-03-26 fallback
 

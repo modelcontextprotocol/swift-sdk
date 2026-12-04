@@ -225,7 +225,7 @@ func calculatorOverHTTP() async throws {
 - `StatelessHTTPServerTransport.handleRequest(_:)` returns when the server
   answers, so the server must be started first.
 - When a handler sends notifications for its request and the request accepts
-  `text/event-stream`, the response is `.stream`: iterate the stream to read
+  `text/event-stream`, the response's `body` is `.stream`: iterate the stream to read
   the SSE events, ending with the response.
 - The default validation pipeline checks `Host` and `Origin` only when they
   are present, so a test needs neither.

@@ -27,8 +27,8 @@ lifecycle and [docs/migration.md](docs/migration.md) for upgrading.
 | `subscriptions/listen` | SEP-2575 | `Client.listen(for:)`, `Client.Subscription`, `Server.closeSubscriptions()` | [subscriptions.md](design/subscriptions.md) |
 | Stateless HTTP serving | SEP-2575 | `StatelessHTTPServerTransport`, `HTTPRequest.statelessProtocolVersion` | [stateless.md](design/stateless.md) |
 | `resultType` on results | SEP-2322 | `ResultType`, result annotation | [stateless.md](design/stateless.md) |
-| Multi round-trip requests | SEP-2322 | `InputRequest`, `InputResponse`, `.inputRequired(_:requestState:meta:)`, `RequestStateProtection` | [mrtr.md](design/mrtr.md) |
-| Standard and custom request headers | SEP-2243 | `MCPRequestHeaders`, `Tool.headerParameters()` | [request_headers.md](design/request_headers.md) |
+| Multi round-trip requests | SEP-2322 | `InputRequest`, `InputResponse`, `InputRequirement`, `.inputRequired(_:meta:)`, `RequestStateProtection` | [mrtr.md](design/mrtr.md) |
+| Standard and custom request headers | SEP-2243 | `HTTPHeaderName`, `Tool.HeaderParameter`, `Tool.headerParameters()` | [request_headers.md](design/request_headers.md) |
 | Cache hints | SEP-2549 | `CacheableResult`, `CacheHint`, `Server.Configuration.cacheHints` | [stateless.md](design/stateless.md) |
 | Resource not found as -32602 with `data.uri` | SEP-2164 | `MCPError.resourceNotFound(uri:message:)` | [design.md](design/design.md#error-model) |
 | `extensions` capability | SEP-2133 | `Client.Capabilities.extensions`, `Server.Capabilities.extensions` | |
@@ -39,7 +39,7 @@ lifecycle and [docs/migration.md](docs/migration.md) for upgrading.
 
 | Revision | SEP | API | Design |
 |---|---|---|---|
-| 2026-07-28: the `io.modelcontextprotocol/tasks` extension (server-directed tasks, `tasks/get`, `tasks/update`, `tasks/cancel`, `notifications/tasks` on `subscriptions/listen`, -32021 gating, `Mcp-Name` routing) | SEP-2663 | `Server.withTasks(_:)`, `HandlerContext.runAsTask(timeToLive:pollInterval:_:)`, `TaskManager`, `Client.Configuration.tasks`, `TaskHandle`, `SubscriptionFilter.taskIDs` | [tasks.md](design/tasks.md) |
+| 2026-07-28: the `io.modelcontextprotocol/tasks` extension (server-directed tasks, `tasks/get`, `tasks/update`, `tasks/cancel`, `notifications/tasks` on `subscriptions/listen`, -32021 gating, `Mcp-Name` routing) | SEP-2663 | `Server.serveTasks(with:)`, `HandlerContext.runAsTask(timeToLive:pollInterval:_:)`, `TaskManager`, `Client.Configuration.tasks`, `TaskHandle`, `SubscriptionFilter.taskIDs` | [tasks.md](design/tasks.md) |
 | 2025-11-25: experimental tasks for `tools/call` (`task` parameter, `Tool.execution`, `tasks/get`, `tasks/result`, `tasks/list`, `tasks/cancel`, `notifications/tasks/status`, progress for the task's lifetime) | SEP-1686 | the same, with `Client.Configuration.TaskOptions.augmentation` | [tasks.md](design/tasks.md) |
 
 One task store (`TaskStore`, in-memory by default) is behind both wire forms. Earlier revisions
@@ -52,7 +52,7 @@ are not implemented.
 
 | Feature | SEP | API | Design |
 |---|---|---|---|
-| The `io.modelcontextprotocol/skills` extension: `skills/list`, `skills/get`, `resources/directory/read`, skill files through `resources/read` and `resources/list` | SEP-2640 | `Server.withSkills(_:listInResources:)`, `SkillCatalog`, `SkillPackage`, `InMemorySkillCatalog`; `Client.listSkills(cursor:)`, `getSkill(uri:)`, `readResourceDirectory(uri:cursor:)` | [skills.md](design/skills.md) |
+| The `io.modelcontextprotocol/skills` extension: `skills/list`, `skills/get`, `resources/directory/read`, skill files through `resources/read` and `resources/list` | SEP-2640 | `Server.serveSkills(from:listsInResources:)`, `SkillCatalog`, `SkillPackage`, `InMemorySkillCatalog`; `Client.listSkills(cursor:)`, `getSkill(uri:)`, `readResourceDirectory(uri:cursor:)` | [skills.md](design/skills.md) |
 | Loading with verification (size, digest, frontmatter) and no prefetching | SEP-2640 | `Client.loadSkill(_:options:)`, `LoadedSkill`, `SkillVerificationError`, `Skill.manifestFingerprint` | [skills.md](design/skills.md) |
 
 Frontmatter is YAML 1.2 (core schema) through Yams, as the conformance harness reads it. The
@@ -63,7 +63,7 @@ other SDK implements the extension.
 
 | Feature | SEP | API | Design |
 |---|---|---|---|
-| The Server Card document, built from `Server.Info`, with the checks of the format | SEP-2127 | `ServerCard`, `ServerCard.validate()`, `ServerCardError` | [server_cards.md](design/server_cards.md) |
+| The Server Card document, built from `Implementation`, with the checks of the format | SEP-2127 | `ServerCard`, `ServerCard.validate()`, `ServerCardError` | [server_cards.md](design/server_cards.md) |
 | Serving at `<endpoint>/server-card`, with `ETag`, `If-None-Match`, caching and CORS | SEP-2127 | `ServerCardResponder` | [server_cards.md](design/server_cards.md) |
 | Fetching, URL templates, and checks against `server/discover` | SEP-2127 | `ServerCard.fetch(from:ifNoneMatch:session:)`, `url(forEndpoint:)`, `Remote.url(resolving:)`, `mismatches(with:)` | [server_cards.md](design/server_cards.md) |
 
@@ -74,7 +74,7 @@ examples. The SDK does not read AI Catalogs: the application passes the card URL
 
 | Feature | SEP | API | Design |
 |---|---|---|---|
-| Views: `ui://` resources served before the application's handler and merged into `resources/list` | SEP-1865 | `Server.withAppResources(_:listInResources:)`, `UIResource` | [apps.md](design/apps.md) |
+| Views: `ui://` resources served before the application's handler and merged into `resources/list` | SEP-1865 | `Server.serveAppResources(_:listsInResources:)`, `UIResource` | [apps.md](design/apps.md) |
 | Tool and resource metadata, with the deprecated flat key read | SEP-1865 | `Tool.ui`, `UIToolMetadata`, `Resource.ui`, `Resource.Content.ui`, `UIResourceMetadata`, `isVisibleToModel`, `isCallableFromApp` | [apps.md](design/apps.md) |
 | The extension settings | SEP-1865 | `Client.Capabilities.ui`, `UIExtensionSettings`, `HandlerContext.clientUISettings` | [apps.md](design/apps.md) |
 | Reading a view with its effective metadata, and its Content Security Policy | SEP-1865 | `Client.readAppResource(uri:listing:)`, `AppResourceContents`, `UIResourceMetadata.CSP.contentSecurityPolicy`, `restrictiveDefault` | [apps.md](design/apps.md) |
@@ -86,13 +86,13 @@ The wire is the one of `io.modelcontextprotocol/ui` at `ext-apps` `v2.0.4` (`7af
 | Feature | Reference | API |
 |---|---|---|
 | AS metadata issuer must match | RFC 8414 §3.3, SEP-2468 | `OAuthAuthorizationError.authorizationServerIssuerMismatch` |
-| `iss` in the authorization response | RFC 9207, SEP-2468 | `OAuthAuthorizationCodeFlow.ExpectedIssuer` |
+| `iss` in the authorization response | RFC 9207, SEP-2468 | validated by `OAuthAuthorizer` (`authorizationResponseIssuerMismatch`) |
 | `application_type` in DCR | SEP-837 | `OAuthConfiguration.applicationType` |
 | Authorization server migration | SEP-2352 | `OAuthAuthorizer` 401 handling |
 | 2025-03-26 default endpoints | 2025-03-26 spec | fallback in `OAuthAuthorizer` |
-| JWT bearer grant | RFC 7523 | `OAuthConfiguration.GrantType.jwtBearer`, `assertionProvider` |
+| JWT bearer grant | RFC 7523 | `OAuthConfiguration.jwtBearer(...)` |
 | Enterprise-managed authorization | SEP-990, RFC 8693 | `OAuthConfiguration.enterpriseManaged(...)`, `OAuthTokenExchange` |
-| Workload identity | SEP-1933 | `.jwtBearer` with a public client |
+| Workload identity | SEP-1933 | `OAuthConfiguration.jwtBearer(...)` with a public client |
 | DPoP-bound access tokens | RFC 9449, SEP-1932 | `OAuthConfiguration.dpop`, `HTTPClientAuthorizer.authorizationHeaders(for:method:)` |
 
 Details: [design/auth.md](design/auth.md).
@@ -145,7 +145,7 @@ A change that implements a SEP updates its row.
 | 835 | Incremental scope consent through `WWW-Authenticate` | Not in the index | Implemented | `OAuthAuthorizer`: scope from the challenge, then `scopes_supported`; step-up on `403 insufficient_scope`. [auth.md](design/auth.md) |
 | 837 | `application_type` in dynamic client registration | Not in the index | Implemented | `OAuthConfiguration.applicationType` |
 | 932 | Governance | Process | Not applicable | Project governance; no protocol surface. |
-| 973 | Icons and other metadata for implementations, resources, tools and prompts | Standards | Implemented | `Icon`; `icons` on `Tool`, `Resource`, `Resource.Template`, `Prompt`, `Client.Info` and `Server.Info`; `websiteURL` on `Client.Info` and `Server.Info` |
+| 973 | Icons and other metadata for implementations, resources, tools and prompts | Standards | Implemented | `Icon`; `icons` on `Tool`, `Resource`, `Resource.Template`, `Prompt`, and `Implementation`; `websiteURL` on `Implementation` |
 | 985 | Protected resource metadata aligned with RFC 9728 | Standards | Implemented | `OAuthDiscovery` (the `WWW-Authenticate` URL, then the well-known URLs); `ProtectedResourceMetadataResponder` |
 | 986 | Tool name format | Standards | Implemented | `Tool.isValidName(_:)`. The server logs a warning once for each listed name that does not have the format or that a result has twice; the client logs one for each name without the format. Nothing is refused: the specification says SHOULD. |
 | 990 | Enterprise IdP policy controls | Standards | Implemented | `OAuthConfiguration.enterpriseManaged(...)`, `OAuthTokenExchange` |
@@ -154,12 +154,12 @@ A change that implements a SEP updates its row.
 | 1024 | Client security for local server installation | Standards | Not applicable | Applies to host applications that install local servers. The SDK installs nothing. |
 | 1034 | Default values for primitive types in elicitation schemas | Standards | Implemented | The requested schema is `Value` (`Elicitation.RequestedSchema.properties`); conformance `elicitation-sep1034-*` |
 | 1036 | URL mode elicitation | Standards | Implemented | `CreateElicitation.Parameters.url`, `Elicitation.Mode.url`, `ElicitationCompleteNotification` (2025-11-25) |
-| 1046 | OAuth client credentials flow | Standards | Implemented | `OAuthConfiguration.GrantType.clientCredentials` |
+| 1046 | OAuth client credentials flow | Standards | Implemented | `OAuthConfiguration.clientCredentials(...)` |
 | 1302 | Working groups and interest groups | Standards | Not applicable | Governance. |
 | 1303 | Input validation errors as tool execution errors | Standards | Not applicable | Guidance for tool handlers, given in the server guide ([Errors and isError](docs/server.md#errors-and-iserror)). The SDK does not validate tool arguments. |
 | 1319 | Request payloads decoupled from method definitions | Standards | Not applicable | A schema refactor. The SDK already models each method's `Parameters` as its own type (`Method`). |
 | 1330 | Elicitation enum schemas | Standards | Implemented | The requested schema is `Value`; conformance `elicitation-sep1330-*` |
-| 1577 | Sampling with tools | Standards | Implemented | `Server.requestSampling(...tools:toolChoice:...)` and sampling input requests; `sampling.tools` and `sampling.context` checks at both eras; the rules for tool uses and tool results, checked by server and client. [Sampling with tools](docs/server.md#sampling-with-tools) |
+| 1577 | Sampling with tools | Standards | Implemented | `HandlerContext.requestSampling(...tools:toolChoice:...)`, `Server.requestSampling(...tools:toolChoice:...)`, and sampling input requests; `sampling.tools` and `sampling.context` checks at both eras; the rules for tool uses and tool results, checked by server and client. [Sampling with tools](docs/server.md#sampling-with-tools) |
 | 1613 | JSON Schema 2020-12 as the default dialect | Standards | Partial | Schemas are `Value`. The SDK does not validate them. |
 | 1686 | Tasks (2025-11-25) | Standards | Implemented | [Tasks](#tasks) |
 | 1699 | SSE polling through server-side disconnect | Standards | Implemented | `HTTPClientTransport` resumes a closed stream with a GET and its last event ID; `StatefulHTTPServerTransport` sends priming events (`retryInterval`) |

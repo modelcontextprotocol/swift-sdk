@@ -87,7 +87,7 @@ level stamped into `_meta`, and `notifyRootsChanged()` does nothing.
 
 Per-request behavior inside a stateless handler:
 
-- `Server.log` sends a notification only when the request set `logLevel` and the message is at or
+- `context.log` sends a notification only when the request set `logLevel` and the message is at or
   above it. `LogLevel` is `Comparable`.
 - Server-to-client requests (`requestSampling`, `requestElicitation`, `listRoots`) throw -32600:
   the profile has `allowsServerRequests == false`. Handlers return input-required results instead
@@ -140,7 +140,7 @@ Responses:
 
 Why rewrite ids: without sessions, two clients may send the same id at the same time. The
 `Server` keys pending tasks and cancellation by id, so the transport makes them unique. The
-`HandlerContext.id` is therefore the internal id, and `httpRequest(for:)` is keyed by it.
+`HandlerContext.requestID` is therefore the internal id, and `httpRequest(for:)` is keyed by it.
 
 ### Result annotation
 
@@ -148,7 +148,7 @@ Why rewrite ids: without sessions, two clients may send the same id at the same 
 
 - `resultType`: set to `"complete"` when absent. Input-required results already carry
   `"input_required"`.
-- `_meta["io.modelcontextprotocol/serverInfo"]`: set from `Server.Info` when absent.
+- `_meta["io.modelcontextprotocol/serverInfo"]`: set from `Implementation` when absent.
 - Cache hints, only for `tools/list`, `prompts/list`, `resources/list`,
   `resources/templates/list`, `resources/read` and `server/discover`, and only when `resultType`
   is `"complete"`: `ttlMs = hint.timeToLive.wholeMilliseconds` and `cacheScope = hint.scope`, each when absent.
@@ -160,7 +160,7 @@ added, and `nil` hints are omitted from the encoding.
 
 ```swift
 let server = Server(
-    name: "catalog", version: "1.0.0",
+    info: .init(name: "catalog", version: "1.0.0"),
     capabilities: .init(tools: .init(listChanged: true)),
     configuration: .init(cacheHints: ["tools/list": CacheHint(timeToLive: .seconds(60), scope: .public)]))
 ```
