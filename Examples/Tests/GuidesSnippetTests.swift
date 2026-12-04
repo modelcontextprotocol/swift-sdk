@@ -298,6 +298,293 @@ struct GuidesSnippetTests {
         #expect(errorCode(reply) == -32602)
     }
 
+    @Test("Migrated OAuth error descriptions and grant types")
+    func migratedOAuthErrorsAndGrants() {
+        #expect(describeAuthorizationError(OAuthAuthorizationError.dpopRequired) == "Set OAuthConfiguration.dpop")
+        let tokenError = OAuthAuthorizationError(
+            code: .tokenRequestFailed, statusCode: 400, oauthError: "invalid_grant")
+        #expect(describeAuthorizationError(tokenError) == "Token request failed: 400 invalid_grant")
+        #expect(describeAuthorizationError(MCPError.connectionClosed) == MCPError.connectionClosed.localizedDescription)
+
+        #expect(describeGrant(.authorizationCode) == "interactive")
+        #expect(describeGrant(.clientCredentials) == "machine to machine")
+        #expect(describeGrant(.jwtBearer) == "machine to machine")
+    }
+
+    @Test("Migrated client results, connection info, content, and HTTP errors")
+    func migratedClientResultsAndFailures() async throws {
+        let server = Server(
+            info: Implementation(name: "echo-server", version: "1.0.0"),
+            capabilities: .init(tools: .init()))
+        await server.setHandler(for: ListTools.self) { _, _ in
+            .init(
+                tools: [Tool(name: "echo", description: "Echoes text", inputSchema: ["type": "object"])],
+                nextCursor: "next-page")
+        }
+        await server.setHandler(for: CallTool.self) { params, _ in
+            let text = params.arguments?["text"]?.stringValue ?? ""
+            return .init(content: [.text(text)])
+        }
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
+        try await server.start(transport: serverEnd)
+
+        let client = Client(info: Implementation(name: "c", version: "1.0.0"))
+        let summary = try await describeServer(client, transport: clientEnd)
+        #expect(summary == "echo-server at \(Version.v2026_07_28)")
+
+        let (text, nextCursor) = try await callAndList(client)
+        #expect(text == ["hi"])
+        #expect(nextCursor == "next-page")
+
+        await client.disconnect()
+        await server.stop()
+
+        #expect(greeting.count == 2)
+        #expect(textContent(of: greeting[0]) == "Hello")
+        #expect(textContent(of: greeting[1]) == nil)
+
+        #expect(
+            describeFailure(MCPError.transportError(HTTPStatusError(statusCode: 404, isSessionExpired: true)))
+                == "The session expired; connect again")
+        #expect(
+            describeFailure(
+                MCPError.transportError(HTTPStatusError(statusCode: 429, headers: ["Retry-After": "30"])))
+                == "HTTP 429, retry after 30")
+        #expect(
+            describeFailure(MCPError.transportError(OAuthAuthorizationError.dpopRequired))
+                == "Authorization failed: dpopRequired")
+        #expect(describeFailure(MCPError.connectionClosed) == MCPError.connectionClosed.localizedDescription)
+    }
+
+    @Test("Migrated handler context reports progress")
+    func migratedHandlerContext() async throws {
+        let server = Server(
+            info: Implementation(name: "progress", version: "1.0.0"),
+            capabilities: .init(tools: .init()))
+        await registerProgressTool(on: server)
+        let client = try await connectInMemory(to: server)
+
+        let request = CallTool.request(.init(name: "build"), meta: Metadata(progressToken: "p-1"))
+        let handle = try await client.send(request)
+        let result = try await handle.value
+        #expect(firstText(result.content) == "Done: build")
+
+        var updates: [ProgressNotification.Parameters] = []
+        for await update in handle.progress {
+            updates.append(update)
+        }
+        #expect(updates.count == 1)
+        #expect(updates.first?.progress == 1)
+        #expect(updates.first?.total == 2)
+        #expect(updates.first?.message == "Working on build")
+
+        await client.disconnect()
+        await server.stop()
+    }
+
+    @Test("Migrated notification registration stops delivery after remove()")
+    func migratedNotificationRegistration() async throws {
+        actor Counter {
+            var count = 0
+            private var waiter: CheckedContinuation<Void, Never>?
+            func increment() {
+                count += 1
+                waiter?.resume()
+                waiter = nil
+            }
+            func waitForIncrement() async {
+                if count > 0 { return }
+                await withCheckedContinuation { waiter = $0 }
+            }
+        }
+
+        let server = Server(
+            info: Implementation(name: "notifier", version: "1.0.0"),
+            capabilities: .init(tools: .init(listChanged: true)))
+        let client = try await connectInMemory(to: server, mode: .handshake)
+
+        let first = Counter()
+        try await observingToolListChanges(
+            on: client,
+            onChange: { await first.increment() },
+            during: {
+                try await server.notify(ToolListChangedNotification.message())
+                await first.waitForIncrement()
+            })
+        #expect(await first.count == 1)
+
+        // Register a second handler to observe when a subsequent notification is dispatched.
+        let second = Counter()
+        let registration = await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in
+            await second.increment()
+        }
+        try await server.notify(ToolListChangedNotification.message())
+        await second.waitForIncrement()
+        await registration.remove()
+
+        #expect(await first.count == 1)
+        #expect(await second.count == 1)
+
+        await client.disconnect()
+        await server.stop()
+    }
+
+    @Test("Migrated request handle cancellation and passive wait")
+    func migratedRequestHandle() async throws {
+        let (startedStream, startedContinuation) = AsyncStream<Void>.makeStream()
+        let server = Server(
+            info: Implementation(name: "handles", version: "1.0.0"),
+            capabilities: .init(tools: .init()))
+        await server.setHandler(for: CallTool.self) { params, _ in
+            if params.name == "fast" {
+                return .init(content: [.text("fast-ok")])
+            }
+            startedContinuation.yield()
+            try await Task.sleep(for: .seconds(60))
+            return .init(content: [.text("late")])
+        }
+        let client = try await connectInMemory(to: server)
+
+        var started = startedStream.makeAsyncIterator()
+        let waiter = Task { try await sendToolCall(client, name: "slow") }
+        _ = await started.next()
+        waiter.cancel()
+        await #expect(throws: CancellationError.self) {
+            try await waiter.value
+        }
+
+        let explicitHandle = try await client.send(CallTool.request(.init(name: "slow")))
+        _ = await started.next()
+        await cancelToolCall(explicitHandle)
+        await #expect(throws: CancellationError.self) {
+            try await explicitHandle.value
+        }
+
+        let fastHandle = try await client.send(CallTool.request(.init(name: "fast")))
+        let fastResult = try await waitWithoutCancelling(fastHandle)
+        #expect(firstText(fastResult.content) == "fast-ok")
+
+        await client.disconnect()
+        await server.stop()
+    }
+
+    @Test("Migrated error code literal, range, and unknown code")
+    func migratedErrorCode() {
+        #expect(classifyErrorCode(.invalidRequest(nil)) == "invalid request")
+        #expect(classifyErrorCode(makeCustomServerError(status: -32042, message: "elicitation")) == "server error (-32042)")
+        #expect(classifyErrorCode(makeCustomServerError(status: -32000, message: "edge")) == "server error (-32000)")
+        #expect(classifyErrorCode(makeCustomServerError(status: -32099, message: "edge")) == "server error (-32099)")
+        #expect(classifyErrorCode(makeCustomServerError(status: 42, message: "custom")) == "code 42")
+    }
+
+    @Test("Migrated capability flags default to false and encode absent")
+    func migratedCapabilityFlags() throws {
+        #expect(!defaultToolsCapability.listChanged)
+        #expect(supportsToolListChanged(.init(tools: .init(listChanged: true))))
+        #expect(!supportsToolListChanged(.init(tools: .init(listChanged: false))))
+        #expect(!supportsToolListChanged(.init()))
+
+        let falseJSON = try JSONEncoder().encode(Server.Capabilities.Tools(listChanged: false))
+        #expect(String(decoding: falseJSON, as: UTF8.self) == "{}")
+
+        let trueJSON = try JSONEncoder().encode(Server.Capabilities.Tools(listChanged: true))
+        let decoded = try JSONDecoder().decode(Value.self, from: trueJSON)
+        #expect(decoded == ["listChanged": true])
+    }
+
+    @Test("Migrated ContentBlock construction and extraction")
+    func migratedContentBlocks() {
+        let blocks = makeContentBlocks(imageData: Data([0x89, 0x50, 0x4E, 0x47]))
+        #expect(blocks.count == 2)
+        #expect(textContent(of: blocks[0]) == "Hello")
+        #expect(textContent(of: blocks[1]) == nil)
+    }
+
+    @Test("Migrated Implementation connects server and client")
+    func migratedImplementation() async throws {
+        let (server, client) = makeImplementedEndpoints()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
+        try await server.start(transport: serverEnd)
+        let info = try await client.connect(transport: clientEnd)
+        #expect(info.serverInfo?.name == "docs-server")
+        #expect(info.serverInfo?.websiteURL == "https://example.com/server")
+        #expect(client.info.name == "docs-client")
+        await client.disconnect()
+        await server.stop()
+    }
+
+    @Test("Migrated admission check refuses disallowed client and admits allowed client")
+    func migratedAdmissionCheck() async throws {
+        let blockedServer = makeRestrictedServer(allowedClientName: "allowed")
+        await blockedServer.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
+        let (blockedClientEnd, blockedServerEnd) = InMemoryTransport.makePair()
+        try await blockedServer.start(transport: blockedServerEnd)
+        let blockedClient = Client(info: Implementation(name: "other", version: "1.0.0"))
+        await #expect(throws: MCPError.invalidRequest("Client not permitted")) {
+            try await blockedClient.connect(transport: blockedClientEnd)
+        }
+        await blockedServer.stop()
+
+        let allowedServer = makeRestrictedServer(allowedClientName: "allowed")
+        await allowedServer.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
+        let (allowedClientEnd, allowedServerEnd) = InMemoryTransport.makePair()
+        try await allowedServer.start(transport: allowedServerEnd)
+        let allowedClient = Client(info: Implementation(name: "allowed", version: "1.0.0"))
+        _ = try await allowedClient.connect(transport: allowedClientEnd)
+        #expect(try await allowedClient.listTools().tools.isEmpty)
+        await allowedClient.disconnect()
+        await allowedServer.stop()
+    }
+
+    @Test("Migrated HTTPResponse struct handles data and stream bodies")
+    func migratedHTTPServerResponse() async throws {
+        let dataResponse = HTTPResponse.data(
+            Data("hello".utf8), statusCode: 201, headers: ["Content-Type": "application/json"])
+        let collectedData = try await collectHTTPResponse(dataResponse)
+        #expect(collectedData.statusCode == 201)
+        #expect(collectedData.headers["Content-Type"] == "application/json")
+        #expect(collectedData.payload == Data("hello".utf8))
+
+        let sseStream = AsyncThrowingStream<Data, any Error> { continuation in
+            continuation.yield(Data("data: one\n\n".utf8))
+            continuation.yield(Data("data: two\n\n".utf8))
+            continuation.finish()
+        }
+        let streamResponse = HTTPResponse.stream(sseStream, headers: ["Content-Type": "text/event-stream"])
+        let collectedStream = try await collectHTTPResponse(streamResponse)
+        #expect(collectedStream.statusCode == 200)
+        #expect(collectedStream.headers["Content-Type"] == "text/event-stream")
+        #expect(collectedStream.payload == Data("data: one\n\ndata: two\n\n".utf8))
+    }
+
+    @Test("Migrated OAuth configuration factories and Duration windows")
+    func migratedOAuthConfiguration() throws {
+        struct StubDelegate: OAuthAuthorizationDelegate {
+            func presentAuthorizationURL(_ url: URL, redirectURI: URL) async throws -> URL {
+                redirectURI
+            }
+        }
+        let redirect = try #require(URL(string: "http://127.0.0.1:8080/callback"))
+        let (interactive, machine) = makeOAuthConfigurations(redirectURI: redirect, delegate: StubDelegate())
+
+        #expect(interactive.grantType == .authorizationCode)
+        #expect(interactive.authentication == .dynamicRegistration)
+        #expect(interactive.authorizationRedirectURI == redirect)
+        #expect(interactive.proactiveRefreshWindow == .seconds(60))
+
+        #expect(machine.grantType == .clientCredentials)
+        #expect(machine.authentication == .publicClient(clientID: "my-client"))
+        #expect(machine.proactiveRefreshWindow == .seconds(90))
+    }
+
+    @Test("Migrated renamed APIs")
+    func migratedRenamedAPIs() async throws {
+        let (value, meta, isStrict) = try await runRenamedExamples()
+        #expect(value == ["answer": 42])
+        #expect(meta["vendor.example/trace"] == .string("abc"))
+        #expect(!isStrict)
+    }
+
     // MARK: testing.md
 
     // snippet: testing-in-memory-test
