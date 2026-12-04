@@ -323,7 +323,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     // MARK: - Composable Dependencies
 
     private let scopeSelector: any OAuthScopeSelecting
-    private let challengeParser: any OAuthWWWAuthenticateParsing
+    private let challengeParser: any WWWAuthenticateParsing
     private let urlValidator: any OAuthURLValidating
     private let discoveryClient: any OAuthDiscoveryFetching
     private let tokenEndpointClient: any OAuthTokenRequesting
@@ -342,18 +342,15 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     ///     Keychain-backed implementation to persist tokens across sessions.
     ///   - scopeSelector: Strategy for selecting OAuth scopes from challenge and metadata hints.
     ///     Defaults to ``DefaultOAuthScopeSelector``.
-    ///   - challengeParser: Parses `WWW-Authenticate: Bearer` challenge headers.
-    ///     Defaults to ``DefaultOAuthWWWAuthenticateParser``.
     ///   - metadataDiscovery: Constructs well-known discovery URLs and validates resource URI matching.
     ///     Defaults to ``DefaultOAuthMetadataDiscovery``.
     public convenience init(
         configuration: OAuthConfiguration,
         tokenStorage: any OAuthTokenStorage = InMemoryOAuthTokenStorage(),
         scopeSelector: any OAuthScopeSelecting = DefaultOAuthScopeSelector(),
-        challengeParser: any OAuthWWWAuthenticateParsing = DefaultOAuthWWWAuthenticateParser(),
         metadataDiscovery: any OAuthMetadataDiscovering = DefaultOAuthMetadataDiscovery()
     ) {
-        let urlValidator = OAuthURLValidator(
+        let urlValidator = OAuthURLPolicy(
             allowLoopbackHTTPForAuthorizationServer:
                 configuration.allowLoopbackHTTPAuthorizationServerEndpoints
         )
@@ -361,7 +358,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             configuration: configuration,
             tokenStorage: tokenStorage,
             scopeSelector: scopeSelector,
-            challengeParser: challengeParser,
+            challengeParser: WWWAuthenticateParser(),
             urlValidator: urlValidator,
             discoveryClient: OAuthDiscoveryClient(
                 metadataDiscovery: metadataDiscovery,
@@ -369,15 +366,25 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             ),
             tokenEndpointClient: OAuthTokenEndpointClient(urlValidator: urlValidator),
             clientRegistrar: OAuthClientRegistrar(urlValidator: urlValidator),
-            authCodeFlow: OAuthAuthorizationCodeFlow()
+            authCodeFlow: AuthorizationCodeFlow()
         )
     }
+
+    /// Removed in 1.0: `OAuthAuthorizer` parses `WWW-Authenticate` itself.
+    @available(*, unavailable, message: "Remove challengeParser:; the authorizer parses WWW-Authenticate itself")
+    public convenience init(
+        configuration: OAuthConfiguration,
+        tokenStorage: any OAuthTokenStorage = InMemoryOAuthTokenStorage(),
+        scopeSelector: any OAuthScopeSelecting = DefaultOAuthScopeSelector(),
+        challengeParser: any OAuthWWWAuthenticateParsing,
+        metadataDiscovery: any OAuthMetadataDiscovering = DefaultOAuthMetadataDiscovery()
+    ) { fatalError() }
 
     init(
         configuration: OAuthConfiguration,
         tokenStorage: any OAuthTokenStorage = InMemoryOAuthTokenStorage(),
         scopeSelector: any OAuthScopeSelecting = DefaultOAuthScopeSelector(),
-        challengeParser: any OAuthWWWAuthenticateParsing = DefaultOAuthWWWAuthenticateParser(),
+        challengeParser: any WWWAuthenticateParsing = WWWAuthenticateParser(),
         urlValidator: any OAuthURLValidating,
         discoveryClient: any OAuthDiscoveryFetching,
         tokenEndpointClient: any OAuthTokenRequesting,
@@ -1154,7 +1161,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         if let stored = storedTokenLifetime, stored.value == token.value {
             let lifetime = Duration.seconds(stored.seconds)
             if lifetime < window {
-                let skew: Duration = .seconds(30)
+                let skew = OAuthAccessToken.defaultExpirySkew
                 guard lifetime > skew else { return false }
                 window = skew + (lifetime - skew) / 2
             }
@@ -1187,7 +1194,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                 challengeURL, context: "Protected resource metadata URL")
             try urlValidator.rejectPrivateIP(
                 challengeURL, context: "Protected resource metadata URL",
-                allowingLoopback: OAuthURLValidator.isLoopback(endpoint))
+                allowingLoopback: OAuthURLPolicy.isLoopback(endpoint))
             candidates.append(challengeURL)
         }
         if let configuredURL = configuration.endpointOverrides.protectedResourceMetadataURL,
@@ -1316,7 +1323,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         // A server the resource names is on loopback only when the resource
         // is; one the application configures may be.
         let allowsLoopback =
-            configuration.endpointOverrides.authorizationServer != nil || OAuthURLValidator.isLoopback(endpoint)
+            configuration.endpointOverrides.authorizationServer != nil || OAuthURLPolicy.isLoopback(endpoint)
 
         // The issuer of a jwt-bearer server is checked even when configured:
         // it is the audience of the assertion (RFC 7523 §3), and the ID-JAG
@@ -1351,7 +1358,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     /// Whether the selected authorization server is on a loopback host: only
     /// then may the endpoints its metadata names be on one.
     private var authorizationServerIsLoopback: Bool {
-        OAuthURLValidator.isLoopback(selectedAuthorizationServer)
+        OAuthURLPolicy.isLoopback(selectedAuthorizationServer)
     }
 
     // MARK: - Token Acquisition
@@ -1503,10 +1510,10 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             throw OAuthAuthorizationError.invalidRedirectURI("")
         }
         try urlValidator.validateRedirectURI(redirectURI)
-        try PKCE.checkSupport(in: asMetadata)
+        try OAuthPKCE.checkSupport(in: asMetadata)
 
-        let verifier = PKCE.makeVerifier()
-        let challenge = try PKCE.makeChallenge(from: verifier)
+        let verifier = OAuthPKCE.makeVerifier()
+        let challenge = try OAuthPKCE.makeChallenge(from: verifier)
         let state = UUID().uuidString
 
         let authorizationURL = try authCodeFlow.buildURL(
@@ -1521,7 +1528,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         )
 
         let issuer = (asMetadata.issuer ?? selectedAuthorizationServer).map {
-            OAuthAuthorizationCodeFlow.ExpectedIssuer(
+            AuthorizationCodeFlow.ExpectedIssuer(
                 issuer: $0.absoluteString,
                 isRequired: asMetadata.authorizationResponseIssParameterSupported == true)
         }

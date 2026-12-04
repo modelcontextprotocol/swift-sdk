@@ -53,7 +53,7 @@ extension OAuthMetadataFetch {
     /// Redirects are followed only to `https` hosts that are not private
     /// addresses.
     static func fetch(
-        _ url: URL, session: URLSession, validator: OAuthURLValidator, decode: (Data) throws -> Metadata?
+        _ url: URL, session: URLSession, validator: OAuthURLPolicy, decode: (Data) throws -> Metadata?
     ) async throws -> OAuthMetadataFetch {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
@@ -92,11 +92,11 @@ extension OAuthMetadataFetch {
 /// Cache management is the caller's responsibility.
 struct OAuthDiscoveryClient: Sendable {
     let metadataDiscovery: any OAuthMetadataDiscovering
-    let urlValidator: OAuthURLValidator
+    let urlValidator: OAuthURLPolicy
 
     init(
         metadataDiscovery: any OAuthMetadataDiscovering,
-        urlValidator: OAuthURLValidator
+        urlValidator: OAuthURLPolicy
     ) {
         self.metadataDiscovery = metadataDiscovery
         self.urlValidator = urlValidator

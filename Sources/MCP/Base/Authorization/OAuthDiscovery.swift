@@ -137,7 +137,7 @@ public protocol OAuthMetadataDiscovering: Sendable {
     /// a resource indicator must not have (RFC 8707 §2).
     ///
     /// For a server whose trailing slash is significant, pass
-    /// ``OAuthAuthorizer/init(configuration:tokenStorage:scopeSelector:challengeParser:metadataDiscovery:)``
+    /// ``OAuthAuthorizer/init(configuration:tokenStorage:scopeSelector:metadataDiscovery:)``
     /// a `metadataDiscovery` that wraps the default and puts the slash back in the
     /// URIs it returns here. ``protectedResourceMatches(resource:endpoint:)`` of the
     /// default ignores trailing slashes, so the wrapper changes only the `resource`

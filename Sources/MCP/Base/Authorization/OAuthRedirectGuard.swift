@@ -24,11 +24,11 @@ final class OAuthRedirectGuard: NSObject, URLSessionTaskDelegate, HTTPRedirectDe
     }
 
     private let policy: Policy
-    private let validator: OAuthURLValidator
+    private let validator: OAuthURLPolicy
     /// The redirect chain of each task it is the delegate of.
     private let chains = Mutex<[Int: HTTPRedirectChain]>([:])
 
-    init(policy: Policy, validator: OAuthURLValidator = OAuthURLValidator()) {
+    init(policy: Policy, validator: OAuthURLPolicy = OAuthURLPolicy()) {
         self.policy = policy
         self.validator = validator
     }
@@ -83,8 +83,8 @@ final class OAuthRedirectGuard: NSObject, URLSessionTaskDelegate, HTTPRedirectDe
         if validator.isPrivateIPHost(host) { return false }
         let sourceComponents = source.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
         // A remote server must not send the client to services on this machine.
-        if OAuthURLValidator.isLoopbackHost(host),
-            !(sourceComponents?.host.map { OAuthURLValidator.isLoopbackHost($0) } ?? false)
+        if OAuthURLPolicy.isLoopbackHost(host),
+            !(sourceComponents?.host.map { OAuthURLPolicy.isLoopbackHost($0) } ?? false)
         {
             return false
         }
@@ -102,7 +102,7 @@ extension URLSession {
     /// cache, and the guard as its delegate.
     func oauthData(
         for request: URLRequest, redirects policy: OAuthRedirectGuard.Policy,
-        validator: OAuthURLValidator
+        validator: OAuthURLPolicy
     ) async throws -> (Data, URLResponse) {
         var request = request
         let (strippedConfiguration, credentials) = HTTPRedirect.separatingCredentials(of: configuration)

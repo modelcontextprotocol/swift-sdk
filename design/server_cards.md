@@ -61,7 +61,7 @@ description, so both can be passed.
 
 `ServerCard.fetch(from:ifNoneMatch:session:)` sends `Accept: application/mcp-server-card+json`
 and `If-None-Match` when given; requires a host and `https`, or `http` on a loopback host, for
-the URL, and refuses a private or reserved IP literal host (`OAuthURLValidator.isPrivateIPHost`,
+the URL, and refuses a private or reserved IP literal host (`OAuthURLPolicy.isPrivateIPHost`,
 which allows loopback), as for a redirect target: the URL can come from an AI Catalog. Host names
 are not resolved (no DNS rebinding protection). It decodes and validates. Errors are
 `ServerCardError` with an open-struct `Reason`.

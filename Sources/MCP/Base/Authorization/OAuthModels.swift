@@ -16,7 +16,8 @@ struct HTTPAuthenticationChallengeError: Error {
 /// to indicate that a token is required or that the presented token lacks
 /// sufficient scope.
 ///
-/// The ``OAuthWWWAuthenticateParsing`` protocol produces instances of this type.
+/// ``HTTPAuthorizationChallenge/bearerChallenge`` and ``HTTPAuthorizationChallenge/dpopChallenge``
+/// produce instances of this type.
 public struct OAuthBearerChallenge: Sendable {
     /// Raw key-value parameters extracted from the `Bearer` challenge.
     public let parameters: [String: String]
@@ -306,6 +307,11 @@ public struct OAuthAccessToken: Hashable, Codable, Sendable {
     /// Replaced by ``isExpired(at:skew:)``.
     @available(*, unavailable, message: "Use isExpired(at:skew:); skew is a Duration")
     public func isExpired(now: Date = Date(), skewSeconds: TimeInterval = 30) -> Bool { fatalError() }
+}
+
+extension OAuthAccessToken {
+    /// Default clock skew buffer applied by ``isExpired(at:skew:)``.
+    static let defaultExpirySkew: Duration = .seconds(30)
 }
 
 /// Token introspection result passed from the caller's token verifier to ``BearerTokenValidator``.

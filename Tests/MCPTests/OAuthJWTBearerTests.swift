@@ -526,10 +526,10 @@ struct OAuthJWTBearerGrantTests {
                 guard url.path.hasPrefix("/.well-known/") else { return try json(url, 404, [:]) }
                 return try json(url, 200, ["issuer": issuer, "token_endpoint": endpoint])
             }
-            let validator = OAuthURLValidator(allowLoopbackHTTPForAuthorizationServer: allowsLoopbackHTTP)
+            let urlPolicy = OAuthURLPolicy(allowLoopbackHTTPForAuthorizationServer: allowsLoopbackHTTP)
             let discover = {
                 try await OAuthTokenExchange.discoverTokenEndpoint(
-                    forIssuer: URL(string: issuer)!, session: session, urlValidator: validator)
+                    forIssuer: URL(string: issuer)!, session: session, urlPolicy: urlPolicy)
             }
             if let refusal {
                 await #expect {

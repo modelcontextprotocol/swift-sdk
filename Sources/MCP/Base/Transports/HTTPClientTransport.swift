@@ -1002,15 +1002,15 @@ public actor HTTPClientTransport: Transport {
         let leftOrigin = chain.leftOrigin
             ?? (DefaultOAuthMetadataDiscovery.haveSameOrigin(sentTo, answeredBy) ? nil : answeredBy)
         guard let leftOrigin else { return nil }
-        let target = OAuthURLValidator.redacted(leftOrigin)
+        let target = OAuthURLPolicy.redacted(leftOrigin)
         let detail =
             DefaultOAuthMetadataDiscovery.haveSameOrigin(leftOrigin, answeredBy)
             ? "The server redirected the request to \(target), on another origin, which gets no credentials; configure \(target) as the endpoint"
-            : "The server redirected the request to \(target), on another origin, and from there to \(OAuthURLValidator.redacted(answeredBy)), which it reached without credentials; configure the URL that answers without a redirect as the endpoint"
+            : "The server redirected the request to \(target), on another origin, and from there to \(OAuthURLPolicy.redacted(answeredBy)), which it reached without credentials; configure the URL that answers without a redirect as the endpoint"
         return .transportError(
             OAuthAuthorizationError(
                 code: .protectedResourceMismatch, detail: detail,
-                expected: [OAuthURLValidator.redacted(sentTo)], actual: [target]))
+                expected: [OAuthURLPolicy.redacted(sentTo)], actual: [target]))
     }
 
     /// An error of the authorizer or the `requestModifier`, as the transport
@@ -1027,7 +1027,7 @@ public actor HTTPClientTransport: Transport {
     ) -> HTTPClientRedirects.Authorize? {
         guard let authorizer else { return nil }
         return { @Sendable (url: URL, method: String) async throws -> [String: String] in
-            try OAuthURLValidator().validateHTTPSOrLoopback(url, context: "MCP endpoint")
+            try OAuthURLPolicy().validateHTTPSOrLoopback(url, context: "MCP endpoint")
             return try await authorizer.authorizationHeaders(for: url, method: method)
         }
     }
@@ -1044,7 +1044,7 @@ public actor HTTPClientTransport: Transport {
     ///   ``OAuthAuthorizationError/invalidResourceURI(_:)`` for a fragment.
     private static func requireAuthorizableEndpoint(_ endpoint: URL) throws {
         do {
-            try OAuthURLValidator().validateHTTPSOrLoopback(endpoint, context: "MCP endpoint")
+            try OAuthURLPolicy().validateHTTPSOrLoopback(endpoint, context: "MCP endpoint")
         } catch {
             throw authorizerError(error)
         }

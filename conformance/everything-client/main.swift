@@ -69,7 +69,7 @@ private func loadConformanceContext() -> [String: String] {
 }
 
 /// Placeholder delegate cleared immediately so the conformance client uses the
-/// built-in no-redirect HTTP path in ``OAuthAuthorizationCodeFlow``.
+/// built-in no-redirect HTTP path for the authorization code flow.
 private struct NoOpAuthorizationDelegate: OAuthAuthorizationDelegate {
     func presentAuthorizationURL(_ url: URL, redirectURI: URL) async throws -> URL {
         throw ConformanceError.invalidArguments("Unexpected interactive authorization")

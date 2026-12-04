@@ -93,16 +93,18 @@ does.
 |---|---|---|
 | `OAuthTokenStorage` | public | `InMemoryOAuthTokenStorage` |
 | `OAuthScopeSelecting` | public | `DefaultOAuthScopeSelector` |
-| `OAuthWWWAuthenticateParsing` | public | `DefaultOAuthWWWAuthenticateParser` |
 | `OAuthMetadataDiscovering` | public | `DefaultOAuthMetadataDiscovery` (well-known URLs, canonical resource URI, resource matching) |
-| `OAuthURLValidating` | internal | `OAuthURLValidator` (HTTPS or loopback, private IP checks, redirect URI) |
+| `WWWAuthenticateParsing` | internal | `WWWAuthenticateParser` |
+| `OAuthURLValidating` | internal | `OAuthURLPolicy` (HTTPS or loopback, private IP checks, redirect URI) |
 | `OAuthDiscoveryFetching` | internal | `OAuthDiscoveryClient` |
 | `OAuthTokenRequesting` | internal | `OAuthTokenEndpointClient` |
 | `OAuthClientRegistering` | internal | `OAuthClientRegistrar` |
-| `OAuthAuthorizationCodeFlowing` | internal | `OAuthAuthorizationCodeFlow` |
+| `OAuthAuthorizationCodeFlowing` | internal | `AuthorizationCodeFlow` |
 
 The public convenience initializer takes the public components. The internal initializer takes
-all of them; tests use it. Every component protocol refines `Sendable`.
+all of them; tests use it. Every component protocol refines `Sendable`. Custom
+`HTTPClientAuthorizer` implementations read parsed `WWW-Authenticate` challenges through
+`HTTPAuthorizationChallenge.bearerChallenge` and `HTTPAuthorizationChallenge.dpopChallenge`.
 
 `OAuthAuthorizer` is a `final class`, checked `Sendable`: its mutable state is one `Mutex<State>`,
 and each access takes the lock once (a read-modify-write, such as counting a step-up attempt,
@@ -278,7 +280,7 @@ Metadata URLs per candidate:
   the only metadata found names another issuer, discovery throws
   `authorizationServerIssuerMismatch`. The old fallback that accepted another issuer is removed.
 - **Authorization response (RFC 9207).** `perform` and `extractCode` take an
-  `OAuthAuthorizationCodeFlow.ExpectedIssuer(issuer:isRequired:)`. The issuer is the metadata
+  `AuthorizationCodeFlow.ExpectedIssuer(issuer:isRequired:)`. The issuer is the metadata
   `issuer` (or the selected AS). An `iss` parameter must appear once and equal it
   exactly (`authorizationResponseIssuerMismatch`); a repeated or valueless `iss` is rejected. A missing `iss` is rejected only when the metadata has
   `authorization_response_iss_parameter_supported: true` (`authorizationResponseMissingIssuer`).
@@ -438,7 +440,7 @@ HTTPS or loopback HTTP. A challenge's PRM URL, AS candidates, the authorization,
 registration endpoints, and the token endpoint an identity provider's metadata names are rejected
 when the host is a private or link-local IP literal (`isPrivateIPHost`). A URL a server names is
 also rejected when its host is loopback (`localhost`, a name under `.localhost`, `127.0.0.0/8`,
-`::1`, `OAuthURLValidator.isLoopbackHost`) and the server that named it is not: the challenge's
+`::1`, `OAuthURLPolicy.isLoopbackHost`) and the server that named it is not: the challenge's
 PRM URL and the PRM's `authorization_servers` follow the MCP endpoint, and the authorization,
 token and registration endpoints follow the selected AS. This is the rule `OAuthRedirectGuard`
 applies to redirect hops (RFC 9728 §7.7). URLs in `endpointOverrides` are not checked for

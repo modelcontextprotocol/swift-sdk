@@ -111,7 +111,7 @@ final class GatedAuthCodeFlow: OAuthAuthorizationCodeFlowing, @unchecked Sendabl
     }
 
     func perform(
-        authorizationURL: URL, redirectURI: URL, state: String, issuer: OAuthAuthorizationCodeFlow.ExpectedIssuer?,
+        authorizationURL: URL, redirectURI: URL, state: String, issuer: AuthorizationCodeFlow.ExpectedIssuer?,
         delegate: (any OAuthAuthorizationDelegate)?, session: URLSession
     ) async throws -> String {
         lock.withLock { performs += 1 }

@@ -9,7 +9,7 @@ import Testing
 
 @Suite("OAuth issuer, application type and authorization server changes")
 struct OAuthIssuerTests {
-    let flow = OAuthAuthorizationCodeFlow()
+    let flow = AuthorizationCodeFlow()
     let redirectURI = URL(string: "https://app.example.com/callback")!
     let endpoint = URL(string: "https://mcp.example.com/mcp")!
     let headers401 = [

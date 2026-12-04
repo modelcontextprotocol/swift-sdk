@@ -12,7 +12,7 @@ import Testing
     @Suite("OAuthTokenEndpointClient", .serialized)
     struct OAuthTokenEndpointClientTests {
 
-        let client = OAuthTokenEndpointClient(urlValidator: OAuthURLValidator())
+        let client = OAuthTokenEndpointClient(urlValidator: OAuthURLPolicy())
         let tokenEndpoint = URL(string: "https://auth.example.com/token")!
 
         func successBody(

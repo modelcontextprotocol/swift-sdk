@@ -22,9 +22,9 @@ protocol OAuthClientRegistering: Sendable {
 /// Handles Client ID Metadata Document (CIMD) detection and RFC 7591 dynamic registration.
 /// State tracking (`clientRegistrationAttempted`, `clientSecretExpiresAt`) is the caller's responsibility.
 struct OAuthClientRegistrar: Sendable {
-    let urlValidator: OAuthURLValidator
+    let urlValidator: OAuthURLPolicy
 
-    init(urlValidator: OAuthURLValidator) {
+    init(urlValidator: OAuthURLPolicy) {
         self.urlValidator = urlValidator
     }
 

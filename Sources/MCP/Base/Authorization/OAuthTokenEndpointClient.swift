@@ -20,9 +20,9 @@ protocol OAuthTokenRequesting: Sendable {
 ///
 /// Handles the low-level HTTP mechanics of making token requests.
 struct OAuthTokenEndpointClient: Sendable {
-    let urlValidator: OAuthURLValidator
+    let urlValidator: OAuthURLPolicy
 
-    init(urlValidator: OAuthURLValidator) {
+    init(urlValidator: OAuthURLPolicy) {
         self.urlValidator = urlValidator
     }
 

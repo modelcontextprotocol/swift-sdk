@@ -22,17 +22,17 @@ protocol OAuthURLValidating: Sendable {
 extension OAuthURLValidating {
     /// Throws ``OAuthAuthorizationError/privateIPAddressBlocked(context:url:)``
     /// when `url` has a private or reserved IP literal host, or a loopback
-    /// host (``OAuthURLValidator/isLoopbackHost(_:)``) unless `allowingLoopback`.
+    /// host (``OAuthURLPolicy/isLoopbackHost(_:)``) unless `allowingLoopback`.
     ///
     /// A server may send the client to this machine only from this machine
     /// (RFC 9728 §7.7): set `allowingLoopback` when the party that named
     /// `url` is on a loopback host, as ``OAuthRedirectGuard`` does for redirects.
     func rejectPrivateIP(_ url: URL, context: String, allowingLoopback: Bool) throws {
         if let host = URLComponents(url: url, resolvingAgainstBaseURL: false)?.host?.lowercased(),
-            isPrivateIPHost(host) || (!allowingLoopback && OAuthURLValidator.isLoopbackHost(host))
+            isPrivateIPHost(host) || (!allowingLoopback && OAuthURLPolicy.isLoopbackHost(host))
         {
             throw OAuthAuthorizationError.privateIPAddressBlocked(
-                context: context, url: OAuthURLValidator.redacted(url))
+                context: context, url: OAuthURLPolicy.redacted(url))
         }
     }
 
@@ -48,15 +48,15 @@ extension OAuthURLValidating {
 ///
 /// Validates that URLs used in the OAuth flow satisfy HTTPS requirements and SSRF protections.
 /// Configured once and shared across the discovery, token, and registration components.
-public struct OAuthURLValidator: Sendable {
+struct OAuthURLPolicy: Sendable {
 
     /// When `true`, loopback HTTP URLs are accepted for authorization server endpoints.
     ///
     /// This is a package-level compatibility option for local test environments.
-    public let allowLoopbackHTTPForAuthorizationServer: Bool
+    let allowLoopbackHTTPForAuthorizationServer: Bool
 
     /// Creates a URL validator.
-    public init(allowLoopbackHTTPForAuthorizationServer: Bool = false) {
+    init(allowLoopbackHTTPForAuthorizationServer: Bool = false) {
         self.allowLoopbackHTTPForAuthorizationServer = allowLoopbackHTTPForAuthorizationServer
     }
 
@@ -77,7 +77,7 @@ public struct OAuthURLValidator: Sendable {
     /// Validates that the URL uses HTTPS or loopback HTTP, and has no fragment.
     ///
     /// Used for MCP endpoints and protected resource metadata URLs.
-    public func validateHTTPSOrLoopback(_ url: URL, context: String) throws {
+    func validateHTTPSOrLoopback(_ url: URL, context: String) throws {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
             let scheme = components.scheme?.lowercased(),
             let host = components.host?.lowercased(),
@@ -85,7 +85,7 @@ public struct OAuthURLValidator: Sendable {
             components.fragment == nil
         else {
             throw OAuthAuthorizationError.invalidResourceURI(
-                "Invalid \(context): \(OAuthURLValidator.redacted(url))"
+                "Invalid \(context): \(OAuthURLPolicy.redacted(url))"
             )
         }
 
@@ -94,7 +94,7 @@ public struct OAuthURLValidator: Sendable {
         else {
             throw OAuthAuthorizationError.insecureEndpoint(
                 context: context,
-                url: OAuthURLValidator.redacted(url)
+                url: OAuthURLPolicy.redacted(url)
             )
         }
     }
@@ -102,7 +102,7 @@ public struct OAuthURLValidator: Sendable {
     /// Validates that the URL is an HTTPS authorization server endpoint.
     ///
     /// Loopback HTTP is permitted when `allowLoopbackHTTPForAuthorizationServer` is `true`.
-    public func validateAuthorizationServer(_ url: URL, context: String) throws {
+    func validateAuthorizationServer(_ url: URL, context: String) throws {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
             let scheme = components.scheme?.lowercased(),
             let host = components.host?.lowercased(),
@@ -110,7 +110,7 @@ public struct OAuthURLValidator: Sendable {
             components.fragment == nil
         else {
             throw OAuthAuthorizationError.invalidResourceURI(
-                "Invalid \(context): \(OAuthURLValidator.redacted(url))"
+                "Invalid \(context): \(OAuthURLPolicy.redacted(url))"
             )
         }
 
@@ -124,7 +124,7 @@ public struct OAuthURLValidator: Sendable {
         guard scheme == OAuthURLScheme.https else {
             throw OAuthAuthorizationError.insecureAuthorizationServerEndpoint(
                 context: context,
-                url: OAuthURLValidator.redacted(url)
+                url: OAuthURLPolicy.redacted(url)
             )
         }
     }
@@ -132,12 +132,12 @@ public struct OAuthURLValidator: Sendable {
     /// Validates the redirect URI for authorization_code flows.
     ///
     /// Accepts HTTPS or loopback HTTP; rejects any URI containing a fragment.
-    public func validateRedirectURI(_ url: URL) throws {
+    func validateRedirectURI(_ url: URL) throws {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
             let scheme = components.scheme?.lowercased(),
             components.fragment == nil
         else {
-            throw OAuthAuthorizationError.invalidRedirectURI(OAuthURLValidator.redacted(url))
+            throw OAuthAuthorizationError.invalidRedirectURI(OAuthURLPolicy.redacted(url))
         }
 
         if scheme == OAuthURLScheme.https { return }
@@ -149,7 +149,7 @@ public struct OAuthURLValidator: Sendable {
             return
         }
 
-        throw OAuthAuthorizationError.invalidRedirectURI(OAuthURLValidator.redacted(url))
+        throw OAuthAuthorizationError.invalidRedirectURI(OAuthURLPolicy.redacted(url))
     }
 
     /// Returns `true` if `host` is a literal IPv4 or IPv6 address in a private or reserved range.
@@ -174,7 +174,7 @@ public struct OAuthURLValidator: Sendable {
     /// Host names are never blocked. Loopback addresses are not blocked.
     ///
     /// **Limitation**: only literal IP addresses are checked. DNS rebinding is not prevented here.
-    public func isPrivateIPHost(_ host: String) -> Bool {
+    func isPrivateIPHost(_ host: String) -> Bool {
         isPrivateIPHost(host, includingLoopback: false)
     }
 
@@ -221,7 +221,7 @@ public struct OAuthURLValidator: Sendable {
         if name == OAuthLoopbackHost.localhost || name.hasSuffix(".\(OAuthLoopbackHost.localhost)") {
             return true
         }
-        let validator = OAuthURLValidator()
+        let validator = OAuthURLPolicy()
         return validator.isPrivateIPHost(host, includingLoopback: true) && !validator.isPrivateIPHost(host)
     }
 
@@ -387,4 +387,8 @@ public struct OAuthURLValidator: Sendable {
     }
 }
 
-extension OAuthURLValidator: OAuthURLValidating {}
+extension OAuthURLPolicy: OAuthURLValidating {}
+
+/// Removed in 1.0: the SDK applies its OAuth URL checks itself.
+@available(*, unavailable, message: "The SDK checks OAuth URLs itself; OAuthURLValidator is no longer public")
+public struct OAuthURLValidator: Sendable {}

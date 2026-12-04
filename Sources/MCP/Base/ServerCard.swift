@@ -598,7 +598,7 @@ extension ServerCard {
         configuration: URLSessionConfiguration
     ) async throws -> FetchResult {
         // Each hop is checked before it is requested, as for OAuth discovery.
-        let redirects = OAuthRedirectGuard(policy: .validated, validator: OAuthURLValidator())
+        let redirects = OAuthRedirectGuard(policy: .validated, validator: OAuthURLPolicy())
         let streaming = StreamingSession(configuration: configuration, redirects: redirects)
         defer { streaming.invalidate() }
         let (body, response) = try await session.responseBody(for: request, streaming: streaming)
@@ -648,7 +648,7 @@ extension ServerCard {
         if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
             let scheme = components.scheme?.lowercased(),
             let host = components.host?.lowercased(), !host.isEmpty,
-            !OAuthURLValidator().isPrivateIPHost(host),
+            !OAuthURLPolicy().isPrivateIPHost(host),
             scheme == "https" || (scheme == "http" && OAuthLoopbackHost.isLoopback(host))
         {
             return

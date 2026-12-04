@@ -129,9 +129,8 @@ public enum OAuthTokenExchange {
 
     /// Exchanges a token at `tokenEndpoint`.
     ///
-    /// The request follows no redirects. The endpoint must be `https` (or
-    /// loopback `http` when `urlValidator` allows it) and not a private IP
-    /// literal.
+    /// The request follows no redirects. The endpoint must be `https` and not a
+    /// private IP literal.
     ///
     /// - Parameters:
     ///   - request: The tokens and their types, the audience, resource and scopes.
@@ -140,7 +139,6 @@ public enum OAuthTokenExchange {
     ///     `private_key_jwt` authentication (RFC 7523 §3). `nil` when not known.
     ///   - authentication: How the client authenticates to that server.
     ///   - session: The URL session for the request.
-    ///   - urlValidator: The URL checks to apply.
     /// - Returns: The issued token.
     /// - Throws: ``OAuthAuthorizationError/tokenRequestFailed(statusCode:oauthError:)``
     ///   for an error response, ``OAuthAuthorizationError/tokenResponseInvalid`` for a
@@ -152,11 +150,27 @@ public enum OAuthTokenExchange {
         tokenEndpoint: URL,
         issuer: String? = nil,
         authentication: OAuthConfiguration.TokenEndpointAuthentication,
+        session: URLSession = .shared
+    ) async throws -> Response {
+        try await exchange(
+            request,
+            tokenEndpoint: tokenEndpoint,
+            issuer: issuer,
+            authentication: authentication,
+            session: session,
+            urlPolicy: OAuthURLPolicy())
+    }
+
+    static func exchange(
+        _ request: Request,
+        tokenEndpoint: URL,
+        issuer: String? = nil,
+        authentication: OAuthConfiguration.TokenEndpointAuthentication,
         session: URLSession = .shared,
-        urlValidator: OAuthURLValidator = OAuthURLValidator()
+        urlPolicy: OAuthURLPolicy
     ) async throws -> Response {
         // The application names this endpoint, so it may be on loopback.
-        try urlValidator.validateAuthorizationServerAndHost(
+        try urlPolicy.validateAuthorizationServerAndHost(
             tokenEndpoint, context: "Token exchange endpoint", allowingLoopback: true)
 
         var parameters: [String: String] = [
@@ -184,7 +198,7 @@ public enum OAuthTokenExchange {
         urlRequest.httpBody = OAuthFormEncoding.encode(parameters)
 
         let (data, response) = try await session.oauthData(
-            for: urlRequest, redirects: .none, validator: urlValidator)
+            for: urlRequest, redirects: .none, validator: urlPolicy)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw OAuthAuthorizationError(code: .tokenRequestFailed)
         }
@@ -208,10 +222,9 @@ public enum OAuthTokenExchange {
 
     /// Discovers the token endpoint of `issuer` from its authorization server
     /// metadata (RFC 8414) or OpenID configuration. The metadata's `issuer`
-    /// must match. The endpoint it names must be `https` (or loopback `http`
-    /// when `urlValidator` allows it), may be on a loopback host only when
-    /// `issuer` is, and never on a private IP literal (host names are not
-    /// resolved).
+    /// must match. The endpoint it names must be `https`, may be on a loopback
+    /// host only when `issuer` is, and never on a private IP literal (host names
+    /// are not resolved).
     ///
     /// - Throws: ``OAuthAuthorizationError/invalidResourceURI(_:)`` when `issuer` is not an
     ///   absolute URL with a host, or has a fragment, and
@@ -230,11 +243,18 @@ public enum OAuthTokenExchange {
     ///   loopback host while `issuer` is not.
     public static func discoverTokenEndpoint(
         forIssuer issuer: URL,
+        session: URLSession = .shared
+    ) async throws -> URL {
+        try await discoverTokenEndpoint(forIssuer: issuer, session: session, urlPolicy: OAuthURLPolicy())
+    }
+
+    static func discoverTokenEndpoint(
+        forIssuer issuer: URL,
         session: URLSession = .shared,
-        urlValidator: OAuthURLValidator = OAuthURLValidator()
+        urlPolicy: OAuthURLPolicy
     ) async throws -> URL {
         let discovery = OAuthDiscoveryClient(
-            metadataDiscovery: DefaultOAuthMetadataDiscovery(), urlValidator: urlValidator)
+            metadataDiscovery: DefaultOAuthMetadataDiscovery(), urlValidator: urlPolicy)
         // The application names the issuer, so it may be on loopback.
         let (_, metadata) = try await discovery.fetchAuthorizationServerMetadata(
             candidates: [issuer], trustedIssuer: nil, reportRefused: true, allowingLoopback: true, session: session)
@@ -243,9 +263,9 @@ public enum OAuthTokenExchange {
         }
         // The provider's metadata names this endpoint: it gets the checks
         // `exchange` applies, and is on loopback only when the provider is.
-        try urlValidator.validateAuthorizationServerAndHost(
+        try urlPolicy.validateAuthorizationServerAndHost(
             tokenEndpoint, context: "Token exchange endpoint",
-            allowingLoopback: OAuthURLValidator.isLoopback(issuer))
+            allowingLoopback: OAuthURLPolicy.isLoopback(issuer))
         return tokenEndpoint
     }
 }
@@ -320,7 +340,7 @@ extension OAuthConfiguration {
         additionalTokenRequestParameters: [String: String] = [:],
         allowsDiscoveredAuthorizationServer: Bool = false
     ) -> OAuthConfiguration {
-        let validator = OAuthURLValidator(
+        let urlPolicy = OAuthURLPolicy(
             allowLoopbackHTTPForAuthorizationServer: identityProvider.allowsLoopbackHTTP)
         // The identity provider's token endpoint, found once.
         let resolved = ResolvedEndpoint()
@@ -344,7 +364,7 @@ extension OAuthConfiguration {
                         tokenEndpoint = cached
                     } else {
                         tokenEndpoint = try await OAuthTokenExchange.discoverTokenEndpoint(
-                            forIssuer: issuer, session: session, urlValidator: validator)
+                            forIssuer: issuer, session: session, urlPolicy: urlPolicy)
                         resolved.url = tokenEndpoint
                     }
                 }
@@ -361,7 +381,7 @@ extension OAuthConfiguration {
                         issuer: idpIssuer,
                         authentication: identityProvider.authentication,
                         session: session,
-                        urlValidator: validator)
+                        urlPolicy: urlPolicy)
                     return response.accessToken
                 } catch {
                     // The metadata may have changed: discover it again next

@@ -13,7 +13,7 @@ import Testing
     @Suite("OAuthClientRegistrar", .serialized)
     struct OAuthClientRegistrarTests {
 
-        let registrar = OAuthClientRegistrar(urlValidator: OAuthURLValidator())
+        let registrar = OAuthClientRegistrar(urlValidator: OAuthURLPolicy())
         let registrationEndpoint = URL(string: "https://auth.example.com/register")!
 
         func makeASMetadata(registrationEndpoint: URL? = nil) -> OAuthAuthorizationServerMetadata {

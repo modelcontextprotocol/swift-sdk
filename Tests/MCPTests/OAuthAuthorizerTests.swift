@@ -192,7 +192,7 @@ final class MockAuthCodeFlow: OAuthAuthorizationCodeFlowing, @unchecked Sendable
     var buildURLCallCount = 0
     var performCallCount = 0
     var authorizationCode = "mock-auth-code"
-    var lastIssuer: OAuthAuthorizationCodeFlow.ExpectedIssuer?
+    var lastIssuer: AuthorizationCodeFlow.ExpectedIssuer?
 
     func buildURL(
         authorizationEndpoint: URL,
@@ -212,7 +212,7 @@ final class MockAuthCodeFlow: OAuthAuthorizationCodeFlowing, @unchecked Sendable
         authorizationURL: URL,
         redirectURI: URL,
         state: String,
-        issuer: OAuthAuthorizationCodeFlow.ExpectedIssuer?,
+        issuer: AuthorizationCodeFlow.ExpectedIssuer?,
         delegate: (any OAuthAuthorizationDelegate)?,
         session: URLSession
     ) async throws -> String {
@@ -262,7 +262,7 @@ struct OAuthAuthorizerTests {
         // Compiles only while both protocols refine Sendable: the child
         // tasks capture the existentials, as concurrent challenges do.
         let selector: any OAuthScopeSelecting = DefaultOAuthScopeSelector()
-        let parser: any OAuthWWWAuthenticateParsing = DefaultOAuthWWWAuthenticateParser()
+        let parser: any WWWAuthenticateParsing = WWWAuthenticateParser()
         let results = await withTaskGroup(of: String?.self) { group in
             group.addTask { selector.serialize(["write", "read"]) }
             group.addTask {
@@ -272,6 +272,26 @@ struct OAuthAuthorizerTests {
             return await group.reduce(into: [String?]()) { $0.append($1) }
         }
         #expect(results == ["read write", "read write"])
+    }
+
+    @Test("Public OAuthAuthorizer convenience initializer supports default arguments without ambiguity")
+    func publicConvenienceInitializers() {
+        let config = OAuthConfiguration.clientCredentials(
+            authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret")
+        )
+        let defaultAuthorizer = OAuthAuthorizer(configuration: config)
+        let storageAuthorizer = OAuthAuthorizer(
+            configuration: config,
+            tokenStorage: InMemoryOAuthTokenStorage()
+        )
+        let customAuthorizer = OAuthAuthorizer(
+            configuration: config,
+            scopeSelector: DefaultOAuthScopeSelector(),
+            metadataDiscovery: DefaultOAuthMetadataDiscovery()
+        )
+        #expect(defaultAuthorizer.maximumAuthorizationAttempts == config.retryPolicy.maximumAuthorizationAttempts)
+        #expect(storageAuthorizer.maximumAuthorizationAttempts == config.retryPolicy.maximumAuthorizationAttempts)
+        #expect(customAuthorizer.maximumAuthorizationAttempts == config.retryPolicy.maximumAuthorizationAttempts)
     }
 
     // MARK: - prepare(for:session:)
@@ -621,7 +641,7 @@ struct OAuthAuthorizerTests {
                 endpointOverrides: endpointOverrides,
                 authorizationRedirectURI: URL(string: "https://app.example.com/callback")!
             ),
-            urlValidator: OAuthURLValidator(),
+            urlValidator: OAuthURLPolicy(),
             discoveryClient: discoveryClient,
             tokenEndpointClient: tokenClient,
             clientRegistrar: registrar,
@@ -967,7 +987,7 @@ struct OAuthAuthorizerTests {
             discoveryClient: MockDiscoveryClient(),
             tokenEndpointClient: tokenClient,
             clientRegistrar: MockClientRegistrar(),
-            authCodeFlow: OAuthAuthorizationCodeFlow()
+            authCodeFlow: AuthorizationCodeFlow()
         )
 
         #expect(

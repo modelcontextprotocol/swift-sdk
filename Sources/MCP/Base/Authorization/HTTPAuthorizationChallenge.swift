@@ -61,6 +61,38 @@ public struct HTTPAuthorizationChallenge: Hashable, Sendable {
     }
 }
 
+// MARK: - Parsed Challenges
+
+extension HTTPAuthorizationChallenge {
+    /// The `Bearer` challenge of the `WWW-Authenticate` header, or `nil` when the response has none.
+    ///
+    /// Its ``OAuthBearerChallenge/parameters`` hold the auth-params, with quoted values
+    /// unescaped and names lowercased; ``OAuthBearerChallenge/scopes``,
+    /// ``OAuthBearerChallenge/error``, and ``OAuthBearerChallenge/resourceMetadataURL`` read
+    /// the common ones.
+    ///
+    /// - Complexity: O(*n*), where *n* is the length of the `WWW-Authenticate` header; the
+    ///   header is parsed on each access.
+    /// - SeeAlso: https://www.rfc-editor.org/rfc/rfc6750#section-3
+    public var bearerChallenge: OAuthBearerChallenge? {
+        WWWAuthenticateParser().parseChallenge(scheme: OAuthTokenType.bearer, from: headers)
+    }
+
+    /// The `DPoP` challenge of the `WWW-Authenticate` header, or `nil` when the response has none.
+    ///
+    /// Its ``OAuthBearerChallenge/parameters`` hold the auth-params, with quoted values
+    /// unescaped and names lowercased; ``OAuthBearerChallenge/scopes``,
+    /// ``OAuthBearerChallenge/error``, and ``OAuthBearerChallenge/resourceMetadataURL`` read
+    /// the common ones.
+    ///
+    /// - Complexity: O(*n*), where *n* is the length of the `WWW-Authenticate` header; the
+    ///   header is parsed on each access.
+    /// - SeeAlso: https://www.rfc-editor.org/rfc/rfc9449#section-7.1
+    public var dpopChallenge: OAuthBearerChallenge? {
+        WWWAuthenticateParser().parseChallenge(scheme: OAuthTokenType.dpop, from: headers)
+    }
+}
+
 // MARK: - Descriptions
 
 extension HTTPAuthorizationChallenge: CustomStringConvertible, CustomDebugStringConvertible {
@@ -83,7 +115,7 @@ extension HTTPAuthorizationChallenge: CustomStringConvertible, CustomDebugString
     }
 
     /// The endpoint without user information, query and fragment, which can carry secrets.
-    private var redactedEndpoint: String { OAuthURLValidator.redacted(endpoint) }
+    private var redactedEndpoint: String { OAuthURLPolicy.redacted(endpoint) }
 }
 
 extension HTTPAuthorizationChallenge: CustomReflectable {

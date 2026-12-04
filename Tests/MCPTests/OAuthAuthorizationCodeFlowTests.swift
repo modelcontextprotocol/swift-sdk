@@ -7,10 +7,10 @@ import Testing
     import FoundationNetworking
 #endif
 
-@Suite("OAuthAuthorizationCodeFlow")
+@Suite("AuthorizationCodeFlow")
 struct OAuthAuthorizationCodeFlowTests {
 
-    let flow = OAuthAuthorizationCodeFlow()
+    let flow = AuthorizationCodeFlow()
     let authEndpoint = URL(string: "https://auth.example.com/authorize")!
     let resource = URL(string: "https://api.example.com")!
     let redirectURI = URL(string: "https://app.example.com/callback")!

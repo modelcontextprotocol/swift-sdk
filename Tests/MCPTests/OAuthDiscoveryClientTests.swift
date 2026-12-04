@@ -12,7 +12,7 @@ import Testing
     @Suite("OAuthDiscoveryClient", .serialized)
     struct OAuthDiscoveryClientTests {
 
-        let urlValidator = OAuthURLValidator(allowLoopbackHTTPForAuthorizationServer: true)
+        let urlValidator = OAuthURLPolicy(allowLoopbackHTTPForAuthorizationServer: true)
         let metadataDiscovery = DefaultOAuthMetadataDiscovery()
 
         func makeClient() -> OAuthDiscoveryClient {
@@ -412,7 +412,7 @@ import Testing
             }
             let urls = await requested.urls
             #expect(urls.contains(asMetadataURL))
-            #expect(!urls.contains { OAuthURLValidator.isLoopback($0) })
+            #expect(!urls.contains { OAuthURLPolicy.isLoopback($0) })
         }
 
         @Test("Throws discovery failed when every candidate answers 404")

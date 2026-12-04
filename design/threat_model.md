@@ -105,7 +105,7 @@ See [auth.md](auth.md). In short:
   the final URL of each request after its `requestModifier`, so neither a custom
   `HTTPClientAuthorizer` nor a modifier can send a token in the clear. URLs a server names are refused when their
   host is a private, link-local or reserved IP literal, in any spelling (`isPrivateIPHost` parses
-  with `inet_pton`), and when their host is loopback (`OAuthURLValidator.isLoopbackHost`) unless
+  with `inet_pton`), and when their host is loopback (`OAuthURLPolicy.isLoopbackHost`) unless
   the server that named them is on loopback too. URLs set in `endpointOverrides` may be on
   loopback.
 - Discovery follows redirects only to URLs that pass the same checks; token, registration and

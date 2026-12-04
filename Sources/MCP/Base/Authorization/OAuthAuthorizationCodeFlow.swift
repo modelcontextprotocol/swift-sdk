@@ -23,7 +23,7 @@ protocol OAuthAuthorizationCodeFlowing: Sendable {
         authorizationURL: URL,
         redirectURI: URL,
         state: String,
-        issuer: OAuthAuthorizationCodeFlow.ExpectedIssuer?,
+        issuer: AuthorizationCodeFlow.ExpectedIssuer?,
         delegate: (any OAuthAuthorizationDelegate)?,
         session: URLSession
     ) async throws -> String
@@ -51,22 +51,22 @@ final class OAuthNoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate,
 ///
 /// Builds the authorization request URL, drives the redirect (via delegate or direct HTTP),
 /// and extracts the authorization code from the callback redirect URL.
-public struct OAuthAuthorizationCodeFlow: Sendable {
+struct AuthorizationCodeFlow: Sendable {
 
     /// Creates an authorization code flow.
-    public init() {}
+    init() {}
 
     /// The authorization server that must have issued an authorization
     /// response (RFC 9207, SEP-2468).
-    public struct ExpectedIssuer: Hashable, Sendable {
+    struct ExpectedIssuer: Hashable, Sendable {
         /// The issuer identifier from the server's metadata.
-        public var issuer: String
+        var issuer: String
         /// Whether the server advertised `authorization_response_iss_parameter_supported`,
         /// so a response without `iss` is rejected.
-        public var isRequired: Bool
+        var isRequired: Bool
 
         /// Creates the expected issuer of an authorization response.
-        public init(issuer: String, isRequired: Bool) {
+        init(issuer: String, isRequired: Bool) {
             self.issuer = issuer
             self.isRequired = isRequired
         }
@@ -86,7 +86,7 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
     /// - Returns: The full authorization request URL with all query parameters.
     /// - Throws: ``OAuthAuthorizationError/authorizationEndpointInvalid(url:)`` when
     ///   `authorizationEndpoint` can't be made into a URL with these query parameters.
-    public func buildURL(
+    func buildURL(
         authorizationEndpoint: URL,
         resource: URL,
         redirectURI: URL,
@@ -101,7 +101,7 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
             resolvingAgainstBaseURL: false
         ) else {
             throw OAuthAuthorizationError.authorizationEndpointInvalid(
-                url: OAuthURLValidator.redacted(authorizationEndpoint))
+                url: OAuthURLPolicy.redacted(authorizationEndpoint))
         }
 
         var queryItems: [URLQueryItem] = [
@@ -122,7 +122,7 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
         components.queryItems = queryItems
         guard let url = components.url else {
             throw OAuthAuthorizationError.authorizationEndpointInvalid(
-                url: OAuthURLValidator.redacted(authorizationEndpoint))
+                url: OAuthURLPolicy.redacted(authorizationEndpoint))
         }
         return url
     }
@@ -140,7 +140,7 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
     ///   - delegate: Optional user-facing delegate for browser-based flows.
     ///   - session: The `URLSession` used for the no-redirect path.
     /// - Returns: The extracted authorization code.
-    public func perform(
+    func perform(
         authorizationURL: URL,
         redirectURI: URL,
         state: String,
@@ -219,7 +219,7 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
     ///   - expectedState: The CSRF state nonce sent in the authorization request.
     ///   - expectedIssuer: The authorization server that must have issued the response.
     /// - Returns: The authorization code.
-    public func extractCode(
+    func extractCode(
         from redirectURL: URL,
         expectedRedirectURI: URL,
         expectedState: String,
@@ -231,15 +231,15 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
                 url: expectedRedirectURI, resolvingAgainstBaseURL: false)
         else {
             throw OAuthAuthorizationError.authorizationResponseRedirectMismatch(
-                expected: OAuthURLValidator.redacted(expectedRedirectURI),
-                actual: OAuthURLValidator.redacted(redirectURL)
+                expected: OAuthURLPolicy.redacted(expectedRedirectURI),
+                actual: OAuthURLPolicy.redacted(redirectURL)
             )
         }
 
         if normalizedRedirectBase(redirectComponents) != normalizedRedirectBase(expectedComponents) {
             throw OAuthAuthorizationError.authorizationResponseRedirectMismatch(
-                expected: OAuthURLValidator.redacted(expectedRedirectURI),
-                actual: OAuthURLValidator.redacted(redirectURL)
+                expected: OAuthURLPolicy.redacted(expectedRedirectURI),
+                actual: OAuthURLPolicy.redacted(redirectURL)
             )
         }
 
@@ -308,4 +308,8 @@ public struct OAuthAuthorizationCodeFlow: Sendable {
     }
 }
 
-extension OAuthAuthorizationCodeFlow: OAuthAuthorizationCodeFlowing {}
+extension AuthorizationCodeFlow: OAuthAuthorizationCodeFlowing {}
+
+/// Removed in 1.0: OAuthAuthorizer runs the authorization code flow itself.
+@available(*, unavailable, message: "OAuthAuthorizer runs the authorization code flow itself; present the URL through OAuthAuthorizationDelegate")
+public struct OAuthAuthorizationCodeFlow: Sendable {}

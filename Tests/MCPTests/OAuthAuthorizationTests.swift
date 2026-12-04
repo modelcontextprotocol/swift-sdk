@@ -35,7 +35,7 @@ struct OAuthAuthorizationTests {
                 "Bearer resource_metadata=\"https://mcp.example.com/.well-known/oauth-protected-resource\", scope=\"files:read files:write\", error=\"insufficient_scope\""
         ]
 
-        let challenge = DefaultOAuthWWWAuthenticateParser().parseBearer(from: headers)
+        let challenge = WWWAuthenticateParser().parseBearer(from: headers)
 
         #expect(challenge != nil)
         #expect(
@@ -52,7 +52,7 @@ struct OAuthAuthorizationTests {
                 "Bearer error=\"insufficient_scope\", scope=\"files:read files:write\", resource_metadata=\"https://mcp.example.com/.well-known/oauth-protected-resource\", error_description=\"Additional file write permission required\""
         ]
 
-        let challenge = DefaultOAuthWWWAuthenticateParser().parseBearer(from: headers)
+        let challenge = WWWAuthenticateParser().parseBearer(from: headers)
 
         #expect(challenge != nil)
         #expect(challenge?.error == "insufficient_scope")
@@ -70,7 +70,7 @@ struct OAuthAuthorizationTests {
                 "Basic realm=\"legacy\", Bearer resource_metadata=\"https://mcp.example.com/.well-known/oauth-protected-resource\", scope=\"files:read\""
         ]
 
-        let challenge = DefaultOAuthWWWAuthenticateParser().parseBearer(from: headers)
+        let challenge = WWWAuthenticateParser().parseBearer(from: headers)
 
         #expect(challenge != nil)
         #expect(
@@ -86,7 +86,7 @@ struct OAuthAuthorizationTests {
                 "Bearer resource_metadata=\"https://mcp.example.com/.well-known/oauth-protected-resource\", scope=\"files:read\", DPoP algs=\"ES256\""
         ]
 
-        let challenge = DefaultOAuthWWWAuthenticateParser().parseBearer(from: headers)
+        let challenge = WWWAuthenticateParser().parseBearer(from: headers)
 
         #expect(challenge != nil)
         #expect(
@@ -277,7 +277,7 @@ struct OAuthAuthorizationTests {
         ])
     func testEndpointErrorsAreRedacted(endpoint: String) {
         let error = #expect(throws: OAuthAuthorizationError.self) {
-            try OAuthURLValidator().validateHTTPSOrLoopback(URL(string: endpoint)!, context: "MCP endpoint")
+            try OAuthURLPolicy().validateHTTPSOrLoopback(URL(string: endpoint)!, context: "MCP endpoint")
         }
         for text in [error?.errorDescription ?? "", error?.url ?? "", error?.detail ?? "", "\(String(describing: error))"] {
             #expect(!text.contains("pw-secret"), "\(text)")
@@ -540,26 +540,26 @@ struct OAuthAuthorizationTests {
 
     @Test("Parse Bearer returns nil when WWW-Authenticate header is absent")
     func testParseBearerReturnsNilWhenHeaderAbsent() {
-        let challenge = DefaultOAuthWWWAuthenticateParser().parseBearer(from: ["Content-Type": "text/plain"])
+        let challenge = WWWAuthenticateParser().parseBearer(from: ["Content-Type": "text/plain"])
         #expect(challenge == nil)
     }
 
     @Test("Parse Bearer returns nil for empty header value")
     func testParseBearerReturnsNilForEmptyValue() {
-        let challenge = DefaultOAuthWWWAuthenticateParser().parseBearer(from: ["WWW-Authenticate": ""])
+        let challenge = WWWAuthenticateParser().parseBearer(from: ["WWW-Authenticate": ""])
         #expect(challenge == nil)
     }
 
     @Test("Parse Bearer returns empty challenge for bare Bearer with no parameters")
     func testParseBearerBareBearerScheme() {
-        let challenge = DefaultOAuthWWWAuthenticateParser().parseBearer(from: ["WWW-Authenticate": "Bearer"])
+        let challenge = WWWAuthenticateParser().parseBearer(from: ["WWW-Authenticate": "Bearer"])
         #expect(challenge != nil)
         #expect(challenge?.parameters.isEmpty == true)
     }
 
     @Test("Parse Bearer header name lookup is case-insensitive")
     func testParseBearerCaseInsensitiveHeaderName() {
-        let challenge = DefaultOAuthWWWAuthenticateParser().parseBearer(
+        let challenge = WWWAuthenticateParser().parseBearer(
             from: ["www-authenticate": "Bearer scope=\"read\""]
         )
         #expect(challenge != nil)
@@ -569,7 +569,7 @@ struct OAuthAuthorizationTests {
     @Test("Parse Bearer unescapes RFC 7230 quoted-string backslashes")
     func testParseBearerUnescapesBackslashes() {
         // RFC 7230 allows escaping any character with a backslash.
-        let challenge = DefaultOAuthWWWAuthenticateParser().parseBearer(
+        let challenge = WWWAuthenticateParser().parseBearer(
             from: ["WWW-Authenticate": "Bearer error=\"insufficient\\_scope\", scope=\"read\\\"write\\\\test\""]
         )
         #expect(challenge != nil)
@@ -579,7 +579,7 @@ struct OAuthAuthorizationTests {
 
     @Test("Parse Bearer returns nil when only non-Bearer schemes present")
     func testParseBearerReturnsNilForNonBearerScheme() {
-        let challenge = DefaultOAuthWWWAuthenticateParser().parseBearer(
+        let challenge = WWWAuthenticateParser().parseBearer(
             from: ["WWW-Authenticate": "Basic realm=\"example\""]
         )
         #expect(challenge == nil)
@@ -923,7 +923,7 @@ struct OAuthAuthorizationTests {
         // "Digest" has no params and no '=', so it must start a new challenge and stop
         // the Bearer parameter collector before "scope" from the second Bearer leaks in.
         let header = #"Bearer scope="a", Digest, Bearer scope="b""#
-        let challenge = DefaultOAuthWWWAuthenticateParser().parseBearer(
+        let challenge = WWWAuthenticateParser().parseBearer(
             from: ["WWW-Authenticate": header])
         #expect(challenge != nil)
         // The outer loop stops at the first Bearer, so scopes must be ["a"], not ["b"].
@@ -933,7 +933,7 @@ struct OAuthAuthorizationTests {
     @Test("Non-Bearer leading scheme followed by Bearer is parsed correctly")
     func testNonBearerLeadingSchemeFollowedByBearer() {
         let header = #"SomeScheme, Bearer scope="test""#
-        let challenge = DefaultOAuthWWWAuthenticateParser().parseBearer(
+        let challenge = WWWAuthenticateParser().parseBearer(
             from: ["WWW-Authenticate": header])
         #expect(challenge != nil)
         #expect(challenge?.scopes == Set(["test"]))

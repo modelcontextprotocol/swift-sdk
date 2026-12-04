@@ -350,7 +350,7 @@ struct DPoPProofTests {
 
     @Test("The DPoP challenge parses alongside Bearer")
     func challenge() {
-        let parser = DefaultOAuthWWWAuthenticateParser()
+        let parser = WWWAuthenticateParser()
         let headers = [
             "www-authenticate":
                 #"Bearer realm="mcp", DPoP error="use_dpop_nonce", error_description="Resource server requires nonce in DPoP proof""#
@@ -370,15 +370,149 @@ struct DPoPProofTests {
     }
 }
 
+@Suite("HTTPAuthorizationChallenge")
+struct HTTPAuthorizationChallengeTests {
+    private let endpoint = URL(string: "https://mcp.example.com/mcp")!
+
+    @Test("Parses Bearer-only WWW-Authenticate challenge")
+    func bearerOnly() {
+        let challenge = HTTPAuthorizationChallenge(
+            statusCode: 401,
+            headers: [
+                "WWW-Authenticate":
+                    #"Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource", scope="files:read files:write", error="insufficient_scope", error_description="Need write scope""#
+            ],
+            endpoint: endpoint
+        )
+        #expect(challenge.bearerChallenge?.resourceMetadataURL
+            == URL(string: "https://mcp.example.com/.well-known/oauth-protected-resource"))
+        #expect(challenge.bearerChallenge?.scopes == ["files:read", "files:write"])
+        #expect(challenge.bearerChallenge?.error == "insufficient_scope")
+        #expect(challenge.bearerChallenge?.errorDescription == "Need write scope")
+        #expect(challenge.dpopChallenge == nil)
+    }
+
+    @Test("Parses DPoP-only WWW-Authenticate challenge")
+    func dpopOnly() {
+        let challenge = HTTPAuthorizationChallenge(
+            statusCode: 401,
+            headers: [
+                "WWW-Authenticate":
+                    #"DPoP algs="ES256", error="use_dpop_nonce", error_description="Nonce required""#
+            ],
+            endpoint: endpoint
+        )
+        #expect(challenge.bearerChallenge == nil)
+        #expect(challenge.dpopChallenge?.parameters["algs"] == "ES256")
+        #expect(challenge.dpopChallenge?.error == "use_dpop_nonce")
+        #expect(challenge.dpopChallenge?.errorDescription == "Nonce required")
+    }
+
+    @Test("Parses both Bearer and DPoP in one header")
+    func bearerAndDPoPInOneHeader() {
+        let challenge = HTTPAuthorizationChallenge(
+            statusCode: 401,
+            headers: ["WWW-Authenticate": #"Bearer realm="a", DPoP algs="ES256""#],
+            endpoint: endpoint
+        )
+        #expect(challenge.bearerChallenge?.parameters == ["realm": "a"])
+        #expect(challenge.dpopChallenge?.parameters == ["algs": "ES256"])
+    }
+
+    @Test("Parses Bearer and DPoP joined by comma as HTTPURLResponse joins two header fields")
+    func bearerAndDPoPJoinedByComma() {
+        let challenge = HTTPAuthorizationChallenge(
+            statusCode: 401,
+            headers: [
+                "WWW-Authenticate":
+                    #"Bearer realm="mcp", error="invalid_token", DPoP error="use_dpop_nonce", algs="ES256""#
+            ],
+            endpoint: endpoint
+        )
+        #expect(challenge.bearerChallenge?.parameters == ["realm": "mcp", "error": "invalid_token"])
+        #expect(challenge.dpopChallenge?.parameters == ["error": "use_dpop_nonce", "algs": "ES256"])
+    }
+
+    @Test("Matches WWW-Authenticate header name case-insensitively")
+    func caseInsensitiveHeaderName() {
+        let challenge = HTTPAuthorizationChallenge(
+            statusCode: 401,
+            headers: ["www-authenticate": #"Bearer REALM="mcp", DPoP ERROR="use_dpop_nonce""#],
+            endpoint: endpoint
+        )
+        #expect(challenge.bearerChallenge?.parameters == ["realm": "mcp"])
+        #expect(challenge.dpopChallenge?.error == "use_dpop_nonce")
+    }
+
+    @Test("Unescapes quoted-string values with backslash escapes")
+    func quotedValuesWithEscapes() {
+        let challenge = HTTPAuthorizationChallenge(
+            statusCode: 401,
+            headers: [
+                "WWW-Authenticate":
+                    #"Bearer error="invalid_token", error_description="quoted \"value\" with \\ slash""#
+            ],
+            endpoint: endpoint
+        )
+        #expect(challenge.bearerChallenge?.error == "invalid_token")
+        #expect(challenge.bearerChallenge?.errorDescription == #"quoted "value" with \ slash"#)
+    }
+
+    @Test("Returns nil when WWW-Authenticate header is absent")
+    func missingHeader() {
+        let challenge = HTTPAuthorizationChallenge(
+            statusCode: 401,
+            headers: ["Content-Type": "application/json"],
+            endpoint: endpoint
+        )
+        #expect(challenge.bearerChallenge == nil)
+        #expect(challenge.dpopChallenge == nil)
+    }
+
+    @Test("Returns nil when WWW-Authenticate contains only another scheme")
+    func anotherSchemeOnly() {
+        let challenge = HTTPAuthorizationChallenge(
+            statusCode: 401,
+            headers: ["WWW-Authenticate": #"Basic realm="mcp""#],
+            endpoint: endpoint
+        )
+        #expect(challenge.bearerChallenge == nil)
+        #expect(challenge.dpopChallenge == nil)
+    }
+
+    @Test("Description and mirror redact header values even when parsed challenges are present")
+    func descriptionStillRedactsHeaderValues() {
+        let challenge = HTTPAuthorizationChallenge(
+            statusCode: 401,
+            headers: [
+                "WWW-Authenticate":
+                    #"Bearer error="invalid_token", error_description="peer-secret-text", DPoP error="use_dpop_nonce""#
+            ],
+            endpoint: endpoint
+        )
+        #expect(challenge.bearerChallenge?.errorDescription == "peer-secret-text")
+        #expect(challenge.dpopChallenge?.error == "use_dpop_nonce")
+
+        var dumped = ""
+        dump(challenge, to: &dumped)
+        for text in [String(describing: challenge), String(reflecting: challenge), dumped] {
+            #expect(!text.contains("peer-secret-text"), "\(text)")
+            #expect(!text.contains("invalid_token"), "\(text)")
+            #expect(!text.contains("use_dpop_nonce"), "\(text)")
+            #expect(text.contains("WWW-Authenticate"), "\(text)")
+        }
+    }
+}
+
 /// Reads a vendor `vendor_nonce` error as `use_dpop_nonce`, and `use_dpop_nonce`
 /// as `invalid_token`.
-private struct VendorNonceParser: OAuthWWWAuthenticateParsing {
+private struct VendorNonceParser: WWWAuthenticateParsing {
     func parseBearer(from headers: [String: String]) -> OAuthBearerChallenge? {
-        DefaultOAuthWWWAuthenticateParser().parseBearer(from: headers)
+        WWWAuthenticateParser().parseBearer(from: headers)
     }
 
     func parseChallenge(scheme: String, from headers: [String: String]) -> OAuthBearerChallenge? {
-        guard let challenge = DefaultOAuthWWWAuthenticateParser().parseChallenge(scheme: scheme, from: headers)
+        guard let challenge = WWWAuthenticateParser().parseChallenge(scheme: scheme, from: headers)
         else { return nil }
         var parameters = challenge.parameters
         switch challenge.error {
@@ -874,7 +1008,7 @@ struct DPoPAuthorizerTests {
 
     @Suite("DPoP token requests", .serialized)
     struct DPoPTokenRequestTests {
-        let client = OAuthTokenEndpointClient(urlValidator: OAuthURLValidator())
+        let client = OAuthTokenEndpointClient(urlValidator: OAuthURLPolicy())
         let signer = DPoPProofSigner(configuration: .ephemeral())
 
         @Test("The token request carries a proof for POST to the token endpoint")
@@ -1001,8 +1135,7 @@ struct DPoPAuthorizerTests {
             -> HTTPChallengeResult
         {
             state.withLock { $0.challenges += 1 }
-            let error = DefaultOAuthWWWAuthenticateParser()
-                .parseChallenge(scheme: "DPoP", from: challenge.headers)?.error
+            let error = challenge.dpopChallenge?.error
             let hasNonce = !(challenge.value(forHeader: "DPoP-Nonce") ?? "").isEmpty
             return challenge.statusCode == 401 && error == "use_dpop_nonce" && hasNonce
                 ? .retryWithDPoPNonce : .retry

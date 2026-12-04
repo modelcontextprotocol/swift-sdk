@@ -104,15 +104,9 @@ enum OAuthLoopbackHost {
 
 // MARK: - Token Expiry Skew
 
-/// Clock skew tolerance applied when checking token expiry.
-///
-/// ``OAuthAccessToken/isExpired(at:skew:)`` treats a token as expired
-/// when `date + skew >= expiresAt`, giving the client a safety margin to
-/// refresh tokens before they actually expire on the server.
-public enum OAuthTokenExpirySkew {
-    /// Default clock skew buffer: 30 seconds.
-    public static let defaultSeconds: TimeInterval = 30
-}
+/// Removed in 1.0: `OAuthAccessToken.isExpired(at:skew:)` defaults to a 30-second skew.
+@available(*, unavailable, message: "isExpired(at:skew:) defaults to a 30-second skew")
+public enum OAuthTokenExpirySkew {}
 
 // MARK: - JWT Claim Names
 

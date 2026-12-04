@@ -100,7 +100,7 @@ enum HTTPRedirect {
     /// - a target that is not an `http` or `https` URL with a host (the Fetch
     ///   standard's HTTP-redirect fetch, step 6),
     /// - a target on a loopback or unspecified host
-    ///   (``OAuthURLValidator/isLoopbackOrUnspecifiedHost(_:)``, including
+    ///   (``OAuthURLPolicy/isLoopbackOrUnspecifiedHost(_:)``, including
     ///   non-canonical IPv4 spellings and embedded IPv6 forms) when `source`
     ///   is not itself on one,
     /// - a hop from `https` to `http`, even on a loopback host, which would
@@ -117,8 +117,8 @@ enum HTTPRedirect {
         let sourceComponents = source.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
         let sourceScheme = sourceComponents?.scheme?.lowercased()
         let sourceHost = sourceComponents?.host
-        let sourceIsLoopback = sourceHost.map { OAuthURLValidator.isLoopbackOrUnspecifiedHost($0) } ?? false
-        if OAuthURLValidator.isLoopbackOrUnspecifiedHost(targetHost), !sourceIsLoopback {
+        let sourceIsLoopback = sourceHost.map { OAuthURLPolicy.isLoopbackOrUnspecifiedHost($0) } ?? false
+        if OAuthURLPolicy.isLoopbackOrUnspecifiedHost(targetHost), !sourceIsLoopback {
             return "it goes to a loopback host from a host that is not a loopback host"
         }
         guard scheme == OAuthURLScheme.http else { return nil }
@@ -349,7 +349,7 @@ final class HTTPClientRedirects: HTTPRedirectDeciding {
         if let refusal = HTTPRedirect.refusal(of: proposed.url, from: response.url) {
             logger?.warning(
                 "Redirect not followed: \(refusal)",
-                metadata: ["target": "\(proposed.url.map { OAuthURLValidator.redacted($0) } ?? "none")"])
+                metadata: ["target": "\(proposed.url.map { OAuthURLPolicy.redacted($0) } ?? "none")"])
             return nil
         }
         var (request, isSameOrigin) = HTTPRedirect.request(
@@ -370,7 +370,7 @@ final class HTTPClientRedirects: HTTPRedirectDeciding {
                 logger?.warning(
                     "Redirect not followed: no authorization headers for its target",
                     metadata: [
-                        "target": "\(OAuthURLValidator.redacted(url))",
+                        "target": "\(OAuthURLPolicy.redacted(url))",
                         "error": "\(error.localizedDescription)",
                     ])
             }
