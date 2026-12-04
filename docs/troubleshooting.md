@@ -190,7 +190,9 @@ A sealed `requestState` fails to verify when:
   audience or principal.
 
 For several instances, or across restarts, give every instance the same keys
-with `RequestStateProtection(keys:)`. After a rejection, the client must start
+with `RequestStateProtection(keys:)` (which throws
+`AESGCMRequestStateCodec.KeyError` for an empty list, a key shorter than 32
+bytes, or a duplicate key). After a rejection, the client must start
 the request again without `requestState`. See [server.md](server.md#protecting-requeststate).
 
 ### -32600 Invalid request

@@ -351,17 +351,17 @@ Servers with several instances share keys of at least 32 random bytes:
 %include Examples/Snippets/Server/MultiRoundTrip.swift mrtr-shared-keys
 
 - `keys[0]` seals; every key verifies. To rotate, deploy `[old, new]` on every instance, then `[new, old]`, then `[new]` one time-to-live later.
-- `RequestStateProtection(keys:)` and `AESGCMRequestStateCodec(keys:)` throw -32600 for an empty list, a key shorter than `AESGCMRequestStateCodec.minimumKeyLength` (32 bytes), or a duplicate key.
-- `principal` receives the `Server.HandlerContext`. Derive it from verified authentication, such as the subject of a validated bearer token, never from a header the client sets. State sealed for one principal fails for another. State sealed with a principal fails when none is returned, and the reverse.
+- `RequestStateProtection(keys:)` and `AESGCMRequestStateCodec(keys:)` throw `AESGCMRequestStateCodec.KeyError` (`.noKeys`, `.keyTooShort(index:byteCount:)`, or `.duplicateKey(index:)`) for an empty list, a key shorter than `AESGCMRequestStateCodec.minimumKeyLength` (32 bytes), or a duplicate key.
+- `principal` is a `PrincipalResolver` receiving the `Server.HandlerContext` (and may be `async`, for example to look up a session). Derive it from verified authentication, such as the subject of a validated bearer token, never from a header the client sets. State sealed for one principal fails for another. State sealed with a principal fails when none is returned, and the reverse.
 - Servers that share keys but must not accept each other's state set different `audience` values.
 
 A token is `v1.` followed by base64url(key id ‖ nonce ‖ ciphertext ‖ tag).
 
-To use your own scheme, for example keys from a key service, implement `RequestStateCodec`. `seal` and `unseal` are synchronous, so cache key material. `unseal` throws `InvalidRequestStateError` for a token it did not mint unchanged. The SDK still adds and checks the claims (expiry, binding, audience, principal) inside the payload.
+To use your own scheme, for example keys from a key service or server-side storage, implement `RequestStateCodec`. Both `seal` and `unseal` are `async throws`, so an actor or a key-service client can conform directly. `unseal` throws `InvalidRequestStateError` for a token it did not mint unchanged. The SDK still adds and checks the claims (expiry, binding, audience, principal) inside the payload.
 
 %include Examples/Snippets/Server/MultiRoundTrip.swift mrtr-codec
 
-`requestStateProtection: nil` turns protection off. The state crosses the wire as written and comes back unchecked:
+`requestStateProtection: .unprotected` turns protection off (`isEnabled` is `false`). The state crosses the wire as written and comes back unchecked:
 
 %include Examples/Snippets/Server/MultiRoundTrip.swift mrtr-unprotected
 
@@ -405,7 +405,7 @@ Which tools may run as tasks comes from the `tools/list` handler's output, read 
 
 ### Task managers
 
-A `TaskManager` runs the work and keeps the tasks in a `TaskStore` (`InMemoryTaskStore` by default). Give every `Server` of the process the same manager: a stateful HTTP server creates one per session, and a task outlives the session that created it.
+A `TaskManager` runs the work and keeps the tasks in a `TaskStore` (`InMemoryTaskStore` by default). Give every `Server` of the process the same manager: a stateful HTTP server creates one per session, and a task outlives the session that created it. Custom stores can override `records(owner:startingAt:limit:)` for paged `tasks/list` queries and `update(_:ifUnchangedFrom:)` for atomic conditional updates across concurrent writers; both have default implementations.
 
 %include Examples/Snippets/Server/Tasks.swift tasks-manager
 
@@ -418,7 +418,7 @@ A `TaskManager` runs the work and keeps the tasks in a `TaskStore` (`InMemoryTas
 | `maximumActiveTasksPerPrincipal` | 100 | The same, per principal; only with a principal |
 | `sendsStatusNotifications` | `true` | 2025-11-25: the server that created a task sends `notifications/tasks/status` when its status changes |
 
-Without `principal`, any client that knows a task id can read, answer and cancel the task. Ids carry 128 random bits, and 2025-11-25 clients cannot list tasks. With one, a task is visible only to the principal that created it (-32602, as for an unknown task, to anyone else), and 2025-11-25 clients may list theirs. A caller `principal` returns `nil` for gets no tasks: a `required` tool fails with -32603, any other runs inline, and it sees and lists none. A task is a durable handle, not durable execution: its work runs in this process. After a restart, a stored task that was working has no work behind it.
+Without `principal` (`PrincipalResolver`), any client that knows a task id can read, answer and cancel the task. Ids carry 128 random bits, and 2025-11-25 clients cannot list tasks. With one, a task is visible only to the principal that created it (-32602, as for an unknown task, to anyone else), and 2025-11-25 clients may list theirs. A caller `principal` returns `nil` for gets no tasks: a `required` tool fails with -32603, any other runs inline, and it sees and lists none. A task is a durable handle, not durable execution: its work runs in this process. After a restart, a stored task that was working has no work behind it.
 
 ### Work outside the task
 

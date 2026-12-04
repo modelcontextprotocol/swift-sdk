@@ -178,25 +178,24 @@ func makeClusteredServer(
             keys: [currentKey, previousKey],  // keys[0] seals; every key verifies
             timeToLive: .seconds(300),
             // Never a header the client sets itself, such as X-User-ID.
-            principal: { context in context.httpRequest.flatMap(authenticatedUser) }))
+            principal: PrincipalResolver { context in context.httpRequest.flatMap(authenticatedUser) }))
 }
 // endsnippet
 
 // snippet: mrtr-codec
 /// Keeps the state on the server and gives the client a random handle.
 /// Remove entries after the time-to-live in production.
-final class StoredRequestState: RequestStateCodec, @unchecked Sendable {
-    private let lock = NSLock()
+actor StoredRequestState: RequestStateCodec {
     private var payloads: [String: Data] = [:]
 
-    func seal(_ payload: Data) throws -> String {
+    func seal(_ payload: Data) -> String {
         let handle = UUID().uuidString
-        lock.withLock { payloads[handle] = payload }
+        payloads[handle] = payload
         return handle
     }
 
     func unseal(_ token: String) throws -> Data {
-        guard let payload = lock.withLock({ payloads[token] }) else {
+        guard let payload = payloads[token] else {
             throw InvalidRequestStateError("unknown handle")
         }
         return payload
@@ -217,6 +216,6 @@ func makeServerWithStoredState() -> Server {
 func makeServerWithPlainState() -> Server {
     Server(
         info: .init(name: "pager", version: "1.0.0"), capabilities: .init(tools: .init()),
-        requestStateProtection: nil)
+        requestStateProtection: .unprotected)
 }
 // endsnippet

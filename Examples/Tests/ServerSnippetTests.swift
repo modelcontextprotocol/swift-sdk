@@ -536,7 +536,7 @@ struct ServerSnippetTests {
         #expect(manager.bindsPrincipals)
         let context = Server.HandlerContext(
             requestID: 1, method: CallTool.name, httpRequest: HTTPRequest(method: "POST", headers: ["Authorization": "alice"]))
-        #expect(manager.owner(of: context) == "alice")
+        #expect(await manager.owner(of: context) == "alice")
 
         let jobs = TaskManager()
         let server = Server(info: .init(name: "jobs", version: "1"), capabilities: .init(tools: .init()))

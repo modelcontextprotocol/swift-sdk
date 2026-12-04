@@ -627,8 +627,8 @@ A client that talks to several authorization servers can be tricked into sending
 At 2026-07-28 an input-required result (SEP-2322) may carry `requestState`, which the client echoes on the retry. The client could alter it.
 
 - By default (`requestStateProtection: .ephemeral()`) the server seals the state with AES-256-GCM under a key held by the process, bound to the method, tool, arguments digest and audience, valid for 600 s. Tampered, expired or foreign state fails with -32602 "Invalid or expired requestState"; the reason is logged.
-- With several instances or across restarts, pass shared keys. Bind the state to the user with `principal`.
-- `requestStateProtection: nil` sends the state as written and trusts what clients return. Use it only when the state cannot affect authorization, data access or business logic.
+- With several instances or across restarts, pass shared keys. Bind the state to the user with a `PrincipalResolver` passed to `principal`.
+- `requestStateProtection: .unprotected` sends the state as written and trusts what clients return. Use it only when the state cannot affect authorization, data access or business logic.
 
 %include Examples/Snippets/Protocol/Authorization.swift security-request-state
 

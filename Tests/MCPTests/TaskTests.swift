@@ -915,7 +915,7 @@ struct StatelessTaskServerTests {
             status: .working, createdAt: Date().addingTimeInterval(-60), timeToLive: .milliseconds(1),
             pollInterval: .milliseconds(10))
         await customStore.insert(expired)
-        let customManager = TaskManager(store: customStore) { $0.clientInfo?.name }
+        let customManager = TaskManager(store: customStore, principal: PrincipalResolver { $0.clientInfo?.name })
         let kelvinContext = Server.HandlerContext(
             requestID: 1, method: CallTool.name, clientInfo: .init(name: kelvinOwner, version: "1"))
         let signContext = Server.HandlerContext(
@@ -930,15 +930,15 @@ struct StatelessTaskServerTests {
 
         // Owner isolation in lookup, list, and per-principal capacity.
         let ownerManager = TaskManager(
-            configuration: .init(maximumActiveTasks: 10, maximumActiveTasksPerPrincipal: 1)
-        ) { $0.clientInfo?.name }
+            configuration: .init(maximumActiveTasks: 10, maximumActiveTasksPerPrincipal: 1),
+            principal: PrincipalResolver { $0.clientInfo?.name })
         let createdForKelvin = try #require(
             try await ownerManager.create(
                 context: kelvinContext, method: CallTool.name, protocolVersion: Version.v2026_07_28,
                 requestedTTL: nil, ttl: nil, pollInterval: nil))
         #expect(try await ownerManager.lookup(createdForKelvin.id, context: kelvinContext, generation: .v2) != nil)
         #expect(try await ownerManager.lookup(createdForKelvin.id, context: signContext, generation: .v2) == nil)
-        #expect(try await ownerManager.list(context: signContext, generation: .v2).isEmpty)
+        #expect(try await ownerManager.listPage(context: signContext, generation: .v2, cursor: nil, limit: 10).tasks.isEmpty)
         // Per-principal limit of 1 for kelvinOwner does not block canonically equivalent signOwner.
         let createdForSign = try await ownerManager.create(
             context: signContext, method: CallTool.name, protocolVersion: Version.v2026_07_28,
@@ -1141,7 +1141,8 @@ struct StatelessTaskServerTests {
         }
         #expect(try await server.call("slow")["content"] == [["type": "text", "text": "inline"]])
 
-        let bound = TaskManager(configuration: .init(maximumActiveTasksPerPrincipal: 1)) { _ in "one" }
+        let bound = TaskManager(
+            configuration: .init(maximumActiveTasksPerPrincipal: 1), principal: PrincipalResolver { _ in "one" })
         let other = try await TaskServer(manager: bound)
         defer { Task { await other.stop() } }
         #expect(try await other.call("slow", ["seconds": 30])["resultType"] == "task")
@@ -1170,7 +1171,7 @@ struct StatelessTaskServerTests {
 
     @Test("With a principal, another caller cannot see the task")
     func principal() async throws {
-        let manager = TaskManager { context in context.clientInfo?.name }
+        let manager = TaskManager(principal: PrincipalResolver { context in context.clientInfo?.name })
         let server = try await TaskServer(manager: manager)
         defer { Task { await server.stop() } }
         func meta(_ name: String) -> [String: Value] {
@@ -1669,7 +1670,7 @@ struct HandshakeTaskServerTests {
         #expect(tasks == ["cancel": [:], "requests": ["tools": ["call": [:]]]])
         #expect(plain.initializeResult["capabilities"]?.objectValue?["extensions"] == nil)
 
-        let bound = try await HandshakeTaskServer(manager: TaskManager { _ in "me" })
+        let bound = try await HandshakeTaskServer(manager: TaskManager(principal: PrincipalResolver { _ in "me" }))
         defer { Task { await bound.stop() } }
         #expect(bound.initializeResult["capabilities"]?.objectValue?["tasks"]?.objectValue?["list"] == [:])
 
@@ -1841,7 +1842,8 @@ struct HandshakeTaskServerTests {
         defer { Task { await plain.stop() } }
         #expect(try await plain.errorCode(ListTasks.name) == -32601)
 
-        let server = try await HandshakeTaskServer(manager: TaskManager { context in context.clientInfo?.name })
+        let server = try await HandshakeTaskServer(
+            manager: TaskManager(principal: PrincipalResolver { context in context.clientInfo?.name }))
         defer { Task { await server.stop() } }
         let first = try #require(try await server.create("slow")["taskId"])
         let second = try #require(try await server.create("slow")["taskId"])
@@ -1853,7 +1855,7 @@ struct HandshakeTaskServerTests {
 
     @Test("A tasks/list cursor names only the task with the same code points")
     func listCursorMatchesExactly() async throws {
-        let manager = TaskManager { context in context.clientInfo?.name }
+        let manager = TaskManager(principal: PrincipalResolver { context in context.clientInfo?.name })
         try await manager.store.insert(
             TaskRecord(
                 id: "task-K", owner: "c", protocolVersion: Version.v2025_11_25, method: CallTool.name,
@@ -1976,7 +1978,8 @@ struct HandshakeClientTaskTests {
 
     @Test("Low level: create, read, cancel, list")
     func lowLevel() async throws {
-        let manager = TaskManager(configuration: .init(pollInterval: .milliseconds(10))) { _ in "me" }
+        let manager = TaskManager(
+            configuration: .init(pollInterval: .milliseconds(10)), principal: PrincipalResolver { _ in "me" })
         let (client, server) = try await connectHandshakeClient(
             manager: manager, tasks: .init(minimumPollInterval: .milliseconds(5), augmentation: .whenSupported))
         defer { Task { await client.disconnect(); await server.stop() } }
@@ -2525,6 +2528,64 @@ private actor CountingTaskStore: TaskStore {
     func removeExpired(asOf date: Date) async throws -> [String] { await base.removeExpired(asOf: date) }
 }
 
+/// A minimal custom store implementing only the non-defaulted `TaskStore` requirements,
+/// exercising the protocol's default `records(owner:startingAt:limit:)` and
+/// `update(_:ifUnchangedFrom:)` implementations.
+private actor MinimalTaskStore: TaskStore {
+    private var tasks: [ExactString: TaskRecord] = [:]
+
+    func insert(_ record: TaskRecord) { tasks[ExactString(record.id)] = record }
+    func record(id: String) -> TaskRecord? { tasks[ExactString(id)] }
+    func update(_ record: TaskRecord) {
+        let key = ExactString(record.id)
+        guard tasks[key] != nil else { return }
+        tasks[key] = record
+    }
+    func remove(id: String) { tasks[ExactString(id)] = nil }
+    func records(owner: String?) -> [TaskRecord] {
+        let exactOwner = owner.map(ExactString.init)
+        return tasks.values.filter { $0.owner.map(ExactString.init) == exactOwner }.sorted {
+            ($0.createdAt, $0.id) < ($1.createdAt, $1.id)
+        }
+    }
+    func removeExpired(asOf date: Date) -> [String] {
+        let expired = tasks.values.filter { $0.isExpired(at: date) }.map(\.id)
+        for id in expired { tasks[ExactString(id)] = nil }
+        return expired
+    }
+}
+
+/// Wraps `InMemoryTaskStore` so tests can inject a concurrent write immediately before a
+/// compare-and-swap update and observe conflict handling deterministically.
+private actor HookedTaskStore: TaskStore {
+    private let base = InMemoryTaskStore()
+    private var beforeCAS: (@Sendable (TaskRecord, TaskRecord) async throws -> Void)?
+    private(set) var casConflicts = 0
+
+    func onNextCAS(_ hook: @escaping @Sendable (TaskRecord, TaskRecord) async throws -> Void) {
+        beforeCAS = hook
+    }
+
+    func insert(_ record: TaskRecord) async throws { await base.insert(record) }
+    func record(id: String) async throws -> TaskRecord? { await base.record(id: id) }
+    func update(_ record: TaskRecord) async throws { await base.update(record) }
+    func update(_ record: TaskRecord, ifUnchangedFrom expected: TaskRecord) async throws -> Bool {
+        if let hook = beforeCAS {
+            beforeCAS = nil
+            try await hook(record, expected)
+        }
+        let updated = try await base.update(record, ifUnchangedFrom: expected)
+        if !updated { casConflicts += 1 }
+        return updated
+    }
+    func remove(id: String) async throws { await base.remove(id: id) }
+    func records(owner: String?) async throws -> [TaskRecord] { await base.records(owner: owner) }
+    func records(owner: String?, startingAt cursor: String?, limit: Int) async throws -> [TaskRecord] {
+        try await base.records(owner: owner, startingAt: cursor, limit: limit)
+    }
+    func removeExpired(asOf date: Date) async throws -> [String] { await base.removeExpired(asOf: date) }
+}
+
 /// Starts `server` on a mock transport and completes `initialize` at 2025-11-25.
 private func startHandshake(_ server: Server) async throws -> WireExchange {
     let wire = WireExchange(server: server)
@@ -2865,7 +2926,7 @@ struct TaskLifecycleEdgeTests {
 
     @Test("With a principal hook, a caller it returns nil for gets no tasks and sees none")
     func nilPrincipal() async throws {
-        let manager = TaskManager { context in context.clientInfo?.name }
+        let manager = TaskManager(principal: PrincipalResolver { context in context.clientInfo?.name })
         let server = try await TaskServer(manager: manager)
         defer { Task { await server.stop() } }
         // These requests carry no clientInfo.
@@ -2878,7 +2939,7 @@ struct TaskLifecycleEdgeTests {
         #expect(try await server.errorCode(GetTask.name, ["taskId": "ownerless"]) == -32602)
         #expect(try await server.errorCode(CancelTask.name, ["taskId": "ownerless"]) == -32602)
 
-        let anonymous = TaskManager { _ in nil }
+        let anonymous = TaskManager(principal: PrincipalResolver { _ in nil })
         try await anonymous.store.insert(
             TaskRecord(
                 id: "ownerless", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
@@ -2887,6 +2948,231 @@ struct TaskLifecycleEdgeTests {
         defer { Task { await handshake.stop() } }
         #expect(try await handshake.result(ListTasks.name)["tasks"] == [])
         #expect(try await handshake.errorCode(GetTask.name, ["taskId": "ownerless"]) == -32602)
+    }
+
+    @Test("An async PrincipalResolver isolates tasks across suspending lookups")
+    func asyncPrincipalResolver() async throws {
+        let calls = Counter()
+        let manager = TaskManager(
+            principal: PrincipalResolver { context in
+                await Task.yield()
+                await calls.increment()
+                guard let name = context.clientInfo?.name else { return nil }
+                return "principal:\(name)"
+            })
+        let server = try await TaskServer(manager: manager)
+        defer { Task { await server.stop() } }
+
+        func meta(_ name: String) -> [String: Value] {
+            ["_meta": [MetaKey.clientInfo: ["name": .string(name), "version": "1"]]]
+        }
+        var params = meta("alice")
+        params["name"] = "slow"
+        let id = try #require(try await server.result(CallTool.name, params)["taskId"])
+        let taskID = try #require(id.stringValue)
+        #expect(try await manager.record(id: taskID)?.owner == "principal:alice")
+
+        var get = meta("alice")
+        get["taskId"] = id
+        #expect(try await server.result(GetTask.name, get)["taskId"] == id)
+
+        get = meta("bob")
+        get["taskId"] = id
+        #expect(try await server.errorCode(GetTask.name, get) == -32602)
+        #expect(try await server.errorCode(CancelTask.name, get) == -32602)
+        #expect(await calls.value >= 4)
+    }
+
+    @Test("TaskStore.records(owner:startingAt:limit:) pages across multiple pages and rejects unknown cursors")
+    func taskStorePagination() async throws {
+        func verify(_ store: any TaskStore) async throws {
+            let base = Date()
+            for index in 0..<5 {
+                try await store.insert(
+                    TaskRecord(
+                        id: "t\(index)", owner: "alice", protocolVersion: Version.v2025_11_25,
+                        method: CallTool.name, createdAt: base.addingTimeInterval(Double(index)),
+                        timeToLive: .seconds(600), pollInterval: .milliseconds(10)))
+            }
+            try await store.insert(
+                TaskRecord(
+                    id: "bob-0", owner: "bob", protocolVersion: Version.v2025_11_25,
+                    method: CallTool.name, createdAt: base.addingTimeInterval(0.5),
+                    timeToLive: .seconds(600), pollInterval: .milliseconds(10)))
+
+            #expect(try await store.records(owner: "alice", startingAt: nil, limit: 2).map(\.id) == ["t0", "t1"])
+            #expect(try await store.records(owner: "alice", startingAt: "t2", limit: 2).map(\.id) == ["t2", "t3"])
+            #expect(try await store.records(owner: "alice", startingAt: "t4", limit: 2).map(\.id) == ["t4"])
+            #expect(try await store.records(owner: "alice", startingAt: "t1", limit: 0).isEmpty)
+
+            for badCursor in ["unknown", "bob-0"] {
+                await #expect {
+                    _ = try await store.records(owner: "alice", startingAt: badCursor, limit: 2)
+                } throws: { error in
+                    (error as? MCPError)?.code == -32602
+                }
+            }
+
+            // Interleave an expired task and another generation to exercise TaskManager.listPage paging.
+            try await store.insert(
+                TaskRecord(
+                    id: "expired-1", owner: "alice", protocolVersion: Version.v2025_11_25,
+                    method: CallTool.name, createdAt: base.addingTimeInterval(-60),
+                    timeToLive: .milliseconds(1), pollInterval: .milliseconds(10)))
+            try await store.insert(
+                TaskRecord(
+                    id: "v2-1", owner: "alice", protocolVersion: Version.v2026_07_28,
+                    method: CallTool.name, createdAt: base.addingTimeInterval(2.5),
+                    timeToLive: .seconds(600), pollInterval: .milliseconds(10)))
+
+            let manager = TaskManager(store: store, principal: PrincipalResolver { $0.clientInfo?.name })
+            let alice = Server.HandlerContext(
+                requestID: 1, method: ListTasks.name, clientInfo: .init(name: "alice", version: "1"))
+
+            let page1 = try await manager.listPage(context: alice, generation: .v1, cursor: nil, limit: 2)
+            #expect(page1.tasks.map(\.id) == ["t0", "t1"])
+            #expect(page1.nextCursor == "t2")
+
+            let page2 = try await manager.listPage(context: alice, generation: .v1, cursor: page1.nextCursor, limit: 2)
+            #expect(page2.tasks.map(\.id) == ["t2", "t3"])
+            #expect(page2.nextCursor == "t4")
+
+            let page3 = try await manager.listPage(context: alice, generation: .v1, cursor: page2.nextCursor, limit: 2)
+            #expect(page3.tasks.map(\.id) == ["t4"])
+            #expect(page3.nextCursor == nil)
+
+            for badCursor in ["unknown", "bob-0", "expired-1", "v2-1"] {
+                await #expect {
+                    _ = try await manager.listPage(context: alice, generation: .v1, cursor: badCursor, limit: 2)
+                } throws: { error in
+                    (error as? MCPError)?.code == -32602
+                }
+            }
+        }
+
+        try await verify(InMemoryTaskStore())
+        try await verify(MinimalTaskStore())
+    }
+
+    @Test("Shared store: cancel from another manager wins over a racing finish")
+    func sharedStoreCancelWinsOverFinish() async throws {
+        let store = HookedTaskStore()
+        let manager1 = TaskManager(store: store)
+        let manager2 = TaskManager(store: store)
+        let context = Server.HandlerContext(requestID: 1, method: CallTool.name)
+        let record = try #require(
+            try await manager1.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        let (observed, emitObserved) = AsyncStream<TaskRecord>.makeStream()
+        let observerToken = await manager1.addObserver { updated in
+            if updated.id == record.id && updated.status.isTerminal {
+                emitObserved.yield(updated)
+            }
+        }
+        defer { Task { await manager1.removeObserver(observerToken) } }
+
+        let taskContext = TaskContext(taskID: record.id, handlerContext: context, manager: manager1, bridge: nil)
+        await manager1.start(record.id, { _ in
+            for await _ in gate { break }
+            return CallTool.Result(content: [.text("late result")])
+        }, context: taskContext)
+
+        let cancelled = try await manager2.cancel(id: record.id)
+        #expect(cancelled?.status == .cancelled)
+
+        release.yield()
+        release.finish()
+
+        var finalOnManager1: TaskRecord?
+        for await terminal in observed {
+            finalOnManager1 = terminal
+            break
+        }
+        #expect(finalOnManager1?.status == .cancelled)
+        #expect(finalOnManager1?.result == nil)
+        #expect(await store.casConflicts == 1)
+
+        let stored = try await store.record(id: record.id)
+        #expect(stored?.status == .cancelled)
+        #expect(stored?.result == nil)
+        #expect(try await manager1.record(id: record.id)?.status == .cancelled)
+        #expect(try await manager2.record(id: record.id)?.status == .cancelled)
+    }
+
+    @Test("Shared store: completion right before cancel CAS preserves completed status and result")
+    func sharedStoreCompleteWinsOverCancel() async throws {
+        let store = HookedTaskStore()
+        let manager1 = TaskManager(store: store)
+        let manager2 = TaskManager(store: store)
+        let context = Server.HandlerContext(requestID: 1, method: CallTool.name)
+        let record = try #require(
+            try await manager1.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+
+        let toolResult = CallTool.Result(content: [.text("done")])
+        let expectedResult = try Value(encoding: toolResult)
+
+        await store.onNextCAS { _, _ in
+            try await manager1.complete(id: record.id, with: toolResult)
+        }
+
+        let cancelled = try await manager2.cancel(id: record.id)
+        #expect(cancelled?.status == .completed)
+        #expect(cancelled?.result == expectedResult)
+        #expect(await store.casConflicts == 1)
+
+        let stored = try await store.record(id: record.id)
+        #expect(stored?.status == .completed)
+        #expect(stored?.result == expectedResult)
+        #expect(try await manager1.record(id: record.id)?.status == .completed)
+        #expect(try await manager2.record(id: record.id)?.status == .completed)
+    }
+
+    @Test("Shared store: non-terminal statusMessage conflict retries once and preserves cancel and complete")
+    func sharedStoreNonTerminalConflictRetries() async throws {
+        let store = HookedTaskStore()
+        let manager1 = TaskManager(store: store)
+        let manager2 = TaskManager(store: store)
+        let context = Server.HandlerContext(requestID: 1, method: CallTool.name)
+
+        let toCancel = try #require(
+            try await manager1.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        await store.onNextCAS { _, _ in
+            await manager1.setStatusMessage(toCancel.id, "halfway done")
+        }
+        let cancelled = try await manager2.cancel(id: toCancel.id)
+        #expect(cancelled?.status == .cancelled)
+        #expect(cancelled?.statusMessage == "halfway done")
+        #expect(await store.casConflicts == 1)
+        let storedCancelled = try await store.record(id: toCancel.id)
+        #expect(storedCancelled?.status == .cancelled)
+        #expect(storedCancelled?.statusMessage == "halfway done")
+
+        let toComplete = try #require(
+            try await manager1.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let toolResult = CallTool.Result(content: [.text("finished")])
+        let expectedResult = try Value(encoding: toolResult)
+        await store.onNextCAS { _, expected in
+            var updated = expected
+            updated.statusMessage = "almost done"
+            updated.lastUpdatedAt = Date()
+            try await store.update(updated)
+        }
+        try await manager1.complete(id: toComplete.id, with: toolResult)
+        #expect(await store.casConflicts == 2)
+        let storedCompleted = try await store.record(id: toComplete.id)
+        #expect(storedCompleted?.status == .completed)
+        #expect(storedCompleted?.statusMessage == "almost done")
+        #expect(storedCompleted?.result == expectedResult)
+        #expect(try await manager2.record(id: toComplete.id)?.result == expectedResult)
     }
 }
 

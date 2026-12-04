@@ -8,7 +8,7 @@ import Testing
 /// A server with a `confirm` tool that asks for a confirmation, a `rounds`
 /// tool that asks twice, and a `prompt` prompt that asks for a topic.
 private func makeRoundTripServer(
-    protection: RequestStateProtection? = .ephemeral(),
+    protection: RequestStateProtection = .ephemeral(),
     calls: Counter = Counter()
 ) async -> Server {
     let server = Server(
@@ -232,14 +232,41 @@ struct RequestStateTests {
         #expect(throws: InvalidRequestStateError.self) { try retired.unseal(token) }
         #expect(try old.unseal(try AESGCMRequestStateCodec(keys: [key, other]).seal(Data("y".utf8))) == Data("y".utf8))
 
-        #expect(throws: MCPError.self) { try AESGCMRequestStateCodec(keys: []) }
-        #expect(throws: MCPError.self) { try AESGCMRequestStateCodec(keys: [Data(count: 16)]) }
-        #expect(throws: MCPError.self) { try AESGCMRequestStateCodec(keys: [key, key]) }
+        #expect(throws: AESGCMRequestStateCodec.KeyError.noKeys) { try AESGCMRequestStateCodec(keys: []) }
+        #expect(throws: AESGCMRequestStateCodec.KeyError.keyTooShort(index: 0, byteCount: 16)) {
+            try AESGCMRequestStateCodec(keys: [Data(count: 16)])
+        }
+        #expect(throws: AESGCMRequestStateCodec.KeyError.duplicateKey(index: 1)) {
+            try AESGCMRequestStateCodec(keys: [key, key])
+        }
+    }
+
+    @Test("Invalid key lists throw exact AESGCMRequestStateCodec.KeyError cases")
+    func testKeyErrors() {
+        #expect(throws: AESGCMRequestStateCodec.KeyError.noKeys) {
+            _ = try AESGCMRequestStateCodec(keys: [])
+        }
+        #expect(throws: AESGCMRequestStateCodec.KeyError.keyTooShort(index: 1, byteCount: 16)) {
+            _ = try AESGCMRequestStateCodec(keys: [key, Data(count: 16)])
+        }
+        #expect(throws: AESGCMRequestStateCodec.KeyError.duplicateKey(index: 1)) {
+            _ = try AESGCMRequestStateCodec(keys: [key, key])
+        }
+
+        #expect(throws: AESGCMRequestStateCodec.KeyError.noKeys) {
+            _ = try RequestStateProtection(keys: [])
+        }
+        #expect(throws: AESGCMRequestStateCodec.KeyError.keyTooShort(index: 1, byteCount: 16)) {
+            _ = try RequestStateProtection(keys: [key, Data(count: 16)])
+        }
+        #expect(throws: AESGCMRequestStateCodec.KeyError.duplicateKey(index: 1)) {
+            _ = try RequestStateProtection(keys: [key, key])
+        }
     }
 
     @Test("Sealed state is bound to the request, the time window, the audience and the principal")
-    func testBindings() throws {
-        let principal: @Sendable (Server.HandlerContext) -> String? = { $0.clientInfo?.name }
+    func testBindings() async throws {
+        let principal = PrincipalResolver { $0.clientInfo?.name }
         let protection = try RequestStateProtection(keys: [key], timeToLive: .seconds(60), principal: principal)
         let boundary = RequestStateBoundary(protection: protection, audience: "srv")
         let alice = Server.HandlerContext(
@@ -251,79 +278,132 @@ struct RequestStateTests {
         }
         let binding = bound("t", ["a": 1, "b": "x"])
         let now = Date()
-        let token = try boundary.seal("state", method: CallTool.name, binding: binding(), context: alice, now: now)
+        let token = try await boundary.seal("state", method: CallTool.name, binding: binding(), context: alice, now: now)
 
-        #expect(try boundary.unseal(token, method: CallTool.name, binding: binding, context: alice, now: now).state == "state")
+        #expect(
+            try await boundary.unseal(token, method: CallTool.name, binding: binding, context: alice, now: now).state
+                == "state")
         // Argument order does not matter.
         #expect(
-            try boundary.unseal(token, method: CallTool.name, binding: bound("t", ["b": "x", "a": 1]), context: alice, now: now)
-                .state == "state")
+            try await boundary.unseal(
+                token, method: CallTool.name, binding: bound("t", ["b": "x", "a": 1]), context: alice, now: now
+            ).state == "state")
 
-        func reason(_ body: () throws -> RequestStateBoundary.Verified) -> String? {
+        func reason(_ body: () async throws -> RequestStateBoundary.Verified) async -> String? {
             do {
-                _ = try body()
+                _ = try await body()
                 return nil
             } catch {
                 return (error as? InvalidRequestStateError)?.reason
             }
         }
-        #expect(reason { try boundary.unseal(token, method: GetPrompt.name, binding: binding, context: alice, now: now) } == "request binding")
-        #expect(reason { try boundary.unseal(token, method: CallTool.name, binding: bound("u", ["a": 1, "b": "x"]), context: alice, now: now) } == "request binding")
-        #expect(reason { try boundary.unseal(token, method: CallTool.name, binding: bound("t", ["a": 2, "b": "x"]), context: alice, now: now) } == "request binding")
-        #expect(reason { try boundary.unseal(token, method: CallTool.name, binding: binding, context: alice, now: now + 61) } == "expired")
-        #expect(reason { try boundary.unseal(token, method: CallTool.name, binding: binding, context: alice, now: now - 120) } == "issued in the future")
-        #expect(reason { try boundary.unseal(token, method: CallTool.name, binding: binding, context: bob, now: now) } == "principal")
+        #expect(
+            await reason { try await boundary.unseal(token, method: GetPrompt.name, binding: binding, context: alice, now: now) }
+                == "request binding")
+        #expect(
+            await reason {
+                try await boundary.unseal(
+                    token, method: CallTool.name, binding: bound("u", ["a": 1, "b": "x"]), context: alice, now: now)
+            } == "request binding")
+        #expect(
+            await reason {
+                try await boundary.unseal(
+                    token, method: CallTool.name, binding: bound("t", ["a": 2, "b": "x"]), context: alice, now: now)
+            } == "request binding")
+        #expect(
+            await reason { try await boundary.unseal(token, method: CallTool.name, binding: binding, context: alice, now: now + 61) }
+                == "expired")
+        #expect(
+            await reason { try await boundary.unseal(token, method: CallTool.name, binding: binding, context: alice, now: now - 120) }
+                == "issued in the future")
+        #expect(
+            await reason { try await boundary.unseal(token, method: CallTool.name, binding: binding, context: bob, now: now) }
+                == "principal")
         let elsewhere = RequestStateBoundary(protection: protection, audience: "other")
-        #expect(reason { try elsewhere.unseal(token, method: CallTool.name, binding: binding, context: alice, now: now) } == "audience")
+        #expect(
+            await reason { try await elsewhere.unseal(token, method: CallTool.name, binding: binding, context: alice, now: now) }
+                == "audience")
     }
 
     @Test("Sealed state is bound to the method, target, and audience by their code points")
-    func testBindingsMatchExactly() throws {
+    func testBindingsMatchExactly() async throws {
         let protection = try RequestStateProtection(keys: [key])
         // "Kelvin" and "\u{212A}elvin" (KELVIN SIGN): equal as Swift strings,
         // different names on the wire.
         let (name, sign) = ("Kelvin", "\u{212A}elvin")
         let boundary = RequestStateBoundary(protection: protection, audience: name)
         let binding = RequestStateBoundary.binding(target: name, arguments: [:])
-        let token = try boundary.seal("state", method: "\(name)/run", binding: binding, context: nil)
-        #expect(try boundary.unseal(token, method: "\(name)/run", binding: { binding }, context: nil).state == "state")
+        let token = try await boundary.seal("state", method: "\(name)/run", binding: binding, context: nil)
+        #expect(try await boundary.unseal(token, method: "\(name)/run", binding: { binding }, context: nil).state == "state")
 
-        func reason(_ body: () throws -> RequestStateBoundary.Verified) -> String? {
+        func reason(_ body: () async throws -> RequestStateBoundary.Verified) async -> String? {
             do {
-                _ = try body()
+                _ = try await body()
                 return nil
             } catch {
                 return (error as? InvalidRequestStateError)?.reason
             }
         }
-        #expect(reason { try boundary.unseal(token, method: "\(sign)/run", binding: { binding }, context: nil) } == "request binding")
+        #expect(
+            await reason { try await boundary.unseal(token, method: "\(sign)/run", binding: { binding }, context: nil) }
+                == "request binding")
         let other = RequestStateBoundary.binding(target: sign, arguments: [:])
-        #expect(reason { try boundary.unseal(token, method: "\(name)/run", binding: { other }, context: nil) } == "request binding")
+        #expect(
+            await reason { try await boundary.unseal(token, method: "\(name)/run", binding: { other }, context: nil) }
+                == "request binding")
         let otherAudience = RequestStateBoundary(protection: protection, audience: sign)
-        #expect(reason { try otherAudience.unseal(token, method: "\(name)/run", binding: { binding }, context: nil) } == "audience")
+        #expect(
+            await reason { try await otherAudience.unseal(token, method: "\(name)/run", binding: { binding }, context: nil) }
+                == "audience")
     }
 
     @Test("Each token has its own id and expiry; the binding is computed only for an authentic token")
-    func testTokenIDs() throws {
+    func testTokenIDs() async throws {
         let boundary = RequestStateBoundary(protection: try RequestStateProtection(keys: [key]), audience: "srv")
         let binding = RequestStateBoundary.binding(target: "t", arguments: [:])
-        let first = try boundary.unseal(
-            try boundary.seal("s", method: CallTool.name, binding: binding, context: nil), method: CallTool.name,
+        let first = try await boundary.unseal(
+            try await boundary.seal("s", method: CallTool.name, binding: binding, context: nil), method: CallTool.name,
             binding: { binding }, context: nil)
-        let second = try boundary.unseal(
-            try boundary.seal("s", method: CallTool.name, binding: binding, context: nil), method: CallTool.name,
+        let second = try await boundary.unseal(
+            try await boundary.seal("s", method: CallTool.name, binding: binding, context: nil), method: CallTool.name,
             binding: { binding }, context: nil)
         #expect(first.tokenID != second.tokenID)
         #expect(first.expiry.timeIntervalSinceNow > 590)
 
         var computed = 0
-        #expect(throws: InvalidRequestStateError.self) {
-            try boundary.unseal("v1.garbage", method: CallTool.name, binding: {
+        do {
+            _ = try await boundary.unseal("v1.garbage", method: CallTool.name, binding: {
                 computed += 1
                 return binding
             }, context: nil)
-        }
+            Issue.record("Expected InvalidRequestStateError")
+        } catch is InvalidRequestStateError {}
         #expect(computed == 0)
+    }
+
+    @Test("An async PrincipalResolver binds state across suspending lookups")
+    func testAsyncPrincipalResolver() async throws {
+        let calls = Counter()
+        let resolver = PrincipalResolver { context in
+            await Task.yield()
+            await calls.increment()
+            guard let name = context.clientInfo?.name else { return nil }
+            return "tenant:\(name)"
+        }
+        let protection = try RequestStateProtection(keys: [key], principal: resolver)
+        let boundary = RequestStateBoundary(protection: protection, audience: "srv")
+        let binding = RequestStateBoundary.binding(target: "t", arguments: [:])
+        let alice = Server.HandlerContext(
+            requestID: 1, method: CallTool.name, clientInfo: .init(name: "alice", version: "1"))
+        let bob = Server.HandlerContext(
+            requestID: 2, method: CallTool.name, clientInfo: .init(name: "bob", version: "1"))
+
+        let token = try await boundary.seal("state", method: CallTool.name, binding: binding, context: alice)
+        #expect(try await boundary.unseal(token, method: CallTool.name, binding: { binding }, context: alice).state == "state")
+        await #expect(throws: InvalidRequestStateError("principal")) {
+            _ = try await boundary.unseal(token, method: CallTool.name, binding: { binding }, context: bob)
+        }
+        #expect(await calls.value == 3)
     }
 }
 
@@ -398,13 +478,107 @@ struct MultiRoundTripTests {
 
     @Test("Without protection the state crosses the wire as written")
     func testUnprotectedState() async throws {
-        let server = await makeRoundTripServer(protection: nil)
+        #expect(!RequestStateProtection.unprotected.isEnabled)
+        #expect(RequestStateProtection.ephemeral().isEnabled)
+
+        let server = await makeRoundTripServer(protection: .unprotected)
         let client = try await connect(server, multiRoundTrip: .init(isEnabled: false))
         defer { Task { await client.disconnect(); await server.stop() } }
         let result = try await client.send(CallTool.request(.init(name: "confirm"))).value
         #expect(
             result.inputRequirement
                 == .requests(["confirm": .elicitation(message: "Proceed?")], requestState: "pending:confirm"))
+
+        let answer: [String: InputResponse] = ["confirm": .elicitation(.init(action: .accept))]
+        let echoed = try await client.send(
+            CallTool.request(.init(name: "confirm", inputResponses: answer, requestState: "pending:confirm"))
+        ).value
+        #expect(text(echoed) == "accept pending:confirm")
+
+        let custom = try await client.send(
+            CallTool.request(.init(name: "confirm", inputResponses: answer, requestState: "plain-text"))
+        ).value
+        #expect(text(custom) == "accept plain-text")
+    }
+
+    @Test("An async RequestStateCodec seals and unseals end-to-end through Server")
+    func testAsyncRequestStateCodec() async throws {
+        let codec = try AsyncRequestStateCodec(key: Data(repeating: 11, count: 32))
+        let protection = RequestStateProtection(codec: codec)
+        #expect(protection.isEnabled)
+        let server = await makeRoundTripServer(protection: protection)
+        let client = try await connect(server, multiRoundTrip: .init(isEnabled: false))
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        let first = try await client.send(CallTool.request(.init(name: "confirm"))).value
+        guard case .requests(_, requestState: let sealedState)? = first.inputRequirement else {
+            Issue.record("Expected .requests inputRequirement, got \(String(describing: first.inputRequirement))")
+            return
+        }
+        let sealed = try #require(sealedState)
+        #expect(sealed.hasPrefix("async.v1.") && !sealed.contains("pending"))
+        #expect(await codec.sealCalls.value == 1)
+
+        let answer: [String: InputResponse] = ["confirm": .elicitation(.init(action: .accept))]
+        let second = try await client.send(
+            CallTool.request(.init(name: "confirm", inputResponses: answer, requestState: sealed))
+        ).value
+        #expect(text(second) == "accept pending:confirm")
+        #expect(await codec.unsealCalls.value == 1)
+
+        await #expect(throws: MCPError.invalidParams("Invalid or expired requestState")) {
+            _ = try await client.send(
+                CallTool.request(.init(name: "confirm", inputResponses: answer, requestState: "forged"))
+            ).value
+        }
+        #expect(await codec.unsealCalls.value == 2)
+    }
+
+    @Test("An async PrincipalResolver in RequestStateProtection binds state across requests on Server")
+    func testAsyncPrincipalResolverEndToEnd() async throws {
+        let calls = Counter()
+        let resolver = PrincipalResolver { context in
+            await Task.yield()
+            await calls.increment()
+            return context.clientInfo?.name
+        }
+        let protection = try RequestStateProtection(keys: [Data(repeating: 13, count: 32)], principal: resolver)
+        let server = await makeRoundTripServer(protection: protection)
+        let wire = WireExchange(server: server)
+        try await wire.start()
+        defer { Task { await wire.stop() } }
+
+        func call(
+            id: Int, caller: String, requestState: String? = nil,
+            inputResponses: [String: Value]? = nil
+        ) async throws -> Value {
+            var params: [String: Value] = [
+                "name": "confirm",
+                "_meta": [
+                    MetaKey.protocolVersion: .string(Version.v2026_07_28),
+                    MetaKey.clientCapabilities: ["elicitation": [:]],
+                    MetaKey.clientInfo: ["name": .string(caller), "version": "1"],
+                ],
+            ]
+            if let requestState { params["requestState"] = .string(requestState) }
+            if let inputResponses { params["inputResponses"] = .object(inputResponses) }
+            let message: Value = ["jsonrpc": "2.0", "id": .int(id), "method": .string(CallTool.name), "params": .object(params)]
+            let encoded = String(decoding: try JSONEncoder().encode(message), as: UTF8.self)
+            return try #require(try await wire.send(encoded).first)
+        }
+
+        let first = try await call(id: 1, caller: "alice")
+        let sealed = try #require(first.objectValue?["result"]?.objectValue?["requestState"]?.stringValue)
+
+        let answer: [String: Value] = ["confirm": ["action": "accept"]]
+        let wrongCaller = try await call(id: 2, caller: "bob", requestState: sealed, inputResponses: answer)
+        #expect(wrongCaller.objectValue?["error"]?.objectValue?["code"] == -32602)
+
+        let sameCaller = try await call(id: 3, caller: "alice", requestState: sealed, inputResponses: answer)
+        #expect(
+            sameCaller.objectValue?["result"]?.objectValue?["content"]
+                == [["type": "text", "text": "accept pending:confirm"]])
+        #expect(await calls.value == 3)
     }
 
     @Test("Input requests the client cannot fulfill fail with -32021")
@@ -983,6 +1157,31 @@ struct MultiRoundTripTests {
         let batch = try await next()
         #expect(batch.arrayValue?.first?.objectValue?["id"] == 2)
         #expect(batch.arrayValue?.first?.objectValue?["result"] != nil)
+    }
+}
+
+private struct AsyncRequestStateCodec: RequestStateCodec {
+    let inner: AESGCMRequestStateCodec
+    let sealCalls = Counter()
+    let unsealCalls = Counter()
+
+    init(key: Data) throws {
+        self.inner = try AESGCMRequestStateCodec(keys: [key])
+    }
+
+    func seal(_ payload: Data) async throws -> String {
+        await Task.yield()
+        await sealCalls.increment()
+        return "async." + (try inner.seal(payload))
+    }
+
+    func unseal(_ token: String) async throws -> Data {
+        await Task.yield()
+        await unsealCalls.increment()
+        guard token.hasPrefix("async.") else {
+            throw InvalidRequestStateError("missing prefix")
+        }
+        return try inner.unseal(String(token.dropFirst("async.".count)))
     }
 }
 

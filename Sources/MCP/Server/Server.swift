@@ -532,9 +532,9 @@ public actor Server {
     ///   - requestStateProtection: How the `requestState` of input-required
     ///     results is protected at 2026-07-28 (SEP-2322). The default uses a
     ///     key held only by this process; servers with several instances pass
-    ///     shared keys. `nil` sends the state as the handler wrote it and
-    ///     trusts what clients echo: use it only when the state cannot affect
-    ///     authorization, resource access or business logic.
+    ///     shared keys. Pass ``RequestStateProtection/unprotected`` to disable
+    ///     protection only when the state cannot affect authorization, resource
+    ///     access, or business logic.
     ///   - admissionCheck: An optional check that runs before requests not
     ///     covered by an initialized session. See ``AdmissionCheck``.
     public init(
@@ -542,7 +542,7 @@ public actor Server {
         instructions: String? = nil,
         capabilities: Server.Capabilities = .init(),
         configuration: Configuration = .default,
-        requestStateProtection: RequestStateProtection? = .ephemeral(),
+        requestStateProtection: RequestStateProtection = .ephemeral(),
         admissionCheck: AdmissionCheck? = nil
     ) {
         self.info = info
@@ -550,9 +550,12 @@ public actor Server {
         self.configuration = configuration
         self.instructions = instructions
         self.admissionCheck = admissionCheck
-        self.requestStateBoundary = requestStateProtection.map {
-            RequestStateBoundary(protection: $0, audience: $0.audience ?? info.name)
-        }
+        self.requestStateBoundary =
+            requestStateProtection.isEnabled
+            ? RequestStateBoundary(
+                protection: requestStateProtection,
+                audience: requestStateProtection.audience ?? info.name)
+            : nil
     }
 
     /// Replaced by ``init(info:instructions:capabilities:configuration:requestStateProtection:admissionCheck:)``.
@@ -1255,16 +1258,8 @@ public actor Server {
         guard generation == .v1, manager.bindsPrincipals else {
             throw MCPError.methodNotFound("\(ListTasks.name) is not available")
         }
-        let tasks = try await manager.list(context: context, generation: .v1)
-        var start = 0
-        if let cursor = params.cursor {
-            guard let index = tasks.firstIndex(where: { $0.id.isExactly(cursor) }) else {
-                throw MCPError.invalidParams("Invalid cursor")
-            }
-            start = index
-        }
-        let page = tasks[start...].prefix(Self.taskPageSize)
-        let next = start + page.count < tasks.count ? tasks[start + page.count].id : nil
+        let (page, next) = try await manager.listPage(
+            context: context, generation: .v1, cursor: params.cursor, limit: Self.taskPageSize)
         return ListTasks.Result(tasks: page.map { $0.snapshot(detailed: false) }, nextCursor: next)
     }
 
@@ -1494,7 +1489,7 @@ public actor Server {
         if context.isStateless {
             if let token = params.requestState, let boundary = requestStateBoundary {
                 do {
-                    let verified = try boundary.unseal(
+                    let verified = try await boundary.unseal(
                         token, method: M.name, binding: binding, context: context)
                     if let consume = boundary.protection.consume {
                         let fresh: Bool
@@ -1549,7 +1544,7 @@ public actor Server {
                 try Self.checkInputRequests(
                     asking.inputRequests ?? [:], method: M.name, declared: context.clientCapabilities)
                 if let state = asking.requestState, let boundary = requestStateBoundary {
-                    asking.requestState = try boundary.seal(
+                    asking.requestState = try await boundary.seal(
                         state, method: M.name, binding: binding(), context: context)
                 }
                 return asking as! M.Result

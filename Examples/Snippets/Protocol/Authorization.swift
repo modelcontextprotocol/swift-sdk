@@ -215,7 +215,7 @@ func serverWithSharedRequestStateKey(key: Data) throws -> Server {
         info: .init(name: "example", version: "1.0.0"),
         requestStateProtection: try RequestStateProtection(
             keys: [key],  // at least 32 random bytes, shared by every instance
-            principal: { context in  // bind state to the authenticated user
+            principal: PrincipalResolver { context in  // bind state to the authenticated user
                 context.httpRequest?.value(forHeader: "Authorization")
                     .flatMap { verifyToken(String($0.dropFirst("Bearer ".count)))?.subject }
             }))

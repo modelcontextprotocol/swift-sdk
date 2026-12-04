@@ -43,11 +43,11 @@ func makeTaskManager(authenticatedUser: @escaping @Sendable (HTTPRequest) -> Str
             maximumTimeToLive: .seconds(3600),  // a longer requested ttl is shortened
             pollInterval: .seconds(2),
             maximumActiveTasks: 200,
-            maximumActiveTasksPerPrincipal: 10)
-    ) { context in
-        // Never a header the client sets itself, such as X-User-ID.
-        context.httpRequest.flatMap(authenticatedUser)
-    }
+            maximumActiveTasksPerPrincipal: 10),
+        principal: PrincipalResolver { context in
+            // Never a header the client sets itself, such as X-User-ID.
+            context.httpRequest.flatMap(authenticatedUser)
+        })
 }
 // endsnippet
 
