@@ -300,6 +300,10 @@ extension Client {
             self.acceptsYAML11Frontmatter = acceptsYAML11Frontmatter
             self.enforcesLimits = enforcesLimits
         }
+
+        /// The default skill-loading options: dynamic skills disallowed,
+        /// strict YAML 1.2 frontmatter, and size and file-count limits enforced.
+        public static let `default` = SkillLoadingOptions()
     }
 
     private func requireSkills(_ method: String) throws -> SkillsExtensionSettings {

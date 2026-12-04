@@ -27,6 +27,18 @@ public struct UIExtensionSettings: Hashable, Codable, Sendable {
         self.mimeTypes = mimeTypes
     }
 
+    /// MCP Apps extension settings supporting the specification's HTML views
+    /// (``UIResource/mimeType``).
+    public static let enabled = UIExtensionSettings()
+
+    /// Creates MCP Apps extension settings for the given view MIME types.
+    ///
+    /// - Parameter mimeTypes: The content types of views the host renders.
+    /// - Returns: Settings declaring the MCP Apps extension with `mimeTypes`.
+    public static func enabled(mimeTypes: [String]) -> UIExtensionSettings {
+        UIExtensionSettings(mimeTypes: mimeTypes)
+    }
+
     /// Creates settings from a capabilities `extensions` dictionary, or returns
     /// `nil` when it does not declare the extension with an object.
     ///
@@ -255,7 +267,35 @@ public struct UIResourceMetadata: Hashable, Codable, Sendable {
     /// The browser features that a view asks for. On the wire, each feature
     /// is a key with an empty object. Decoding also accepts `true`; other
     /// values do not ask.
-    public struct Permissions: Hashable, Codable, Sendable {
+    public struct Permissions: Hashable, Codable, Sendable, ExpressibleByArrayLiteral {
+        /// A single browser permission descriptor used to construct
+        /// ``UIResourceMetadata/Permissions`` from an array or array literal.
+        ///
+        /// Open type: new static members can appear in minor releases.
+        public struct Permission: Hashable, Sendable {
+            fileprivate enum Storage: Hashable, Sendable {
+                case camera
+                case microphone
+                case geolocation
+                case clipboardWrite
+            }
+
+            fileprivate let storage: Storage
+
+            private init(_ storage: Storage) {
+                self.storage = storage
+            }
+
+            /// Requests camera access (`camera`).
+            public static let camera = Permission(.camera)
+            /// Requests microphone access (`microphone`).
+            public static let microphone = Permission(.microphone)
+            /// Requests location access (`geolocation`).
+            public static let geolocation = Permission(.geolocation)
+            /// Requests clipboard write access (`clipboard-write`).
+            public static let clipboardWrite = Permission(.clipboardWrite)
+        }
+
         /// The camera: Permissions Policy `camera`.
         public var camera: Bool
         /// The microphone: Permissions Policy `microphone`.
@@ -264,6 +304,14 @@ public struct UIResourceMetadata: Hashable, Codable, Sendable {
         public var geolocation: Bool
         /// Writing to the clipboard: Permissions Policy `clipboard-write`.
         public var clipboardWrite: Bool
+
+        /// Creates permissions with no browser features requested.
+        public init() {
+            self.camera = false
+            self.microphone = false
+            self.geolocation = false
+            self.clipboardWrite = false
+        }
 
         /// Creates the features of a view.
         ///
@@ -278,6 +326,28 @@ public struct UIResourceMetadata: Hashable, Codable, Sendable {
             self.microphone = microphone
             self.geolocation = geolocation
             self.clipboardWrite = clipboardWrite
+        }
+
+        /// Creates permissions from an array of permission descriptors.
+        ///
+        /// - Parameter permissions: The browser features to request.
+        public init(_ permissions: [Permission]) {
+            self.init()
+            for permission in permissions {
+                switch permission.storage {
+                case .camera: camera = true
+                case .microphone: microphone = true
+                case .geolocation: geolocation = true
+                case .clipboardWrite: clipboardWrite = true
+                }
+            }
+        }
+
+        /// Creates permissions from an array literal of permission descriptors.
+        ///
+        /// - Parameter elements: The browser features to request.
+        public init(arrayLiteral elements: Permission...) {
+            self.init(elements)
         }
 
         /// The Permissions Policy features of the requested permissions, for

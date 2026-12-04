@@ -50,6 +50,13 @@ public struct Tool: Hashable, Codable, Sendable {
         public init(taskSupport: TaskSupport? = nil) {
             self.taskSupport = taskSupport
         }
+
+        /// The tool never runs as a task (``TaskSupport/forbidden``).
+        public static let taskForbidden = Execution(taskSupport: .forbidden)
+        /// The tool may run as a task (``TaskSupport/optional``).
+        public static let taskOptional = Execution(taskSupport: .optional)
+        /// The tool runs only as a task (``TaskSupport/required``).
+        public static let taskRequired = Execution(taskSupport: .required)
     }
 
     /// Annotations that provide display-facing and operational information for a Tool.
@@ -60,7 +67,86 @@ public struct Tool: Hashable, Codable, Sendable {
     ///
     ///         Clients should never make tool use decisions based on `ToolAnnotations`
     ///         received from untrusted servers.
-    public struct Annotations: Hashable, Codable, Sendable {
+    public struct Annotations: Hashable, Codable, Sendable, ExpressibleByArrayLiteral {
+        /// A single annotation hint used to construct ``Tool/Annotations`` from
+        /// an array or array literal.
+        ///
+        /// Open type: new static members can appear in minor releases.
+        public struct Hint: Hashable, Sendable {
+            fileprivate enum Storage: Hashable, Sendable {
+                case title(String)
+                case readOnly(Bool)
+                case destructive(Bool)
+                case idempotent(Bool)
+                case openWorld(Bool)
+            }
+
+            fileprivate let storage: Storage
+
+            private init(_ storage: Storage) {
+                self.storage = storage
+            }
+
+            /// Sets a human-readable ``Tool/Annotations/title`` for the tool.
+            ///
+            /// - Parameter title: The display title.
+            /// - Returns: A hint setting ``Tool/Annotations/title``.
+            public static func title(_ title: String) -> Hint {
+                Hint(.title(title))
+            }
+
+            /// Marks the tool as read-only (`readOnlyHint = true`).
+            public static let readOnly = Hint(.readOnly(true))
+
+            /// Sets ``Tool/Annotations/readOnlyHint`` explicitly.
+            ///
+            /// - Parameter value: Whether the tool does not modify its environment.
+            /// - Returns: A hint setting ``Tool/Annotations/readOnlyHint``.
+            public static func readOnly(_ value: Bool) -> Hint {
+                Hint(.readOnly(value))
+            }
+
+            /// Marks the tool as destructive (`destructiveHint = true`).
+            public static let destructive = Hint(.destructive(true))
+
+            /// Marks the tool as non-destructive / additive (`destructiveHint = false`).
+            public static let nonDestructive = Hint(.destructive(false))
+
+            /// Sets ``Tool/Annotations/destructiveHint`` explicitly.
+            ///
+            /// - Parameter value: Whether the tool may perform destructive updates.
+            /// - Returns: A hint setting ``Tool/Annotations/destructiveHint``.
+            public static func destructive(_ value: Bool) -> Hint {
+                Hint(.destructive(value))
+            }
+
+            /// Marks the tool as idempotent (`idempotentHint = true`).
+            public static let idempotent = Hint(.idempotent(true))
+
+            /// Sets ``Tool/Annotations/idempotentHint`` explicitly.
+            ///
+            /// - Parameter value: Whether repeated calls with the same arguments
+            ///   have no additional effect.
+            /// - Returns: A hint setting ``Tool/Annotations/idempotentHint``.
+            public static func idempotent(_ value: Bool) -> Hint {
+                Hint(.idempotent(value))
+            }
+
+            /// Marks the tool as interacting with an open world (`openWorldHint = true`).
+            public static let openWorld = Hint(.openWorld(true))
+
+            /// Marks the tool as operating in a closed world (`openWorldHint = false`).
+            public static let closedWorld = Hint(.openWorld(false))
+
+            /// Sets ``Tool/Annotations/openWorldHint`` explicitly.
+            ///
+            /// - Parameter value: Whether the tool interacts with external entities.
+            /// - Returns: A hint setting ``Tool/Annotations/openWorldHint``.
+            public static func openWorld(_ value: Bool) -> Hint {
+                Hint(.openWorld(value))
+            }
+        }
+
         /// A human-readable title for the tool
         public var title: String?
 
@@ -97,6 +183,15 @@ public struct Tool: Hashable, Codable, Sendable {
                 && openWorldHint == nil
         }
 
+        /// Creates empty tool annotations with all hints unspecified (`nil`).
+        public init() {
+            self.title = nil
+            self.readOnlyHint = nil
+            self.destructiveHint = nil
+            self.idempotentHint = nil
+            self.openWorldHint = nil
+        }
+
         /// Creates tool annotations.
         ///
         /// - Parameters:
@@ -117,6 +212,32 @@ public struct Tool: Hashable, Codable, Sendable {
             self.destructiveHint = destructiveHint
             self.idempotentHint = idempotentHint
             self.openWorldHint = openWorldHint
+        }
+
+        /// Creates tool annotations from an array of hints.
+        ///
+        /// Omitted hints remain `nil`. When multiple hints set the same field,
+        /// the last one wins.
+        ///
+        /// - Parameter hints: The hints to apply.
+        public init(_ hints: [Hint]) {
+            self.init()
+            for hint in hints {
+                switch hint.storage {
+                case .title(let value): title = value
+                case .readOnly(let value): readOnlyHint = value
+                case .destructive(let value): destructiveHint = value
+                case .idempotent(let value): idempotentHint = value
+                case .openWorld(let value): openWorldHint = value
+                }
+            }
+        }
+
+        /// Creates tool annotations from an array literal of hints.
+        ///
+        /// - Parameter elements: The hints to apply.
+        public init(arrayLiteral elements: Hint...) {
+            self.init(elements)
         }
     }
 

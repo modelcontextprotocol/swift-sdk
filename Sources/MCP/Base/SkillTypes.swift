@@ -23,6 +23,18 @@ public struct SkillsExtensionSettings: Hashable, Codable, Sendable {
         self.directoryRead = directoryRead
     }
 
+    /// Skills extension settings with no optional flags declared.
+    public static let enabled = SkillsExtensionSettings()
+
+    /// Creates skills extension settings with the given `directoryRead` flag.
+    ///
+    /// - Parameter directoryRead: Whether the server implements
+    ///   `resources/directory/read`.
+    /// - Returns: Settings declaring the skills extension with `directoryRead`.
+    public static func enabled(directoryRead: Bool) -> SkillsExtensionSettings {
+        SkillsExtensionSettings(directoryRead: directoryRead)
+    }
+
     /// Creates settings from a capabilities `extensions` dictionary, or returns
     /// `nil` when it does not declare the extension with an object.
     ///

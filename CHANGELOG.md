@@ -307,6 +307,14 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   (`Tool.headerParameters()`), and SEP-2243 constants on `HTTPHeaderName`.
 - `Metadata` read-write subscript and dictionary literal conformance; `ProgressToken` string and
   integer literal conformances.
+- Array-literal descriptors and static presets for `Server.Capabilities` (`Capability`, nested
+  `.enabled`/`.all` presets), `Client.Capabilities` (`Capability`, nested `.enabled`/`.all`
+  presets), `SkillsExtensionSettings`, `UIExtensionSettings`, `UIResourceMetadata.Permissions`
+  (`Permission`), `SubscriptionFilter` (`Entry`, `.allListChanges`), `Tool.Annotations` (`Hint`),
+  `Tool.Execution` (`.taskForbidden`/`.taskOptional`/`.taskRequired`), `Server.Configuration` and
+  `Client.Configuration` (`.handshake`), `Client.Configuration.MultiRoundTripOptions`
+  (`.enabled`/`.disabled`), `Client.Configuration.TaskOptions` (`.enabled`), and
+  `Client.SkillLoadingOptions` (`.default`).
 - Tasks for `tools/call` at 2025-11-25 (SEP-1686) and the 2026-07-28 tasks extension
   (SEP-2663): `Server.serveTasks(with:)`, `Server.HandlerContext.runAsTask(timeToLive:pollInterval:_:)`,
   `TaskManager`, `TaskStore` (with pagination `records(owner:startingAt:limit:)` and conditional

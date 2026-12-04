@@ -2,7 +2,59 @@ import Foundation
 
 /// The notification types a client opts in to on a `subscriptions/listen`
 /// stream (2026-07-28, SEP-2575). Each type is opt-in.
-public struct SubscriptionFilter: Hashable, Codable, Sendable {
+public struct SubscriptionFilter: Hashable, Codable, Sendable, ExpressibleByArrayLiteral {
+    /// A single notification subscription descriptor used to construct a
+    /// ``SubscriptionFilter`` from an array or array literal.
+    ///
+    /// Open type: new static members can appear in minor releases.
+    public struct Entry: Hashable, Sendable {
+        fileprivate enum Storage: Hashable, Sendable {
+            case toolsListChanged
+            case promptsListChanged
+            case resourcesListChanged
+            case resources([String])
+            case tasks([String])
+        }
+
+        fileprivate let storage: Storage
+
+        private init(_ storage: Storage) {
+            self.storage = storage
+        }
+
+        /// Subscribe to `notifications/tools/list_changed`.
+        public static let toolsListChanged = Entry(.toolsListChanged)
+        /// Subscribe to `notifications/prompts/list_changed`.
+        public static let promptsListChanged = Entry(.promptsListChanged)
+        /// Subscribe to `notifications/resources/list_changed`.
+        public static let resourcesListChanged = Entry(.resourcesListChanged)
+
+        /// Subscribe to `notifications/resources/updated` for the given resource URIs.
+        ///
+        /// - Parameter uris: The resource URIs to watch for updates.
+        /// - Returns: A filter entry watching `uris`.
+        public static func resources(_ uris: [String]) -> Entry {
+            Entry(.resources(uris))
+        }
+
+        /// Subscribe to `notifications/tasks` for the given task identifiers
+        /// (the tasks extension, SEP-2663).
+        ///
+        /// - Parameter ids: The task identifiers to watch for updates.
+        /// - Returns: A filter entry watching `ids`.
+        public static func tasks(_ ids: [String]) -> Entry {
+            Entry(.tasks(ids))
+        }
+    }
+
+    /// A filter subscribed to all three list-change notifications: tools,
+    /// prompts, and resources.
+    public static let allListChanges = SubscriptionFilter(
+        toolsListChanged: true,
+        promptsListChanged: true,
+        resourcesListChanged: true
+    )
+
     /// Receive `notifications/tools/list_changed`.
     public var toolsListChanged: Bool
     /// Receive `notifications/prompts/list_changed`.
@@ -14,6 +66,15 @@ public struct SubscriptionFilter: Hashable, Codable, Sendable {
     /// Receive `notifications/tasks` for these tasks (the tasks extension,
     /// SEP-2663).
     public var taskIDs: [String]?
+
+    /// Creates an empty filter with no notifications requested.
+    public init() {
+        self.toolsListChanged = false
+        self.promptsListChanged = false
+        self.resourcesListChanged = false
+        self.resourceSubscriptions = nil
+        self.taskIDs = nil
+    }
 
     /// Creates a filter. Flags default to `false`, and a `nil` list is not requested.
     ///
@@ -35,6 +96,45 @@ public struct SubscriptionFilter: Hashable, Codable, Sendable {
         self.resourcesListChanged = resourcesListChanged
         self.resourceSubscriptions = resourceSubscriptions
         self.taskIDs = taskIDs
+    }
+
+    /// Creates a filter from an array of subscription entries.
+    ///
+    /// Repeated list-change flags merge with logical OR; repeated resource or
+    /// task entries append in order.
+    ///
+    /// - Parameter entries: The subscription entries to include.
+    public init(_ entries: [Entry]) {
+        self.init()
+        for entry in entries {
+            switch entry.storage {
+            case .toolsListChanged:
+                toolsListChanged = true
+            case .promptsListChanged:
+                promptsListChanged = true
+            case .resourcesListChanged:
+                resourcesListChanged = true
+            case .resources(let uris):
+                if resourceSubscriptions == nil {
+                    resourceSubscriptions = uris
+                } else {
+                    resourceSubscriptions?.append(contentsOf: uris)
+                }
+            case .tasks(let ids):
+                if taskIDs == nil {
+                    taskIDs = ids
+                } else {
+                    taskIDs?.append(contentsOf: ids)
+                }
+            }
+        }
+    }
+
+    /// Creates a filter from an array literal of subscription entries.
+    ///
+    /// - Parameter elements: The subscription entries to include.
+    public init(arrayLiteral elements: Entry...) {
+        self.init(elements)
     }
 
     private enum CodingKeys: String, CodingKey {

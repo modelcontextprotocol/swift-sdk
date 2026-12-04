@@ -21,6 +21,10 @@ public actor Client {
         /// The strict configuration.
         public static let strict = Configuration(isStrict: true)
 
+        /// Configuration that connects using the `initialize` handshake
+        /// (2025-11-25 and earlier) without sending `server/discover`.
+        public static let handshake = Configuration(protocolMode: .handshake)
+
         /// When strict mode is enabled, the client:
         /// - Requires server capabilities to be initialized before making requests
         /// - Rejects all requests that require capabilities before initialization
@@ -274,6 +278,20 @@ public actor Client {
                 self.requestedTimeToLive = requestedTimeToLive
             }
 
+            /// Task options with the default polling intervals and
+            /// ``Augmentation/whenRequired`` augmentation.
+            public static let enabled = TaskOptions()
+
+            /// Creates task options with the default polling intervals and the
+            /// given 2025-11-25 augmentation policy.
+            ///
+            /// - Parameter augmentation: When to request task execution for
+            ///   tool calls at 2025-11-25.
+            /// - Returns: Task options configured with `augmentation`.
+            public static func enabled(augmentation: Augmentation) -> TaskOptions {
+                TaskOptions(augmentation: augmentation)
+            }
+
             private enum CodingKeys: String, CodingKey {
                 case minimumPollIntervalMs, maximumPollIntervalMs, defaultPollIntervalMs, augmentation
                 case requestedTimeToLiveMs
@@ -353,6 +371,13 @@ public actor Client {
                 self.maximumInputRequests = maximumInputRequests
             }
 
+            /// Automatic handling of input-required results enabled with the
+            /// default limits (up to 10 rounds and 16 input requests per round).
+            public static let enabled = MultiRoundTripOptions()
+
+            /// Automatic handling of input-required results disabled.
+            public static let disabled = MultiRoundTripOptions(isEnabled: false)
+
             private enum CodingKeys: String, CodingKey {
                 case isEnabled
                 case maximumRounds = "maxRounds"
@@ -403,7 +428,7 @@ public actor Client {
     public typealias Info = Implementation
 
     /// The client capabilities
-    public struct Capabilities: Hashable, Codable, Sendable {
+    public struct Capabilities: Hashable, Codable, Sendable, ExpressibleByArrayLiteral {
         /// The roots capabilities
         public struct Roots: Hashable, Codable, Sendable {
             /// Whether the client declares support for `notifications/roots/list_changed`
@@ -418,6 +443,28 @@ public actor Client {
             ///   `notifications/roots/list_changed`; defaults to `false`.
             public init(listChanged: Bool = false) {
                 self.listChanged = listChanged
+            }
+
+            /// The `roots` capability with list-change notifications disabled.
+            ///
+            /// > Important: Roots is deprecated by the specification (SEP-2577) and can be removed in
+            ///   the first revision released on or after 2027-07-28. It works on every revision that
+            ///   has it. To migrate, pass directories or files in tool arguments, resource URIs or
+            ///   server configuration.
+            public static let enabled = Roots()
+
+            /// Creates the `roots` capability with the given list-change flag.
+            ///
+            /// > Important: Roots is deprecated by the specification (SEP-2577) and can be removed in
+            ///   the first revision released on or after 2027-07-28. It works on every revision that
+            ///   has it. To migrate, pass directories or files in tool arguments, resource URIs or
+            ///   server configuration.
+            ///
+            /// - Parameter listChanged: Whether the client declares support for
+            ///   `notifications/roots/list_changed`.
+            /// - Returns: A ``Roots`` capability with the specified flag.
+            public static func enabled(listChanged: Bool) -> Roots {
+                Roots(listChanged: listChanged)
             }
 
             private enum CodingKeys: String, CodingKey {
@@ -441,12 +488,18 @@ public actor Client {
             public struct Tools: Hashable, Codable, Sendable {
                 /// Creates a sampling tools sub-capability.
                 public init() {}
+
+                /// Enables tools in sampling.
+                public static let enabled = Tools()
             }
 
             /// Context sub-capability for sampling
             public struct Context: Hashable, Codable, Sendable {
                 /// Creates a sampling context sub-capability.
                 public init() {}
+
+                /// Enables context inclusion in sampling.
+                public static let enabled = Context()
             }
 
             /// Whether tools are supported in sampling
@@ -463,6 +516,27 @@ public actor Client {
                 self.tools = tools
                 self.context = context
             }
+
+            /// The `sampling` capability without tools or context sub-capabilities.
+            ///
+            /// > Important: Sampling is deprecated by the specification (SEP-2577) and can be removed
+            ///   in the first revision released on or after 2027-07-28. It works on every revision
+            ///   that has it. To migrate, call the API of an LLM provider from the server.
+            public static let enabled = Sampling()
+
+            /// Creates the `sampling` capability with the selected sub-capabilities.
+            ///
+            /// > Important: Sampling is deprecated by the specification (SEP-2577) and can be removed
+            ///   in the first revision released on or after 2027-07-28. It works on every revision
+            ///   that has it. To migrate, call the API of an LLM provider from the server.
+            ///
+            /// - Parameters:
+            ///   - tools: Whether the client supports tools in sampling.
+            ///   - context: Whether the client supports context inclusion in sampling.
+            /// - Returns: A ``Sampling`` capability with the selected sub-capabilities.
+            public static func enabled(tools: Bool = false, context: Bool = false) -> Sampling {
+                Sampling(tools: tools ? .enabled : nil, context: context ? .enabled : nil)
+            }
         }
 
         /// The elicitation capabilities
@@ -471,12 +545,18 @@ public actor Client {
             public struct Form: Hashable, Codable, Sendable {
                 /// Creates a form elicitation sub-capability.
                 public init() {}
+
+                /// Enables form-based elicitation.
+                public static let enabled = Form()
             }
 
             /// URL-based elicitation sub-capability
             public struct URLMode: Hashable, Codable, Sendable {
                 /// Creates a URL elicitation sub-capability.
                 public init() {}
+
+                /// Enables URL-based elicitation.
+                public static let enabled = URLMode()
             }
 
             /// Renamed to ``URLMode``. This unavailable alias shadows `Foundation.URL` inside `Client.Capabilities.Elicitation`.
@@ -499,6 +579,24 @@ public actor Client {
             public init(form: Form? = Form(), url: URLMode? = nil) {
                 self.form = form
                 self.url = url
+            }
+
+            /// The `elicitation` capability with form-based elicitation enabled
+            /// (matching ``init(form:url:)`` defaults).
+            public static let enabled = Elicitation()
+
+            /// The `elicitation` capability with both form-based and URL-based
+            /// elicitation enabled.
+            public static let all = Elicitation(form: .enabled, url: .enabled)
+
+            /// Creates an `elicitation` capability declaring the selected modes.
+            ///
+            /// - Parameters:
+            ///   - form: Whether the client supports form-based elicitation.
+            ///   - url: Whether the client supports URL-based elicitation.
+            /// - Returns: An ``Elicitation`` capability with the selected modes.
+            public static func enabled(form: Bool = false, url: Bool = false) -> Elicitation {
+                Elicitation(form: form ? .enabled : nil, url: url ? .enabled : nil)
             }
         }
 
@@ -524,6 +622,15 @@ public actor Client {
         /// extension-defined settings (SEP-2133).
         public var extensions: [String: Value]?
 
+        /// Creates empty client capabilities.
+        public init() {
+            self.sampling = nil
+            self.elicitation = nil
+            self.experimental = nil
+            self.roots = nil
+            self.extensions = nil
+        }
+
         /// Creates client capabilities.
         ///
         /// - Parameters:
@@ -544,6 +651,170 @@ public actor Client {
             self.experimental = experimental
             self.roots = roots
             self.extensions = extensions
+        }
+
+        /// A single capability descriptor used to construct ``Client/Capabilities``
+        /// from an array or array literal.
+        ///
+        /// Open type: new static members can appear in minor releases.
+        public struct Capability: Hashable, Sendable {
+            fileprivate enum Storage: Hashable, Sendable {
+                case roots(listChanged: Bool)
+                case sampling(tools: Bool, context: Bool)
+                case elicitation(form: Bool, url: Bool)
+                case ui(mimeTypes: [String])
+                case `extension`(id: String, settings: Value)
+                case experimental(name: String, value: Value)
+            }
+
+            fileprivate let storage: Storage
+
+            private init(_ storage: Storage) {
+                self.storage = storage
+            }
+
+            /// Declares the `roots` capability with list-change notifications disabled.
+            ///
+            /// > Important: Roots is deprecated by the specification (SEP-2577) and can be removed in
+            ///   the first revision released on or after 2027-07-28. It works on every revision that
+            ///   has it. To migrate, pass directories or files in tool arguments, resource URIs or
+            ///   server configuration.
+            public static let roots = Capability(.roots(listChanged: false))
+
+            /// Declares the `roots` capability with the given list-change flag.
+            ///
+            /// > Important: Roots is deprecated by the specification (SEP-2577) and can be removed in
+            ///   the first revision released on or after 2027-07-28. It works on every revision that
+            ///   has it. To migrate, pass directories or files in tool arguments, resource URIs or
+            ///   server configuration.
+            ///
+            /// - Parameter listChanged: Whether the client declares support for
+            ///   `notifications/roots/list_changed`.
+            /// - Returns: A capability descriptor enabling roots.
+            public static func roots(listChanged: Bool) -> Capability {
+                Capability(.roots(listChanged: listChanged))
+            }
+
+            /// Declares the `sampling` capability without tools or context sub-capabilities.
+            ///
+            /// > Important: Sampling is deprecated by the specification (SEP-2577) and can be removed
+            ///   in the first revision released on or after 2027-07-28. It works on every revision
+            ///   that has it. To migrate, call the API of an LLM provider from the server.
+            public static let sampling = Capability(.sampling(tools: false, context: false))
+
+            /// Declares the `sampling` capability with the selected sub-capabilities.
+            ///
+            /// > Important: Sampling is deprecated by the specification (SEP-2577) and can be removed
+            ///   in the first revision released on or after 2027-07-28. It works on every revision
+            ///   that has it. To migrate, call the API of an LLM provider from the server.
+            ///
+            /// - Parameters:
+            ///   - tools: Whether the client supports tools in sampling.
+            ///   - context: Whether the client supports context inclusion in sampling.
+            /// - Returns: A capability descriptor enabling sampling.
+            public static func sampling(tools: Bool = false, context: Bool = false) -> Capability {
+                Capability(.sampling(tools: tools, context: context))
+            }
+
+            /// Declares the `elicitation` capability with form-based elicitation enabled
+            /// (matching ``Elicitation/init(form:url:)`` defaults).
+            public static let elicitation = Capability(.elicitation(form: true, url: false))
+
+            /// Declares the `elicitation` capability with the selected modes.
+            ///
+            /// - Parameters:
+            ///   - form: Whether the client supports form-based elicitation.
+            ///   - url: Whether the client supports URL-based elicitation.
+            /// - Returns: A capability descriptor enabling elicitation.
+            public static func elicitation(form: Bool = false, url: Bool = false) -> Capability {
+                Capability(.elicitation(form: form, url: url))
+            }
+
+            /// Declares the MCP Apps extension (`io.modelcontextprotocol/ui`) for
+            /// standard HTML views (``UIResource/mimeType``).
+            public static let ui = Capability(.ui(mimeTypes: [UIResource.mimeType]))
+
+            /// Declares the MCP Apps extension (`io.modelcontextprotocol/ui`) with
+            /// the given view MIME types.
+            ///
+            /// - Parameter mimeTypes: The content types of views the host renders.
+            /// - Returns: A capability descriptor enabling the MCP Apps extension.
+            public static func ui(mimeTypes: [String]) -> Capability {
+                Capability(.ui(mimeTypes: mimeTypes))
+            }
+
+            /// Declares a protocol extension entry in ``Client/Capabilities/extensions`` (SEP-2133).
+            ///
+            /// - Parameters:
+            ///   - id: The extension identifier (for example `"vendor.example/custom"`).
+            ///   - settings: Extension-defined settings; defaults to an empty object.
+            /// - Returns: A capability descriptor adding the extension entry.
+            public static func `extension`(_ id: String, settings: Value = [:]) -> Capability {
+                Capability(.extension(id: id, settings: settings))
+            }
+
+            /// Declares an experimental feature entry in ``Client/Capabilities/experimental``.
+            ///
+            /// - Parameters:
+            ///   - name: The experimental capability key.
+            ///   - value: The capability value; defaults to an empty object.
+            /// - Returns: A capability descriptor adding the experimental entry.
+            public static func experimental(_ name: String, value: Value = [:]) -> Capability {
+                Capability(.experimental(name: name, value: value))
+            }
+        }
+
+        /// Creates client capabilities from an array of capability descriptors.
+        ///
+        /// Repeated descriptors for the same capability merge their flags and
+        /// sub-capabilities with logical OR; UI MIME types deduplicate in order;
+        /// extension and experimental entries merge by key (later entries overwrite
+        /// earlier entries with the same key).
+        ///
+        /// - Parameter capabilities: The capability descriptors to enable.
+        public init(_ capabilities: [Capability]) {
+            self.init()
+            for capability in capabilities {
+                switch capability.storage {
+                case .roots(let listChanged):
+                    roots = Roots(listChanged: (roots?.listChanged ?? false) || listChanged)
+                case .sampling(let tools, let context):
+                    sampling = Sampling(
+                        tools: (sampling?.tools != nil || tools) ? .enabled : nil,
+                        context: (sampling?.context != nil || context) ? .enabled : nil
+                    )
+                case .elicitation(let form, let url):
+                    elicitation = Elicitation(
+                        form: (elicitation?.form != nil || form) ? .enabled : nil,
+                        url: (elicitation?.url != nil || url) ? .enabled : nil
+                    )
+                case .ui(let mimeTypes):
+                    if var existing = ui {
+                        for mimeType in mimeTypes where !existing.mimeTypes.contains(mimeType) {
+                            existing.mimeTypes.append(mimeType)
+                        }
+                        ui = existing
+                    } else {
+                        ui = UIExtensionSettings(mimeTypes: mimeTypes)
+                    }
+                case .extension(let id, let settings):
+                    var updated = extensions ?? [:]
+                    updated[id] = settings
+                    extensions = updated
+                case .experimental(let name, let value):
+                    var updated = experimental ?? [:]
+                    updated[name] = value
+                    experimental = updated
+                }
+            }
+        }
+
+        /// Creates client capabilities from an array literal of capability
+        /// descriptors.
+        ///
+        /// - Parameter elements: The capability descriptors to enable.
+        public init(arrayLiteral elements: Capability...) {
+            self.init(elements)
         }
     }
 

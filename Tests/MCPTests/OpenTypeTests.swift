@@ -430,3 +430,379 @@ struct OpenTypeTests {
         #expect(promptResult.meta == ["v": 2])
     }
 }
+
+@Suite("Capabilities, Presets, and Descriptors")
+struct CapabilityPresetAndDescriptorTests {
+    private func sortedJSON<T: Encodable>(_ value: T) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return String(decoding: try encoder.encode(value), as: UTF8.self)
+    }
+
+    @Test("Server.Capabilities array literal and nested presets match explicit initializers on the wire")
+    func serverCapabilitiesEquivalenceAndMerging() async throws {
+        var expected = Server.Capabilities(
+            completions: .init(),
+            logging: .init(),
+            prompts: .init(listChanged: true),
+            resources: .init(subscribe: true, listChanged: true),
+            tools: .init(listChanged: true),
+            experimental: ["vendor.example/beta": .bool(true)],
+            extensions: ["vendor.example/custom": ["version": .int(1)]],
+            tasks: .init(
+                list: .init(),
+                cancel: .init(),
+                requests: .init(tools: .init(call: .init()))
+            )
+        )
+        expected.skills = SkillsExtensionSettings(directoryRead: true)
+
+        let fromLiteral: Server.Capabilities = [
+            .completions,
+            .logging,
+            .prompts(listChanged: true),
+            .resources(subscribe: true, listChanged: true),
+            .tools(listChanged: true),
+            .tasks,
+            .skills(directoryRead: true),
+            .extension("vendor.example/custom", settings: ["version": .int(1)]),
+            .experimental("vendor.example/beta", value: .bool(true)),
+        ]
+        #expect(fromLiteral == expected)
+        #expect(try sortedJSON(fromLiteral) == sortedJSON(expected))
+
+        var fromPresets = Server.Capabilities(
+            completions: .enabled,
+            logging: .enabled,
+            prompts: .enabled(listChanged: true),
+            resources: .enabled(subscribe: true, listChanged: true),
+            tools: .enabled(listChanged: true),
+            experimental: ["vendor.example/beta": .bool(true)],
+            extensions: ["vendor.example/custom": ["version": .int(1)]],
+            tasks: .all
+        )
+        fromPresets.skills = .enabled(directoryRead: true)
+        #expect(fromPresets == expected)
+        #expect(try sortedJSON(fromPresets) == sortedJSON(expected))
+
+        // Bare defaults and empty literals
+        let emptyLiteral: Server.Capabilities = []
+        #expect(emptyLiteral == Server.Capabilities())
+        #expect(try sortedJSON(emptyLiteral) == "{}")
+
+        let defaults: Server.Capabilities = [.tools, .prompts, .resources, .skills]
+        var expectedDefaults = Server.Capabilities(
+            prompts: .enabled,
+            resources: .enabled,
+            tools: .enabled
+        )
+        expectedDefaults.skills = .enabled
+        #expect(defaults == expectedDefaults)
+        #expect(try sortedJSON(defaults) == sortedJSON(expectedDefaults))
+
+        // Granular Tasks presets and Tasks(_:) descriptor
+        let partialTasks: Server.Capabilities = [.tasks(cancel: true, toolCalls: true)]
+        #expect(partialTasks.tasks == .enabled(cancel: true, toolCalls: true))
+        #expect(
+            partialTasks.tasks
+                == Server.Capabilities.Tasks(
+                    list: nil,
+                    cancel: .enabled,
+                    requests: .toolCalls
+                ))
+        #expect(
+            Server.Capabilities([.tasks(.init(list: .enabled, requests: .init(tools: .init(call: .enabled))))])
+                == Server.Capabilities(tasks: .enabled(list: true, toolCalls: true)))
+
+        // Duplicate entries merge flags with logical OR and merge dictionary keys
+        let merged: Server.Capabilities = [
+            .resources(subscribe: true),
+            .resources(listChanged: true),
+            .tools,
+            .tools(listChanged: true),
+            .prompts(listChanged: true),
+            .prompts,
+            .tasks(list: true),
+            .tasks(toolCalls: true),
+            .tasks(cancel: true),
+            .skills(directoryRead: true),
+            .skills,
+            .extension("vendor.example/a", settings: ["v": .int(1)]),
+            .extension("vendor.example/b"),
+            .extension("vendor.example/a", settings: ["v": .int(2)]),
+            .experimental("exp/a", value: .int(1)),
+            .experimental("exp/b"),
+            .experimental("exp/a", value: .int(2)),
+        ]
+        #expect(merged.resources == .init(subscribe: true, listChanged: true))
+        #expect(merged.tools == .init(listChanged: true))
+        #expect(merged.prompts == .init(listChanged: true))
+        #expect(merged.tasks == .all)
+        #expect(merged.skills == .enabled(directoryRead: true))
+        #expect(merged.extensions?["vendor.example/a"] == ["v": .int(2)])
+        #expect(merged.extensions?["vendor.example/b"] == [:])
+        #expect(merged.experimental?["exp/a"] == .int(2))
+        #expect(merged.experimental?["exp/b"] == [:])
+
+        // Dynamic array initializer and Server.init integration
+        let dynamic: [Server.Capabilities.Capability] = [.tools, .prompts]
+        let server = Server(
+            info: Implementation(name: "test", version: "1.0"),
+            capabilities: Server.Capabilities(dynamic),
+            configuration: .handshake
+        )
+        #expect(await server.capabilities == [.tools, .prompts])
+        #expect(await server.configuration == Server.Configuration(protocolVersions: Version.handshake))
+    }
+
+    @Test("Client.Capabilities array literal and nested presets match explicit initializers on the wire")
+    func clientCapabilitiesEquivalenceAndMerging() throws {
+        var expected = Client.Capabilities(
+            sampling: .init(tools: .init(), context: .init()),
+            elicitation: .init(form: .init(), url: .init()),
+            experimental: ["vendor.example/trace": .bool(true)],
+            roots: .init(listChanged: true),
+            extensions: ["vendor.example/custom": [:]]
+        )
+        expected.ui = UIExtensionSettings(mimeTypes: [UIResource.mimeType])
+
+        let fromLiteral: Client.Capabilities = [
+            .sampling(tools: true, context: true),
+            .elicitation(form: true, url: true),
+            .roots(listChanged: true),
+            .ui,
+            .extension("vendor.example/custom"),
+            .experimental("vendor.example/trace", value: .bool(true)),
+        ]
+        #expect(fromLiteral == expected)
+        #expect(try sortedJSON(fromLiteral) == sortedJSON(expected))
+
+        var fromPresets = Client.Capabilities(
+            sampling: .enabled(tools: true, context: true),
+            elicitation: .all,
+            experimental: ["vendor.example/trace": .bool(true)],
+            roots: .enabled(listChanged: true),
+            extensions: ["vendor.example/custom": [:]]
+        )
+        fromPresets.ui = .enabled
+        #expect(fromPresets == expected)
+        #expect(try sortedJSON(fromPresets) == sortedJSON(expected))
+
+        // Empty literal and bare defaults
+        let emptyLiteral: Client.Capabilities = []
+        #expect(emptyLiteral == Client.Capabilities())
+        #expect(try sortedJSON(emptyLiteral) == "{}")
+
+        let bareDefaults: Client.Capabilities = [.roots, .sampling, .elicitation]
+        #expect(
+            bareDefaults
+                == Client.Capabilities(
+                    sampling: .enabled,
+                    elicitation: .enabled,
+                    roots: .enabled
+                ))
+        #expect(bareDefaults.elicitation?.form != nil)
+        #expect(bareDefaults.elicitation?.url == nil)
+
+        // URL-only elicitation
+        let urlOnly: Client.Capabilities = [.elicitation(url: true)]
+        #expect(urlOnly == Client.Capabilities(elicitation: .enabled(url: true)))
+        #expect(urlOnly.elicitation?.form == nil)
+        #expect(urlOnly.elicitation?.url != nil)
+        #expect(try sortedJSON(urlOnly) == #"{"elicitation":{"url":{}}}"#)
+
+        // Manual sub-capability markers
+        #expect(
+            Client.Capabilities.Sampling(tools: .enabled, context: .enabled)
+                == .enabled(tools: true, context: true))
+        #expect(
+            Client.Capabilities.Elicitation(form: .enabled, url: .enabled) == .all)
+
+        // Duplicate merging
+        let merged: Client.Capabilities = [
+            .roots,
+            .roots(listChanged: true),
+            .sampling(tools: true),
+            .sampling(context: true),
+            .elicitation,
+            .elicitation(url: true),
+            .ui,
+            .ui(mimeTypes: [UIResource.mimeType, "application/vnd.example+html"]),
+            .extension("vendor.example/x", settings: ["flag": .bool(true)]),
+            .experimental("exp/x", value: .string("on")),
+        ]
+        #expect(merged.roots == .init(listChanged: true))
+        #expect(merged.sampling == .init(tools: .init(), context: .init()))
+        #expect(merged.elicitation == .all)
+        #expect(merged.ui == .enabled(mimeTypes: [UIResource.mimeType, "application/vnd.example+html"]))
+        #expect(merged.extensions?["vendor.example/x"] == ["flag": .bool(true)])
+        #expect(merged.experimental?["exp/x"] == .string("on"))
+
+        // Explicit empty UI MIME types stays empty when standalone
+        let emptyUI: Client.Capabilities = [.ui(mimeTypes: [])]
+        #expect(emptyUI.ui == UIExtensionSettings(mimeTypes: []))
+
+        // Configuration & SkillLoadingOptions presets + Client.init integration
+        let dynamic: [Client.Capabilities.Capability] = [.elicitation, .ui]
+        let client = Client(
+            info: Implementation(name: "test", version: "1.0"),
+            capabilities: Client.Capabilities(dynamic),
+            configuration: .init(
+                multiRoundTrip: .disabled,
+                tasks: .enabled(augmentation: .whenSupported)
+            )
+        )
+        #expect(client.capabilities == [.elicitation, .ui])
+        #expect(client.configuration.multiRoundTrip == .init(isEnabled: false))
+        #expect(client.configuration.tasks == .init(augmentation: .whenSupported))
+        #expect(Client.Configuration.handshake == .init(protocolMode: .handshake))
+        #expect(Client.Configuration.MultiRoundTripOptions.enabled == .init(isEnabled: true))
+        #expect(Client.Configuration.TaskOptions.enabled == .init())
+        #expect(Client.SkillLoadingOptions.default == .init())
+    }
+
+    @Test("UIResourceMetadata.Permissions array literal matches explicit initializer and wire format")
+    func uiResourcePermissions() throws {
+        let fromLiteral: UIResourceMetadata.Permissions = [
+            .camera, .microphone, .geolocation, .clipboardWrite,
+        ]
+        let explicit = UIResourceMetadata.Permissions(
+            camera: true, microphone: true, geolocation: true, clipboardWrite: true
+        )
+        #expect(fromLiteral == explicit)
+        #expect(try sortedJSON(fromLiteral) == sortedJSON(explicit))
+        #expect(
+            try sortedJSON(fromLiteral)
+                == #"{"camera":{},"clipboardWrite":{},"geolocation":{},"microphone":{}}"#)
+
+        let empty: UIResourceMetadata.Permissions = []
+        #expect(empty == UIResourceMetadata.Permissions())
+        #expect(try sortedJSON(empty) == "{}")
+
+        let dynamic: [UIResourceMetadata.Permissions.Permission] = [.camera, .camera, .clipboardWrite]
+        #expect(UIResourceMetadata.Permissions(dynamic) == .init(camera: true, clipboardWrite: true))
+
+        let metadata = UIResourceMetadata(permissions: [.microphone, .geolocation])
+        #expect(metadata.permissions == .init(microphone: true, geolocation: true))
+    }
+
+    @Test("SubscriptionFilter array literal and allListChanges match explicit initializer and wire format")
+    func subscriptionFilter() throws {
+        let fromLiteral: SubscriptionFilter = [
+            .toolsListChanged,
+            .promptsListChanged,
+            .resources(["file:///notes.txt", "file:///todo.md"]),
+            .tasks(["task-1"]),
+        ]
+        let explicit = SubscriptionFilter(
+            toolsListChanged: true,
+            promptsListChanged: true,
+            resourcesListChanged: false,
+            resourceSubscriptions: ["file:///notes.txt", "file:///todo.md"],
+            taskIDs: ["task-1"]
+        )
+        #expect(fromLiteral == explicit)
+        #expect(try sortedJSON(fromLiteral) == sortedJSON(explicit))
+
+        #expect(
+            SubscriptionFilter.allListChanges
+                == SubscriptionFilter(
+                    toolsListChanged: true,
+                    promptsListChanged: true,
+                    resourcesListChanged: true
+                ))
+        #expect(
+            SubscriptionFilter.allListChanges
+                == [.toolsListChanged, .promptsListChanged, .resourcesListChanged])
+
+        let empty: SubscriptionFilter = []
+        #expect(empty == SubscriptionFilter())
+        #expect(try sortedJSON(empty) == "{}")
+
+        // Repeated resource and task entries append in order
+        let combined: SubscriptionFilter = [
+            .resources(["file:///a"]),
+            .resources(["file:///b"]),
+            .tasks(["t1"]),
+            .tasks(["t2"]),
+        ]
+        #expect(combined.resourceSubscriptions == ["file:///a", "file:///b"])
+        #expect(combined.taskIDs == ["t1", "t2"])
+
+        // Explicit empty list distinguishes [] from nil
+        let explicitEmpty: SubscriptionFilter = [.resources([]), .tasks([])]
+        #expect(explicitEmpty.resourceSubscriptions == [])
+        #expect(explicitEmpty.taskIDs == [])
+
+        // Dynamic array initializer
+        let entries: [SubscriptionFilter.Entry] = [.resourcesListChanged]
+        #expect(SubscriptionFilter(entries) == .init(resourcesListChanged: true))
+    }
+
+    @Test("Tool.Execution presets and Tool.Annotations array literal preserve tri-state wire encoding")
+    func toolExecutionAndAnnotations() throws {
+        #expect(Tool.Execution.taskForbidden == Tool.Execution(taskSupport: .forbidden))
+        #expect(Tool.Execution.taskOptional == Tool.Execution(taskSupport: .optional))
+        #expect(Tool.Execution.taskRequired == Tool.Execution(taskSupport: .required))
+
+        let searchAnnotations: Tool.Annotations = [.title("Web Search"), .readOnly, .openWorld]
+        let expectedSearch = Tool.Annotations(
+            title: "Web Search",
+            readOnlyHint: true,
+            openWorldHint: true
+        )
+        #expect(searchAnnotations == expectedSearch)
+        #expect(searchAnnotations.destructiveHint == nil)
+        #expect(searchAnnotations.idempotentHint == nil)
+        #expect(try sortedJSON(searchAnnotations) == sortedJSON(expectedSearch))
+
+        let upsertAnnotations: Tool.Annotations = [.nonDestructive, .idempotent, .closedWorld]
+        let expectedUpsert = Tool.Annotations(
+            destructiveHint: false,
+            idempotentHint: true,
+            openWorldHint: false
+        )
+        #expect(upsertAnnotations == expectedUpsert)
+        #expect(upsertAnnotations.readOnlyHint == nil)
+        #expect(upsertAnnotations.title == nil)
+        #expect(try sortedJSON(upsertAnnotations) == sortedJSON(expectedUpsert))
+
+        // Empty annotations stay empty and are omitted when encoding Tool
+        let emptyAnnotations: Tool.Annotations = []
+        #expect(emptyAnnotations == Tool.Annotations())
+        #expect(emptyAnnotations.isEmpty)
+        let bareTool = Tool(name: "bare", description: nil, inputSchema: [:], annotations: [])
+        #expect(!(try sortedJSON(bareTool)).contains("annotations"))
+
+        // Explicit Bool hints and last-wins override
+        let overridden: Tool.Annotations = [
+            .title("First"),
+            .title("Second"),
+            .readOnly,
+            .readOnly(false),
+            .destructive,
+            .destructive(false),
+            .idempotent(true),
+            .idempotent(false),
+            .openWorld(true),
+            .openWorld(false),
+        ]
+        #expect(overridden.title == "Second")
+        #expect(overridden.readOnlyHint == false)
+        #expect(overridden.destructiveHint == false)
+        #expect(overridden.idempotentHint == false)
+        #expect(overridden.openWorldHint == false)
+
+        // Dynamic array initializer and Tool integration
+        let hints: [Tool.Annotations.Hint] = [.destructive, .openWorld]
+        let tool = Tool(
+            name: "delete",
+            description: "Deletes a resource",
+            inputSchema: ["type": "object"],
+            annotations: Tool.Annotations(hints),
+            execution: .taskRequired
+        )
+        #expect(tool.annotations == .init(destructiveHint: true, openWorldHint: true))
+        #expect(tool.execution == .init(taskSupport: .required))
+    }
+}
