@@ -670,7 +670,7 @@ public actor Server {
                                         "Error processing batch", metadata: ["error": "\(error)"])
                                 }
                             }
-                        } else if JSONRPCMessageKind(data: data)?.isResponse == true,
+                        } else if (try? decoder.decode(JSONRPCMessageKind.self, from: data))?.isResponse == true,
                             let response = try? decoder.decode(AnyResponse.self, from: data)
                         {
                             await handleResponse(response)

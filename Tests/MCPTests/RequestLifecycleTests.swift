@@ -1573,6 +1573,7 @@ struct ServerReplyTests {
         arguments: [
             #"{"jsonrpc":"2.0","id":null,"result":{}}"#,
             #"{"jsonrpc":"2.0","id":null,"method":"tools/list","result":{}}"#,
+            #"{"jsonrpc":"2.0","id":null,"method":"tools/list","error":{"code":-32603,"message":"x"}}"#,
         ])
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func nullIDResult(_ body: String) async throws {
