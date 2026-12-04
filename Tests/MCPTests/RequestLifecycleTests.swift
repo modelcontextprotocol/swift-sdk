@@ -1568,12 +1568,16 @@ struct ServerReplyTests {
             matches: ["jsonrpc": "2.0", "id": expectedID, "error": ["code": .int(expectedCode)]])
     }
 
-    @Test("A result with a null id gets -32600, as over HTTP and in a batch")
+    @Test(
+        "A result with a null id gets -32600, as over HTTP and in a batch",
+        arguments: [
+            #"{"jsonrpc":"2.0","id":null,"result":{}}"#,
+            #"{"jsonrpc":"2.0","id":null,"method":"tools/list","result":{}}"#,
+            #"{"jsonrpc":"2.0","id":null,"method":"tools/list","error":{"code":-32603,"message":"x"}}"#,
+        ])
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
-    func nullIDResult() async {
-        await withKnownIssue("`Response` decodes a null id as \"\", so the message is read as a response") {
-            try await unreadableMessage(#"{"jsonrpc":"2.0","id":null,"result":{}}"#, -32600, .null)
-        }
+    func nullIDResult(_ body: String) async throws {
+        try await unreadableMessage(body, -32600, .null)
     }
 
     @Test("An empty batch is answered with a null id")
