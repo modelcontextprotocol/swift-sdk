@@ -623,6 +623,18 @@ public enum CreateSamplingMessage: Method {
             self.mode = mode
         }
 
+        /// Lets the model decide whether to use tools (`mode = .auto`).
+        public static let auto = ToolChoice(mode: .auto)
+
+        /// Requires the model to use at least one tool (`mode = .required`).
+        public static let required = ToolChoice(mode: .required)
+
+        /// Prevents the model from using tools (`mode = .none`).
+        ///
+        /// Named `disabled` rather than `none` so optional `ToolChoice?`
+        /// parameters do not resolve `.none` to `nil`.
+        public static let disabled = ToolChoice(mode: .none)
+
         /// Removed in 1.0: pass a ``Mode``. With an optional parameter, `.none`
         /// was `nil` and so `auto`, not ``Mode/none``.
         @_disfavoredOverload

@@ -787,4 +787,62 @@ public enum ResourceUpdatedNotification: Notification {
             self.uri = uri
         }
     }
+
+    /// Creates a `notifications/resources/updated` notification message for `uri`.
+    ///
+    /// - Parameter uri: The URI of the resource that changed.
+    /// - Returns: A notification message ready to pass to ``Server/notify(_:)``.
+    public static func message(uri: String) -> Message<ResourceUpdatedNotification> {
+        message(Parameters(uri: uri))
+    }
+}
+
+// MARK: - Presets
+
+extension ListResources.Result: ExpressibleByArrayLiteral {
+    /// Creates a `resources/list` result with the given resources.
+    ///
+    /// - Parameter resources: The resources on this page.
+    public init(_ resources: [Resource]) {
+        self.init(resources: resources)
+    }
+
+    /// Creates a `resources/list` result from an array literal of resources.
+    ///
+    /// - Parameter elements: The resources on this page.
+    public init(arrayLiteral elements: Resource...) {
+        self.init(resources: elements)
+    }
+}
+
+extension ListResourceTemplates.Result: ExpressibleByArrayLiteral {
+    /// Creates a `resources/templates/list` result with the given templates.
+    ///
+    /// - Parameter templates: The resource templates on this page.
+    public init(_ templates: [Resource.Template]) {
+        self.init(templates: templates)
+    }
+
+    /// Creates a `resources/templates/list` result from an array literal of templates.
+    ///
+    /// - Parameter elements: The resource templates on this page.
+    public init(arrayLiteral elements: Resource.Template...) {
+        self.init(templates: elements)
+    }
+}
+
+extension ReadResource.Result: ExpressibleByArrayLiteral {
+    /// Creates a `resources/read` result with the given resource contents.
+    ///
+    /// - Parameter contents: The contents of the resource.
+    public init(_ contents: [Resource.Content]) {
+        self.init(contents: contents)
+    }
+
+    /// Creates a `resources/read` result from an array literal of resource contents.
+    ///
+    /// - Parameter elements: The contents of the resource.
+    public init(arrayLiteral elements: Resource.Content...) {
+        self.init(contents: elements)
+    }
 }

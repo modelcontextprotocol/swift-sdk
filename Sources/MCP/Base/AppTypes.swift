@@ -166,6 +166,14 @@ public struct UIResourceMetadata: Hashable, Codable, Sendable {
         /// The allowed base URIs of the document: `base-uri`.
         public var baseURIDomains: [String]?
 
+        /// Creates an empty origin configuration allowing no external origins.
+        public init() {
+            self.connectDomains = nil
+            self.resourceDomains = nil
+            self.frameDomains = nil
+            self.baseURIDomains = nil
+        }
+
         /// Creates the origins of a view.
         ///
         /// - Parameters:
@@ -582,5 +590,104 @@ private enum UIMetaField {
         var updated = meta ?? Metadata()
         updated.fields = fields
         meta = updated
+    }
+}
+
+// MARK: - Presets
+
+extension UIResourceMetadata.CSP: ExpressibleByArrayLiteral {
+    /// A single Content Security Policy directive descriptor used to construct
+    /// ``UIResourceMetadata/CSP`` from an array or array literal.
+    ///
+    /// Open type: new static members can appear in minor releases.
+    public struct Directive: Hashable, Sendable {
+        fileprivate enum Storage: Hashable, Sendable {
+            case connect([String])
+            case resources([String])
+            case frames([String])
+            case baseURIs([String])
+        }
+
+        fileprivate let storage: Storage
+
+        private init(_ storage: Storage) {
+            self.storage = storage
+        }
+
+        /// Allows network requests (`connect-src`) to `domains`.
+        ///
+        /// - Parameter domains: Origins for fetch, XHR, and WebSocket requests.
+        /// - Returns: A directive adding `domains` to ``UIResourceMetadata/CSP/connectDomains``.
+        public static func connect(_ domains: [String]) -> Directive {
+            Directive(.connect(domains))
+        }
+
+        /// Allows scripts, styles, images, fonts, and media from `domains`.
+        ///
+        /// - Parameter domains: Origins for subresources.
+        /// - Returns: A directive adding `domains` to ``UIResourceMetadata/CSP/resourceDomains``.
+        public static func resources(_ domains: [String]) -> Directive {
+            Directive(.resources(domains))
+        }
+
+        /// Allows nested frames (`frame-src`) from `domains`.
+        ///
+        /// - Parameter domains: Origins for nested frames.
+        /// - Returns: A directive adding `domains` to ``UIResourceMetadata/CSP/frameDomains``.
+        public static func frames(_ domains: [String]) -> Directive {
+            Directive(.frames(domains))
+        }
+
+        /// Allows document base URIs (`base-uri`) from `domains`.
+        ///
+        /// - Parameter domains: Allowed base URI origins.
+        /// - Returns: A directive adding `domains` to ``UIResourceMetadata/CSP/baseURIDomains``.
+        public static func baseURIs(_ domains: [String]) -> Directive {
+            Directive(.baseURIs(domains))
+        }
+    }
+
+    /// Creates a Content Security Policy origin list from an array of directives.
+    ///
+    /// Repeated directives for the same category append their domains in order.
+    ///
+    /// - Parameter directives: The CSP directives to include.
+    public init(_ directives: [Directive]) {
+        self.init()
+        for directive in directives {
+            switch directive.storage {
+            case .connect(let domains):
+                if connectDomains == nil {
+                    connectDomains = domains
+                } else {
+                    connectDomains?.append(contentsOf: domains)
+                }
+            case .resources(let domains):
+                if resourceDomains == nil {
+                    resourceDomains = domains
+                } else {
+                    resourceDomains?.append(contentsOf: domains)
+                }
+            case .frames(let domains):
+                if frameDomains == nil {
+                    frameDomains = domains
+                } else {
+                    frameDomains?.append(contentsOf: domains)
+                }
+            case .baseURIs(let domains):
+                if baseURIDomains == nil {
+                    baseURIDomains = domains
+                } else {
+                    baseURIDomains?.append(contentsOf: domains)
+                }
+            }
+        }
+    }
+
+    /// Creates a Content Security Policy origin list from an array literal of directives.
+    ///
+    /// - Parameter elements: The CSP directives to include.
+    public init(arrayLiteral elements: Directive...) {
+        self.init(elements)
     }
 }

@@ -311,12 +311,22 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   integer literal conformances.
 - Array-literal descriptors and static presets for `Server.Capabilities` (`Capability`, nested
   `.enabled`/`.all` presets), `Client.Capabilities` (`Capability`, nested `.enabled`/`.all`
-  presets), `SkillsExtensionSettings`, `UIExtensionSettings`, `UIResourceMetadata.Permissions`
-  (`Permission`), `SubscriptionFilter` (`Entry`, `.allListChanges`), `Tool.Annotations` (`Hint`),
-  `Tool.Execution` (`.taskForbidden`/`.taskOptional`/`.taskRequired`), `Server.Configuration` and
-  `Client.Configuration` (`.handshake`), `Client.Configuration.MultiRoundTripOptions`
-  (`.enabled`/`.disabled`), `Client.Configuration.TaskOptions` (`.enabled`), and
-  `Client.SkillLoadingOptions` (`.default`).
+  presets), `Server.Configuration` (`Option`, `.handshake`), `Client.Configuration` (`Option`,
+  `.handshake`), `TaskManager.Configuration` (`Option`, `.default`), `CreateElicitation.Result`
+  (`.accept`/`.decline`/`.cancel`), `CreateElicitation.Parameters` (`.form`/`.url`),
+  `InputRequest.elicitation(message:url:elicitationID:)`, `CreateSamplingMessage.ToolChoice`
+  (`.auto`/`.required`/`.disabled`), `SkillsExtensionSettings`, `UIExtensionSettings`,
+  `UIResourceMetadata.CSP` (`Directive`), `UIResourceMetadata.Permissions` (`Permission`),
+  `SubscriptionFilter` (`Entry`, `.allListChanges`), `Tool.Annotations` (`Hint`), `Tool.Execution`
+  (`.taskForbidden`/`.taskOptional`/`.taskRequired`), `CallTool.Result` (`.text`/`.error`/`.image`/
+  `.audio`/`.resource`/`.resourceLink`/`.structured` and array literals), collection-returning
+  handler results (`ListTools.Result`, `ListResources.Result`, `ListResourceTemplates.Result`,
+  `ReadResource.Result`, `ListPrompts.Result`, `GetPrompt.Result`, `ListRoots.Result`,
+  `Complete.Result`), `ContentBlock.textValue`, typed notification factories
+  (`ResourceUpdatedNotification.message(uri:)`,
+  `ElicitationCompleteNotification.message(elicitationID:)`), `Method.request(id:meta:)` for all
+  `NotRequired` methods, `Client.Configuration.MultiRoundTripOptions` (`.enabled`/`.disabled`),
+  `Client.Configuration.TaskOptions` (`.enabled`), and `Client.SkillLoadingOptions` (`.default`).
 - Tasks for `tools/call` at 2025-11-25 (SEP-1686) and the 2026-07-28 tasks extension
   (SEP-2663): `Server.serveTasks(with:)`, `Server.HandlerContext.runAsTask(timeToLive:pollInterval:_:)`,
   `TaskManager`, `TaskStore` (with pagination `records(owner:startingAt:limit:)` and conditional

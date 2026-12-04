@@ -526,3 +526,37 @@ extension GetPrompt.Result: InputRequiringResult {
 public enum PromptListChangedNotification: Notification {
     public static let name: String = "notifications/prompts/list_changed"
 }
+
+// MARK: - Presets
+
+extension ListPrompts.Result: ExpressibleByArrayLiteral {
+    /// Creates a `prompts/list` result with the given prompts.
+    ///
+    /// - Parameter prompts: The prompts on this page.
+    public init(_ prompts: [Prompt]) {
+        self.init(prompts: prompts)
+    }
+
+    /// Creates a `prompts/list` result from an array literal of prompts.
+    ///
+    /// - Parameter elements: The prompts on this page.
+    public init(arrayLiteral elements: Prompt...) {
+        self.init(prompts: elements)
+    }
+}
+
+extension GetPrompt.Result: ExpressibleByArrayLiteral {
+    /// Creates a `prompts/get` result with the given messages.
+    ///
+    /// - Parameter messages: The messages of the prompt.
+    public init(_ messages: [Prompt.Message]) {
+        self.init(messages: messages)
+    }
+
+    /// Creates a `prompts/get` result from an array literal of messages.
+    ///
+    /// - Parameter elements: The messages of the prompt.
+    public init(arrayLiteral elements: Prompt.Message...) {
+        self.init(messages: elements)
+    }
+}

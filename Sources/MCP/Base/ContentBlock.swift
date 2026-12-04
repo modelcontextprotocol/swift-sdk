@@ -31,6 +31,12 @@ public enum ContentBlock: Hashable, Sendable {
     /// and number formatting may change.
     case unknown(type: String, Value)
 
+    /// The text string when this block is ``text(_:annotations:meta:)``; otherwise `nil`.
+    public var textValue: String? {
+        if case .text(let text, _, _) = self { return text }
+        return nil
+    }
+
     // MARK: - Unavailable 0.12.1 Tombstones
 
     /// Replaced by ``text(_:annotations:meta:)``.

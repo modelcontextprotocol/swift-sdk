@@ -477,6 +477,16 @@ public actor TaskManager {
         /// `notifications/tasks/status` when its status changes.
         public var sendsStatusNotifications: Bool
 
+        /// Creates a configuration with default limits and intervals.
+        public init() {
+            self.defaultTimeToLive = .seconds(3600)
+            self.maximumTimeToLive = .seconds(86_400)
+            self.pollInterval = .seconds(1)
+            self.maximumActiveTasks = 1000
+            self.maximumActiveTasksPerPrincipal = 100
+            self.sendsStatusNotifications = true
+        }
+
         /// Creates a configuration.
         ///
         /// - Parameters:
@@ -1892,5 +1902,114 @@ extension Server.HandlerContext {
             progress: taskProgress)
         await runtime.manager.start(record.id, body, context: context)
         return CallTool.Result.creating(record.snapshot(detailed: false))
+    }
+}
+
+// MARK: - Presets
+
+extension TaskManager.Configuration: ExpressibleByArrayLiteral {
+    /// The default task manager configuration.
+    public static let `default` = TaskManager.Configuration()
+
+    /// A single configuration option used to construct ``TaskManager/Configuration``
+    /// from an array or array literal.
+    ///
+    /// Open type: new static members can appear in minor releases.
+    public struct Option: Hashable, Sendable {
+        fileprivate enum Storage: Hashable, Sendable {
+            case defaultTimeToLive(Duration?)
+            case maximumTimeToLive(Duration?)
+            case pollInterval(Duration)
+            case maximumActiveTasks(Int)
+            case maximumActiveTasksPerPrincipal(Int)
+            case sendsStatusNotifications(Bool)
+        }
+
+        fileprivate let storage: Storage
+
+        private init(_ storage: Storage) {
+            self.storage = storage
+        }
+
+        /// Sets the default lifetime of a task when the client asks for none (`nil` for no limit).
+        ///
+        /// - Parameter duration: See ``TaskManager/Configuration/defaultTimeToLive``.
+        /// - Returns: A configuration option setting ``TaskManager/Configuration/defaultTimeToLive``.
+        public static func defaultTimeToLive(_ duration: Duration?) -> Option {
+            Option(.defaultTimeToLive(duration))
+        }
+
+        /// Sets the longest lifetime a task may have (`nil` for no limit).
+        ///
+        /// - Parameter duration: See ``TaskManager/Configuration/maximumTimeToLive``.
+        /// - Returns: A configuration option setting ``TaskManager/Configuration/maximumTimeToLive``.
+        public static func maximumTimeToLive(_ duration: Duration?) -> Option {
+            Option(.maximumTimeToLive(duration))
+        }
+
+        /// Sets how long clients should wait between polls.
+        ///
+        /// - Parameter interval: See ``TaskManager/Configuration/pollInterval``.
+        /// - Returns: A configuration option setting ``TaskManager/Configuration/pollInterval``.
+        public static func pollInterval(_ interval: Duration) -> Option {
+            Option(.pollInterval(interval))
+        }
+
+        /// Sets the maximum number of tasks running at once.
+        ///
+        /// - Parameter limit: See ``TaskManager/Configuration/maximumActiveTasks``.
+        /// - Returns: A configuration option setting ``TaskManager/Configuration/maximumActiveTasks``.
+        public static func maximumActiveTasks(_ limit: Int) -> Option {
+            Option(.maximumActiveTasks(limit))
+        }
+
+        /// Sets the maximum number of tasks one principal may run at once.
+        ///
+        /// - Parameter limit: See ``TaskManager/Configuration/maximumActiveTasksPerPrincipal``.
+        /// - Returns: A configuration option setting
+        ///   ``TaskManager/Configuration/maximumActiveTasksPerPrincipal``.
+        public static func maximumActiveTasksPerPrincipal(_ limit: Int) -> Option {
+            Option(.maximumActiveTasksPerPrincipal(limit))
+        }
+
+        /// Sets whether the server sends `notifications/tasks/status` for 2025-11-25 tasks.
+        ///
+        /// - Parameter sends: See ``TaskManager/Configuration/sendsStatusNotifications``.
+        /// - Returns: A configuration option setting
+        ///   ``TaskManager/Configuration/sendsStatusNotifications``.
+        public static func sendsStatusNotifications(_ sends: Bool) -> Option {
+            Option(.sendsStatusNotifications(sends))
+        }
+    }
+
+    /// Creates a task manager configuration starting from ``default`` and applying
+    /// `options` in order (later options overwrite earlier ones for the same setting).
+    ///
+    /// - Parameter options: The configuration options to apply.
+    public init(_ options: [Option]) {
+        self.init()
+        for option in options {
+            switch option.storage {
+            case .defaultTimeToLive(let duration):
+                defaultTimeToLive = duration
+            case .maximumTimeToLive(let duration):
+                maximumTimeToLive = duration
+            case .pollInterval(let interval):
+                pollInterval = interval
+            case .maximumActiveTasks(let limit):
+                maximumActiveTasks = limit
+            case .maximumActiveTasksPerPrincipal(let limit):
+                maximumActiveTasksPerPrincipal = limit
+            case .sendsStatusNotifications(let sends):
+                sendsStatusNotifications = sends
+            }
+        }
+    }
+
+    /// Creates a task manager configuration from an array literal of options.
+    ///
+    /// - Parameter elements: The configuration options to apply.
+    public init(arrayLiteral elements: Option...) {
+        self.init(elements)
     }
 }

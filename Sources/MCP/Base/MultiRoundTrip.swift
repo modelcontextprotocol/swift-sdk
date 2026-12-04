@@ -57,6 +57,19 @@ public enum InputRequest: Hashable, Sendable {
         .elicitation(.form(.init(message: message, requestedSchema: requestedSchema)))
     }
 
+    /// Creates a URL-mode elicitation input request.
+    ///
+    /// - Parameters:
+    ///   - message: The prompt explaining why the user should visit `url`.
+    ///   - url: The external URL for the user to visit.
+    ///   - elicitationID: The unique identifier for this elicitation.
+    /// - Returns: An ``elicitation(_:)`` input request configured for URL mode.
+    public static func elicitation(
+        message: String, url: String, elicitationID: String
+    ) -> InputRequest {
+        .elicitation(.url(.init(message: message, url: url, elicitationID: elicitationID)))
+    }
+
     /// The capability the client must declare to receive this request.
     func isSupported(by capabilities: Client.Capabilities) -> Bool {
         switch self {

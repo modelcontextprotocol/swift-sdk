@@ -665,6 +665,14 @@ public enum CallTool: Method {
 
         private var declaredResultType: ResultType?
 
+        /// Creates an empty `tools/call` result with no content.
+        public init() {
+            self.content = []
+            self.structuredContent = nil
+            self.isError = false
+            self.meta = nil
+        }
+
         /// Creates the result of a `tools/call` request.
         ///
         /// - Parameters:
@@ -841,4 +849,157 @@ extension CallTool.Result: InputRequiringResult {
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools#list-changed-notification
 public enum ToolListChangedNotification: Notification {
     public static let name: String = "notifications/tools/list_changed"
+}
+
+// MARK: - Presets
+
+extension ListTools.Result: ExpressibleByArrayLiteral {
+    /// Creates a `tools/list` result with the given tools.
+    ///
+    /// - Parameter tools: The tools on this page.
+    public init(_ tools: [Tool]) {
+        self.init(tools: tools)
+    }
+
+    /// Creates a `tools/list` result from an array literal of tools.
+    ///
+    /// - Parameter elements: The tools on this page.
+    public init(arrayLiteral elements: Tool...) {
+        self.init(tools: elements)
+    }
+}
+
+extension CallTool.Result: ExpressibleByArrayLiteral {
+    /// Creates a `tools/call` result from an array literal of content blocks.
+    ///
+    /// - Parameter elements: The content blocks of the result.
+    public init(arrayLiteral elements: Tool.Content...) {
+        self.init(content: elements)
+    }
+
+    /// Creates a `tools/call` result carrying a single text block.
+    ///
+    /// - Parameters:
+    ///   - text: The text content to return.
+    ///   - isError: Whether the tool reported an error; defaults to `false`.
+    ///   - meta: Optional metadata about this result.
+    /// - Returns: A `tools/call` result containing `[.text(text)]`.
+    public static func text(
+        _ text: String,
+        isError: Bool = false,
+        meta: Metadata? = nil
+    ) -> Self {
+        Self(content: [.text(text)], isError: isError, meta: meta)
+    }
+
+    /// Creates a tool-reported error result (`isError = true`) with a text message.
+    ///
+    /// - Parameters:
+    ///   - message: The error message for the model.
+    ///   - meta: Optional metadata about this result.
+    /// - Returns: A `tools/call` result with `isError = true` and `[.text(message)]`.
+    public static func error(
+        _ message: String,
+        meta: Metadata? = nil
+    ) -> Self {
+        Self(content: [.text(message)], isError: true, meta: meta)
+    }
+
+    /// Creates a `tools/call` result carrying a single image block.
+    ///
+    /// - Parameters:
+    ///   - data: The raw image bytes (base64-encoded on the wire).
+    ///   - mimeType: The image MIME type (for example `"image/png"`).
+    ///   - annotations: Optional annotations for the image block.
+    ///   - meta: Optional metadata about this result.
+    /// - Returns: A `tools/call` result containing the image block.
+    public static func image(
+        _ data: Data,
+        mimeType: String,
+        annotations: Annotations? = nil,
+        meta: Metadata? = nil
+    ) -> Self {
+        Self(content: [.image(data, mimeType: mimeType, annotations: annotations)], meta: meta)
+    }
+
+    /// Creates a `tools/call` result carrying a single audio block.
+    ///
+    /// - Parameters:
+    ///   - data: The raw audio bytes (base64-encoded on the wire).
+    ///   - mimeType: The audio MIME type (for example `"audio/mpeg"`).
+    ///   - annotations: Optional annotations for the audio block.
+    ///   - meta: Optional metadata about this result.
+    /// - Returns: A `tools/call` result containing the audio block.
+    public static func audio(
+        _ data: Data,
+        mimeType: String,
+        annotations: Annotations? = nil,
+        meta: Metadata? = nil
+    ) -> Self {
+        Self(content: [.audio(data, mimeType: mimeType, annotations: annotations)], meta: meta)
+    }
+
+    /// Creates a `tools/call` result carrying a single embedded resource block.
+    ///
+    /// - Parameters:
+    ///   - content: The embedded resource content.
+    ///   - annotations: Optional annotations for the resource block.
+    ///   - meta: Optional metadata about this result.
+    /// - Returns: A `tools/call` result containing the embedded resource block.
+    public static func resource(
+        _ content: Resource.Content,
+        annotations: Annotations? = nil,
+        meta: Metadata? = nil
+    ) -> Self {
+        Self(content: [.resource(content, annotations: annotations)], meta: meta)
+    }
+
+    /// Creates a `tools/call` result carrying a single resource link block.
+    ///
+    /// - Parameters:
+    ///   - resource: The linked resource.
+    ///   - meta: Optional metadata about this result.
+    /// - Returns: A `tools/call` result containing the resource link block.
+    public static func resourceLink(
+        _ resource: Resource,
+        meta: Metadata? = nil
+    ) -> Self {
+        Self(content: [.resourceLink(resource)], meta: meta)
+    }
+
+    /// Creates a `tools/call` result carrying structured JSON content.
+    ///
+    /// - Parameters:
+    ///   - structuredContent: The structured JSON value conforming to the tool's output schema.
+    ///   - content: Optional fallback unstructured content blocks; defaults to empty.
+    ///   - isError: Whether the tool reported an error; defaults to `false`.
+    ///   - meta: Optional metadata about this result.
+    /// - Returns: A `tools/call` result with `structuredContent`.
+    public static func structured(
+        _ structuredContent: Value,
+        content: [Tool.Content] = [],
+        isError: Bool = false,
+        meta: Metadata? = nil
+    ) -> Self {
+        Self(content: content, structuredContent: structuredContent, isError: isError, meta: meta)
+    }
+
+    /// Creates a `tools/call` result whose structured content is `structuredContent` encoded as JSON.
+    ///
+    /// - Parameters:
+    ///   - structuredContent: An encodable value serialized into ``CallTool/Result/structuredContent``.
+    ///   - content: Optional fallback unstructured content blocks; defaults to empty.
+    ///   - isError: Whether the tool reported an error; defaults to `false`.
+    ///   - meta: Optional metadata about this result.
+    /// - Returns: A `tools/call` result with the encoded structured content.
+    /// - Throws: An error thrown while encoding `structuredContent` as JSON.
+    @_disfavoredOverload
+    public static func structured(
+        _ structuredContent: some Encodable,
+        content: [Tool.Content] = [],
+        isError: Bool = false,
+        meta: Metadata? = nil
+    ) throws -> Self {
+        try Self(content: content, structuredContent: structuredContent, isError: isError, meta: meta)
+    }
 }

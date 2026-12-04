@@ -869,4 +869,351 @@ struct CapabilityPresetAndDescriptorTests {
         #expect(configuredClient.capabilities == [.elicitation, .ui])
         #expect(configuredClient.configuration == .handshake)
     }
+
+    @Test("CreateElicitation.Result static presets and factories match explicit initializers on the wire")
+    func elicitationResultPresetsAndFactories() async throws {
+        let meta = Metadata(fields: ["vendor.example/source": "dialog"])
+
+        let bareAccept: CreateElicitation.Result = .accept
+        #expect(bareAccept == .init(action: .accept))
+        #expect(try sortedJSON(bareAccept) == sortedJSON(CreateElicitation.Result(action: .accept)))
+
+        let contentAccept: CreateElicitation.Result = .accept(["confirm": true])
+        #expect(contentAccept == .init(action: .accept, content: ["confirm": true]))
+        #expect(
+            try sortedJSON(contentAccept)
+                == sortedJSON(CreateElicitation.Result(action: .accept, content: ["confirm": true])))
+
+        let metaAccept: CreateElicitation.Result = .accept(["confirm": true], meta: meta)
+        #expect(metaAccept == .init(action: .accept, content: ["confirm": true], meta: meta))
+        #expect(
+            try sortedJSON(metaAccept)
+                == sortedJSON(CreateElicitation.Result(action: .accept, content: ["confirm": true], meta: meta)))
+
+        let metaOnlyAccept: CreateElicitation.Result = .accept(meta: meta)
+        #expect(metaOnlyAccept == .init(action: .accept, meta: meta))
+
+        let bareDecline: CreateElicitation.Result = .decline
+        #expect(bareDecline == .init(action: .decline))
+        #expect(try sortedJSON(bareDecline) == sortedJSON(CreateElicitation.Result(action: .decline)))
+
+        let metaDecline: CreateElicitation.Result = .decline(meta: meta)
+        #expect(metaDecline == .init(action: .decline, meta: meta))
+        #expect(try sortedJSON(metaDecline) == sortedJSON(CreateElicitation.Result(action: .decline, meta: meta)))
+
+        let bareCancel: CreateElicitation.Result = .cancel
+        #expect(bareCancel == .init(action: .cancel))
+        #expect(try sortedJSON(bareCancel) == sortedJSON(CreateElicitation.Result(action: .cancel)))
+
+        let metaCancel: CreateElicitation.Result = .cancel(meta: meta)
+        #expect(metaCancel == .init(action: .cancel, meta: meta))
+        #expect(try sortedJSON(metaCancel) == sortedJSON(CreateElicitation.Result(action: .cancel, meta: meta)))
+
+        // End-to-end compile check with setElicitationHandler closure inference
+        let client = Client(
+            name: "my-host",
+            version: "1.0.0",
+            capabilities: [.elicitation, .ui],
+            configuration: [.tasks(.whenSupported)]
+        )
+        await client.setElicitationHandler { params, _ in
+            switch params {
+            case .form:
+                return .accept(["confirm": true])
+            case .url:
+                return .accept
+            case .unknown:
+                return .decline
+            }
+        }
+        #expect(client.configuration.tasks == .enabled(augmentation: .whenSupported))
+    }
+
+    @Test("Client.Configuration and Server.Configuration array literals match explicit initializers")
+    func clientAndServerConfigurationOptions() async throws {
+        // Empty literals equal default configurations
+        let emptyClientConfig: Client.Configuration = []
+        #expect(emptyClientConfig == Client.Configuration())
+        #expect(emptyClientConfig == .default)
+        #expect(try sortedJSON(emptyClientConfig) == sortedJSON(Client.Configuration.default))
+
+        let emptyServerConfig: Server.Configuration = []
+        #expect(emptyServerConfig == Server.Configuration())
+        #expect(emptyServerConfig == .default)
+        #expect(try sortedJSON(emptyServerConfig) == sortedJSON(Server.Configuration.default))
+
+        // Full Client.Configuration option coverage
+        let clientConfig: Client.Configuration = [
+            .strict,
+            .stateless(version: Version.v2026_07_28),
+            .logLevel(.warning),
+            .discoveryTimeout(.seconds(5)),
+            .multiRoundTrip(.disabled),
+            .maximumConcurrentServerRequests(8),
+            .tasks(
+                minimumPollInterval: .milliseconds(20),
+                augmentation: .whenSupported,
+                requestedTimeToLive: .seconds(600)),
+            .maximumContextInclusion(.none),
+        ]
+        let expectedClientConfig = Client.Configuration(
+            isStrict: true,
+            protocolMode: .stateless(version: Version.v2026_07_28),
+            logLevel: .warning,
+            discoveryTimeout: .seconds(5),
+            multiRoundTrip: .disabled,
+            maximumConcurrentServerRequests: 8,
+            tasks: .init(
+                minimumPollInterval: .milliseconds(20),
+                augmentation: .whenSupported,
+                requestedTimeToLive: .seconds(600)),
+            maximumContextInclusion: .none
+        )
+        #expect(clientConfig == expectedClientConfig)
+        #expect(try sortedJSON(clientConfig) == sortedJSON(expectedClientConfig))
+
+        // Client option overrides (last wins) and task option overloads
+        let clientOverrides: Client.Configuration = [
+            .strict,
+            .strict(false),
+            .handshake,
+            .automatic,
+            .tasks,
+            .tasks(.whenSupported),
+            .tasks(.init(minimumPollInterval: .milliseconds(50), augmentation: .never)),
+            .tasks(nil),
+            .tasks,
+        ]
+        #expect(clientOverrides.isStrict == false)
+        #expect(clientOverrides.protocolMode == .automatic)
+        #expect(clientOverrides.tasks == .enabled)
+
+        let dynamicClientOptions: [Client.Configuration.Option] = [.handshake, .tasks(.whenRequired)]
+        #expect(
+            Client.Configuration(dynamicClientOptions)
+                == Client.Configuration(protocolMode: .handshake, tasks: .enabled))
+
+        // Full Server.Configuration option coverage and cacheHints key merging
+        let toolsHint = CacheHint(timeToLive: .seconds(60), scope: .public)
+        let promptsHint = CacheHint(timeToLive: .seconds(30), scope: .private)
+        let updatedToolsHint = CacheHint(timeToLive: .seconds(120), scope: .public)
+
+        let serverConfig: Server.Configuration = [
+            .strict,
+            .handshake,
+            .cacheHints([ListTools.name: toolsHint]),
+            .cacheHints([ListPrompts.name: promptsHint, ListTools.name: updatedToolsHint]),
+            .defaultCacheHint(promptsHint),
+            .maximumSubscriptionStreams(50),
+            .maximumResourceSubscriptions(16),
+        ]
+        let expectedServerConfig = Server.Configuration(
+            isStrict: true,
+            protocolVersions: Version.handshake,
+            cacheHints: [ListTools.name: updatedToolsHint, ListPrompts.name: promptsHint],
+            defaultCacheHint: promptsHint,
+            maximumSubscriptionStreams: 50,
+            maximumResourceSubscriptions: 16
+        )
+        #expect(serverConfig == expectedServerConfig)
+        #expect(try sortedJSON(serverConfig) == sortedJSON(expectedServerConfig))
+
+        // Server option overrides and dynamic array initializer
+        let serverOverrides: Server.Configuration = [
+            .strict,
+            .strict(false),
+            .handshake,
+            .protocolVersions(Version.stateless),
+        ]
+        #expect(serverOverrides.isStrict == false)
+        #expect(serverOverrides.protocolVersions == Version.stateless)
+
+        let dynamicServerOptions: [Server.Configuration.Option] = [.strict, .handshake]
+        let legacyServer = Server(
+            name: "legacy",
+            version: "1.0.0",
+            capabilities: [.tools],
+            configuration: Server.Configuration(dynamicServerOptions)
+        )
+        #expect(await legacyServer.configuration == Server.Configuration(isStrict: true, protocolVersions: Version.handshake))
+    }
+
+    @Test("TaskManager.Configuration, UIResourceMetadata.CSP, notifications, and ToolChoice presets match explicit initializers")
+    func taskManagerCSPNotificationsAndToolChoice() throws {
+        // TaskManager.Configuration options & default
+        let defaultTaskConfig = TaskManager.Configuration.default
+        let emptyTaskConfig: TaskManager.Configuration = []
+        #expect(emptyTaskConfig.defaultTimeToLive == defaultTaskConfig.defaultTimeToLive)
+        #expect(emptyTaskConfig.pollInterval == defaultTaskConfig.pollInterval)
+
+        let taskConfig: TaskManager.Configuration = [
+            .defaultTimeToLive(.seconds(600)),
+            .maximumTimeToLive(.seconds(3600)),
+            .pollInterval(.milliseconds(25)),
+            .maximumActiveTasks(250),
+            .maximumActiveTasksPerPrincipal(25),
+            .sendsStatusNotifications(false),
+        ]
+        #expect(taskConfig.defaultTimeToLive == .seconds(600))
+        #expect(taskConfig.maximumTimeToLive == .seconds(3600))
+        #expect(taskConfig.pollInterval == .milliseconds(25))
+        #expect(taskConfig.maximumActiveTasks == 250)
+        #expect(taskConfig.maximumActiveTasksPerPrincipal == 25)
+        #expect(taskConfig.sendsStatusNotifications == false)
+        let manager = TaskManager(configuration: [.defaultTimeToLive(.seconds(600)), .pollInterval(.milliseconds(25))])
+        #expect(manager.configuration.defaultTimeToLive == .seconds(600))
+        #expect(manager.configuration.pollInterval == .milliseconds(25))
+
+        // UIResourceMetadata.CSP directives & repeated appending
+        let csp: UIResourceMetadata.CSP = [
+            .connect(["https://api.weather.example"]),
+            .connect(["https://ws.weather.example"]),
+            .resources(["https://cdn.weather.example"]),
+            .frames(["https://embed.weather.example"]),
+            .baseURIs(["https://weather.example"]),
+        ]
+        let expectedCSP = UIResourceMetadata.CSP(
+            connectDomains: ["https://api.weather.example", "https://ws.weather.example"],
+            resourceDomains: ["https://cdn.weather.example"],
+            frameDomains: ["https://embed.weather.example"],
+            baseURIDomains: ["https://weather.example"]
+        )
+        #expect(csp == expectedCSP)
+        #expect(try sortedJSON(csp) == sortedJSON(expectedCSP))
+        let emptyCSP: UIResourceMetadata.CSP = []
+        #expect(emptyCSP == UIResourceMetadata.CSP())
+        let uiMeta = UIResourceMetadata(
+            csp: [.connect(["https://api.weather.example"])],
+            permissions: [.camera],
+            prefersBorder: true
+        )
+        #expect(uiMeta.csp?.connectDomains == ["https://api.weather.example"])
+
+        // Typed notification factories
+        let resourceUpdated = ResourceUpdatedNotification.message(uri: "file:///notes.txt")
+        #expect(resourceUpdated == ResourceUpdatedNotification.message(.init(uri: "file:///notes.txt")))
+        let elicitationComplete = ElicitationCompleteNotification.message(elicitationID: "e-1")
+        #expect(elicitationComplete == ElicitationCompleteNotification.message(.init(elicitationID: "e-1")))
+
+        // NotRequired Method.request(id:meta:) generalization
+        let listReq = ListTools.request(id: 1, meta: ["k": "v"])
+        #expect(listReq == ListTools.request(.init(), id: 1, meta: ["k": "v"]))
+        let discoverReq = DiscoverServer.request(id: 2)
+        #expect(discoverReq == DiscoverServer.request(.init(), id: 2))
+
+        // CreateSamplingMessage.ToolChoice presets
+        #expect(CreateSamplingMessage.ToolChoice.auto == .init(mode: .auto))
+        #expect(CreateSamplingMessage.ToolChoice.required == .init(mode: .required))
+        #expect(CreateSamplingMessage.ToolChoice.disabled == .init(mode: .none))
+        let optionalDisabled: CreateSamplingMessage.ToolChoice? = .disabled
+        #expect(optionalDisabled == CreateSamplingMessage.ToolChoice(mode: .none))
+
+        // CreateElicitation.Parameters & InputRequest URL elicitation factories
+        let formParams: CreateElicitation.Parameters = .form(
+            message: "Confirm",
+            requestedSchema: .init(properties: ["ok": ["type": "boolean"]])
+        )
+        #expect(
+            formParams
+                == .form(.init(message: "Confirm", requestedSchema: .init(properties: ["ok": ["type": "boolean"]]))))
+        let urlParams: CreateElicitation.Parameters = .url(
+            message: "Read docs", url: "https://example.com/docs", elicitationID: "docs"
+        )
+        #expect(urlParams == .url(.init(message: "Read docs", url: "https://example.com/docs", elicitationID: "docs")))
+        let urlInput: InputRequest = .elicitation(
+            message: "Read docs", url: "https://example.com/docs", elicitationID: "docs"
+        )
+        #expect(urlInput == .elicitation(urlParams))
+    }
+
+    @Test("Handler result factories, array literals, and ContentBlock.textValue match explicit initializers")
+    func handlerResultShortcutsAndTextValue() async throws {
+        struct Forecast: Encodable {
+            let temp: Int
+        }
+
+        // CallTool.Result factories & array literal
+        let textRes: CallTool.Result = .text("hello")
+        #expect(textRes == .init(content: [.text("hello")]))
+        #expect(try sortedJSON(textRes) == sortedJSON(CallTool.Result(content: [.text("hello")])))
+
+        let errRes: CallTool.Result = .error("boom")
+        #expect(errRes == .init(content: [.text("boom")], isError: true))
+        #expect(try sortedJSON(errRes) == sortedJSON(CallTool.Result(content: [.text("boom")], isError: true)))
+
+        let png = Data([0x89, 0x50])
+        #expect(CallTool.Result.image(png, mimeType: "image/png") == .init(content: [.image(png, mimeType: "image/png")]))
+        #expect(CallTool.Result.audio(png, mimeType: "audio/mpeg") == .init(content: [.audio(png, mimeType: "audio/mpeg")]))
+        let embedded = Resource.Content.text("data", uri: "file:///a.txt")
+        #expect(CallTool.Result.resource(embedded) == .init(content: [.resource(embedded)]))
+        let linked = Resource(name: "a", uri: "file:///a.txt")
+        #expect(CallTool.Result.resourceLink(linked) == .init(content: [.resourceLink(linked)]))
+        #expect(
+            CallTool.Result.structured(["temp": 72])
+                == .init(content: [], structuredContent: ["temp": 72]))
+        #expect(
+            try CallTool.Result.structured(Forecast(temp: 72))
+                == .init(content: [], structuredContent: ["temp": 72]))
+
+        let literalToolRes: CallTool.Result = ["Chart ready", .image(png, mimeType: "image/png")]
+        #expect(literalToolRes == .init(content: [.text("Chart ready"), .image(png, mimeType: "image/png")]))
+        let emptyToolRes: CallTool.Result = []
+        #expect(emptyToolRes == CallTool.Result())
+
+        // ContentBlock.textValue
+        #expect(literalToolRes.content.compactMap(\.textValue) == ["Chart ready"])
+
+        // Collection-returning Result array literals
+        let echo = Tool(name: "echo", description: "Echoes", inputSchema: ["type": "object"])
+        let listToolsRes: ListTools.Result = [echo]
+        #expect(listToolsRes == .init(tools: [echo]))
+        #expect(ListTools.Result([echo]) == listToolsRes)
+
+        let listResourcesRes: ListResources.Result = [linked]
+        #expect(listResourcesRes == .init(resources: [linked]))
+        #expect(ListResources.Result([linked]) == listResourcesRes)
+
+        let template = Resource.Template(uriTemplate: "file:///logs/{day}", name: "logs")
+        let listTemplatesRes: ListResourceTemplates.Result = [template]
+        #expect(listTemplatesRes == .init(templates: [template]))
+        #expect(ListResourceTemplates.Result([template]) == listTemplatesRes)
+
+        let readResourceRes: ReadResource.Result = [embedded]
+        #expect(readResourceRes == .init(contents: [embedded]))
+        #expect(ReadResource.Result([embedded]) == readResourceRes)
+
+        let prompt = Prompt(name: "review")
+        let listPromptsRes: ListPrompts.Result = [prompt]
+        #expect(listPromptsRes == .init(prompts: [prompt]))
+        #expect(ListPrompts.Result([prompt]) == listPromptsRes)
+
+        let getPromptRes: GetPrompt.Result = [.user("Review this")]
+        #expect(getPromptRes == .init(messages: [.user("Review this")]))
+        #expect(GetPrompt.Result([.user("Review this")]) == getPromptRes)
+
+        let root = Root(uri: "file:///workspace")
+        let listRootsRes: ListRoots.Result = [root]
+        #expect(listRootsRes == .init(roots: [root]))
+        #expect(ListRoots.Result([root]) == listRootsRes)
+        let emptyRootsResponse: InputResponse = .roots([])
+        #expect(emptyRootsResponse == .roots(.init(roots: [])))
+
+        let completeRes: Complete.Result = ["swift", "rust"]
+        #expect(completeRes == .init(completion: .init(values: ["swift", "rust"])))
+        #expect(
+            Complete.Result(values: ["swift"], total: 10, hasMore: true)
+                == .init(completion: .init(values: ["swift"], total: 10, hasMore: true)))
+
+        // End-to-end server handler registration check with clean returns
+        let server = Server(name: "echo", version: "1.0.0", capabilities: [.tools, .resources, .prompts, .completions])
+        await server.setHandler(for: ListTools.self) { _, _ in [echo] }
+        await server.setHandler(for: CallTool.self) { params, _ in
+            .text(params.arguments?["text"]?.stringValue ?? "")
+        }
+        await server.setHandler(for: ListResources.self) { _, _ in [linked] }
+        await server.setHandler(for: ReadResource.self) { _, _ in [embedded] }
+        await server.setHandler(for: ListPrompts.self) { _, _ in [prompt] }
+        await server.setHandler(for: GetPrompt.self) { _, _ in [.user("Hi")] }
+        await server.setHandler(for: Complete.self) { _, _ in ["swift"] }
+    }
 }

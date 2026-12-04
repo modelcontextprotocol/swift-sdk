@@ -258,3 +258,30 @@ public enum Complete: Method {
         }
     }
 }
+
+// MARK: - Presets
+
+extension Complete.Result: ExpressibleByArrayLiteral {
+    /// Creates a `completion/complete` result directly from completion values.
+    ///
+    /// - Parameters:
+    ///   - values: Suggested completion values (max 100 items).
+    ///   - total: Optional total number of available matches.
+    ///   - hasMore: Whether additional results exist; defaults to `false`.
+    ///   - meta: Optional metadata about this result.
+    public init(
+        values: [String],
+        total: Int? = nil,
+        hasMore: Bool = false,
+        meta: Metadata? = nil
+    ) {
+        self.init(completion: Completion(values: values, total: total, hasMore: hasMore), meta: meta)
+    }
+
+    /// Creates a `completion/complete` result from an array literal of values.
+    ///
+    /// - Parameter elements: Suggested completion values.
+    public init(arrayLiteral elements: String...) {
+        self.init(values: elements)
+    }
+}

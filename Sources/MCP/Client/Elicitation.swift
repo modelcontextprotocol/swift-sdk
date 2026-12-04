@@ -126,6 +126,40 @@ public enum CreateElicitation: Method {
         /// and number formatting may change.
         case unknown(mode: Elicitation.Mode, Value)
 
+        /// Creates form-based elicitation parameters.
+        ///
+        /// - Parameters:
+        ///   - message: The message displayed to the user describing the request.
+        ///   - mode: The elicitation mode, or `nil` to omit `mode` on the wire.
+        ///   - requestedSchema: The schema describing the expected response content.
+        ///   - meta: Optional request metadata.
+        /// - Returns: Form-mode ``CreateElicitation/Parameters``.
+        public static func form(
+            message: String,
+            mode: Elicitation.Mode? = nil,
+            requestedSchema: Elicitation.RequestedSchema = .init(),
+            meta: Metadata? = nil
+        ) -> Parameters {
+            .form(Form(message: message, mode: mode, requestedSchema: requestedSchema, meta: meta))
+        }
+
+        /// Creates URL-based elicitation parameters.
+        ///
+        /// - Parameters:
+        ///   - message: The message displayed to the user describing the request.
+        ///   - url: The URL for the user to visit.
+        ///   - elicitationID: The unique identifier for this elicitation.
+        ///   - meta: Optional request metadata.
+        /// - Returns: URL-mode ``CreateElicitation/Parameters``.
+        public static func url(
+            message: String,
+            url: String,
+            elicitationID: String,
+            meta: Metadata? = nil
+        ) -> Parameters {
+            .url(URLMode(message: message, url: url, elicitationID: elicitationID, meta: meta))
+        }
+
         /// Parameters for form-based elicitation
         public struct Form: Hashable, Codable, Sendable {
             /// Message displayed to the user describing the request
@@ -290,6 +324,41 @@ public enum CreateElicitation: Method {
             self.meta = meta
         }
 
+        /// An accepted elicitation result with no content (for example, accepting a URL-mode request).
+        public static let accept = Result(action: .accept)
+
+        /// Creates an accepted elicitation result with optional form content and metadata.
+        ///
+        /// - Parameters:
+        ///   - content: Submitted form values, or `nil` for URL-mode requests.
+        ///   - meta: Optional metadata about this result.
+        /// - Returns: An elicitation result with ``Action/accept``.
+        public static func accept(_ content: [String: Value]? = nil, meta: Metadata? = nil) -> Result {
+            Result(action: .accept, content: content, meta: meta)
+        }
+
+        /// A declined elicitation result.
+        public static let decline = Result(action: .decline)
+
+        /// Creates a declined elicitation result with optional metadata.
+        ///
+        /// - Parameter meta: Optional metadata about this result.
+        /// - Returns: An elicitation result with ``Action/decline``.
+        public static func decline(meta: Metadata?) -> Result {
+            Result(action: .decline, meta: meta)
+        }
+
+        /// A cancelled elicitation result.
+        public static let cancel = Result(action: .cancel)
+
+        /// Creates a cancelled elicitation result with optional metadata.
+        ///
+        /// - Parameter meta: Optional metadata about this result.
+        /// - Returns: An elicitation result with ``Action/cancel``.
+        public static func cancel(meta: Metadata?) -> Result {
+            Result(action: .cancel, meta: meta)
+        }
+
         private enum CodingKeys: String, CodingKey, CaseIterable {
             case action, content
             case meta = "_meta"
@@ -411,5 +480,13 @@ public enum ElicitationCompleteNotification: Notification {
         private enum CodingKeys: String, CodingKey {
             case elicitationID = "elicitationId"
         }
+    }
+
+    /// Creates a `notifications/elicitation/complete` notification message.
+    ///
+    /// - Parameter elicitationID: The identifier of the completed elicitation.
+    /// - Returns: A notification message ready to pass to ``Server/notify(_:)``.
+    public static func message(elicitationID: String) -> Message<ElicitationCompleteNotification> {
+        message(Parameters(elicitationID: elicitationID))
     }
 }

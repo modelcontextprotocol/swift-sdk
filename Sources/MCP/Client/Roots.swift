@@ -126,6 +126,24 @@ public enum ListRoots: Method {
     }
 }
 
+// MARK: - Presets
+
+extension ListRoots.Result: ExpressibleByArrayLiteral {
+    /// Creates a `roots/list` result with the given roots.
+    ///
+    /// - Parameter roots: The roots the client exposes.
+    public init(_ roots: [Root]) {
+        self.init(roots: roots)
+    }
+
+    /// Creates a `roots/list` result from an array literal of roots.
+    ///
+    /// - Parameter elements: The roots the client exposes.
+    public init(arrayLiteral elements: Root...) {
+        self.init(roots: elements)
+    }
+}
+
 /// When the list of roots changes, clients that declared the `roots` capability
 /// SHOULD send this notification to inform servers.
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/roots

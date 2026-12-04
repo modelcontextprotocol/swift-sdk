@@ -54,18 +54,18 @@ struct AnyMethod: Method, Sendable {
     typealias Result = Value
 }
 
-extension Method where Parameters == Empty {
-    /// Creates a request for a method that takes no parameters.
+extension Method where Parameters: NotRequired {
+    /// Creates a request for a method whose parameters are optional or empty.
     ///
     /// - Parameters:
     ///   - id: The JSON-RPC request ID. Defaults to a random ID.
     ///   - meta: Optional request-level metadata, sent as `params._meta`.
-    /// - Returns: A request with empty parameters.
+    /// - Returns: A request with default parameters.
     public static func request(
         id: ID = .random,
         meta: Metadata? = nil
     ) -> Request<Self> {
-        Request(id: id, method: name, params: Empty(), meta: meta)
+        Request(id: id, method: name, params: Parameters(), meta: meta)
     }
 }
 
