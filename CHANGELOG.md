@@ -46,10 +46,12 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   six-argument case, and `Tool.Annotations` drops `ExpressibleByNilLiteral`
   ([details](docs/migration.md#content-blocks-roles-and-annotations)).
 - `Client.Info` and `Server.Info` are unified into `Implementation` (`websiteUrl` → `websiteURL`).
-  `Client.init(info:capabilities:configuration:)` and `Server.init(info:...)` replace the flat
-  `name:version:` initializers; `name`/`title`/`version` directly on `Client` and `Server` are
-  unavailable; `Client`'s `info`, `capabilities`, and `configuration` are `nonisolated let`; and
-  `Server`'s `capabilities` and `configuration` are `private(set)`
+  `Client.init(info:capabilities:configuration:)` and `Server.init(info:...)` accept
+  `Implementation` for display metadata (`title`, `description`, `websiteURL`, `icons`, whose flat
+  initializer parameters are unavailable); `Client.init(name:version:...)` and
+  `Server.init(name:version:...)` remain available as shorthands; `name`/`title`/`version` directly
+  on `Client` and `Server` are unavailable; `Client`'s `info`, `capabilities`, and `configuration`
+  are `nonisolated let`; and `Server`'s `capabilities` and `configuration` are `private(set)`
   ([details](docs/migration.md#implementation)).
 - `MCPError.code` and `MCPError.serverError(code:)` are now `MCPError.Code` (`Comparable`,
   integer-literal) instead of `Int` ([details](docs/migration.md#mcperrorcode)).

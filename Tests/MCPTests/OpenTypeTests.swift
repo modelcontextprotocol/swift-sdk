@@ -833,4 +833,40 @@ struct CapabilityPresetAndDescriptorTests {
         #expect(tool.annotations == .init(destructiveHint: true, openWorldHint: true))
         #expect(tool.execution == .init(taskSupport: .required))
     }
+
+    @Test("Server and Client name/version convenience initializers forward to Implementation")
+    func serverAndClientNameVersionConvenienceInits() async {
+        let minimalServer = Server(name: "hello-server", version: "1.0.0")
+        #expect(minimalServer.info == Implementation(name: "hello-server", version: "1.0.0"))
+        #expect(minimalServer.instructions == nil)
+        #expect(await minimalServer.capabilities == [])
+        #expect(await minimalServer.configuration == .default)
+
+        let configuredServer = Server(
+            name: "weather",
+            version: "2.0.0",
+            instructions: "Use get_weather.",
+            capabilities: [.tools, .prompts, .resources(subscribe: true)],
+            configuration: .handshake
+        )
+        #expect(configuredServer.info == Implementation(name: "weather", version: "2.0.0"))
+        #expect(configuredServer.instructions == "Use get_weather.")
+        #expect(await configuredServer.capabilities == [.tools, .prompts, .resources(subscribe: true)])
+        #expect(await configuredServer.configuration == .handshake)
+
+        let minimalClient = Client(name: "hello-client", version: "1.0.0")
+        #expect(minimalClient.info == Implementation(name: "hello-client", version: "1.0.0"))
+        #expect(minimalClient.capabilities == [])
+        #expect(minimalClient.configuration == .default)
+
+        let configuredClient = Client(
+            name: "host",
+            version: "2.0.0",
+            capabilities: [.elicitation, .ui],
+            configuration: .handshake
+        )
+        #expect(configuredClient.info == Implementation(name: "host", version: "2.0.0"))
+        #expect(configuredClient.capabilities == [.elicitation, .ui])
+        #expect(configuredClient.configuration == .handshake)
+    }
 }

@@ -907,8 +907,46 @@ public actor Server {
             : nil
     }
 
+    /// Creates a server with its name and version.
+    ///
+    /// For additional implementation metadata (`title`, `description`,
+    /// `websiteURL`, or `icons`), use
+    /// ``init(info:instructions:capabilities:configuration:requestStateProtection:admissionCheck:)``.
+    ///
+    /// - Parameters:
+    ///   - name: The server's implementation name.
+    ///   - version: The server's implementation version.
+    ///   - instructions: How to use the server, for the client's model.
+    ///   - capabilities: The features the server provides.
+    ///   - configuration: Protocol and validation settings.
+    ///   - requestStateProtection: How the `requestState` of input-required
+    ///     results is protected at 2026-07-28 (SEP-2322).
+    ///   - admissionCheck: An optional check that runs before requests not
+    ///     covered by an initialized session. See ``AdmissionCheck``.
+    public init(
+        name: String,
+        version: String,
+        instructions: String? = nil,
+        capabilities: Server.Capabilities = .init(),
+        configuration: Configuration = .default,
+        requestStateProtection: RequestStateProtection = .ephemeral(),
+        admissionCheck: AdmissionCheck? = nil
+    ) {
+        self.init(
+            info: Implementation(name: name, version: version),
+            instructions: instructions,
+            capabilities: capabilities,
+            configuration: configuration,
+            requestStateProtection: requestStateProtection,
+            admissionCheck: admissionCheck
+        )
+    }
+
     /// Replaced by ``init(info:instructions:capabilities:configuration:requestStateProtection:admissionCheck:)``.
-    @available(*, unavailable, message: "Pass the implementation: Server(info: Implementation(name:version:), ...)")
+    @available(
+        *, unavailable,
+        message: "Pass title, description, websiteURL, or icons through Implementation: Server(info: Implementation(...), ...)"
+    )
     public init(
         name: String,
         version: String,

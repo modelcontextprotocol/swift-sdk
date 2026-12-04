@@ -1071,8 +1071,35 @@ public actor Client {
         self.logLevel = configuration.logLevel
     }
 
+    /// Creates a client with its name, version, capabilities, and configuration.
+    ///
+    /// For additional implementation metadata (`title`, `description`,
+    /// `websiteURL`, or `icons`), use ``init(info:capabilities:configuration:)``.
+    ///
+    /// - Parameters:
+    ///   - name: The client's implementation name.
+    ///   - version: The client's implementation version.
+    ///   - capabilities: The capabilities the client declares to servers.
+    ///   - configuration: Options controlling protocol negotiation, strictness,
+    ///     concurrency, and tasks.
+    public init(
+        name: String,
+        version: String,
+        capabilities: Capabilities = Capabilities(),
+        configuration: Configuration = .default
+    ) {
+        self.init(
+            info: Implementation(name: name, version: version),
+            capabilities: capabilities,
+            configuration: configuration
+        )
+    }
+
     /// Replaced by ``init(info:capabilities:configuration:)``.
-    @available(*, unavailable, message: "Pass the implementation: Client(info: Implementation(name:version:), ...)")
+    @available(
+        *, unavailable,
+        message: "Pass title, description, websiteURL, or icons through Implementation: Client(info: Implementation(...), ...)"
+    )
     public init(
         name: String,
         version: String,

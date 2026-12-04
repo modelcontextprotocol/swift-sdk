@@ -24,7 +24,7 @@ each change that breaks source code.
 | Notification handlers | `addNotificationHandler(for:_:)` replaces `onNotification` and returns `NotificationHandlerRegistration`; `Client` drops `async` | Update registrations and call `await registration.remove()` to unsubscribe |
 | `RequestHandle` | Renamed from `RequestContext`; `requestID` → `id`; adds `progress` and `cancel(reason:)`; awaiting `value` cancels the request if the waiter is cancelled | Update type names; wrap in `Task { try await handle.value }.value` to wait without cancelling |
 | Content blocks, roles & annotations | Consolidated `ContentBlock`, `Role` and top-level `Annotations`; `.text(_:)` and `.resource(_:)` unlabeled; `image`/`audio` take `Data`; `Tool.Annotations` drops `ExpressibleByNilLiteral` | Pass `Data` to `.image`/`.audio`, drop labeled `.text(text:)`/`.resource(resource:)` patterns, pass `.init()` instead of `annotations: nil` |
-| `Implementation`, `Client` & `Server` | `Client.Info`/`Server.Info` unified into `Implementation` (`websiteURL`); `init(info:)` replaces flat `name:version:` initializers; `Client` gains `connectionInfo`, `isConnected`, `waitUntilDisconnected()` | Pass `Implementation(name:version:)` to `Client(info:)` and `Server(info:)`; read `info.name`/`info.version` |
+| `Implementation`, `Client` & `Server` | `Client.Info`/`Server.Info` unified into `Implementation` (`websiteURL`); display metadata (`title`, `description`, `websiteURL`, `icons`) moves to `init(info:)` (`init(name:version:...)` stays as a shorthand); `Client` gains `connectionInfo`, `isConnected`, `waitUntilDisconnected()` | Pass `Implementation(...)` to `Client(info:)`/`Server(info:)` when setting display metadata; read `info.name`/`info.version` |
 | `MCPError.code` | `MCPError.code` and `.serverError(code:)` are `MCPError.Code` (`Comparable`, integer-literal) instead of `Int` | Use `.rawValue` where `Int` is needed and `MCPError.Code(rawValue:)` for dynamic integers |
 | `MCPError` cases | Frozen case set gains `resourceNotFound`, `headerMismatch`, `missingRequiredClientCapabilities`, `unsupportedProtocolVersion`, `notConnected`, `alreadyConnected`, `requestFinished`; `serverError` carries `data` | Update exhaustive `switch` statements and `serverError` patterns |
 | `MCPError` decoding | -32000 and -32001 decode as `serverError`; -32602 with `data.uri` as `resourceNotFound`; without `data.detail`, standard cases drop their own message text; unrepresentable -32042 decodes as `serverError` | Match the new cases, or `error.code == .urlElicitationRequired` for -32042 |
@@ -368,7 +368,10 @@ aliases have fix-it tombstones), with `websiteUrl` renamed to `websiteURL`
 
 - `Client.init(info:capabilities:configuration:)` and
   `Server.init(info:instructions:capabilities:configuration:requestStateProtection:admissionCheck:)`
-  replace the flat `name:version:` initializers (unavailable tombstones).
+  take `Implementation` for display metadata (`title`, `description`,
+  `websiteURL`, and `icons`, whose flat initializer parameters carry unavailable
+  tombstones). Shorthand `Client(name:version:...)` and
+  `Server(name:version:...)` initializers remain available for the common case.
 - `Client.info`, `capabilities`, and `configuration` are `nonisolated let`.
   `Server.capabilities` and `configuration` are `private(set)`.
 - `name`, `title`, and `version` directly on `Client` and `Server` carry
