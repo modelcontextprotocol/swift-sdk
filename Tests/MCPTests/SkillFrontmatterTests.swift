@@ -186,6 +186,92 @@ struct SkillFrontmatterTests {
         #expect(throws: SkillFrontmatter.Failure.self) {
             try SkillFrontmatter.parseSynchronously(document: tooDeepForSync)
         }
+
+        // YAML alias chains whose expanded depth exceeds the limit are also refused
+        // even when each block stays below the syntactic nesting cap.
+        let blockDepth = 64
+        let openBrackets = String(repeating: "[", count: blockDepth)
+        let closeBrackets = String(repeating: "]", count: blockDepth)
+        let syncAliasChain = """
+            ---
+            a0: &a0 \(openBrackets)1\(closeBrackets)
+            a1: &a1 \(openBrackets)*a0\(closeBrackets)
+            a2: &a2 \(openBrackets)*a1\(closeBrackets)
+            ---
+            """
+        #expect(throws: SkillFrontmatter.Failure.self) {
+            try SkillFrontmatter.parseSynchronously(document: syncAliasChain)
+        }
+
+        // Shallow alias chains within the limit still parse synchronously.
+        let shallowAliasChain = """
+            ---
+            name: demo
+            description: Demo skill
+            a0: &a0 [[1]]
+            a1: [*a0]
+            ---
+            """
+        let shallowParsed = try SkillFrontmatter.parseSynchronously(document: shallowAliasChain)
+        #expect(shallowParsed["a1"] == .array([.array([.array([.int(1)])])]))
+
+        // Async parsing also rejects alias chains whose expanded depth exceeds maximumDepth.
+        var asyncAliasLines = ["a0: &a0 " + String(repeating: "[", count: 200) + "1" + String(repeating: "]", count: 200)]
+        for index in 1...5 {
+            let prefix = String(repeating: "[", count: 200)
+            let suffix = String(repeating: "]", count: 200)
+            asyncAliasLines.append("a\(index): &a\(index) \(prefix)*a\(index - 1)\(suffix)")
+        }
+        await #expect(throws: SkillFrontmatter.Failure.self) {
+            try await SkillFrontmatter.parse(asyncAliasLines.joined(separator: "\n"))
+        }
+
+        // Re-binding the same anchor name across sibling collections must not reset
+        // tracked subtree height or bypass the depth cap in sync or async parsing.
+        let shadowedSync =
+            "---\na: [&x [1], "
+            + Array(repeating: "&x [*x]", count: 200).joined(separator: ", ")
+            + "]\n---\n"
+        #expect(throws: SkillFrontmatter.Failure.self) {
+            try SkillFrontmatter.parseSynchronously(document: shadowedSync)
+        }
+        let shadowedAsync =
+            "a: [&x [1], "
+            + Array(repeating: "&x [*x]", count: 1100).joined(separator: ", ")
+            + "]"
+        await #expect(throws: SkillFrontmatter.Failure.self) {
+            try await SkillFrontmatter.parse(shadowedAsync)
+        }
+
+        // Shadowing a prior scalar anchor with a collection still resolves `*a`
+        // inside the collection's own keys to the earlier scalar (post-order binding).
+        let scalarShadow = """
+            ---
+            s: &a "name"
+            m: &a
+              *a: 1
+            ---
+            """
+        let scalarShadowParsed = try SkillFrontmatter.parseSynchronously(document: scalarShadow)
+        #expect(scalarShadowParsed["s"] == "name")
+        #expect(scalarShadowParsed["m"] == ["name": 1])
+
+        // YAML 1.1 `<<` merge chains (both direct and sequence merges) are also
+        // bounded by maximumDepth.
+        let shadowedMergeSync =
+            "---\na: [&x {k: 1}, "
+            + Array(repeating: "&x {<<: *x}", count: 200).joined(separator: ", ")
+            + "]\n---\n"
+        #expect(throws: SkillFrontmatter.Failure.self) {
+            try SkillFrontmatter.parseSynchronously(document: shadowedMergeSync, schema: .yaml11)
+        }
+        let sequenceMergeSync =
+            "---\na: [&x {k: 1}, "
+            + Array(repeating: "&x {<<: [*x]}", count: 100).joined(separator: ", ")
+            + "]\n---\n"
+        #expect(throws: SkillFrontmatter.Failure.self) {
+            try SkillFrontmatter.parseSynchronously(document: sequenceMergeSync, schema: .yaml11)
+        }
     }
 
     @Test("YAML 1.1: booleans, numbers, merge keys, timestamps as written")
