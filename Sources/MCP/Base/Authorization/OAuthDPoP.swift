@@ -184,7 +184,7 @@ final class DPoPProofSigner: Sendable {
     /// (RFC 9449 §4.2).
     static func targetURI(_ url: URL) throws -> String {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            throw OAuthAuthorizationError.invalidResourceURI("no DPoP target URI")
+            throw OAuthAuthorizationError.makeInvalidResourceURI("no DPoP target URI")
         }
         components.user = nil
         components.password = nil
@@ -193,7 +193,7 @@ final class DPoPProofSigner: Sendable {
         components.scheme = components.scheme?.lowercased()
         components.host = components.host?.lowercased()
         guard let target = components.url?.absoluteString else {
-            throw OAuthAuthorizationError.invalidResourceURI("no DPoP target URI")
+            throw OAuthAuthorizationError.makeInvalidResourceURI("no DPoP target URI")
         }
         return target
     }

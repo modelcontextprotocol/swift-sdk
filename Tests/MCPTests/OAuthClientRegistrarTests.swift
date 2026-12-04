@@ -158,7 +158,7 @@ import Testing
                     session: session
                 )
             }
-            #expect(error == .invalidClientIDMetadataURL(invalidURL.absoluteString))
+            #expect(error == .makeInvalidClientIDMetadataURL(invalidURL.absoluteString))
         }
 
         @Test("Throws when clientID is HTTPS URL with path but server does not support CIMD")
@@ -229,7 +229,7 @@ import Testing
                     session: session
                 )
             }
-            #expect(error == .registrationRequestFailed(statusCode: 400, oauthError: "invalid_client_metadata"))
+            #expect(error == .makeRegistrationRequestFailed(statusCode: 400, oauthError: "invalid_client_metadata"))
         }
 
         @Test("A 5xx registration response throws registrationRequestFailed with its status")
@@ -251,7 +251,7 @@ import Testing
                     session: session
                 )
             }
-            #expect(error == .registrationRequestFailed(statusCode: 503, oauthError: nil))
+            #expect(error == .makeRegistrationRequestFailed(statusCode: 503, oauthError: nil))
         }
 
         @Test("An unreadable registration response throws registrationResponseInvalid")
@@ -288,7 +288,7 @@ import Testing
                     session: NonHTTPResponseURLProtocol.makeSession()
                 )
             }
-            #expect(error == .registrationRequestFailed(statusCode: nil, oauthError: nil))
+            #expect(error == .makeRegistrationRequestFailed(statusCode: nil, oauthError: nil))
         }
 
         // MARK: - Loopback registration endpoints
@@ -313,7 +313,7 @@ import Testing
             }
             #expect(
                 error
-                    == .privateIPAddressBlocked(
+                    == .makePrivateIPAddressBlocked(
                         context: "Client registration endpoint", url: loopbackEndpoint.absoluteString))
         }
 

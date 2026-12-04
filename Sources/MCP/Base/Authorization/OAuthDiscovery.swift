@@ -145,7 +145,7 @@ public protocol OAuthMetadataDiscovering: Sendable {
     ///
     /// - Parameter endpoint: The MCP endpoint URL.
     /// - Returns: The canonical resource URI.
-    /// - Throws: ``OAuthAuthorizationError/invalidResourceURI(_:)`` if the URL has a fragment
+    /// - Throws: ``OAuthAuthorizationError/invalidResourceURI`` if the URL has a fragment
     ///   or does not satisfy the HTTPS-or-loopback-HTTP requirement.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#canonical-server-uri
     func canonicalResourceURI(from endpoint: URL) throws -> URL
@@ -157,7 +157,7 @@ public protocol OAuthMetadataDiscovering: Sendable {
     ///
     /// - Parameter endpoint: The MCP endpoint URL.
     /// - Returns: A candidate issuer URL.
-    /// - Throws: ``OAuthAuthorizationError/invalidResourceURI(_:)`` if the URL is invalid.
+    /// - Throws: ``OAuthAuthorizationError/invalidResourceURI`` if the URL is invalid.
     func authorizationServerFallbackIssuer(from endpoint: URL) throws -> URL
 
     /// Returns `true` if `resource` is a prefix of `endpoint` in the URL hierarchy.
@@ -293,7 +293,7 @@ public struct DefaultOAuthMetadataDiscovery: OAuthMetadataDiscovering {
     /// information, a default port, the query and trailing slashes, normalizes
     /// percent-encodings and removes dot segments.
     ///
-    /// Throws ``OAuthAuthorizationError/invalidResourceURI(_:)`` for a fragment
+    /// Throws ``OAuthAuthorizationError/invalidResourceURI`` for a fragment
     /// or for a URL that is neither HTTPS nor loopback HTTP.
     public func canonicalResourceURI(from endpoint: URL) throws -> URL {
         guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false),
@@ -301,13 +301,13 @@ public struct DefaultOAuthMetadataDiscovery: OAuthMetadataDiscovering {
             let host = components.host?.lowercased(),
             Self.isSecureOAuthScheme(scheme: scheme, host: host)
         else {
-            throw OAuthAuthorizationError.invalidResourceURI(
+            throw OAuthAuthorizationError.makeInvalidResourceURI(
                 "Resource URI must use https or loopback http"
             )
         }
 
         if components.fragment != nil {
-            throw OAuthAuthorizationError.invalidResourceURI("Resource URI must not contain a fragment")
+            throw OAuthAuthorizationError.makeInvalidResourceURI("Resource URI must not contain a fragment")
         }
 
         components.scheme = scheme
@@ -342,7 +342,7 @@ public struct DefaultOAuthMetadataDiscovery: OAuthMetadataDiscovering {
         components.percentEncodedPath = path
 
         guard let url = components.url else {
-            throw OAuthAuthorizationError.invalidResourceURI("Failed to normalize resource URI")
+            throw OAuthAuthorizationError.makeInvalidResourceURI("Failed to normalize resource URI")
         }
 
         return url
@@ -446,7 +446,7 @@ public struct DefaultOAuthMetadataDiscovery: OAuthMetadataDiscovering {
             let host = components.host?.lowercased(),
             Self.isSecureOAuthScheme(scheme: scheme, host: host)
         else {
-            throw OAuthAuthorizationError.invalidResourceURI(
+            throw OAuthAuthorizationError.makeInvalidResourceURI(
                 "Resource URI must use https or loopback http"
             )
         }
@@ -461,7 +461,7 @@ public struct DefaultOAuthMetadataDiscovery: OAuthMetadataDiscovering {
         components.fragment = nil
 
         guard let url = components.url else {
-            throw OAuthAuthorizationError.invalidResourceURI("Failed to derive issuer URI")
+            throw OAuthAuthorizationError.makeInvalidResourceURI("Failed to derive issuer URI")
         }
         return url
     }

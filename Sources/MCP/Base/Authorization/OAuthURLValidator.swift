@@ -20,7 +20,7 @@ protocol OAuthURLValidating: Sendable {
 }
 
 extension OAuthURLValidating {
-    /// Throws ``OAuthAuthorizationError/privateIPAddressBlocked(context:url:)``
+    /// Throws ``OAuthAuthorizationError/privateIPAddressBlocked``
     /// when `url` has a private or reserved IP literal host, or a loopback
     /// host (``OAuthURLPolicy/isLoopbackHost(_:)``) unless `allowingLoopback`.
     ///
@@ -31,7 +31,7 @@ extension OAuthURLValidating {
         if let host = URLComponents(url: url, resolvingAgainstBaseURL: false)?.host?.lowercased(),
             isPrivateIPHost(host) || (!allowingLoopback && OAuthURLPolicy.isLoopbackHost(host))
         {
-            throw OAuthAuthorizationError.privateIPAddressBlocked(
+            throw OAuthAuthorizationError.makePrivateIPAddressBlocked(
                 context: context, url: OAuthURLPolicy.redacted(url))
         }
     }
@@ -84,7 +84,7 @@ struct OAuthURLPolicy: Sendable {
             !host.isEmpty,
             components.fragment == nil
         else {
-            throw OAuthAuthorizationError.invalidResourceURI(
+            throw OAuthAuthorizationError.makeInvalidResourceURI(
                 "Invalid \(context): \(OAuthURLPolicy.redacted(url))"
             )
         }
@@ -92,7 +92,7 @@ struct OAuthURLPolicy: Sendable {
         guard scheme == OAuthURLScheme.https
             || (scheme == OAuthURLScheme.http && OAuthLoopbackHost.isLoopback(host))
         else {
-            throw OAuthAuthorizationError.insecureEndpoint(
+            throw OAuthAuthorizationError.makeInsecureEndpoint(
                 context: context,
                 url: OAuthURLPolicy.redacted(url)
             )
@@ -109,7 +109,7 @@ struct OAuthURLPolicy: Sendable {
             !host.isEmpty,
             components.fragment == nil
         else {
-            throw OAuthAuthorizationError.invalidResourceURI(
+            throw OAuthAuthorizationError.makeInvalidResourceURI(
                 "Invalid \(context): \(OAuthURLPolicy.redacted(url))"
             )
         }
@@ -122,7 +122,7 @@ struct OAuthURLPolicy: Sendable {
         }
 
         guard scheme == OAuthURLScheme.https else {
-            throw OAuthAuthorizationError.insecureAuthorizationServerEndpoint(
+            throw OAuthAuthorizationError.makeInsecureAuthorizationServerEndpoint(
                 context: context,
                 url: OAuthURLPolicy.redacted(url)
             )
@@ -137,7 +137,7 @@ struct OAuthURLPolicy: Sendable {
             let scheme = components.scheme?.lowercased(),
             components.fragment == nil
         else {
-            throw OAuthAuthorizationError.invalidRedirectURI(OAuthURLPolicy.redacted(url))
+            throw OAuthAuthorizationError.makeInvalidRedirectURI(OAuthURLPolicy.redacted(url))
         }
 
         if scheme == OAuthURLScheme.https { return }
@@ -149,7 +149,7 @@ struct OAuthURLPolicy: Sendable {
             return
         }
 
-        throw OAuthAuthorizationError.invalidRedirectURI(OAuthURLPolicy.redacted(url))
+        throw OAuthAuthorizationError.makeInvalidRedirectURI(OAuthURLPolicy.redacted(url))
     }
 
     /// Returns `true` if `host` is a literal IPv4 or IPv6 address in a private or reserved range.

@@ -154,15 +154,15 @@ struct OAuthDiscoveryClient: Sendable {
     /// candidate on a loopback host is refused unless `allowingLoopback`.
     ///
     /// - Throws: `CancellationError` when cancelled;
-    ///   ``OAuthAuthorizationError/authorizationServerIssuerMismatch(expected:actual:)``
+    ///   ``OAuthAuthorizationError/authorizationServerIssuerMismatch``
     ///   when the only metadata found names another issuer;
     ///   ``OAuthMetadataUnavailable`` when a candidate failed with an error
     ///   and none succeeded;
     ///   ``OAuthAuthorizationError/authorizationServerMetadataDiscoveryFailed``
     ///   when every candidate answered 404 or 410; the error that refused
     ///   the first candidate, such as
-    ///   ``OAuthAuthorizationError/insecureAuthorizationServerEndpoint(context:url:)``
-    ///   or ``OAuthAuthorizationError/privateIPAddressBlocked(context:url:)``,
+    ///   ``OAuthAuthorizationError/insecureAuthorizationServerEndpoint``
+    ///   or ``OAuthAuthorizationError/privateIPAddressBlocked``,
     ///   when every candidate was refused before a request and
     ///   `reportRefused` is set. Without it, such candidates end in
     ///   `authorizationServerMetadataDiscoveryFailed`, for a caller that
@@ -215,7 +215,7 @@ struct OAuthDiscoveryClient: Sendable {
         }
 
         if let mismatch {
-            throw OAuthAuthorizationError.authorizationServerIssuerMismatch(
+            throw OAuthAuthorizationError.makeAuthorizationServerIssuerMismatch(
                 expected: mismatch.expected, actual: mismatch.actual)
         }
         if let unavailable { throw unavailable }

@@ -370,7 +370,7 @@ public struct OAuthConfiguration: Sendable {
         /// ``GrantType/jwtBearer`` grant: the issuer is the audience of the
         /// assertion, so it must be this URL (RFC 8414 §3.3), or the grant
         /// fails with
-        /// ``OAuthAuthorizationError/authorizationServerIssuerMismatch(expected:actual:)``.
+        /// ``OAuthAuthorizationError/authorizationServerIssuerMismatch``.
         public let authorizationServer: URL?
 
         /// Optional override for the token endpoint.

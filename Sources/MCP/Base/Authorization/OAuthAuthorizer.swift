@@ -16,8 +16,8 @@ import Synchronization
 /// For each POST and each GET stream, the transport requires its endpoint to be
 /// `https`, or `http` on a loopback host, without a fragment, and otherwise fails
 /// the request with ``MCPError/transportError(_:)`` wrapping
-/// ``OAuthAuthorizationError/insecureEndpoint(context:url:)``
-/// (``OAuthAuthorizationError/invalidResourceURI(_:)`` for a fragment) before it
+/// ``OAuthAuthorizationError/insecureEndpoint``
+/// (``OAuthAuthorizationError/invalidResourceURI`` for a fragment) before it
 /// calls the authorizer. Then it calls ``prepare(for:session:)``, builds the
 /// request, runs its `requestModifier`, checks the final URL in the same way, and
 /// sets the headers of
@@ -37,7 +37,7 @@ import Synchronization
 /// of the authorizer. A redirect to another origin gets no credentials, and neither
 /// does any later hop, one back to the origin included; a `401` or `403` it leads to
 /// is not passed to ``handleChallenge(_:session:)``: the request fails with
-/// ``OAuthAuthorizationError/protectedResourceMismatch(expected:actual:)``.
+/// ``OAuthAuthorizationError/protectedResourceMismatch``.
 ///
 /// Requests of one transport run concurrently, so these methods are called from
 /// several tasks at once. An error thrown by any of them fails the request with
@@ -427,7 +427,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     ///   - url: The request URL.
     ///   - method: The HTTP method, such as `POST` or `GET`.
     /// - Returns: The headers, or none without a valid token.
-    /// - Throws: ``OAuthAuthorizationError/protectedResourceMismatch(expected:actual:)``
+    /// - Throws: ``OAuthAuthorizationError/protectedResourceMismatch``
     ///   for a URL the named resource doesn't cover, or, when nothing names a
     ///   resource, a URL on another origin than the endpoint, once the metadata
     ///   has been read; an error of the token storage; or an error of the DPoP key.
@@ -1056,7 +1056,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     /// - Parameters:
     ///   - endpoint: The MCP endpoint the request goes to.
     ///   - session: The `URLSession` for token requests.
-    /// - Throws: ``OAuthAuthorizationError/insecureEndpoint(context:url:)`` for an
+    /// - Throws: ``OAuthAuthorizationError/insecureEndpoint`` for an
     ///   insecure endpoint, an error of the token storage when it can't load the
     ///   token, or `CancellationError`.
     public func prepare(for endpoint: URL, session: URLSession) async throws {
@@ -1274,7 +1274,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         }
 
         guard let resourceURL = URL(string: resource) else {
-            throw OAuthAuthorizationError.invalidResourceURI(
+            throw OAuthAuthorizationError.makeInvalidResourceURI(
                 "Protected resource metadata contains an invalid resource URI: \(resource)"
             )
         }
@@ -1284,7 +1284,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         guard discoveryClient.metadataDiscovery.protectedResourceMatches(
             resource: actual, endpoint: expected)
         else {
-            throw OAuthAuthorizationError.protectedResourceMismatch(
+            throw OAuthAuthorizationError.makeProtectedResourceMismatch(
                 expected: expected.absoluteString,
                 actual: actual.absoluteString
             )
@@ -1434,7 +1434,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             let claimed = Self.audiences(of: assertion) ?? []
             let expected = [audience.absoluteString, tokenEndpoint.absoluteString]
             guard claimed.contains(where: { claim in expected.contains { OAuthIssuer.matches(claim, $0) } }) else {
-                throw OAuthAuthorizationError.assertionAudienceMismatch(expected: expected, actual: claimed)
+                throw OAuthAuthorizationError.makeAssertionAudienceMismatch(expected: expected, actual: claimed)
             }
         }
 
@@ -1507,7 +1507,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         try urlValidator.validateAuthorizationServerAndHost(
             authorizationEndpoint, context: "Authorization endpoint", allowingLoopback: authorizationServerIsLoopback)
         guard let redirectURI = configuration.authorizationRedirectURI else {
-            throw OAuthAuthorizationError.invalidRedirectURI("")
+            throw OAuthAuthorizationError.makeInvalidRedirectURI("")
         }
         try urlValidator.validateRedirectURI(redirectURI)
         try OAuthPKCE.checkSupport(in: asMetadata)
@@ -1578,7 +1578,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         if let algorithms = asMetadata.dpopSigningAlgValuesSupported,
             !algorithms.contains(DPoPProofSigner.algorithm)
         {
-            throw OAuthAuthorizationError.dpopAlgorithmUnsupported(supported: algorithms)
+            throw OAuthAuthorizationError.makeDPoPAlgorithmUnsupported(supported: algorithms)
         }
     }
 
@@ -1819,7 +1819,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             guard discoveryClient.metadataDiscovery.protectedResourceMatches(
                 resource: configuredCanonical, endpoint: endpointCanonical)
             else {
-                throw OAuthAuthorizationError.protectedResourceMismatch(
+                throw OAuthAuthorizationError.makeProtectedResourceMismatch(
                     expected: endpointCanonical.absoluteString,
                     actual: configuredCanonical.absoluteString
                 )
@@ -1837,7 +1837,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             guard discoveryClient.metadataDiscovery.protectedResourceMatches(
                 resource: prmCanonical, endpoint: endpointCanonical)
             else {
-                throw OAuthAuthorizationError.protectedResourceMismatch(
+                throw OAuthAuthorizationError.makeProtectedResourceMismatch(
                     expected: endpointCanonical.absoluteString,
                     actual: prmCanonical.absoluteString
                 )
@@ -1857,7 +1857,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             return servedCanonical
         }
         guard metadata == nil else {
-            throw OAuthAuthorizationError.protectedResourceMismatch(
+            throw OAuthAuthorizationError.makeProtectedResourceMismatch(
                 expected: endpointCanonical.absoluteString,
                 actual: servedCanonical.absoluteString
             )

@@ -944,7 +944,7 @@ struct OAuthAuthorizationTests {
     @Test("privateIPAddressBlocked error has informative description")
     func testPrivateIPAddressBlockedErrorDescription() {
         let url = "https://169.254.169.254/.well-known/oauth-protected-resource"
-        let error = OAuthAuthorizationError.privateIPAddressBlocked(
+        let error = OAuthAuthorizationError.makePrivateIPAddressBlocked(
             context: "Protected resource metadata URL", url: url)
         let description = error.errorDescription ?? ""
         #expect(description.contains("private or reserved IP"))
@@ -954,7 +954,7 @@ struct OAuthAuthorizationTests {
     @Test("clientIDMetadataDocumentNotSupported is thrown when CIMD URL provided but server does not support it")
     func testCIMDNotSupportedError() {
         // Verify the error case exists and its description is meaningful.
-        let error = OAuthAuthorizationError.clientIDMetadataDocumentNotSupported(
+        let error = OAuthAuthorizationError.makeClientIDMetadataDocumentNotSupported(
             clientID: "https://client.example.com/client-metadata.json")
         let description = error.errorDescription ?? ""
         #expect(description.contains("Client ID Metadata Document"))

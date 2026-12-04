@@ -302,8 +302,8 @@ struct OpenTypeTests {
     func errorIdentifierPatternMatching() {
         let unrelated: any Swift.Error = MCPError.invalidParams("unrelated")
 
-        let oauthError: any Swift.Error = OAuthAuthorizationError.tokenRequestFailed(
-            statusCode: 400, oauthError: "invalid_grant")
+        let oauthError: any Swift.Error = OAuthAuthorizationError(
+            code: .tokenRequestFailed, statusCode: 400, oauthError: "invalid_grant")
         switch oauthError {
         case OAuthAuthorizationError.dpopRequired:
             Issue.record("Should not match a different OAuthAuthorizationError code")

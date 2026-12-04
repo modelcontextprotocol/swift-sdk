@@ -990,7 +990,7 @@ struct DPoPAuthorizerTests {
             _ = try await authorizer.handleChallenge(
                 statusCode: 401, headers: headers401, endpoint: endpoint, session: .shared)
         }
-        #expect(error == .dpopAlgorithmUnsupported(supported: ["RS256"]))
+        #expect(error == .makeDPoPAlgorithmUnsupported(supported: ["RS256"]))
     }
 }
 
@@ -1072,7 +1072,7 @@ struct DPoPAuthorizerTests {
                     parameters: &parameters, endpoint: tokenEndpoint, authentication: .publicClient(clientID: "c"),
                     dpop: signer, session: session)
             }
-            #expect(error == .tokenRequestFailed(statusCode: 400, oauthError: "use_dpop_nonce"))
+            #expect(error == .makeTokenRequestFailed(statusCode: 400, oauthError: "use_dpop_nonce"))
             #expect(await requests.values.count == 2)
         }
 

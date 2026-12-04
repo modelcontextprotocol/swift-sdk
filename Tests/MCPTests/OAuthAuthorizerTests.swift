@@ -309,7 +309,7 @@ struct OAuthAuthorizerTests {
     @Test("prepare propagates a validation error")
     func testPreparePropagatesValidationError() async {
         let validator = MockURLValidator()
-        validator.shouldThrow = OAuthAuthorizationError.insecureEndpoint(
+        validator.shouldThrow = OAuthAuthorizationError.makeInsecureEndpoint(
             context: "test", url: "http://example.com")
         let authorizer = makeAuthorizer(urlValidator: validator)
 
@@ -588,7 +588,7 @@ struct OAuthAuthorizerTests {
         let discovery = MockDiscoveryClient()
         discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
             resource: nil, authorizationServers: [origin], scopesSupported: nil, isFallback: true)
-        discovery.candidateRefusal = OAuthAuthorizationError.privateIPAddressBlocked(
+        discovery.candidateRefusal = OAuthAuthorizationError.makePrivateIPAddressBlocked(
             context: "Authorization server issuer", url: origin.absoluteString)
         let tokenClient = MockTokenClient()
         let authorizer = makeAuthorizer(discoveryClient: discovery, tokenClient: tokenClient)
@@ -604,7 +604,7 @@ struct OAuthAuthorizerTests {
 
     @Test("Refused authorization servers named by the resource fail with the refusal")
     func testRefusedListedServerFails() async throws {
-        let refusal = OAuthAuthorizationError.privateIPAddressBlocked(
+        let refusal = OAuthAuthorizationError.makePrivateIPAddressBlocked(
             context: "Authorization server issuer", url: "https://10.0.0.1")
         let discovery = MockDiscoveryClient()
         discovery.candidateRefusal = refusal
@@ -651,7 +651,7 @@ struct OAuthAuthorizerTests {
 
     func isPrivateIPBlocked(_ error: any Error, _ context: String, _ url: String) -> Bool {
         (error as? OAuthAuthorizationError)?.errorDescription
-            == OAuthAuthorizationError.privateIPAddressBlocked(context: context, url: url).errorDescription
+            == OAuthAuthorizationError.makePrivateIPAddressBlocked(context: context, url: url).errorDescription
     }
 
     @Test("A challenge's resource_metadata URL on a private address is refused before discovery")

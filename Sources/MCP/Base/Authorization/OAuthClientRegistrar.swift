@@ -38,10 +38,10 @@ struct OAuthClientRegistrar: Sendable {
     ///
     /// Throws ``OAuthAuthorizationError/registrationInformationRequired`` when
     /// the client ID is empty and the server has no registration endpoint.
-    /// Throws ``OAuthAuthorizationError/privateIPAddressBlocked(context:url:)``
+    /// Throws ``OAuthAuthorizationError/privateIPAddressBlocked``
     /// before a request when the registration endpoint is on a private
     /// address, or on a loopback host unless `allowingLoopback`.
-    /// Throws ``OAuthAuthorizationError/registrationRequestFailed(statusCode:oauthError:)``
+    /// Throws ``OAuthAuthorizationError/registrationRequestFailed``
     /// for a non-2xx or non-HTTP response, and
     /// ``OAuthAuthorizationError/registrationResponseInvalid`` for a 2xx response that is
     /// not a client information response.
@@ -77,7 +77,7 @@ struct OAuthClientRegistrar: Sendable {
             isCIMD || clientIDLooksLikeURL(clientID),
             !hasClientIDMetadataDocument
         {
-            throw OAuthAuthorizationError.invalidClientIDMetadataURL(clientID)
+            throw OAuthAuthorizationError.makeInvalidClientIDMetadataURL(clientID)
         }
 
         if hasClientIDMetadataDocument, supportsClientIDMetadataDocument {
@@ -91,7 +91,7 @@ struct OAuthClientRegistrar: Sendable {
 
         guard let registrationEndpoint = asMetadata.registrationEndpoint else {
             if hasClientIDMetadataDocument && !supportsClientIDMetadataDocument {
-                throw OAuthAuthorizationError.clientIDMetadataDocumentNotSupported(clientID: clientID)
+                throw OAuthAuthorizationError.makeClientIDMetadataDocumentNotSupported(clientID: clientID)
             }
             // No client ID, and no way to get one: do not send an empty client_id.
             if clientID.isEmpty {
@@ -145,7 +145,7 @@ struct OAuthClientRegistrar: Sendable {
         else {
             let oauthError =
                 (try? JSONDecoder().decode(OAuthTokenErrorResponse.self, from: data))?.error
-            throw OAuthAuthorizationError.registrationRequestFailed(
+            throw OAuthAuthorizationError.makeRegistrationRequestFailed(
                 statusCode: (response as? HTTPURLResponse)?.statusCode,
                 oauthError: oauthError
             )

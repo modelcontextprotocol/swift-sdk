@@ -220,7 +220,7 @@ struct OAuthJWTBearerGrantTests {
                     statusCode: 401, headers: headers401, endpoint: endpoint, session: session)
                 Issue.record("The grant should fail")
             } catch let error as OAuthAuthorizationError {
-                #expect(error == .tokenRequestFailed(statusCode: 400, oauthError: "invalid_grant"))
+                #expect(error == .makeTokenRequestFailed(statusCode: 400, oauthError: "invalid_grant"))
             }
             let sent = await requests.values
             #expect(sent.count == 1)
@@ -297,7 +297,7 @@ struct OAuthJWTBearerGrantTests {
             } catch let error as OAuthAuthorizationError {
                 #expect(
                     error
-                        == .issuedTokenTypeMismatch(
+                        == .makeIssuedTokenTypeMismatch(
                             expected: OAuthTokenExchange.TokenType.idJAG.rawValue,
                             actual: OAuthTokenExchange.TokenType.accessToken.rawValue))
             }
@@ -314,7 +314,7 @@ struct OAuthJWTBearerGrantTests {
                     request, tokenEndpoint: idpToken, authentication: .publicClient(clientID: "c"), session: session)
                 Issue.record("The exchange should fail")
             } catch let error as OAuthAuthorizationError {
-                #expect(error == .tokenRequestFailed(statusCode: 400, oauthError: "invalid_target"))
+                #expect(error == .makeTokenRequestFailed(statusCode: 400, oauthError: "invalid_target"))
             }
         }
 
@@ -482,7 +482,7 @@ struct OAuthJWTBearerGrantTests {
                     _ = try await discover()
                 } throws: { error in
                     (error as? OAuthAuthorizationError)?.errorDescription
-                        == OAuthAuthorizationError.privateIPAddressBlocked(
+                        == OAuthAuthorizationError.makePrivateIPAddressBlocked(
                             context: "Token exchange endpoint", url: endpoint
                         ).errorDescription
                 }
@@ -494,26 +494,26 @@ struct OAuthJWTBearerGrantTests {
             arguments: [
                 (
                     "https://idp.example.com", "http://tokens.example.net/token", false,
-                    OAuthAuthorizationError.insecureAuthorizationServerEndpoint(
+                    OAuthAuthorizationError.makeInsecureAuthorizationServerEndpoint(
                         context: "Token exchange endpoint", url: "http://tokens.example.net/token")
                 ),
                 (
                     "https://localhost:8443", "http://localhost:8443/token", false,
-                    .insecureAuthorizationServerEndpoint(
+                    .makeInsecureAuthorizationServerEndpoint(
                         context: "Token exchange endpoint", url: "http://localhost:8443/token")
                 ),
                 (
                     "https://idp.example.com", "https://idp.example.com/token#top", false,
-                    .invalidResourceURI("Invalid Token exchange endpoint: https://idp.example.com/token")
+                    .makeInvalidResourceURI("Invalid Token exchange endpoint: https://idp.example.com/token")
                 ),
                 (
                     "https://idp.example.com", "http://10.0.0.1/token", false,
-                    .insecureAuthorizationServerEndpoint(
+                    .makeInsecureAuthorizationServerEndpoint(
                         context: "Token exchange endpoint", url: "http://10.0.0.1/token")
                 ),
                 (
                     "https://idp.example.com", "http://localhost:8080/token", true,
-                    .privateIPAddressBlocked(context: "Token exchange endpoint", url: "http://localhost:8080/token")
+                    .makePrivateIPAddressBlocked(context: "Token exchange endpoint", url: "http://localhost:8080/token")
                 ),
                 ("http://localhost:8080", "http://localhost:8080/token", true, nil),
             ] as [(String, String, Bool, OAuthAuthorizationError?)])
@@ -547,17 +547,17 @@ struct OAuthJWTBearerGrantTests {
             arguments: [
                 (
                     "https://idp.example.com/#top",
-                    OAuthAuthorizationError.invalidResourceURI(
+                    OAuthAuthorizationError.makeInvalidResourceURI(
                         "Invalid Authorization server issuer: https://idp.example.com/")
                 ),
                 (
                     "http://idp.example.com",
-                    .insecureAuthorizationServerEndpoint(
+                    .makeInsecureAuthorizationServerEndpoint(
                         context: "Authorization server issuer", url: "http://idp.example.com")
                 ),
                 (
                     "https://10.0.0.1",
-                    .privateIPAddressBlocked(context: "Authorization server issuer", url: "https://10.0.0.1")
+                    .makePrivateIPAddressBlocked(context: "Authorization server issuer", url: "https://10.0.0.1")
                 ),
             ])
         func refusedIssuer(issuer: String, refusal: OAuthAuthorizationError) async throws {
@@ -720,7 +720,7 @@ struct OAuthJWTBearerGrantTests {
             } catch let error as OAuthAuthorizationError {
                 #expect(
                     error
-                        == .authorizationServerIssuerMismatch(
+                        == .makeAuthorizationServerIssuerMismatch(
                             expected: "https://auth.example.com", actual: "https://evil.example.com"))
             }
             // No ID-JAG is asked for the issuer the metadata names, and nothing goes to its token endpoint.

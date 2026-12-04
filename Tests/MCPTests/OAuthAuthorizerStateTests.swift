@@ -68,15 +68,15 @@ final class RecordingTokenClient: OAuthTokenRequesting, @unchecked Sendable {
         if delay > .zero { try await Task.sleep(for: delay) }
         if let beforeAnswer { await beforeAnswer() }
         if grant == "refresh_token", let refreshStatus {
-            throw OAuthAuthorizationError.tokenRequestFailed(statusCode: refreshStatus, oauthError: nil)
+            throw OAuthAuthorizationError.makeTokenRequestFailed(statusCode: refreshStatus, oauthError: nil)
         }
         if grant == "refresh_token", let refusedRefreshResource,
             parameters[OAuthParameterName.resource] == refusedRefreshResource
         {
-            throw OAuthAuthorizationError.tokenRequestFailed(statusCode: 400, oauthError: "invalid_target")
+            throw OAuthAuthorizationError.makeTokenRequestFailed(statusCode: 400, oauthError: "invalid_target")
         }
         if let grant, refusedGrants.contains(grant) {
-            throw OAuthAuthorizationError.tokenRequestFailed(statusCode: 400, oauthError: "invalid_grant")
+            throw OAuthAuthorizationError.makeTokenRequestFailed(statusCode: 400, oauthError: "invalid_grant")
         }
         return OAuthTokenResponse(
             accessToken: "\(prefix)-\(number)", tokenType: tokenType, expiresIn: expiresIn, scope: nil,
@@ -832,7 +832,7 @@ struct OAuthAuthorizerStateTests {
         #expect(storage.load(for: endpoint)?.value == "token-1")
 
         // An endpoint the validator refuses fails before any renewal.
-        validator.shouldThrow = OAuthAuthorizationError.insecureEndpoint(
+        validator.shouldThrow = OAuthAuthorizationError.makeInsecureEndpoint(
             context: "MCP endpoint", url: endpoint.absoluteString)
         await #expect {
             try await authorizer.prepare(for: endpoint, session: .shared)

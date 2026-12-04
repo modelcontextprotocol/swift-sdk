@@ -209,7 +209,7 @@ import Testing
             } catch let error as OAuthAuthorizationError {
                 #expect(
                     error
-                        == .authorizationServerIssuerMismatch(
+                        == .makeAuthorizationServerIssuerMismatch(
                             expected: "https://auth.example.com", actual: "https://other.example.com"))
             }
         }
@@ -286,7 +286,7 @@ import Testing
                     candidates: [insecure, privateIP], session: session)
             } throws: { error in
                 (error as? OAuthAuthorizationError)?.errorDescription
-                    == OAuthAuthorizationError.insecureAuthorizationServerEndpoint(
+                    == OAuthAuthorizationError.makeInsecureAuthorizationServerEndpoint(
                         context: "Authorization server issuer", url: insecure.absoluteString
                     ).errorDescription
             }
@@ -295,7 +295,7 @@ import Testing
                     candidates: [privateIP, insecure], session: session)
             } throws: { error in
                 (error as? OAuthAuthorizationError)?.errorDescription
-                    == OAuthAuthorizationError.privateIPAddressBlocked(
+                    == OAuthAuthorizationError.makePrivateIPAddressBlocked(
                         context: "Authorization server issuer", url: privateIP.absoluteString
                     ).errorDescription
             }
@@ -348,7 +348,7 @@ import Testing
                     session: session)
             } throws: { error in
                 (error as? OAuthAuthorizationError)?.errorDescription
-                    == OAuthAuthorizationError.privateIPAddressBlocked(
+                    == OAuthAuthorizationError.makePrivateIPAddressBlocked(
                         context: "Authorization server issuer", url: loopback.absoluteString
                     ).errorDescription
             }
@@ -406,7 +406,7 @@ import Testing
                     endpoint: URL(string: "https://mcp.example.com/mcp")!, session: session)
             } throws: { error in
                 (error as? OAuthAuthorizationError)?.errorDescription
-                    == OAuthAuthorizationError.privateIPAddressBlocked(
+                    == OAuthAuthorizationError.makePrivateIPAddressBlocked(
                         context: "Token endpoint", url: "https://localhost:9443/token"
                     ).errorDescription
             }

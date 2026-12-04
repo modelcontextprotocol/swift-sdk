@@ -140,10 +140,10 @@ public enum OAuthTokenExchange {
     ///   - authentication: How the client authenticates to that server.
     ///   - session: The URL session for the request.
     /// - Returns: The issued token.
-    /// - Throws: ``OAuthAuthorizationError/tokenRequestFailed(statusCode:oauthError:)``
+    /// - Throws: ``OAuthAuthorizationError/tokenRequestFailed``
     ///   for an error response, ``OAuthAuthorizationError/tokenResponseInvalid`` for a
     ///   response without a token, and
-    ///   ``OAuthAuthorizationError/issuedTokenTypeMismatch(expected:actual:)`` when the
+    ///   ``OAuthAuthorizationError/issuedTokenTypeMismatch`` when the
     ///   server issued another token type than requested.
     public static func exchange(
         _ request: Request,
@@ -204,7 +204,7 @@ public enum OAuthTokenExchange {
         }
         guard (200..<300).contains(httpResponse.statusCode) else {
             let oauthError = (try? JSONDecoder().decode(OAuthTokenErrorResponse.self, from: data))?.error
-            throw OAuthAuthorizationError.tokenRequestFailed(
+            throw OAuthAuthorizationError.makeTokenRequestFailed(
                 statusCode: httpResponse.statusCode, oauthError: oauthError)
         }
         guard let decoded = try? JSONDecoder().decode(Response.self, from: data),
@@ -213,7 +213,7 @@ public enum OAuthTokenExchange {
             throw OAuthAuthorizationError.tokenResponseInvalid
         }
         guard decoded.issuedTokenType == request.requestedTokenType else {
-            throw OAuthAuthorizationError.issuedTokenTypeMismatch(
+            throw OAuthAuthorizationError.makeIssuedTokenTypeMismatch(
                 expected: request.requestedTokenType.rawValue,
                 actual: decoded.issuedTokenType.rawValue.isEmpty ? nil : decoded.issuedTokenType.rawValue)
         }
@@ -226,12 +226,12 @@ public enum OAuthTokenExchange {
     /// host only when `issuer` is, and never on a private IP literal (host names
     /// are not resolved).
     ///
-    /// - Throws: ``OAuthAuthorizationError/invalidResourceURI(_:)`` when `issuer` is not an
+    /// - Throws: ``OAuthAuthorizationError/invalidResourceURI`` when `issuer` is not an
     ///   absolute URL with a host, or has a fragment, and
-    ///   ``OAuthAuthorizationError/insecureAuthorizationServerEndpoint(context:url:)``
-    ///   or ``OAuthAuthorizationError/privateIPAddressBlocked(context:url:)`` when `issuer` is
+    ///   ``OAuthAuthorizationError/insecureAuthorizationServerEndpoint``
+    ///   or ``OAuthAuthorizationError/privateIPAddressBlocked`` when `issuer` is
     ///   refused, before any request;
-    ///   ``OAuthAuthorizationError/authorizationServerIssuerMismatch(expected:actual:)``
+    ///   ``OAuthAuthorizationError/authorizationServerIssuerMismatch``
     ///   when its metadata names another issuer;
     ///   ``OAuthAuthorizationError/authorizationServerMetadataDiscoveryFailed`` when every
     ///   metadata URL answers 404 or 410; an error naming the URL and the reason when a
@@ -239,7 +239,7 @@ public enum OAuthTokenExchange {
     ///   not metadata); `CancellationError` when cancelled;
     ///   ``OAuthAuthorizationError/tokenEndpointMissing`` when the metadata has no token
     ///   endpoint; and, for the token endpoint, the errors `issuer` is refused with, or
-    ///   ``OAuthAuthorizationError/privateIPAddressBlocked(context:url:)`` when its host is a
+    ///   ``OAuthAuthorizationError/privateIPAddressBlocked`` when its host is a
     ///   loopback host while `issuer` is not.
     public static func discoverTokenEndpoint(
         forIssuer issuer: URL,

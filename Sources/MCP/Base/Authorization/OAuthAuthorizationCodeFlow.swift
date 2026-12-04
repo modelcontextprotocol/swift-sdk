@@ -84,7 +84,7 @@ struct AuthorizationCodeFlow: Sendable {
     ///   - state: The CSRF state nonce.
     ///   - scopeSerializer: Serializes the scope set to a space-separated string.
     /// - Returns: The full authorization request URL with all query parameters.
-    /// - Throws: ``OAuthAuthorizationError/authorizationEndpointInvalid(url:)`` when
+    /// - Throws: ``OAuthAuthorizationError/authorizationEndpointInvalid`` when
     ///   `authorizationEndpoint` can't be made into a URL with these query parameters.
     func buildURL(
         authorizationEndpoint: URL,
@@ -100,7 +100,7 @@ struct AuthorizationCodeFlow: Sendable {
             url: authorizationEndpoint,
             resolvingAgainstBaseURL: false
         ) else {
-            throw OAuthAuthorizationError.authorizationEndpointInvalid(
+            throw OAuthAuthorizationError.makeAuthorizationEndpointInvalid(
                 url: OAuthURLPolicy.redacted(authorizationEndpoint))
         }
 
@@ -121,7 +121,7 @@ struct AuthorizationCodeFlow: Sendable {
 
         components.queryItems = queryItems
         guard let url = components.url else {
-            throw OAuthAuthorizationError.authorizationEndpointInvalid(
+            throw OAuthAuthorizationError.makeAuthorizationEndpointInvalid(
                 url: OAuthURLPolicy.redacted(authorizationEndpoint))
         }
         return url
@@ -187,7 +187,7 @@ struct AuthorizationCodeFlow: Sendable {
 
         guard (300..<400).contains(httpResponse.statusCode) else {
             if httpResponse.statusCode >= 400 {
-                throw OAuthAuthorizationError.authorizationRequestFailed(statusCode: httpResponse.statusCode)
+                throw OAuthAuthorizationError.makeAuthorizationRequestFailed(statusCode: httpResponse.statusCode)
             }
             throw OAuthAuthorizationError.authorizationResponseMissingRedirectLocation
         }
@@ -230,14 +230,14 @@ struct AuthorizationCodeFlow: Sendable {
             let expectedComponents = URLComponents(
                 url: expectedRedirectURI, resolvingAgainstBaseURL: false)
         else {
-            throw OAuthAuthorizationError.authorizationResponseRedirectMismatch(
+            throw OAuthAuthorizationError.makeAuthorizationResponseRedirectMismatch(
                 expected: OAuthURLPolicy.redacted(expectedRedirectURI),
                 actual: OAuthURLPolicy.redacted(redirectURL)
             )
         }
 
         if normalizedRedirectBase(redirectComponents) != normalizedRedirectBase(expectedComponents) {
-            throw OAuthAuthorizationError.authorizationResponseRedirectMismatch(
+            throw OAuthAuthorizationError.makeAuthorizationResponseRedirectMismatch(
                 expected: OAuthURLPolicy.redacted(expectedRedirectURI),
                 actual: OAuthURLPolicy.redacted(redirectURL)
             )
@@ -253,7 +253,7 @@ struct AuthorizationCodeFlow: Sendable {
         }
 
         guard state == expectedState else {
-            throw OAuthAuthorizationError.authorizationResponseStateMismatch(
+            throw OAuthAuthorizationError.makeAuthorizationResponseStateMismatch(
                 expected: expectedState,
                 actual: state
             )
@@ -268,7 +268,7 @@ struct AuthorizationCodeFlow: Sendable {
                 .map { $0.value ?? "" }
             if !issValues.isEmpty {
                 guard issValues == [expectedIssuer.issuer] else {
-                    throw OAuthAuthorizationError.authorizationResponseIssuerMismatch(
+                    throw OAuthAuthorizationError.makeAuthorizationResponseIssuerMismatch(
                         expected: expectedIssuer.issuer, actual: issValues.joined(separator: ", "))
                 }
             } else if expectedIssuer.isRequired {

@@ -43,7 +43,7 @@ enum OAuthPKCE {
     /// - Parameter metadata: Authorization server metadata to inspect.
     /// - Throws: ``OAuthAuthorizationError/pkceCodeChallengeMethodsMissing`` if
     ///   `code_challenge_methods_supported` is absent or empty, or
-    ///   ``OAuthAuthorizationError/pkceS256NotSupported(advertisedMethods:)`` if S256 is not listed.
+    ///   ``OAuthAuthorizationError/pkceS256NotSupported`` if S256 is not listed.
     static func checkSupport(in metadata: OAuthAuthorizationServerMetadata) throws {
         guard let methods = metadata.codeChallengeMethodsSupported, !methods.isEmpty else {
             throw OAuthAuthorizationError.pkceCodeChallengeMethodsMissing
@@ -52,7 +52,7 @@ enum OAuthPKCE {
             $0.caseInsensitiveCompare(OAuthCodeChallengeMethod.s256) == .orderedSame
         }
         guard supportsS256 else {
-            throw OAuthAuthorizationError.pkceS256NotSupported(advertisedMethods: methods)
+            throw OAuthAuthorizationError.makePKCES256NotSupported(advertisedMethods: methods)
         }
     }
 }

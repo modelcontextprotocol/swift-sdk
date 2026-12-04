@@ -188,7 +188,6 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
     public let actual: [String]
 
     /// Creates an error, for example in a custom ``OAuthMetadataDiscovering`` or in tests.
-    /// The static members build the errors the SDK throws.
     public init(
         code: Code,
         statusCode: Int? = nil,
@@ -214,16 +213,13 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
     /// Whether `error` is an `OAuthAuthorizationError` with the code of `pattern`, so that
     /// `catch OAuthAuthorizationError.dpopRequired` and `case .dpopRequired:` match by code.
     ///
-    /// Only the code is compared. A pattern built with values, such as
-    /// `catch OAuthAuthorizationError.tokenRequestFailed(statusCode: 401, oauthError: nil)`,
-    /// compiles and matches every `tokenRequestFailed` error; compare ``statusCode`` or
-    /// ``oauthError`` in a `where` clause.
+    /// Only the code is compared; inspect ``statusCode``, ``oauthError``, or the other
+    /// properties in a `where` clause or inside the `catch` body to filter by detail.
     public static func ~= (pattern: OAuthAuthorizationError, error: any Error) -> Bool {
         (error as? OAuthAuthorizationError)?.code == pattern.code
     }
 
-    /// Whether `error` has the code of `pattern`. Only the code is compared: the values of a
-    /// pattern built with values are ignored.
+    /// Whether `error` has the code of `pattern`. Only the code is compared.
     public static func ~= (pattern: OAuthAuthorizationError, error: OAuthAuthorizationError) -> Bool {
         error.code == pattern.code
     }
@@ -370,163 +366,44 @@ extension OAuthAuthorizationError {
 
     /// Every error with code ``Code/tokenRequestFailed``, for `catch` and `case` patterns.
     public static let tokenRequestFailed = Self(code: .tokenRequestFailed)
-
-    /// See ``Code/tokenRequestFailed``.
-    public static func tokenRequestFailed(statusCode: Int?, oauthError: String?) -> Self {
-        Self(code: .tokenRequestFailed, statusCode: statusCode, oauthError: oauthError)
-    }
-
     /// Every error with code ``Code/registrationRequestFailed``, for `catch` and `case` patterns.
     public static let registrationRequestFailed = Self(code: .registrationRequestFailed)
-
-    /// See ``Code/registrationRequestFailed``.
-    public static func registrationRequestFailed(statusCode: Int?, oauthError: String?) -> Self {
-        Self(code: .registrationRequestFailed, statusCode: statusCode, oauthError: oauthError)
-    }
-
     /// Every error with code ``Code/authorizationEndpointInvalid``, for `catch` and `case` patterns.
     public static let authorizationEndpointInvalid = Self(code: .authorizationEndpointInvalid)
-
-    /// See ``Code/authorizationEndpointInvalid``.
-    public static func authorizationEndpointInvalid(url: String) -> Self {
-        Self(code: .authorizationEndpointInvalid, url: url)
-    }
-
     /// Every error with code ``Code/invalidResourceURI``, for `catch` and `case` patterns.
     public static let invalidResourceURI = Self(code: .invalidResourceURI)
-
-    /// See ``Code/invalidResourceURI``.
-    public static func invalidResourceURI(_ detail: String) -> Self {
-        Self(code: .invalidResourceURI, detail: detail)
-    }
-
     /// Every error with code ``Code/invalidClientIDMetadataURL``, for `catch` and `case` patterns.
     public static let invalidClientIDMetadataURL = Self(code: .invalidClientIDMetadataURL)
-
-    /// See ``Code/invalidClientIDMetadataURL``.
-    public static func invalidClientIDMetadataURL(_ clientID: String) -> Self {
-        Self(code: .invalidClientIDMetadataURL, clientID: clientID)
-    }
-
     /// Every error with code ``Code/protectedResourceMismatch``, for `catch` and `case` patterns.
     public static let protectedResourceMismatch = Self(code: .protectedResourceMismatch)
-
-    /// See ``Code/protectedResourceMismatch``.
-    public static func protectedResourceMismatch(expected: String, actual: String) -> Self {
-        Self(code: .protectedResourceMismatch, expected: [expected], actual: [actual])
-    }
-
     /// Every error with code ``Code/clientIDMetadataDocumentNotSupported``, for `catch` and `case` patterns.
     public static let clientIDMetadataDocumentNotSupported = Self(code: .clientIDMetadataDocumentNotSupported)
-
-    /// See ``Code/clientIDMetadataDocumentNotSupported``.
-    public static func clientIDMetadataDocumentNotSupported(clientID: String) -> Self {
-        Self(code: .clientIDMetadataDocumentNotSupported, clientID: clientID)
-    }
-
     /// Every error with code ``Code/privateIPAddressBlocked``, for `catch` and `case` patterns.
     public static let privateIPAddressBlocked = Self(code: .privateIPAddressBlocked)
-
-    /// See ``Code/privateIPAddressBlocked``.
-    public static func privateIPAddressBlocked(context: String, url: String) -> Self {
-        Self(code: .privateIPAddressBlocked, context: context, url: url)
-    }
-
     /// Every error with code ``Code/insecureEndpoint``, for `catch` and `case` patterns.
     public static let insecureEndpoint = Self(code: .insecureEndpoint)
-
-    /// See ``Code/insecureEndpoint``.
-    public static func insecureEndpoint(context: String, url: String) -> Self {
-        Self(code: .insecureEndpoint, context: context, url: url)
-    }
-
     /// Every error with code ``Code/insecureAuthorizationServerEndpoint``, for `catch` and `case` patterns.
     public static let insecureAuthorizationServerEndpoint = Self(code: .insecureAuthorizationServerEndpoint)
-
-    /// See ``Code/insecureAuthorizationServerEndpoint``.
-    public static func insecureAuthorizationServerEndpoint(context: String, url: String) -> Self {
-        Self(code: .insecureAuthorizationServerEndpoint, context: context, url: url)
-    }
-
     /// Every error with code ``Code/invalidRedirectURI``, for `catch` and `case` patterns.
     public static let invalidRedirectURI = Self(code: .invalidRedirectURI)
-
-    /// See ``Code/invalidRedirectURI``.
-    public static func invalidRedirectURI(_ url: String) -> Self {
-        Self(code: .invalidRedirectURI, url: url)
-    }
-
     /// Every error with code ``Code/authorizationRequestFailed``, for `catch` and `case` patterns.
     public static let authorizationRequestFailed = Self(code: .authorizationRequestFailed)
-
-    /// See ``Code/authorizationRequestFailed``.
-    public static func authorizationRequestFailed(statusCode: Int) -> Self {
-        Self(code: .authorizationRequestFailed, statusCode: statusCode)
-    }
-
     /// Every error with code ``Code/authorizationResponseRedirectMismatch``, for `catch` and `case` patterns.
     public static let authorizationResponseRedirectMismatch = Self(code: .authorizationResponseRedirectMismatch)
-
-    /// See ``Code/authorizationResponseRedirectMismatch``.
-    public static func authorizationResponseRedirectMismatch(expected: String, actual: String) -> Self {
-        Self(code: .authorizationResponseRedirectMismatch, expected: [expected], actual: [actual])
-    }
-
     /// Every error with code ``Code/authorizationResponseStateMismatch``, for `catch` and `case` patterns.
     public static let authorizationResponseStateMismatch = Self(code: .authorizationResponseStateMismatch)
-
-    /// See ``Code/authorizationResponseStateMismatch``.
-    public static func authorizationResponseStateMismatch(expected: String, actual: String) -> Self {
-        Self(code: .authorizationResponseStateMismatch, expected: [expected], actual: [actual])
-    }
-
     /// Every error with code ``Code/pkceS256NotSupported``, for `catch` and `case` patterns.
     public static let pkceS256NotSupported = Self(code: .pkceS256NotSupported)
-
-    /// See ``Code/pkceS256NotSupported``.
-    public static func pkceS256NotSupported(advertisedMethods: [String]) -> Self {
-        Self(code: .pkceS256NotSupported, expected: ["S256"], actual: advertisedMethods)
-    }
-
     /// Every error with code ``Code/authorizationServerIssuerMismatch``, for `catch` and `case` patterns.
     public static let authorizationServerIssuerMismatch = Self(code: .authorizationServerIssuerMismatch)
-
-    /// See ``Code/authorizationServerIssuerMismatch``.
-    public static func authorizationServerIssuerMismatch(expected: String, actual: String) -> Self {
-        Self(code: .authorizationServerIssuerMismatch, expected: [expected], actual: [actual])
-    }
-
     /// Every error with code ``Code/authorizationResponseIssuerMismatch``, for `catch` and `case` patterns.
     public static let authorizationResponseIssuerMismatch = Self(code: .authorizationResponseIssuerMismatch)
-
-    /// See ``Code/authorizationResponseIssuerMismatch``.
-    public static func authorizationResponseIssuerMismatch(expected: String, actual: String) -> Self {
-        Self(code: .authorizationResponseIssuerMismatch, expected: [expected], actual: [actual])
-    }
-
     /// Every error with code ``Code/issuedTokenTypeMismatch``, for `catch` and `case` patterns.
     public static let issuedTokenTypeMismatch = Self(code: .issuedTokenTypeMismatch)
-
-    /// See ``Code/issuedTokenTypeMismatch``.
-    public static func issuedTokenTypeMismatch(expected: String, actual: String?) -> Self {
-        Self(code: .issuedTokenTypeMismatch, expected: [expected], actual: actual.map { [$0] } ?? [])
-    }
-
     /// Every error with code ``Code/assertionAudienceMismatch``, for `catch` and `case` patterns.
     public static let assertionAudienceMismatch = Self(code: .assertionAudienceMismatch)
-
-    /// See ``Code/assertionAudienceMismatch``.
-    public static func assertionAudienceMismatch(expected: [String], actual: [String]) -> Self {
-        Self(code: .assertionAudienceMismatch, expected: expected, actual: actual)
-    }
-
     /// Every error with code ``Code/dpopAlgorithmUnsupported``, for `catch` and `case` patterns.
     public static let dpopAlgorithmUnsupported = Self(code: .dpopAlgorithmUnsupported)
-
-    /// See ``Code/dpopAlgorithmUnsupported``.
-    public static func dpopAlgorithmUnsupported(supported: [String]) -> Self {
-        Self(code: .dpopAlgorithmUnsupported, expected: ["ES256"], actual: supported)
-    }
 
     /// Renamed to ``protectedResourceMetadataDiscoveryFailed``.
     @available(*, unavailable, renamed: "protectedResourceMetadataDiscoveryFailed")
@@ -543,4 +420,200 @@ extension OAuthAuthorizationError {
     /// Removed in 1.0: PKCE S256 is always available.
     @available(*, unavailable, message: "Never thrown: PKCE S256 is always available")
     public static var pkceS256Unavailable: Self { fatalError() }
+
+    /// Removed in 1.0: create the error with ``init(code:statusCode:oauthError:context:url:clientID:detail:expected:actual:)``.
+    @available(
+        *, unavailable,
+        message:
+            "Use OAuthAuthorizationError(code: .tokenRequestFailed, statusCode:oauthError:); to match, catch .tokenRequestFailed and read statusCode or oauthError"
+    )
+    public static func tokenRequestFailed(statusCode: Int, oauthError: String?) -> Self { fatalError() }
+
+    /// Removed in 1.0: create the error with ``init(code:statusCode:oauthError:context:url:clientID:detail:expected:actual:)``.
+    @available(
+        *, unavailable,
+        message:
+            "Use OAuthAuthorizationError(code: .invalidResourceURI, detail:); to match, catch .invalidResourceURI and read detail"
+    )
+    public static func invalidResourceURI(_ detail: String) -> Self { fatalError() }
+
+    /// Removed in 1.0: create the error with ``init(code:statusCode:oauthError:context:url:clientID:detail:expected:actual:)``.
+    @available(
+        *, unavailable,
+        message:
+            "Use OAuthAuthorizationError(code: .invalidClientIDMetadataURL, clientID:); to match, catch .invalidClientIDMetadataURL and read clientID"
+    )
+    public static func invalidClientIDMetadataURL(_ clientID: String) -> Self { fatalError() }
+
+    /// Removed in 1.0: create the error with ``init(code:statusCode:oauthError:context:url:clientID:detail:expected:actual:)``.
+    @available(
+        *, unavailable,
+        message:
+            "Use OAuthAuthorizationError(code: .protectedResourceMismatch, expected:actual:); to match, catch .protectedResourceMismatch and read expected or actual"
+    )
+    public static func protectedResourceMismatch(expected: String, actual: String) -> Self { fatalError() }
+
+    /// Removed in 1.0: create the error with ``init(code:statusCode:oauthError:context:url:clientID:detail:expected:actual:)``.
+    @available(
+        *, unavailable,
+        message:
+            "Use OAuthAuthorizationError(code: .clientIDMetadataDocumentNotSupported, clientID:); to match, catch .clientIDMetadataDocumentNotSupported and read clientID"
+    )
+    public static func cimdNotSupported(clientID: String) -> Self { fatalError() }
+
+    /// Removed in 1.0: create the error with ``init(code:statusCode:oauthError:context:url:clientID:detail:expected:actual:)``.
+    @available(
+        *, unavailable,
+        message:
+            "Use OAuthAuthorizationError(code: .privateIPAddressBlocked, context:url:); to match, catch .privateIPAddressBlocked and read context or url"
+    )
+    public static func privateIPAddressBlocked(context: String, url: String) -> Self { fatalError() }
+
+    /// Removed in 1.0: create the error with ``init(code:statusCode:oauthError:context:url:clientID:detail:expected:actual:)``.
+    @available(
+        *, unavailable,
+        message:
+            "Use OAuthAuthorizationError(code: .insecureEndpoint, context:url:); to match, catch .insecureEndpoint and read context or url"
+    )
+    public static func insecureOAuthEndpoint(context: String, url: String) -> Self { fatalError() }
+
+    /// Removed in 1.0: create the error with ``init(code:statusCode:oauthError:context:url:clientID:detail:expected:actual:)``.
+    @available(
+        *, unavailable,
+        message:
+            "Use OAuthAuthorizationError(code: .insecureAuthorizationServerEndpoint, context:url:); to match, catch .insecureAuthorizationServerEndpoint and read context or url"
+    )
+    public static func insecureAuthorizationServerEndpoint(context: String, url: String) -> Self { fatalError() }
+
+    /// Removed in 1.0: create the error with ``init(code:statusCode:oauthError:context:url:clientID:detail:expected:actual:)``.
+    @available(
+        *, unavailable,
+        message:
+            "Use OAuthAuthorizationError(code: .invalidRedirectURI, url:); to match, catch .invalidRedirectURI and read url"
+    )
+    public static func invalidRedirectURI(_ url: String) -> Self { fatalError() }
+
+    /// Removed in 1.0: create the error with ``init(code:statusCode:oauthError:context:url:clientID:detail:expected:actual:)``.
+    @available(
+        *, unavailable,
+        message:
+            "Use OAuthAuthorizationError(code: .authorizationRequestFailed, statusCode:); to match, catch .authorizationRequestFailed and read statusCode"
+    )
+    public static func authorizationRequestFailed(statusCode: Int) -> Self { fatalError() }
+
+    /// Removed in 1.0: create the error with ``init(code:statusCode:oauthError:context:url:clientID:detail:expected:actual:)``.
+    @available(
+        *, unavailable,
+        message:
+            "Use OAuthAuthorizationError(code: .authorizationResponseRedirectMismatch, expected:actual:); to match, catch .authorizationResponseRedirectMismatch and read expected or actual"
+    )
+    public static func authorizationResponseRedirectMismatch(expected: String, actual: String) -> Self { fatalError() }
+
+    /// Removed in 1.0: create the error with ``init(code:statusCode:oauthError:context:url:clientID:detail:expected:actual:)``.
+    @available(
+        *, unavailable,
+        message:
+            "Use OAuthAuthorizationError(code: .authorizationResponseStateMismatch, expected:actual:); to match, catch .authorizationResponseStateMismatch and read expected or actual"
+    )
+    public static func authorizationResponseStateMismatch(expected: String, actual: String) -> Self { fatalError() }
+
+    /// Removed in 1.0: create the error with ``init(code:statusCode:oauthError:context:url:clientID:detail:expected:actual:)``.
+    @available(
+        *, unavailable,
+        message:
+            "Use OAuthAuthorizationError(code: .pkceS256NotSupported, expected: [\"S256\"], actual:); to match, catch .pkceS256NotSupported and read actual"
+    )
+    public static func pkceS256NotSupported(advertisedMethods: [String]) -> Self { fatalError() }
+
+    /// Removed in 1.0: create the error with ``init(code:statusCode:oauthError:context:url:clientID:detail:expected:actual:)``.
+    @available(
+        *, unavailable,
+        message:
+            "Use OAuthAuthorizationError(code: .authorizationServerIssuerMismatch, expected:actual:); to match, catch .authorizationServerIssuerMismatch and read expected or actual"
+    )
+    public static func authorizationServerIssuerMismatch(expected: String, actual: String) -> Self { fatalError() }
+}
+
+// MARK: - Internal factories
+
+extension OAuthAuthorizationError {
+    static func makeTokenRequestFailed(statusCode: Int?, oauthError: String?) -> Self {
+        Self(code: .tokenRequestFailed, statusCode: statusCode, oauthError: oauthError)
+    }
+
+    static func makeRegistrationRequestFailed(statusCode: Int?, oauthError: String?) -> Self {
+        Self(code: .registrationRequestFailed, statusCode: statusCode, oauthError: oauthError)
+    }
+
+    static func makeAuthorizationEndpointInvalid(url: String) -> Self {
+        Self(code: .authorizationEndpointInvalid, url: url)
+    }
+
+    static func makeInvalidResourceURI(_ detail: String) -> Self {
+        Self(code: .invalidResourceURI, detail: detail)
+    }
+
+    static func makeInvalidClientIDMetadataURL(_ clientID: String) -> Self {
+        Self(code: .invalidClientIDMetadataURL, clientID: clientID)
+    }
+
+    static func makeProtectedResourceMismatch(expected: String, actual: String) -> Self {
+        Self(code: .protectedResourceMismatch, expected: [expected], actual: [actual])
+    }
+
+    static func makeClientIDMetadataDocumentNotSupported(clientID: String) -> Self {
+        Self(code: .clientIDMetadataDocumentNotSupported, clientID: clientID)
+    }
+
+    static func makePrivateIPAddressBlocked(context: String, url: String) -> Self {
+        Self(code: .privateIPAddressBlocked, context: context, url: url)
+    }
+
+    static func makeInsecureEndpoint(context: String, url: String) -> Self {
+        Self(code: .insecureEndpoint, context: context, url: url)
+    }
+
+    static func makeInsecureAuthorizationServerEndpoint(context: String, url: String) -> Self {
+        Self(code: .insecureAuthorizationServerEndpoint, context: context, url: url)
+    }
+
+    static func makeInvalidRedirectURI(_ url: String) -> Self {
+        Self(code: .invalidRedirectURI, url: url)
+    }
+
+    static func makeAuthorizationRequestFailed(statusCode: Int) -> Self {
+        Self(code: .authorizationRequestFailed, statusCode: statusCode)
+    }
+
+    static func makeAuthorizationResponseRedirectMismatch(expected: String, actual: String) -> Self {
+        Self(code: .authorizationResponseRedirectMismatch, expected: [expected], actual: [actual])
+    }
+
+    static func makeAuthorizationResponseStateMismatch(expected: String, actual: String) -> Self {
+        Self(code: .authorizationResponseStateMismatch, expected: [expected], actual: [actual])
+    }
+
+    static func makePKCES256NotSupported(advertisedMethods: [String]) -> Self {
+        Self(code: .pkceS256NotSupported, expected: ["S256"], actual: advertisedMethods)
+    }
+
+    static func makeAuthorizationServerIssuerMismatch(expected: String, actual: String) -> Self {
+        Self(code: .authorizationServerIssuerMismatch, expected: [expected], actual: [actual])
+    }
+
+    static func makeAuthorizationResponseIssuerMismatch(expected: String, actual: String) -> Self {
+        Self(code: .authorizationResponseIssuerMismatch, expected: [expected], actual: [actual])
+    }
+
+    static func makeIssuedTokenTypeMismatch(expected: String, actual: String?) -> Self {
+        Self(code: .issuedTokenTypeMismatch, expected: [expected], actual: actual.map { [$0] } ?? [])
+    }
+
+    static func makeAssertionAudienceMismatch(expected: [String], actual: [String]) -> Self {
+        Self(code: .assertionAudienceMismatch, expected: expected, actual: actual)
+    }
+
+    static func makeDPoPAlgorithmUnsupported(supported: [String]) -> Self {
+        Self(code: .dpopAlgorithmUnsupported, expected: ["ES256"], actual: supported)
+    }
 }

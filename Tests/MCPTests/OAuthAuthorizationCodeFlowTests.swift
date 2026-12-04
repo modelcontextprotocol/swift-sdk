@@ -134,7 +134,7 @@ struct OAuthAuthorizationCodeFlowTests {
             )
         }
         // Errors are logged: a URL that can't be read is named by a placeholder.
-        #expect(error == .authorizationEndpointInvalid(url: "<url>"))
+        #expect(error == .makeAuthorizationEndpointInvalid(url: "<url>"))
         for text in [error?.errorDescription ?? "", "\(String(describing: error))"] {
             for secret in ["pw-secret", "q-secret", "f-secret"] {
                 #expect(!text.contains(secret), "\(text)")

@@ -31,7 +31,7 @@ import Synchronization
 /// The key follows the URL of each request. When the configuration or the metadata
 /// names a resource, a URL that resource covers uses its key, and after discovery a
 /// URL it doesn't cover fails with
-/// ``OAuthAuthorizationError/protectedResourceMismatch(expected:actual:)``. When
+/// ``OAuthAuthorizationError/protectedResourceMismatch``. When
 /// nothing names one, the resource is the MCP endpoint the authorizer serves, and
 /// every URL on the endpoint's origin, such as one a `requestModifier` gives another
 /// path, uses the endpoint's key; after discovery a URL on another origin fails with

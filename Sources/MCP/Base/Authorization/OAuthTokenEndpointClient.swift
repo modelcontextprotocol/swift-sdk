@@ -78,7 +78,7 @@ struct OAuthTokenEndpointClient: Sendable {
                     retriedWithNonce = true
                     continue
                 }
-                throw OAuthAuthorizationError.tokenRequestFailed(
+                throw OAuthAuthorizationError.makeTokenRequestFailed(
                     statusCode: httpResponse.statusCode,
                     oauthError: oauthError
                 )

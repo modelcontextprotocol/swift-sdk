@@ -54,7 +54,7 @@ import Logging
 /// `GET` without a body. When the authorizer throws for a redirect, the
 /// request fails with its error. With an authorizer, a 401 or 403 reached
 /// through another origin isn't passed to it: the request fails with
-/// ``OAuthAuthorizationError/protectedResourceMismatch(expected:actual:)``,
+/// ``OAuthAuthorizationError/protectedResourceMismatch``,
 /// which names the URL the server redirected to. Configure that URL as the
 /// endpoint.
 ///
@@ -234,8 +234,8 @@ public actor HTTPClientTransport: Transport {
     ///     With one, the transport requires `endpoint` to be `https`, or `http` on a
     ///     loopback host, without a fragment, and fails each request to another one with
     ///     ``MCPError/transportError(_:)`` wrapping
-    ///     ``OAuthAuthorizationError/insecureEndpoint(context:url:)`` (or
-    ///     ``OAuthAuthorizationError/invalidResourceURI(_:)`` for a fragment) before it
+    ///     ``OAuthAuthorizationError/insecureEndpoint`` (or
+    ///     ``OAuthAuthorizationError/invalidResourceURI`` for a fragment) before it
     ///     calls the authorizer. It checks the URL of each request again after the
     ///     `requestModifier`, before it asks the authorizer for headers. It asks again
     ///     for each redirect to the same origin, during the request: unlike the first
@@ -1040,8 +1040,8 @@ public actor HTTPClientTransport: Transport {
     /// nor a modifier can send a token in the clear.
     ///
     /// - Throws: ``MCPError/transportError(_:)`` with
-    ///   ``OAuthAuthorizationError/insecureEndpoint(context:url:)``, or with
-    ///   ``OAuthAuthorizationError/invalidResourceURI(_:)`` for a fragment.
+    ///   ``OAuthAuthorizationError/insecureEndpoint``, or with
+    ///   ``OAuthAuthorizationError/invalidResourceURI`` for a fragment.
     private static func requireAuthorizableEndpoint(_ endpoint: URL) throws {
         do {
             try OAuthURLPolicy().validateHTTPSOrLoopback(endpoint, context: "MCP endpoint")
