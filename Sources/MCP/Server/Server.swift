@@ -668,6 +668,12 @@ public actor Server {
         // isStopping before it first suspends, and increments the generation only after.
         let generation = connectionGeneration
         func stopped() -> Bool { isStopping || connectionGeneration != generation || run != loopRun }
+        isInitialized = false
+        clientInfo = nil
+        clientCapabilities = nil
+        protocolVersion = nil
+        servedStatelessRequest = false
+        clientLogLevel = nil
         self.connection = transport
         registerDefaultHandlers()
         if !registeredCancellationHandler {
@@ -1203,13 +1209,20 @@ public actor Server {
         }
         switch generation {
         case .v2:
-            try await manager.cancel(id: record.id)
+            if let cancelled = try await manager.cancel(id: record.id), !cancelled.status.isTerminal {
+                throw MCPError.internalError("The task changed concurrently and could not be updated")
+            }
             return CancelTask.Result()
         case .v1:
             guard !record.status.isTerminal else {
                 throw MCPError.invalidParams("The task is already \(record.snapshot(detailed: false).status)")
             }
-            let cancelled = try await manager.cancel(id: record.id) ?? record
+            guard let cancelled = try await manager.cancel(id: record.id) else {
+                throw Self.unknownTask(params.taskID)
+            }
+            guard cancelled.status.isTerminal else {
+                throw MCPError.internalError("The task changed concurrently and could not be updated")
+            }
             return CancelTask.Result(task: cancelled.snapshot(detailed: false))
         }
     }
@@ -1236,10 +1249,11 @@ public actor Server {
             if input.isEmpty {
                 try await manager.waitForChange(record.id, from: record, timeout: .seconds(30))
             } else {
+                let responses: [String: InputResponse]?
                 do {
                     // Delivery ends when the task does, withdrawing the requests.
                     let id = record.id
-                    let responses = try await withThrowingTaskGroup(of: [String: InputResponse]?.self) { group in
+                    responses = try await withThrowingTaskGroup(of: [String: InputResponse]?.self) { group in
                         group.addTask { try await self.fulfill(input, relatedTask: id, context: context) }
                         group.addTask {
                             try await manager.waitUntilFinished(id)
@@ -1248,18 +1262,26 @@ public actor Server {
                         defer { group.cancelAll() }
                         return try await group.next() ?? nil
                     }
-                    if let responses {
-                        try await manager.submit(record.id, responses)
-                    } else {
-                        await manager.releaseInput(record.id, input.keys)
-                    }
                 } catch let error as MCPError
                     where !Task.isCancelled && connection != nil && !Self.isConnectionFailure(error)
                 {
                     await manager.failInput(record.id, Set(input.keys), error)
+                    responses = nil
                 } catch {
                     await manager.releaseInput(record.id, input.keys)
                     throw error
+                }
+                if let responses {
+                    do {
+                        try await manager.submit(record.id, responses)
+                    } catch let error as MCPError where error.code == .invalidParams {
+                        await manager.failInput(record.id, Set(input.keys), error)
+                    } catch {
+                        await manager.releaseInput(record.id, input.keys)
+                        throw error
+                    }
+                } else {
+                    await manager.releaseInput(record.id, input.keys)
                 }
             }
             guard let next = try await manager.lookup(record.id, context: context, generation: .v1) else {
@@ -1806,6 +1828,14 @@ public actor Server {
     private func sendWithdrawal(
         id: ID, relatedTo relatedRequestID: ID?, reason: String?, on connection: any Transport
     ) async {
+        if let relatedRequestID {
+            beginContextSend(for: relatedRequestID)
+        }
+        defer {
+            if let relatedRequestID {
+                endContextSend(for: relatedRequestID)
+            }
+        }
         do {
             let cancelled = CancelledNotification.message(.init(requestID: id, reason: reason))
             try await connection.send(
@@ -2412,7 +2442,15 @@ public actor Server {
 
                     // Send the request
                     let sendError: (any Swift.Error)?
+                    if let relatedRequestID {
+                        self.beginContextSend(for: relatedRequestID)
+                    }
                     do {
+                        defer {
+                            if let relatedRequestID {
+                                self.endContextSend(for: relatedRequestID)
+                            }
+                        }
                         try await connection.send(
                             requestData, options: TransportSendOptions(relatedRequestID: relatedRequestID))
                         sendError = nil
@@ -2660,7 +2698,10 @@ public actor Server {
             throw MCPError.notConnected
         }
 
-        try validateClientCapability(\.elicitation, "Elicitation")
+        try validateClientCapability("Form elicitation") { capabilities in
+            guard let elicitation = capabilities.elicitation else { return false }
+            return elicitation.form != nil || elicitation.url == nil
+        }
 
         let request = CreateElicitation.request(
             .form(
@@ -2724,7 +2765,7 @@ public actor Server {
             throw MCPError.notConnected
         }
 
-        try validateClientCapability(\.elicitation, "Elicitation")
+        try validateClientCapability("URL elicitation") { $0.elicitation?.url != nil }
 
         let request = CreateElicitation.request(
             .url(
@@ -3144,7 +3185,6 @@ public actor Server {
                 clientInfo: info.clientInfo,
                 logLevel: info.logLevel,
                 isStateless: true)
-            servedStatelessRequest = true
         }
         if !dispatchContext.isStateless {
             let bridgeContext = dispatchContext
@@ -3179,10 +3219,14 @@ public actor Server {
         }
 
         // The admission check runs for `initialize`, for every 2026-07-28 request,
-        // and behind a sessionless transport for every handshake request.
+        // behind a sessionless transport for every handshake request, and for any
+        // handshake request received before a session is initialized.
         let gatesRequest =
-            handlerContext.isStateless || request.method == Initialize.name || isSessionless
+            handlerContext.isStateless || request.method == Initialize.name || isSessionless || !isInitialized
         let check = gatesRequest ? admissionCheck : nil
+        if handlerContext.isStateless, check == nil {
+            servedStatelessRequest = true
+        }
 
         // Create a task to handle the request with cancellation support.
         let handlerTask = Task<Response<AnyMethod>, Error> {
@@ -3200,6 +3244,13 @@ public actor Server {
                     } catch {
                         return AnyMethod.response(
                             id: request.id, error: .invalidRequest("Request refused: \(error.localizedDescription)"))
+                    }
+                    try Task.checkCancellation()
+                    guard generation == self.connectionGeneration else {
+                        throw CancellationError()
+                    }
+                    if handlerContext.isStateless {
+                        self.markServedStatelessRequest(generation: generation)
                     }
                 }
 
@@ -3235,6 +3286,19 @@ public actor Server {
                     response = served
                 } else {
                     response = try await handler(request, context: context)
+                }
+                if request.method == Initialize.name, !handlerContext.isStateless,
+                    case .success(let value) = response.result,
+                    let params = initializeParams
+                {
+                    let negotiated =
+                        value.objectValue?["protocolVersion"]?.stringValue ?? params.protocolVersion
+                    self.completeCustomInitialize(
+                        params: params,
+                        protocolVersion: negotiated,
+                        generation: generation,
+                        context: context
+                    )
                 }
                 if request.method == ListTools.name {
                     await self.warnAboutToolNames(in: response)
@@ -3585,6 +3649,11 @@ public actor Server {
     /// Whether this connection has served a stateless (2026-07-28) request.
     private var servedStatelessRequest = false
 
+    private func markServedStatelessRequest(generation: Int) {
+        guard generation == connectionGeneration else { return }
+        servedStatelessRequest = true
+    }
+
     /// Whether the transport has no connection or session, so that each
     /// handshake request stands alone (``StatelessHTTPServerTransport``).
     private var isSessionless: Bool {
@@ -3626,46 +3695,9 @@ public actor Server {
         // keep every started server alive.
 
         // Initialize
-        registerDefault(Initialize.self) { [weak self] params, _ in
+        registerDefault(Initialize.self) { [weak self] params, context in
             guard let self else { throw MCPError.internalError("Server is gone") }
-            // Behind a sessionless transport every client sends its own
-            // `initialize`; the server keeps no per-client state.
-            let sessionless = await self.isSessionless
-            let initialized = await self.isInitialized
-            guard sessionless || !initialized else {
-                throw MCPError.invalidRequest("Server is already initialized")
-            }
-
-            // Negotiate among the configured handshake revisions.
-            let handshakeVersions = await self.handshakeVersions
-            guard let newest = handshakeVersions.first else {
-                throw MCPError.unsupportedProtocolVersion(
-                    supported: await self.configuration.protocolVersions,
-                    requested: params.protocolVersion)
-            }
-
-            // The request context has no client capabilities yet; behind a
-            // sessionless transport it never has them (SEP-2577).
-            DeprecationNotices.current.log(forClient: params.capabilities, to: await self.logger)
-
-            let clientRequestedVersion = params.protocolVersion
-            let negotiatedProtocolVersion =
-                handshakeVersions.contains(clientRequestedVersion) ? clientRequestedVersion : newest
-
-            if !sessionless {
-                await self.setInitialState(
-                    clientInfo: params.clientInfo,
-                    clientCapabilities: params.capabilities,
-                    protocolVersion: negotiatedProtocolVersion
-                )
-            }
-
-            return Initialize.Result(
-                protocolVersion: negotiatedProtocolVersion,
-                capabilities: await self.advertisedCapabilities(for: negotiatedProtocolVersion),
-                serverInfo: self.info,
-                instructions: self.instructions
-            )
+            return try await self.handleDefaultInitialize(params, context: context)
         }
 
         // Ping
@@ -3673,9 +3705,9 @@ public actor Server {
 
         // Log level (handshake connections; 2026-07-28 sets it per request)
         if capabilities.logging != nil {
-            registerDefault(SetLoggingLevel.self) { [weak self] params, _ in
+            registerDefault(SetLoggingLevel.self) { [weak self] params, context in
                 guard let self else { throw MCPError.internalError("Server is gone") }
-                await self.setClientLogLevel(params.level)
+                try await self.setClientLogLevel(params.level, context: context)
                 return Empty()
             }
         }
@@ -3698,22 +3730,78 @@ public actor Server {
         }
     }
 
-    /// Records the level of `logging/setLevel`. Behind a sessionless
-    /// transport there is no connection to record it for.
-    private func setClientLogLevel(_ level: LogLevel) {
-        guard !isSessionless else { return }
-        clientLogLevel = level
+    private func handleDefaultInitialize(
+        _ params: Initialize.Parameters,
+        context: HandlerContext
+    ) throws -> Initialize.Result {
+        try Task.checkCancellation()
+        try context.lifetime.check()
+        guard !isStopping, connection != nil else {
+            throw MCPError.connectionClosed
+        }
+        // Behind a sessionless transport every client sends its own
+        // `initialize`; the server keeps no per-client state.
+        guard isSessionless || !isInitialized else {
+            throw MCPError.invalidRequest("Server is already initialized")
+        }
+
+        // Negotiate among the configured handshake revisions.
+        guard let newest = handshakeVersions.first else {
+            throw MCPError.unsupportedProtocolVersion(
+                supported: configuration.protocolVersions,
+                requested: params.protocolVersion)
+        }
+
+        // The request context has no client capabilities yet; behind a
+        // sessionless transport it never has them (SEP-2577).
+        DeprecationNotices.current.log(forClient: params.capabilities, to: logger)
+
+        let clientRequestedVersion = params.protocolVersion
+        let negotiatedProtocolVersion =
+            handshakeVersions.contains(clientRequestedVersion) ? clientRequestedVersion : newest
+
+        if !isSessionless {
+            clientInfo = params.clientInfo
+            clientCapabilities = params.capabilities
+            protocolVersion = negotiatedProtocolVersion
+            isInitialized = true
+        }
+
+        return Initialize.Result(
+            protocolVersion: negotiatedProtocolVersion,
+            capabilities: advertisedCapabilities(for: negotiatedProtocolVersion),
+            serverInfo: info,
+            instructions: instructions
+        )
     }
 
-    private func setInitialState(
-        clientInfo: Implementation,
-        clientCapabilities: Client.Capabilities,
-        protocolVersion: String
-    ) async {
-        self.clientInfo = clientInfo
-        self.clientCapabilities = clientCapabilities
+    /// Records session state when a custom `Initialize` handler succeeds on a stateful connection.
+    private func completeCustomInitialize(
+        params: Initialize.Parameters,
+        protocolVersion: String,
+        generation: Int,
+        context: HandlerContext
+    ) {
+        guard generation == connectionGeneration, !isStopping, connection != nil, !isSessionless, !isInitialized else {
+            return
+        }
+        guard !Task.isCancelled, (try? context.lifetime.check()) != nil else { return }
+        clientInfo = params.clientInfo
+        clientCapabilities = params.capabilities
         self.protocolVersion = protocolVersion
-        self.isInitialized = true
+        isInitialized = true
+    }
+
+    /// Records the level of `logging/setLevel`. Behind a sessionless
+    /// transport there is no connection to record it for.
+    private func setClientLogLevel(_ level: LogLevel, context: HandlerContext) throws {
+        try Task.checkCancellation()
+        try context.lifetime.check()
+        guard !isStopping, connection != nil else {
+            throw MCPError.connectionClosed
+        }
+        guard !isSessionless else { return }
+        clientLogLevel = level
     }
 
     /// Records a request received on the connection in `startingRequests`,

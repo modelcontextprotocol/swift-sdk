@@ -536,8 +536,9 @@ public actor TaskManager {
     /// The tasks that are not finished, which this process runs or waits on.
     /// The cache is authoritative while a task runs.
     private var active: [ExactString: TaskRecord] = [:]
-    /// The work of each running task.
-    private var work: [ExactString: Task<Void, Never>] = [:]
+    /// The work of each running task, tagged by token so a cancelled work task
+    /// superseded by `complete`, `fail`, or `cancel` does not overwrite the store.
+    private var work: [ExactString: (token: Int, task: Task<Void, Never>)] = [:]
     /// Lifetime state for each active task, finished once the task reaches a terminal status.
     private var lifetimes: [ExactString: RequestLifetime] = [:]
     /// Outstanding `requestInput` calls by task, then by token.
@@ -553,7 +554,86 @@ public actor TaskManager {
     private var observers: [Int: AsyncStream<TaskRecord>.Continuation] = [:]
     /// Store writes, in order.
     private var persisting: Task<Void, Never>?
+    /// Monotonic local mutation counter per active task so an older resumed `persist`
+    /// never overwrites a newer mutation or resurrects a retired task.
+    private var mutations: [ExactString: UInt64] = [:]
+    /// Active tasks whose persisted `.updated` notification was suppressed because
+    /// a newer local mutation was in flight, so a subsequent `.failed` rollback still
+    /// notifies observers.
+    private var pendingObserverNotification: Set<ExactString> = []
+    /// Last persisted `statusMessage` per active task so back-to-back failed
+    /// `setStatusMessage` calls revert to persisted state rather than an earlier failed value.
+    private var lastPersistedStatusMessage: [ExactString: String?] = [:]
     private var creations = 0
+
+    private func recordMutation(for key: ExactString) -> UInt64 {
+        let next = (mutations[key] ?? 0) &+ 1
+        mutations[key] = next
+        return next
+    }
+
+    private func pendingExchangeKeys(for key: ExactString) -> Set<String> {
+        var pending: Set<String> = []
+        for exchange in (exchanges[key] ?? [:]).values {
+            pending.formUnion(exchange.pending)
+        }
+        return pending
+    }
+
+    private func reconciledWithExchanges(_ record: TaskRecord, key: ExactString) -> TaskRecord {
+        guard !record.status.isTerminal else { return record }
+        let pending = pendingExchangeKeys(for: key)
+        var adjusted = record
+        adjusted.inputRequests = record.inputRequests.filter { pending.contains($0.key) }
+        adjusted.status = adjusted.inputRequests.isEmpty ? .working : .inputRequired
+        return adjusted
+    }
+
+    private func settleFailedMutation(key: ExactString, id: String, mutation: UInt64) {
+        if mutations[key] == mutation,
+            var current = active[key], !current.status.isTerminal
+        {
+            current.statusMessage = lastPersistedStatusMessage[key] ?? nil
+            active[key] = current
+            if pendingObserverNotification.remove(key) != nil {
+                changed(current)
+                return
+            }
+        }
+        wakeWaiters(id)
+    }
+
+    private func settleNonTerminalUpdate(
+        _ outcome: PersistOutcome,
+        key: ExactString,
+        id: String,
+        mutation: UInt64
+    ) {
+        switch outcome {
+        case .updated(let finalRecord):
+            applyPersistedUpdate(finalRecord, key: key, mutation: mutation)
+        case .terminal(let terminalRecord):
+            adoptTerminal(terminalRecord)
+        case .missing:
+            adoptMissing(id)
+        case .conflict(let latest):
+            applyPersistedUpdate(reconciledWithExchanges(latest, key: key), key: key, mutation: mutation)
+        case .failed:
+            settleFailedMutation(key: key, id: id, mutation: mutation)
+        }
+    }
+
+    private func applyPersistedUpdate(_ finalRecord: TaskRecord, key: ExactString, mutation: UInt64) {
+        guard let current = active[key], !current.status.isTerminal else { return }
+        lastPersistedStatusMessage[key] = finalRecord.statusMessage
+        if mutations[key] == mutation {
+            active[key] = finalRecord
+            changed(finalRecord)
+        } else {
+            pendingObserverNotification.insert(key)
+            wakeWaiters(finalRecord.id)
+        }
+    }
 
     private struct Exchange {
         /// The key sent to the client, for each key the caller used.
@@ -584,11 +664,11 @@ public actor TaskManager {
     /// - Parameters:
     ///   - id: The identifier of the task to complete.
     ///   - result: The tool result to record as the task's outcome.
-    /// - Throws: An error if `result` cannot be encoded as a ``Value``.
+    /// - Throws: An error if `result` cannot be encoded as a ``Value``, or if
+    ///   persisting the completion to ``store`` fails.
     public func complete(id: String, with result: CallTool.Result) async throws {
         let value = try Value(encoding: result)
-        work.removeValue(forKey: ExactString(id))?.cancel()
-        await finish(id, .result(value))
+        try await finish(id, .result(value), fromWorkToken: nil, maxRetries: Self.maximumTerminalCASRetries)
     }
 
     /// Fails a task with a protocol error and cancels its work.
@@ -599,8 +679,7 @@ public actor TaskManager {
     ///   - id: The identifier of the task to fail.
     ///   - error: The protocol error to record as the task's failure.
     public func fail(id: String, with error: MCPError) async {
-        work.removeValue(forKey: ExactString(id))?.cancel()
-        await finish(id, .error(error))
+        try? await finish(id, .error(error), fromWorkToken: nil, maxRetries: Self.maximumTerminalCASRetries)
     }
 
     /// Cancels a task and its work.
@@ -609,7 +688,7 @@ public actor TaskManager {
     ///
     /// - Parameter id: The identifier of the task to cancel.
     /// - Returns: The updated ``TaskRecord``, or `nil` when the task does not exist or has expired.
-    /// - Throws: Any error thrown while reading from ``store``.
+    /// - Throws: Any error thrown while reading from or updating ``store``.
     @discardableResult
     public func cancel(id: String) async throws -> TaskRecord? {
         guard let expected = try await current(id) else { return nil }
@@ -620,24 +699,40 @@ public actor TaskManager {
         record.lastUpdatedAt = Date()
         lifetimes.removeValue(forKey: key)?.finish()
         active[key] = record
+        _ = recordMutation(for: key)
         let pending = exchanges.removeValue(forKey: key) ?? [:]
         for exchange in pending.values { exchange.slot.resolve(.failure(CancellationError())) }
-        work.removeValue(forKey: key)?.cancel()
-        switch await persist(record, ifUnchangedFrom: expected, reapply: { Self.applyCancel(to: &$0) }) {
-        case .updated(let finalRecord):
-            active[key] = finalRecord
-            retire(finalRecord.id)
-            changed(finalRecord)
-            return finalRecord
-        case .terminal(let terminalRecord):
-            active[key] = terminalRecord
-            retire(terminalRecord.id)
-            changed(terminalRecord)
-            return terminalRecord
-        case .missing:
-            active[key] = nil
-            retire(expected.id)
-            return nil
+        work.removeValue(forKey: key)?.task.cancel()
+        return try await persist(
+            record,
+            ifUnchangedFrom: expected,
+            maxRetries: Self.maximumTerminalCASRetries,
+            reapply: { Self.applyCancel(to: &$0) }
+        ) { manager, outcome in
+            switch outcome {
+            case .updated(let finalRecord):
+                manager.active[key] = finalRecord
+                manager.retire(finalRecord.id)
+                manager.changed(finalRecord)
+                return finalRecord
+            case .terminal(let terminalRecord):
+                manager.active[key] = terminalRecord
+                manager.retire(terminalRecord.id)
+                manager.changed(terminalRecord)
+                return terminalRecord
+            case .missing:
+                manager.active[key] = nil
+                manager.retire(expected.id)
+                return nil
+            case .conflict:
+                manager.active[key] = nil
+                manager.retire(expected.id)
+                throw MCPError.internalError("The task changed concurrently and could not be updated")
+            case .failed(let error):
+                manager.active[key] = nil
+                manager.retire(expected.id)
+                throw error
+            }
         }
     }
 
@@ -732,8 +827,10 @@ public actor TaskManager {
         context: TaskContext
     ) {
         let key = ExactString(id)
-        guard active[key] != nil, work[key] == nil else { return }
-        work[key] = Task {
+        guard let record = active[key], !record.status.isTerminal, work[key] == nil else { return }
+        nextToken += 1
+        let workToken = nextToken
+        let task = Task {
             let outcome: Outcome
             do {
                 let result = try await body(context)
@@ -749,8 +846,10 @@ public actor TaskManager {
             } catch {
                 outcome = .error(.internalError(error.localizedDescription))
             }
-            await self.finish(id, outcome)
+            try? await self.finish(
+                id, outcome, fromWorkToken: workToken, maxRetries: Self.maximumTerminalCASRetries)
         }
+        work[key] = (token: workToken, task: task)
     }
 
     enum Outcome: Sendable {
@@ -774,36 +873,78 @@ public actor TaskManager {
         record.inputRequests = [:]
     }
 
-    private func finish(_ id: String, _ outcome: Outcome) async {
+    private func finish(
+        _ id: String,
+        _ outcome: Outcome,
+        fromWorkToken: Int?,
+        maxRetries: Int
+    ) async throws {
         let key = ExactString(id)
-        work[key] = nil
-        guard let expected = try? await current(id), !expected.status.isTerminal else { return }
-        lifetimes.removeValue(forKey: key)?.finish()
+        if let fromWorkToken {
+            // If `complete`, `fail`, `cancel`, or `retire` already removed or replaced
+            // this work task, do not overwrite the task with `.cancelled`.
+            guard work[key]?.token == fromWorkToken else { return }
+            work[key] = nil
+        }
+        guard let expected = try await current(id), !expected.status.isTerminal else { return }
         var record = expected
         Self.applyOutcome(outcome, to: &record)
         record.lastUpdatedAt = Date()
-        active[key] = record
+        try await persist(
+            record,
+            ifUnchangedFrom: expected,
+            maxRetries: maxRetries,
+            reapply: { Self.applyOutcome(outcome, to: &$0) }
+        ) { manager, outcome in
+            switch outcome {
+            case .updated(let finalRecord):
+                manager.tearDownTerminal(key: key)
+                manager.active[key] = finalRecord
+                manager.retire(id)
+                manager.changed(finalRecord)
+            case .terminal(let terminalRecord):
+                manager.tearDownTerminal(key: key)
+                manager.active[key] = terminalRecord
+                manager.retire(id)
+                manager.changed(terminalRecord)
+            case .missing:
+                manager.tearDownTerminal(key: key)
+                manager.active[key] = nil
+                manager.retire(id)
+            case .conflict:
+                if fromWorkToken != nil {
+                    // Background work already ended; release local resources so no active slot leaks.
+                    manager.tearDownTerminal(key: key)
+                    manager.active[key] = nil
+                    manager.retire(id)
+                }
+                throw MCPError.internalError("The task changed concurrently and could not be updated")
+            case .failed(let error):
+                if fromWorkToken != nil {
+                    manager.tearDownTerminal(key: key)
+                    manager.active[key] = nil
+                    manager.retire(id)
+                }
+                throw error
+            }
+        }
+    }
+
+    private func tearDownTerminal(key: ExactString) {
+        lifetimes.removeValue(forKey: key)?.finish()
+        work.removeValue(forKey: key)?.task.cancel()
         let pending = exchanges.removeValue(forKey: key) ?? [:]
         for exchange in pending.values { exchange.slot.resolve(.failure(CancellationError())) }
-        switch await persist(record, ifUnchangedFrom: expected, reapply: { Self.applyOutcome(outcome, to: &$0) }) {
-        case .updated(let finalRecord):
-            active[key] = finalRecord
-            retire(id)
-            changed(finalRecord)
-        case .terminal(let terminalRecord):
-            active[key] = terminalRecord
-            retire(id)
-            changed(terminalRecord)
-        case .missing:
-            active[key] = nil
-            retire(id)
-        }
+        _ = recordMutation(for: key)
     }
 
     /// Forgets the in-memory state of a finished task.
     private func retire(_ id: String) {
         let key = ExactString(id)
         if active[key]?.status.isTerminal == true { active[key] = nil }
+        mutations[key] = nil
+        pendingObserverNotification.remove(key)
+        lastPersistedStatusMessage[key] = nil
         exchanges[key] = nil
         usedInputKeys[key] = nil
         delivering[key] = nil
@@ -1015,20 +1156,62 @@ public actor TaskManager {
         record.status = .inputRequired
         record.lastUpdatedAt = Date()
         active[key] = record
+        let mutation = recordMutation(for: key)
         let requestsToAdd = addedRequests
-        switch await persist(record, ifUnchangedFrom: expected, reapply: {
+        try await persist(record, ifUnchangedFrom: expected, reapply: {
             for (wire, req) in requestsToAdd { $0.inputRequests[wire] = req }
             $0.status = .inputRequired
-        }) {
-        case .updated(let finalRecord):
-            if active[key]?.status.isTerminal != true { active[key] = finalRecord }
-            changed(finalRecord)
-        case .terminal(let terminalRecord):
-            adoptTerminal(terminalRecord)
-            throw CancellationError()
-        case .missing:
-            adoptMissing(id)
-            throw CancellationError()
+        }) { manager, outcome in
+            switch outcome {
+            case .updated(let finalRecord):
+                guard let current = manager.active[key], !current.status.isTerminal else {
+                    throw CancellationError()
+                }
+                manager.lastPersistedStatusMessage[key] = finalRecord.statusMessage
+                if manager.mutations[key] == mutation {
+                    manager.active[key] = finalRecord
+                    manager.changed(finalRecord)
+                } else {
+                    manager.pendingObserverNotification.insert(key)
+                    manager.wakeWaiters(finalRecord.id)
+                }
+            case .terminal(let terminalRecord):
+                manager.adoptTerminal(terminalRecord)
+                throw CancellationError()
+            case .missing:
+                manager.adoptMissing(id)
+                throw CancellationError()
+            case .conflict(let latest):
+                manager.exchanges[key]?[token] = nil
+                manager.delivering[key]?.subtract(requestsToAdd.keys)
+                slot.resolve(.failure(CancellationError()))
+                if let current = manager.active[key], !current.status.isTerminal {
+                    manager.lastPersistedStatusMessage[key] = latest.statusMessage
+                    if manager.mutations[key] == mutation {
+                        let reconciled = manager.reconciledWithExchanges(latest, key: key)
+                        manager.active[key] = reconciled
+                        manager.changed(reconciled)
+                    } else {
+                        var cleaned = current
+                        for wire in requestsToAdd.keys { cleaned.inputRequests[wire] = nil }
+                        manager.active[key] = manager.reconciledWithExchanges(cleaned, key: key)
+                        manager.pendingObserverNotification.insert(key)
+                        manager.wakeWaiters(latest.id)
+                    }
+                }
+                throw MCPError.internalError("The task changed concurrently and could not be updated")
+            case .failed(let error):
+                manager.exchanges[key]?[token] = nil
+                manager.delivering[key]?.subtract(requestsToAdd.keys)
+                slot.resolve(.failure(CancellationError()))
+                if let current = manager.active[key], !current.status.isTerminal {
+                    var cleaned = current
+                    for wire in requestsToAdd.keys { cleaned.inputRequests[wire] = nil }
+                    manager.active[key] = manager.reconciledWithExchanges(cleaned, key: key)
+                    manager.settleFailedMutation(key: key, id: id, mutation: mutation)
+                }
+                throw error
+            }
         }
 
         return try await withTaskCancellationHandler {
@@ -1053,17 +1236,10 @@ public actor TaskManager {
         if record.inputRequests.isEmpty { record.status = .working }
         record.lastUpdatedAt = Date()
         active[key] = record
-        switch await persist(record, ifUnchangedFrom: expected, reapply: {
+        let mutation = recordMutation(for: key)
+        await persistNonTerminal(record, ifUnchangedFrom: expected, key: key, id: id, mutation: mutation) {
             for requestKey in withdrawn { $0.inputRequests[requestKey] = nil }
             if $0.inputRequests.isEmpty { $0.status = .working }
-        }) {
-        case .updated(let finalRecord):
-            if active[key]?.status.isTerminal != true { active[key] = finalRecord }
-            changed(finalRecord)
-        case .terminal(let terminalRecord):
-            adoptTerminal(terminalRecord)
-        case .missing:
-            adoptMissing(id)
         }
     }
 
@@ -1101,21 +1277,15 @@ public actor TaskManager {
             }
             exchange.slot.resolve(.failure(error))
         }
+        delivering[key]?.subtract(removedKeys)
         if record.inputRequests.isEmpty { record.status = .working }
         record.lastUpdatedAt = Date()
         active[key] = record
+        let mutation = recordMutation(for: key)
         let keysToRemove = removedKeys
-        switch await persist(record, ifUnchangedFrom: expected, reapply: {
+        await persistNonTerminal(record, ifUnchangedFrom: expected, key: key, id: id, mutation: mutation) {
             for requestKey in keysToRemove { $0.inputRequests[requestKey] = nil }
             if $0.inputRequests.isEmpty { $0.status = .working }
-        }) {
-        case .updated(let finalRecord):
-            if active[key]?.status.isTerminal != true { active[key] = finalRecord }
-            changed(finalRecord)
-        case .terminal(let terminalRecord):
-            adoptTerminal(terminalRecord)
-        case .missing:
-            adoptMissing(id)
         }
     }
 
@@ -1145,39 +1315,83 @@ public actor TaskManager {
         guard !accepted.isEmpty else { return }
         let acceptedKeys = Set(accepted.keys)
         for responseKey in acceptedKeys { record.inputRequests[responseKey] = nil }
-        delivering[key]?.subtract(acceptedKeys)
-
-        var resumed: [(ResponseSlot<[String: InputResponse]>, [String: InputResponse])] = []
-        for (token, var exchange) in exchanges[key] ?? [:] {
-            for (callerKey, wire) in exchange.wireKeys {
-                guard let response = accepted[wire], exchange.pending.contains(wire) else { continue }
-                exchange.pending.remove(wire)
-                exchange.responses[callerKey] = response
-            }
-            if exchange.pending.isEmpty {
-                exchanges[key]?[token] = nil
-                resumed.append((exchange.slot, exchange.responses))
-            } else {
-                exchanges[key]?[token] = exchange
-            }
-        }
         if record.inputRequests.isEmpty { record.status = .working }
         record.lastUpdatedAt = Date()
         active[key] = record
-        switch await persist(record, ifUnchangedFrom: expected, reapply: {
+        let mutation = recordMutation(for: key)
+        let acceptedResponses = accepted
+        try await persist(record, ifUnchangedFrom: expected, reapply: {
             for responseKey in acceptedKeys { $0.inputRequests[responseKey] = nil }
             if $0.inputRequests.isEmpty { $0.status = .working }
-        }) {
-        case .updated(let finalRecord):
-            if active[key]?.status.isTerminal != true { active[key] = finalRecord }
-            for (slot, responses) in resumed { slot.resolve(.success(responses)) }
-            changed(finalRecord)
-        case .terminal(let terminalRecord):
-            for (slot, _) in resumed { slot.resolve(.failure(CancellationError())) }
-            adoptTerminal(terminalRecord)
-        case .missing:
-            for (slot, _) in resumed { slot.resolve(.failure(CancellationError())) }
-            adoptMissing(id)
+        }) { manager, outcome in
+            switch outcome {
+            case .updated(let finalRecord):
+                guard let current = manager.active[key], !current.status.isTerminal else {
+                    return
+                }
+                manager.delivering[key]?.subtract(acceptedKeys)
+                var resumed: [(ResponseSlot<[String: InputResponse]>, [String: InputResponse])] = []
+                for (token, var exchange) in manager.exchanges[key] ?? [:] {
+                    for (callerKey, wire) in exchange.wireKeys {
+                        guard let response = acceptedResponses[wire], exchange.pending.contains(wire) else { continue }
+                        exchange.pending.remove(wire)
+                        exchange.responses[callerKey] = response
+                    }
+                    if exchange.pending.isEmpty {
+                        manager.exchanges[key]?[token] = nil
+                        resumed.append((exchange.slot, exchange.responses))
+                    } else {
+                        manager.exchanges[key]?[token] = exchange
+                    }
+                }
+                manager.lastPersistedStatusMessage[key] = finalRecord.statusMessage
+                if manager.mutations[key] == mutation {
+                    manager.active[key] = finalRecord
+                    manager.changed(finalRecord)
+                } else {
+                    manager.pendingObserverNotification.insert(key)
+                    manager.wakeWaiters(finalRecord.id)
+                }
+                for (slot, responses) in resumed { slot.resolve(.success(responses)) }
+            case .terminal(let terminalRecord):
+                manager.adoptTerminal(terminalRecord)
+            case .missing:
+                manager.adoptMissing(id)
+            case .conflict(let latest):
+                if let current = manager.active[key], !current.status.isTerminal {
+                    manager.lastPersistedStatusMessage[key] = latest.statusMessage
+                    if manager.mutations[key] == mutation {
+                        let reconciled = manager.reconciledWithExchanges(latest, key: key)
+                        manager.active[key] = reconciled
+                        manager.changed(reconciled)
+                    } else {
+                        var restored = current
+                        let pending = manager.pendingExchangeKeys(for: key)
+                        for responseKey in acceptedKeys where pending.contains(responseKey) {
+                            if let request = latest.inputRequests[responseKey] {
+                                restored.inputRequests[responseKey] = request
+                            }
+                        }
+                        manager.active[key] = manager.reconciledWithExchanges(restored, key: key)
+                        manager.pendingObserverNotification.insert(key)
+                        manager.wakeWaiters(latest.id)
+                    }
+                }
+                throw MCPError.internalError("The task changed concurrently and could not be updated")
+            case .failed(let error):
+                if let current = manager.active[key], !current.status.isTerminal {
+                    var restored = current
+                    let pending = manager.pendingExchangeKeys(for: key)
+                    for responseKey in acceptedKeys where pending.contains(responseKey) {
+                        if let request = expected.inputRequests[responseKey] {
+                            restored.inputRequests[responseKey] = request
+                        }
+                    }
+                    manager.active[key] = manager.reconciledWithExchanges(restored, key: key)
+                    manager.settleFailedMutation(key: key, id: id, mutation: mutation)
+                }
+                throw error
+            }
         }
     }
 
@@ -1210,14 +1424,9 @@ public actor TaskManager {
         record.statusMessage = message
         record.lastUpdatedAt = Date()
         active[key] = record
-        switch await persist(record, ifUnchangedFrom: expected, reapply: { $0.statusMessage = message }) {
-        case .updated(let finalRecord):
-            if active[key]?.status.isTerminal != true { active[key] = finalRecord }
-            changed(finalRecord)
-        case .terminal(let terminalRecord):
-            adoptTerminal(terminalRecord)
-        case .missing:
-            adoptMissing(id)
+        let mutation = recordMutation(for: key)
+        await persistNonTerminal(record, ifUnchangedFrom: expected, key: key, id: id, mutation: mutation) {
+            $0.statusMessage = message
         }
     }
 
@@ -1227,23 +1436,66 @@ public actor TaskManager {
         case updated(TaskRecord)
         case terminal(TaskRecord)
         case missing
+        case conflict(TaskRecord)
+        case failed(any Error)
     }
 
-    /// Persists `updated` conditionally against `expected`, retrying once from a fresh
-    /// store read on conflict. A terminal status already in the store always wins.
-    private func persist(
+    private static let maximumCASRetries = 8
+    private static let maximumTerminalCASRetries = 32
+
+    /// Persists `updated` conditionally against `expected`, retrying from a fresh
+    /// store read on conflict, then runs `settle` on the actor in FIFO order before
+    /// unblocking the next queued store write.
+    private func persist<T: Sendable>(
         _ updated: TaskRecord,
         ifUnchangedFrom expected: TaskRecord,
-        reapply: @escaping @Sendable (inout TaskRecord) -> Void
-    ) async -> PersistOutcome {
+        maxRetries: Int = maximumCASRetries,
+        reapply: @escaping @Sendable (inout TaskRecord) -> Void,
+        settle: @escaping @Sendable (isolated TaskManager, PersistOutcome) throws -> T
+    ) async throws -> T {
         let previous = persisting
         let store = store
-        let write = Task<PersistOutcome, Never> {
+        let write = Task<Result<T, any Error>, Never> {
             await previous?.value
-            do {
-                if try await store.update(updated, ifUnchangedFrom: expected) {
-                    return .updated(updated)
-                }
+            let outcome = await Self.performPersist(
+                store: store,
+                updated: updated,
+                ifUnchangedFrom: expected,
+                maxRetries: maxRetries,
+                reapply: reapply
+            )
+            return Result { try settle(self, outcome) }
+        }
+        persisting = Task { _ = await write.value }
+        return try await write.value.get()
+    }
+
+    private func persistNonTerminal(
+        _ updated: TaskRecord,
+        ifUnchangedFrom expected: TaskRecord,
+        key: ExactString,
+        id: String,
+        mutation: UInt64,
+        reapply: @escaping @Sendable (inout TaskRecord) -> Void
+    ) async {
+        try? await persist(updated, ifUnchangedFrom: expected, reapply: reapply) { manager, outcome in
+            manager.settleNonTerminalUpdate(outcome, key: key, id: id, mutation: mutation)
+        }
+    }
+
+    private static func performPersist(
+        store: any TaskStore,
+        updated: TaskRecord,
+        ifUnchangedFrom expected: TaskRecord,
+        maxRetries: Int,
+        reapply: @Sendable (inout TaskRecord) -> Void
+    ) async -> PersistOutcome {
+        do {
+            if try await store.update(updated, ifUnchangedFrom: expected) {
+                return .updated(updated)
+            }
+            for attempt in 0..<maxRetries {
+                if attempt > 0 { await Task.yield() }
                 guard var fresh = try await store.record(id: updated.id), fresh.id.isExactly(updated.id) else {
                     return .missing
                 }
@@ -1256,41 +1508,43 @@ public actor TaskManager {
                 if try await store.update(fresh, ifUnchangedFrom: expectedFresh) {
                     return .updated(fresh)
                 }
-                if let latest = try await store.record(id: updated.id), latest.id.isExactly(updated.id) {
-                    return latest.status.isTerminal ? .terminal(latest) : .updated(latest)
-                }
-                return .missing
-            } catch {
-                return .updated(updated)
             }
+            if let latest = try await store.record(id: updated.id), latest.id.isExactly(updated.id) {
+                return latest.status.isTerminal ? .terminal(latest) : .conflict(latest)
+            }
+            return .missing
+        } catch {
+            return .failed(error)
         }
-        persisting = Task { _ = await write.value }
-        return await write.value
     }
 
     /// Adopts a terminal record written by another manager on a shared store.
     private func adoptTerminal(_ record: TaskRecord) {
         let key = ExactString(record.id)
+        let wasActive = active[key] != nil
         lifetimes.removeValue(forKey: key)?.finish()
-        work.removeValue(forKey: key)?.cancel()
+        work.removeValue(forKey: key)?.task.cancel()
         let pending = exchanges.removeValue(forKey: key) ?? [:]
         for exchange in pending.values { exchange.slot.resolve(.failure(CancellationError())) }
         active[key] = record
         retire(record.id)
-        changed(record)
+        if wasActive {
+            changed(record)
+        }
     }
 
     /// Cleans up local state for a task that disappeared from the store.
     private func adoptMissing(_ id: String) {
         let key = ExactString(id)
         lifetimes.removeValue(forKey: key)?.finish()
-        work.removeValue(forKey: key)?.cancel()
+        work.removeValue(forKey: key)?.task.cancel()
         let pending = exchanges.removeValue(forKey: key) ?? [:]
         for exchange in pending.values { exchange.slot.resolve(.failure(CancellationError())) }
         active[key] = nil
         retire(id)
     }
 
+    /// Removes expired tasks from the store and ends their work.
     private func sweep() async {
         guard let expired = try? await store.removeExpired(asOf: Date()) else { return }
         await expire(expired)
@@ -1317,10 +1571,13 @@ public actor TaskManager {
         for id in ids {
             let key = ExactString(id)
             lifetimes.removeValue(forKey: key)?.finish()
-            work.removeValue(forKey: key)?.cancel()
+            work.removeValue(forKey: key)?.task.cancel()
             let pending = exchanges.removeValue(forKey: key) ?? [:]
             for exchange in pending.values { exchange.slot.resolve(.failure(CancellationError())) }
             active[key] = nil
+            mutations[key] = nil
+            pendingObserverNotification.remove(key)
+            lastPersistedStatusMessage[key] = nil
             usedInputKeys[key] = nil
             delivering[key] = nil
             wakeWaiters(id)
@@ -1335,6 +1592,7 @@ public actor TaskManager {
     }
 
     private func changed(_ record: TaskRecord) {
+        pendingObserverNotification.remove(ExactString(record.id))
         wakeWaiters(record.id)
         for observer in observers.values {
             observer.yield(record)

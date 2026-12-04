@@ -534,6 +534,22 @@ struct MultiRoundTripTests {
         #expect(await codec.unsealCalls.value == 2)
     }
 
+    @Test("RequestStateBoundary.unseal propagates CancellationError from an async RequestStateCodec")
+    func testRequestStateBoundaryPropagatesCodecCancellation() async throws {
+        struct CancellingCodec: RequestStateCodec {
+            func seal(_ plaintext: Data) async throws -> String { "tok" }
+            func unseal(_ token: String) async throws -> Data { throw CancellationError() }
+        }
+        let boundary = RequestStateBoundary(
+            protection: RequestStateProtection(codec: CancellingCodec()),
+            audience: "aud"
+        )
+        let binding = RequestStateBoundary.Binding(target: "t", digest: "")
+        await #expect(throws: CancellationError.self) {
+            _ = try await boundary.unseal("tok", method: CallTool.name, binding: { binding }, context: nil)
+        }
+    }
+
     @Test("An async PrincipalResolver in RequestStateProtection binds state across requests on Server")
     func testAsyncPrincipalResolverEndToEnd() async throws {
         let calls = Counter()

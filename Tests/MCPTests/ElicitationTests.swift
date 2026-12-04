@@ -500,6 +500,52 @@ struct ElicitationIntegrationTests {
         await client.disconnect()
     }
 
+    @Test("Strict mode Server.requestElicitation enforces form vs URL capability modes")
+    func testServerRequestElicitationStrictModeChecks() async throws {
+        // 1. Form-only client rejects URL elicitation in strict mode.
+        do {
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+            let server = Server(info: .init(name: "s", version: "1"), configuration: .strict)
+            let client = Client(
+                info: .init(name: "c", version: "1"),
+                capabilities: .init(elicitation: .init(form: .init())),
+                configuration: .strictHandshake
+            )
+            try await server.start(transport: serverTransport)
+            try await client.connect(transport: clientTransport)
+            defer { Task { await server.stop(); await client.disconnect() } }
+
+            await #expect(throws: MCPError.self) {
+                _ = try await server.requestElicitation(
+                    message: "Open URL",
+                    url: URL(string: "https://example.com/auth")!,
+                    elicitationID: "elicit-1"
+                )
+            }
+        }
+
+        // 2. URL-only client rejects form elicitation in strict mode.
+        do {
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+            let server = Server(info: .init(name: "s", version: "1"), configuration: .strict)
+            let client = Client(
+                info: .init(name: "c", version: "1"),
+                capabilities: .init(elicitation: .init(url: .init())),
+                configuration: .strictHandshake
+            )
+            try await server.start(transport: serverTransport)
+            try await client.connect(transport: clientTransport)
+            defer { Task { await server.stop(); await client.disconnect() } }
+
+            await #expect(throws: MCPError.self) {
+                _ = try await server.requestElicitation(
+                    message: "Fill form",
+                    requestedSchema: .init()
+                )
+            }
+        }
+    }
+
     @Test("Non-strict mode succeeds even without client capability declaration")
     func testElicitationNonStrictCapabilities() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()

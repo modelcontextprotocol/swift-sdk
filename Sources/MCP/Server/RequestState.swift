@@ -371,6 +371,8 @@ struct RequestStateBoundary: Sendable {
             payload = try await protection.codec.unseal(token)
         } catch let error as InvalidRequestStateError {
             throw error
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw InvalidRequestStateError("codec error: \(error)")
         }

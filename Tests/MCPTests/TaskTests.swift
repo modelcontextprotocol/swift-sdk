@@ -585,8 +585,9 @@ private struct TaskServer {
     ) async throws -> Value {
         await ids.increment()
         let id = await ids.value
-        let replies = try await wire.send(message(id: id, method: method, params: params, capabilities: capabilities))
-        return try #require(replies.first { $0.objectValue?["id"] == .int(id) })
+        _ = try await wire.send(
+            message(id: id, method: method, params: params, capabilities: capabilities), expecting: 0)
+        return try #require(await sentMessage(wire) { $0.objectValue?["id"] == .int(id) })
     }
 
     func result(
@@ -2555,27 +2556,59 @@ private actor MinimalTaskStore: TaskStore {
     }
 }
 
-/// Wraps `InMemoryTaskStore` so tests can inject a concurrent write immediately before a
-/// compare-and-swap update and observe conflict handling deterministically.
+/// Wraps `InMemoryTaskStore` so tests can inject concurrent writes immediately before
+/// compare-and-swap updates and observe conflict handling deterministically.
 private actor HookedTaskStore: TaskStore {
     private let base = InMemoryTaskStore()
-    private var beforeCAS: (@Sendable (TaskRecord, TaskRecord) async throws -> Void)?
+    private var beforeCASQueue: [@Sendable (TaskRecord, TaskRecord) async throws -> Void] = []
+    private var afterCASQueue: [@Sendable (TaskRecord, TaskRecord, Bool) async throws -> Void] = []
+    private var alwaysConflict = false
+    private var remainingConflicts = 0
+    private var casError: (any Error)?
     private(set) var casConflicts = 0
 
     func onNextCAS(_ hook: @escaping @Sendable (TaskRecord, TaskRecord) async throws -> Void) {
-        beforeCAS = hook
+        beforeCASQueue.append(hook)
+    }
+
+    func afterNextCAS(_ hook: @escaping @Sendable (TaskRecord, TaskRecord, Bool) async throws -> Void) {
+        afterCASQueue.append(hook)
+    }
+
+    func setAlwaysConflict(_ enabled: Bool) {
+        alwaysConflict = enabled
+    }
+
+    func setConflictCount(_ count: Int) {
+        remainingConflicts = count
+    }
+
+    func setCASError(_ error: (any Error)?) {
+        casError = error
     }
 
     func insert(_ record: TaskRecord) async throws { await base.insert(record) }
     func record(id: String) async throws -> TaskRecord? { await base.record(id: id) }
     func update(_ record: TaskRecord) async throws { await base.update(record) }
     func update(_ record: TaskRecord, ifUnchangedFrom expected: TaskRecord) async throws -> Bool {
-        if let hook = beforeCAS {
-            beforeCAS = nil
+        if !beforeCASQueue.isEmpty {
+            let hook = beforeCASQueue.removeFirst()
             try await hook(record, expected)
+        }
+        if let casError {
+            throw casError
+        }
+        if alwaysConflict || remainingConflicts > 0 {
+            if remainingConflicts > 0 { remainingConflicts -= 1 }
+            casConflicts += 1
+            return false
         }
         let updated = try await base.update(record, ifUnchangedFrom: expected)
         if !updated { casConflicts += 1 }
+        if !afterCASQueue.isEmpty {
+            let hook = afterCASQueue.removeFirst()
+            try await hook(record, expected, updated)
+        }
         return updated
     }
     func remove(id: String) async throws { await base.remove(id: id) }
@@ -3173,6 +3206,1124 @@ struct TaskLifecycleEdgeTests {
         #expect(storedCompleted?.statusMessage == "almost done")
         #expect(storedCompleted?.result == expectedResult)
         #expect(try await manager2.record(id: toComplete.id)?.result == expectedResult)
+    }
+
+    @Test("Shared store: multiple consecutive non-terminal conflicts retry and preserve cancel and complete")
+    func sharedStoreMultipleConflictsRetry() async throws {
+        let store = HookedTaskStore()
+        let manager1 = TaskManager(store: store)
+        let manager2 = TaskManager(store: store)
+        let context = Server.HandlerContext(requestID: 1, method: CallTool.name)
+
+        let toComplete = try #require(
+            try await manager1.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        for step in 1...3 {
+            await store.onNextCAS { _, expected in
+                var updated = expected
+                updated.statusMessage = "step-\(step)"
+                updated.lastUpdatedAt = Date()
+                try await store.update(updated)
+            }
+        }
+        let toolResult = CallTool.Result(content: [.text("done-after-retries")])
+        let expectedResult = try Value(encoding: toolResult)
+        try await manager1.complete(id: toComplete.id, with: toolResult)
+        #expect(await store.casConflicts == 3)
+        let stored = try await store.record(id: toComplete.id)
+        #expect(stored?.status == .completed)
+        #expect(stored?.statusMessage == "step-3")
+        #expect(stored?.result == expectedResult)
+        #expect(try await manager2.record(id: toComplete.id)?.status == .completed)
+    }
+
+    @Test("Shared store: exhausted CAS conflicts fail requestInput cleanly and do not leave zombie active tasks")
+    func sharedStoreExhaustedConflictsDoNotHangOrLeak() async throws {
+        let store = HookedTaskStore()
+        let manager = TaskManager(store: store)
+        let context = Server.HandlerContext(requestID: 1, method: CallTool.name)
+        let record = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+
+        await store.setAlwaysConflict(true)
+
+        // requestInput must throw instead of hanging on slot.value() when persistence fails.
+        do {
+            _ = try await manager.requestInput(
+                record.id,
+                ["q": .elicitation(message: "Need input", requestedSchema: .init())]
+            )
+            Issue.record("Expected requestInput to fail on exhausted CAS conflicts")
+        } catch let error as MCPError {
+            #expect(error.code == .internalError)
+        }
+
+        // cancel must throw on exhausted CAS conflicts and retire local state so a retry succeeds.
+        do {
+            _ = try await manager.cancel(id: record.id)
+            Issue.record("Expected cancel to fail on exhausted CAS conflicts")
+        } catch let error as MCPError {
+            #expect(error.code == .internalError)
+        }
+        // Store still reports the underlying record, and retrying cancel succeeds.
+        await store.setAlwaysConflict(false)
+        let second = try await manager.cancel(id: record.id)
+        #expect(second?.status == .cancelled)
+    }
+
+    @Test("Re-entrancy: setStatusMessage resuming after expire or retire does not resurrect task or emit post-terminal change")
+    func reentrancyDoesNotResurrectRetiredOrExpiredTask() async throws {
+        let store = HookedTaskStore()
+        let manager = TaskManager(store: store)
+        let context = Server.HandlerContext(requestID: 1, method: CallTool.name)
+        let record = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+
+        actor Observed {
+            var statuses: [(id: String, status: TaskStatus)] = []
+            private var waiters: [(id: String, status: TaskStatus, continuation: CheckedContinuation<Void, Never>)] = []
+
+            func append(id: String, status: TaskStatus) {
+                statuses.append((id, status))
+                var remaining: [(id: String, status: TaskStatus, continuation: CheckedContinuation<Void, Never>)] = []
+                for waiter in waiters {
+                    if waiter.id == id && waiter.status == status {
+                        waiter.continuation.resume()
+                    } else {
+                        remaining.append(waiter)
+                    }
+                }
+                waiters = remaining
+            }
+
+            func waitFor(id: String, status: TaskStatus) async {
+                if statuses.contains(where: { $0.id == id && $0.status == status }) { return }
+                await withCheckedContinuation { continuation in
+                    waiters.append((id, status, continuation))
+                }
+            }
+
+            func statuses(for id: String) -> [TaskStatus] {
+                statuses.filter { $0.id == id }.map(\.status)
+            }
+        }
+        let observed = Observed()
+        let barrierTarget = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let token = await manager.addObserver { updated in
+            await observed.append(id: updated.id, status: updated.status)
+        }
+        defer { Task { await manager.removeObserver(token) } }
+
+        // Expire the task AFTER base.update succeeds so persist returns .updated(finalRecord)
+        // while active[key] is nil, directly binding the .updated resurrection invariant.
+        await store.afterNextCAS { _, _, didUpdate in
+            #expect(didUpdate)
+            await manager.expireNow(record.id)
+        }
+        await manager.setStatusMessage(record.id, "late-status")
+
+        // Task must stay removed (not resurrected in active) and emit no post-expiry change.
+        #expect(try await manager.record(id: record.id) == nil)
+        #expect(try await store.record(id: record.id) == nil)
+        _ = try await manager.cancel(id: barrierTarget.id)
+        await observed.waitFor(id: barrierTarget.id, status: .cancelled)
+        #expect(await observed.statuses(for: record.id).isEmpty)
+
+        // Also test racing setStatusMessage against concurrent requestInput so inputRequests are never clobbered
+        // and stale superseded mutations do not emit out-of-order observer notifications.
+        let record2 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+
+        let (enteredStatusCAS, signalEntered) = AsyncStream<Void>.makeStream()
+        let (releaseStatusCAS, signalRelease) = AsyncStream<Void>.makeStream()
+        await store.onNextCAS { _, _ in
+            signalEntered.yield()
+            signalEntered.finish()
+            for await _ in releaseStatusCAS { break }
+        }
+
+        let statusTask = Task {
+            await manager.setStatusMessage(record2.id, "working-hard")
+        }
+        for await _ in enteredStatusCAS { break }
+
+        let inputTask = Task {
+            try await manager.requestInput(
+                record2.id,
+                ["confirm": .elicitation(message: "Proceed?", requestedSchema: .init())]
+            )
+        }
+
+        // Wait until requestInput has written inputRequests into active state before releasing setStatusMessage.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if let current = try await manager.record(id: record2.id), !current.inputRequests.isEmpty {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        signalRelease.yield()
+        signalRelease.finish()
+        await statusTask.value
+
+        // Wait for requestInput's persisted .inputRequired notification on the same observer stream.
+        await observed.waitFor(id: record2.id, status: .inputRequired)
+
+        // active must still contain the pending input request, and submitting must resolve inputTask.
+        let afterStatus = try #require(try await manager.record(id: record2.id))
+        #expect(afterStatus.status == .inputRequired)
+        #expect(afterStatus.inputRequests.keys.contains("confirm"))
+
+        try await manager.submit(record2.id, ["confirm": .elicitation(.init(action: .accept, content: [:]))])
+        let responses = try await inputTask.value
+        #expect(responses["confirm"] != nil)
+
+        try await manager.complete(id: record2.id, with: .init(content: [.text("ok")]))
+        await observed.waitFor(id: record2.id, status: .completed)
+        // Observer saw .inputRequired (from requestInput), .working (from submit), and .completed — never a duplicate stale .working from the superseded setStatusMessage.
+        #expect(await observed.statuses(for: record2.id) == [.inputRequired, .working, .completed])
+    }
+
+    @Test("Shared store: store deletion (.missing) and remote terminal transition racing requestInput and submit")
+    func sharedStoreMissingAndAdoptTerminalDuringInput() async throws {
+        let store = HookedTaskStore()
+        let manager1 = TaskManager(store: store)
+        let manager2 = TaskManager(store: store)
+        let context = Server.HandlerContext(requestID: 1, method: CallTool.name)
+
+        // 1. Store deletes task before requestInput CAS -> adoptMissing throws CancellationError.
+        let missingTask = try #require(
+            try await manager1.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        await store.onNextCAS { _, _ in
+            try await store.remove(id: missingTask.id)
+        }
+        do {
+            _ = try await manager1.requestInput(
+                missingTask.id,
+                ["k": .elicitation(message: "Hi", requestedSchema: .init())]
+            )
+            Issue.record("Expected CancellationError when task vanished from store")
+        } catch is CancellationError {
+            // Expected
+        }
+        #expect(try await manager1.record(id: missingTask.id) == nil)
+
+        // 2. Another manager cancels task right before requestInput CAS -> adoptTerminal throws CancellationError.
+        let racedInput = try #require(
+            try await manager1.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        await store.onNextCAS { _, _ in
+            _ = try await manager2.cancel(id: racedInput.id)
+        }
+        do {
+            _ = try await manager1.requestInput(
+                racedInput.id,
+                ["k": .elicitation(message: "Hi", requestedSchema: .init())]
+            )
+            Issue.record("Expected CancellationError when remote manager cancelled task")
+        } catch is CancellationError {
+            // Expected
+        }
+        #expect(try await manager1.record(id: racedInput.id)?.status == .cancelled)
+
+        // 3. Another manager cancels task right before submit CAS -> adoptTerminal fails waiting input slot.
+        let racedSubmit = try #require(
+            try await manager1.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let waiter = Task {
+            try await manager1.requestInput(
+                racedSubmit.id,
+                ["k": .elicitation(message: "Hi", requestedSchema: .init())]
+            )
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if let current = try await store.record(id: racedSubmit.id), !current.inputRequests.isEmpty {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await store.onNextCAS { _, _ in
+            _ = try await manager2.cancel(id: racedSubmit.id)
+        }
+        try await manager1.submit(racedSubmit.id, ["k": .elicitation(.init(action: .accept, content: [:]))])
+        do {
+            _ = try await waiter.value
+            Issue.record("Expected CancellationError on waiter when remote manager cancelled before submit CAS")
+        } catch is CancellationError {
+            // Expected
+        }
+        #expect(try await manager1.record(id: racedSubmit.id)?.status == .cancelled)
+    }
+
+    @Test("submit .conflict keeps exchanges intact so partial and complete retries succeed")
+    func submitConflictPreservesExchangesForRetry() async throws {
+        let store = HookedTaskStore()
+        let manager = TaskManager(store: store)
+        let context = Server.HandlerContext(requestID: 1, method: CallTool.name)
+
+        // 1. Multi-key exchange: partial submit hits .conflict; retry with updated answer must deliver the retry answer.
+        let multi = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let multiTask = Task {
+            try await manager.requestInput(
+                multi.id,
+                [
+                    "a": .elicitation(message: "First", requestedSchema: .init()),
+                    "b": .elicitation(message: "Second", requestedSchema: .init()),
+                ])
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if let current = try await store.record(id: multi.id), current.inputRequests.count == 2 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        await store.setAlwaysConflict(true)
+        do {
+            try await manager.submit(multi.id, ["a": .elicitation(.init(action: .accept, content: ["v": .string("stale")]))])
+            Issue.record("Expected submit to throw on .conflict")
+        } catch let error as MCPError {
+            #expect(error.code == .internalError)
+        }
+        await store.setAlwaysConflict(false)
+
+        // Both keys must remain pending and retry with updated value for "a" must win.
+        let afterPartialConflict = try #require(try await manager.record(id: multi.id))
+        #expect(Set(afterPartialConflict.inputRequests.keys) == ["a", "b"])
+        try await manager.submit(multi.id, ["a": .elicitation(.init(action: .accept, content: ["v": .string("fresh")]))])
+        try await manager.submit(multi.id, ["b": .elicitation(.init(action: .accept, content: ["v": .string("second")]))])
+        let multiResponses = try await multiTask.value
+        if case .elicitation(let resA) = multiResponses["a"] {
+            #expect(resA.content?["v"] == .string("fresh"))
+        } else {
+            Issue.record("Expected elicitation response for a")
+        }
+        #expect(multiResponses["b"] != nil)
+
+        // 2. Single-key (completing) exchange: .conflict must not fail the waiting requestInput or orphan the request.
+        let single = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let singleTask = Task {
+            try await manager.requestInput(
+                single.id,
+                ["only": .elicitation(message: "Confirm", requestedSchema: .init())])
+        }
+        let deadline2 = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline2 {
+            if let current = try await store.record(id: single.id), current.inputRequests.count == 1 { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        await store.setAlwaysConflict(true)
+        do {
+            try await manager.submit(single.id, ["only": .elicitation(.init(action: .decline))])
+            Issue.record("Expected submit to throw on .conflict")
+        } catch let error as MCPError {
+            #expect(error.code == .internalError)
+        }
+        await store.setAlwaysConflict(false)
+
+        let afterSingleConflict = try #require(try await manager.record(id: single.id))
+        #expect(afterSingleConflict.status == .inputRequired)
+        #expect(Set(afterSingleConflict.inputRequests.keys) == ["only"])
+        try await manager.submit(single.id, ["only": .elicitation(.init(action: .accept, content: ["ok": .bool(true)]))])
+        let singleResponses = try await singleTask.value
+        if case .elicitation(let resOnly) = singleResponses["only"] {
+            #expect(resOnly.action == .accept)
+        } else {
+            Issue.record("Expected elicitation response for only")
+        }
+    }
+
+    @Test("Throwing TaskStore errors propagate from persist instead of fabricating .updated")
+    func throwingStorePropagatesFromPersist() async throws {
+        struct StoreBoom: Error, Sendable {}
+        let store = HookedTaskStore()
+        let manager = TaskManager(store: store)
+        let context = Server.HandlerContext(requestID: 1, method: CallTool.name)
+
+        // 1. complete(id:with:) throws on store error and succeeds on retry.
+        let rec1 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        await store.setCASError(StoreBoom())
+        await #expect(throws: StoreBoom.self) {
+            try await manager.complete(id: rec1.id, with: .init(content: [.text("done")]))
+        }
+        #expect(try await store.record(id: rec1.id)?.status == .working)
+        await store.setCASError(nil)
+        try await manager.complete(id: rec1.id, with: .init(content: [.text("done")]))
+        #expect(try await store.record(id: rec1.id)?.status == .completed)
+
+        // 2. cancel(id:) throws on store error and succeeds on retry.
+        let rec2 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        await store.setCASError(StoreBoom())
+        await #expect(throws: StoreBoom.self) {
+            _ = try await manager.cancel(id: rec2.id)
+        }
+        #expect(try await store.record(id: rec2.id)?.status == .working)
+        await store.setCASError(nil)
+        let cancelled = try await manager.cancel(id: rec2.id)
+        #expect(cancelled?.status == .cancelled)
+
+        // 3. requestInput throws on store error without hanging or leaving orphaned inputRequests.
+        let rec3 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        await store.setCASError(StoreBoom())
+        await #expect(throws: StoreBoom.self) {
+            _ = try await manager.requestInput(
+                rec3.id,
+                ["q": .elicitation(message: "Need", requestedSchema: .init())])
+        }
+        await store.setCASError(nil)
+        #expect(try await manager.record(id: rec3.id)?.inputRequests.isEmpty == true)
+
+        // 4. submit throws on store error and keeps the exchange alive for retry.
+        let inputTask = Task {
+            try await manager.requestInput(
+                rec3.id,
+                ["q2": .elicitation(message: "Need again", requestedSchema: .init())])
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if let current = try await store.record(id: rec3.id), current.inputRequests.keys.contains("q2") { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await store.setCASError(StoreBoom())
+        await #expect(throws: StoreBoom.self) {
+            try await manager.submit(rec3.id, ["q2": .elicitation(.init(action: .accept, content: [:]))])
+        }
+        await store.setCASError(nil)
+        try await manager.submit(rec3.id, ["q2": .elicitation(.init(action: .accept, content: [:]))])
+        let answered = try await inputTask.value
+        #expect(answered["q2"] != nil)
+    }
+
+    @Test("finish preserves active work on retryable complete failures and uses CAS-only retries for terminal transitions")
+    func finishConflictHandling() async throws {
+        struct TransientBoom: Error, Sendable {}
+        let store = HookedTaskStore()
+        let manager = TaskManager(store: store)
+        let remoteManager = TaskManager(store: store)
+        let context = Server.HandlerContext(requestID: 1, method: CallTool.name)
+
+        // 1. complete(id:with:) with active waitUntilFinished() work does not cancel work
+        // before persist settles, so retryable .conflict and .failed never overwrite store as .cancelled.
+        let manual = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let (workStarted, signalWorkStarted) = AsyncStream<Void>.makeStream()
+        let manualContext = TaskContext(
+            taskID: manual.id, handlerContext: context, manager: manager, bridge: nil)
+        await manager.start(
+            manual.id,
+            { taskContext in
+                signalWorkStarted.yield()
+                signalWorkStarted.finish()
+                try await taskContext.waitUntilFinished()
+            },
+            context: manualContext)
+        for await _ in workStarted { break }
+
+        await store.setAlwaysConflict(true)
+        do {
+            try await manager.complete(id: manual.id, with: .init(content: [.text("manual-result")]))
+            Issue.record("Expected complete to throw on exhausted CAS conflict")
+        } catch let error as MCPError {
+            #expect(error.code == .internalError)
+        }
+        await store.setAlwaysConflict(false)
+        #expect(try await store.record(id: manual.id)?.status == .working)
+
+        await store.setCASError(TransientBoom())
+        await #expect(throws: TransientBoom.self) {
+            try await manager.complete(id: manual.id, with: .init(content: [.text("manual-result")]))
+        }
+        await store.setCASError(nil)
+        #expect(try await store.record(id: manual.id)?.status == .working)
+
+        try await manager.complete(id: manual.id, with: .init(content: [.text("manual-result")]))
+        let completedManual = try #require(try await store.record(id: manual.id))
+        #expect(completedManual.status == .completed)
+        #expect(completedManual.result == (try Value(encoding: CallTool.Result(content: [.text("manual-result")]))))
+
+        // 2. Background work tolerates >8 transient CAS conflicts via CAS retries (no blind store.update).
+        let bg = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        await store.setConflictCount(12)
+        let taskContext = TaskContext(
+            taskID: bg.id, handlerContext: context, manager: manager, bridge: nil)
+        await manager.start(bg.id, { _ in .init(content: [.text("bg-result")]) }, context: taskContext)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if try await store.record(id: bg.id)?.status == .completed { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let storedBg = try #require(try await store.record(id: bg.id))
+        #expect(storedBg.status == .completed)
+        #expect(storedBg.result == (try Value(encoding: CallTool.Result(content: [.text("bg-result")]))))
+
+        // 3. A remote terminal cancellation wins over a contending local completion (no TOCTOU overwrite).
+        let raced = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        await store.onNextCAS { _, _ in
+            _ = try await remoteManager.cancel(id: raced.id)
+        }
+        let racedContext = TaskContext(
+            taskID: raced.id, handlerContext: context, manager: manager, bridge: nil)
+        await manager.start(raced.id, { _ in .init(content: [.text("late-result")]) }, context: racedContext)
+        let deadline2 = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline2 {
+            if let current = try await store.record(id: raced.id), current.status.isTerminal { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(try await store.record(id: raced.id)?.status == .cancelled)
+    }
+
+    @Test("start does not spawn work for a task already marked terminal while cancel persist is in flight")
+    func startSkipsTerminalTaskInCancelWindow() async throws {
+        let store = HookedTaskStore()
+        let manager = TaskManager(store: store)
+        let context = Server.HandlerContext(requestID: 1, method: CallTool.name)
+        let record = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+
+        let (enteredCancelCAS, signalEntered) = AsyncStream<Void>.makeStream()
+        let (releaseCancelCAS, signalRelease) = AsyncStream<Void>.makeStream()
+        await store.onNextCAS { _, _ in
+            signalEntered.yield()
+            signalEntered.finish()
+            for await _ in releaseCancelCAS { break }
+        }
+
+        let cancelTask = Task { try await manager.cancel(id: record.id) }
+        for await _ in enteredCancelCAS { break }
+
+        actor Flag {
+            var ran = false
+            func mark() { ran = true }
+        }
+        let bodyRan = Flag()
+        let taskContext = TaskContext(
+            taskID: record.id, handlerContext: context, manager: manager, bridge: nil)
+        await manager.start(
+            record.id,
+            { _ in
+                await bodyRan.mark()
+                return .init(content: [.text("should-not-run")])
+            },
+            context: taskContext)
+
+        signalRelease.yield()
+        signalRelease.finish()
+        let cancelled = try await cancelTask.value
+        #expect(cancelled?.status == .cancelled)
+        #expect(await bodyRan.ran == false)
+    }
+
+    @Test("Concurrent rollbacks, conflict reconciliation, and suppressed observer notifications stay consistent")
+    func concurrentRollbackAndConflictReconciliation() async throws {
+        struct Boom: Error, Sendable {}
+        let store = HookedTaskStore()
+        let manager = TaskManager(store: store)
+        let context = Server.HandlerContext(requestID: 1, method: CallTool.name)
+
+        // 1. T3 + T6: requestInput persists while concurrent setStatusMessage is in flight
+        // (suppressing requestInput's observer notification); when setStatusMessage hits .failed,
+        // its rollback must NOT clobber inputRequests and MUST flush the pending observer notification.
+        let rec1 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        actor Observed {
+            var statuses: [TaskStatus] = []
+            func append(_ status: TaskStatus) { statuses.append(status) }
+        }
+        let observed = Observed()
+        let observerToken = await manager.addObserver { record in
+            if record.id == rec1.id { await observed.append(record.status) }
+        }
+        defer { Task { await manager.removeObserver(observerToken) } }
+
+        let (enteredInputCAS, signalInputCAS) = AsyncStream<Void>.makeStream()
+        let (releaseInputCAS, signalReleaseInput) = AsyncStream<Void>.makeStream()
+        await store.onNextCAS { _, _ in
+            signalInputCAS.yield()
+            signalInputCAS.finish()
+            for await _ in releaseInputCAS { break }
+        }
+        await store.onNextCAS { _, _ in
+            throw Boom()
+        }
+
+        let inputTask = Task {
+            try await manager.requestInput(
+                rec1.id, ["a": .elicitation(message: "Need A", requestedSchema: .init())])
+        }
+        for await _ in enteredInputCAS { break }
+
+        let statusTask = Task {
+            await manager.setStatusMessage(rec1.id, "transient")
+        }
+        // Wait until setStatusMessage has mutated active[key] before letting requestInput finish persist.
+        let statusDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < statusDeadline {
+            if try await manager.record(id: rec1.id)?.statusMessage == "transient" { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        signalReleaseInput.yield()
+        signalReleaseInput.finish()
+        await statusTask.value
+
+        let afterRollback = try #require(try await manager.record(id: rec1.id))
+        #expect(afterRollback.status == .inputRequired)
+        #expect(Set(afterRollback.inputRequests.keys) == ["a"])
+        #expect(afterRollback.statusMessage == nil)
+
+        let obsDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < obsDeadline {
+            if await observed.statuses.contains(.inputRequired) { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await observed.statuses.contains(.inputRequired))
+
+        try await manager.submit(rec1.id, ["a": .elicitation(.init(action: .accept, content: [:]))])
+        _ = try await inputTask.value
+
+        // 2. T4: failInput hitting .conflict(latest) must reconcile against active exchanges
+        // so dead inputRequests are not resurrected.
+        let rec2 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let deadInput = Task {
+            try await manager.requestInput(
+                rec2.id, ["dead": .elicitation(message: "Will fail", requestedSchema: .init())])
+        }
+        let rec2Deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < rec2Deadline {
+            if let current = try await store.record(id: rec2.id), current.inputRequests.keys.contains("dead") { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await store.setAlwaysConflict(true)
+        await manager.failInput(rec2.id, ["dead"], MCPError.invalidRequest("rejected"))
+        await store.setAlwaysConflict(false)
+
+        do {
+            _ = try await deadInput.value
+            Issue.record("Expected deadInput to fail")
+        } catch let error as MCPError {
+            #expect(error.code == .invalidRequest)
+        }
+        let afterFailConflict = try #require(try await manager.record(id: rec2.id))
+        #expect(afterFailConflict.inputRequests.isEmpty)
+        #expect(afterFailConflict.status == .working)
+
+        // 3. T8: submit suspended in persist when concurrent failInput removes the exchange
+        // must NOT resurrect the removed key if submit hits .conflict or .failed.
+        let rec3 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let doomedInput = Task {
+            try await manager.requestInput(
+                rec3.id, ["gone": .elicitation(message: "Doomed", requestedSchema: .init())])
+        }
+        let rec3Deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < rec3Deadline {
+            if let current = try await store.record(id: rec3.id), current.inputRequests.keys.contains("gone") { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let (enteredSubmitCAS, signalSubmitCAS) = AsyncStream<Void>.makeStream()
+        let (releaseSubmitCAS, signalReleaseSubmit) = AsyncStream<Void>.makeStream()
+        await store.onNextCAS { _, _ in
+            signalSubmitCAS.yield()
+            signalSubmitCAS.finish()
+            for await _ in releaseSubmitCAS { break }
+            throw Boom()
+        }
+        let submitTask = Task {
+            try await manager.submit(rec3.id, ["gone": .elicitation(.init(action: .accept, content: [:]))])
+        }
+        for await _ in enteredSubmitCAS { break }
+        let failTask = Task {
+            await manager.failInput(rec3.id, ["gone"], MCPError.invalidRequest("aborted"))
+        }
+        do {
+            _ = try await doomedInput.value
+            Issue.record("Expected doomedInput to fail")
+        } catch let error as MCPError {
+            #expect(error.code == .invalidRequest)
+        }
+        signalReleaseSubmit.yield()
+        signalReleaseSubmit.finish()
+        await #expect(throws: Boom.self) {
+            try await submitTask.value
+        }
+        await failTask.value
+        let afterSubmitFail = try #require(try await manager.record(id: rec3.id))
+        #expect(afterSubmitFail.inputRequests.isEmpty)
+        #expect(afterSubmitFail.status == .working)
+    }
+
+    @Test("Rollback does not suppress queued follow-up observer updates or flush pending notifications early")
+    func rollbackMutationOrderingAndPendingNotificationFlushing() async throws {
+        struct Boom: Error, Sendable {}
+        let store = HookedTaskStore()
+        let manager = TaskManager(store: store)
+        let context = Server.HandlerContext(requestID: 1, method: CallTool.name)
+
+        actor Observed {
+            var records: [TaskRecord] = []
+            func append(_ record: TaskRecord) { records.append(record) }
+        }
+        let observed = Observed()
+        let observerToken = await manager.addObserver { record in
+            await observed.append(record)
+        }
+        defer { Task { await manager.removeObserver(observerToken) } }
+
+        // 1. F16: A failing requestInput whose follow-up setStatusMessage is already queued
+        // must not advance `mutations[key]` and suppress the follow-up's observer notification.
+        let rec1 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let (enteredFail, signalEnteredFail) = AsyncStream<Void>.makeStream()
+        let (releaseFail, signalReleaseFail) = AsyncStream<Void>.makeStream()
+        await store.onNextCAS { _, _ in
+            signalEnteredFail.yield()
+            signalEnteredFail.finish()
+            for await _ in releaseFail { break }
+            throw Boom()
+        }
+
+        let failingInput = Task {
+            try await manager.requestInput(
+                rec1.id, ["x": .elicitation(message: "Will fail", requestedSchema: .init())])
+        }
+        for await _ in enteredFail { break }
+
+        let followUpStatus = Task {
+            await manager.setStatusMessage(rec1.id, "kept")
+        }
+        let queueDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < queueDeadline {
+            if try await manager.record(id: rec1.id)?.statusMessage == "kept" { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        signalReleaseFail.yield()
+        signalReleaseFail.finish()
+
+        await #expect(throws: Boom.self) { _ = try await failingInput.value }
+        await followUpStatus.value
+
+        let rec1Final = try #require(try await manager.record(id: rec1.id))
+        #expect(rec1Final.statusMessage == "kept")
+        #expect(rec1Final.inputRequests.isEmpty)
+        let obs1Deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < obs1Deadline {
+            if await observed.records.contains(where: { $0.id == rec1.id && $0.statusMessage == "kept" }) { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await observed.records.contains(where: { $0.id == rec1.id && $0.statusMessage == "kept" }))
+
+        // 2. F17: M1 (requestInput) persists while M2 and M3 (setStatusMessage) are queued.
+        // M2 fails while M3 is still in flight -> M2 must NOT flush M3's unpersisted state.
+        // When M3 also fails -> M3 reverts statusMessage to persisted nil and flushes M1's .inputRequired.
+        let rec2 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let (enteredM1, signalM1) = AsyncStream<Void>.makeStream()
+        let (releaseM1, signalReleaseM1) = AsyncStream<Void>.makeStream()
+        let (enteredM3, signalM3) = AsyncStream<Void>.makeStream()
+        let (releaseM3, signalReleaseM3) = AsyncStream<Void>.makeStream()
+        await store.onNextCAS { _, _ in
+            signalM1.yield()
+            signalM1.finish()
+            for await _ in releaseM1 { break }
+        }
+        await store.onNextCAS { _, _ in
+            throw Boom()
+        }
+        await store.onNextCAS { _, _ in
+            signalM3.yield()
+            signalM3.finish()
+            for await _ in releaseM3 { break }
+            throw Boom()
+        }
+
+        let m1 = Task {
+            try await manager.requestInput(
+                rec2.id, ["k": .elicitation(message: "Need k", requestedSchema: .init())])
+        }
+        for await _ in enteredM1 { break }
+
+        let m2 = Task { await manager.setStatusMessage(rec2.id, "m2-fail") }
+        let m2Deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < m2Deadline {
+            if try await manager.record(id: rec2.id)?.statusMessage == "m2-fail" { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let m3 = Task { await manager.setStatusMessage(rec2.id, "m3-fail") }
+        let m3Deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < m3Deadline {
+            if try await manager.record(id: rec2.id)?.statusMessage == "m3-fail" { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        signalReleaseM1.yield()
+        signalReleaseM1.finish()
+        for await _ in enteredM3 { break }
+        await m2.value
+
+        // M2 has failed while M3 is still in flight: observer must NOT have received "m3-fail".
+        #expect(await observed.records.contains(where: { $0.id == rec2.id && $0.statusMessage == "m3-fail" }) == false)
+
+        signalReleaseM3.yield()
+        signalReleaseM3.finish()
+        await m3.value
+
+        let rec2After = try #require(try await manager.record(id: rec2.id))
+        #expect(rec2After.status == .inputRequired)
+        #expect(rec2After.statusMessage == nil)
+
+        let obs2Deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < obs2Deadline {
+            if await observed.records.contains(where: {
+                $0.id == rec2.id && $0.status == .inputRequired && $0.statusMessage == nil
+            }) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let rec2Observed = await observed.records.filter { $0.id == rec2.id }
+        #expect(rec2Observed.contains(where: { $0.status == .inputRequired && $0.statusMessage == nil }))
+        #expect(rec2Observed.contains(where: { $0.statusMessage == "m2-fail" || $0.statusMessage == "m3-fail" }) == false)
+
+        try await manager.submit(rec2.id, ["k": .elicitation(.init(action: .accept, content: [:]))])
+        _ = try await m1.value
+
+        // 3. F18: Failing setStatusMessage superseded by a failing requestInput restores
+        // lastPersistedStatusMessage and never broadcasts the failed message to observers.
+        let rec3 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let (enteredR3M1, signalR3M1) = AsyncStream<Void>.makeStream()
+        let (releaseR3M1, signalReleaseR3M1) = AsyncStream<Void>.makeStream()
+        await store.onNextCAS { _, _ in
+            signalR3M1.yield()
+            signalR3M1.finish()
+            for await _ in releaseR3M1 { break }
+        }
+        await store.onNextCAS { _, _ in throw Boom() }
+        await store.onNextCAS { _, _ in throw Boom() }
+
+        let r3m1 = Task {
+            try await manager.requestInput(
+                rec3.id, ["keep": .elicitation(message: "Keep", requestedSchema: .init())])
+        }
+        for await _ in enteredR3M1 { break }
+
+        let r3m2 = Task { await manager.setStatusMessage(rec3.id, "failed-msg") }
+        let r3m2Deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < r3m2Deadline {
+            if try await manager.record(id: rec3.id)?.statusMessage == "failed-msg" { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let r3m3 = Task {
+            try await manager.requestInput(
+                rec3.id, ["drop": .elicitation(message: "Drop", requestedSchema: .init())])
+        }
+        let r3m3Deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < r3m3Deadline {
+            if try await manager.record(id: rec3.id)?.inputRequests.keys.contains("drop") == true { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        signalReleaseR3M1.yield()
+        signalReleaseR3M1.finish()
+        await r3m2.value
+        await #expect(throws: Boom.self) { _ = try await r3m3.value }
+
+        let rec3After = try #require(try await manager.record(id: rec3.id))
+        #expect(rec3After.status == .inputRequired)
+        #expect(Set(rec3After.inputRequests.keys) == ["keep"])
+        #expect(rec3After.statusMessage == nil)
+
+        let obs3Deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < obs3Deadline {
+            if await observed.records.contains(where: {
+                $0.id == rec3.id && $0.status == .inputRequired && $0.statusMessage == nil
+            }) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let rec3Observed = await observed.records.filter { $0.id == rec3.id }
+        #expect(rec3Observed.contains(where: { $0.status == .inputRequired && $0.statusMessage == nil }))
+        #expect(rec3Observed.contains(where: { $0.statusMessage == "failed-msg" }) == false)
+
+        try await manager.submit(rec3.id, ["keep": .elicitation(.init(action: .accept, content: [:]))])
+        _ = try await r3m1.value
+
+        // 4. F19: Serialized post-persist settlement guarantees M1 settles before M2 starts CAS,
+        // even across differing task priorities.
+        let rec4 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let (enteredR4M1, signalR4M1) = AsyncStream<Void>.makeStream()
+        let (releaseR4M1, signalReleaseR4M1) = AsyncStream<Void>.makeStream()
+        await store.onNextCAS { _, _ in
+            signalR4M1.yield()
+            signalR4M1.finish()
+            for await _ in releaseR4M1 { break }
+        }
+        await store.onNextCAS { _, _ in throw Boom() }
+
+        let r4m1 = Task(priority: .background) {
+            await manager.setStatusMessage(rec4.id, "persisted-first")
+        }
+        for await _ in enteredR4M1 { break }
+        let r4m2 = Task(priority: .userInitiated) {
+            await manager.setStatusMessage(rec4.id, "failed-second")
+        }
+        let r4Deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < r4Deadline {
+            if try await manager.record(id: rec4.id)?.statusMessage == "failed-second" { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        signalReleaseR4M1.yield()
+        signalReleaseR4M1.finish()
+        await r4m2.value
+        await r4m1.value
+
+        #expect(try await manager.record(id: rec4.id)?.statusMessage == "persisted-first")
+        let obs4Deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < obs4Deadline {
+            if await observed.records.contains(where: { $0.id == rec4.id && $0.statusMessage == "persisted-first" }) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await observed.records.contains(where: { $0.id == rec4.id && $0.statusMessage == "persisted-first" }))
+
+        // 5. F20: A superseded requestInput hitting .conflict(latest) records pendingObserverNotification
+        // so an external update in `latest` is flushed if the follow-up mutation fails.
+        let rec5 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let (enteredR5M1, signalR5M1) = AsyncStream<Void>.makeStream()
+        let (releaseR5M1, signalReleaseR5M1) = AsyncStream<Void>.makeStream()
+        await store.onNextCAS { _, _ in
+            signalR5M1.yield()
+            signalR5M1.finish()
+            for await _ in releaseR5M1 { break }
+            // Simulate another process persisting "external-msg" while forcing M1 (1 + 8 CASes) to conflict.
+            if var ext = try await store.record(id: rec5.id) {
+                ext.statusMessage = "external-msg"
+                ext.lastUpdatedAt = Date()
+                try await store.update(ext)
+            }
+            await store.setConflictCount(9)
+        }
+        for _ in 0..<8 {
+            await store.onNextCAS { _, _ in }
+        }
+        await store.onNextCAS { _, _ in
+            throw Boom()
+        }
+
+        let r5m1 = Task {
+            try await manager.requestInput(
+                rec5.id, ["c": .elicitation(message: "Conflict", requestedSchema: .init())])
+        }
+        for await _ in enteredR5M1 { break }
+
+        let r5m2 = Task { await manager.setStatusMessage(rec5.id, "local-fail") }
+        let r5Deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < r5Deadline {
+            if try await manager.record(id: rec5.id)?.statusMessage == "local-fail" { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        signalReleaseR5M1.yield()
+        signalReleaseR5M1.finish()
+
+        do {
+            _ = try await r5m1.value
+            Issue.record("Expected r5m1 to fail with internalError on conflict")
+        } catch let error as MCPError {
+            #expect(error.code == .internalError)
+        }
+        await r5m2.value
+
+        #expect(try await manager.record(id: rec5.id)?.statusMessage == "external-msg")
+        let obs5Deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < obs5Deadline {
+            if await observed.records.contains(where: { $0.id == rec5.id && $0.statusMessage == "external-msg" }) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await observed.records.contains(where: { $0.id == rec5.id && $0.statusMessage == "external-msg" }))
+    }
+
+    @Test("Server serveTaskPayload preserves input on submit conflict and serveCancelTask errors on cancel conflict")
+    func serverServeTaskPayloadAndCancelConflictHandling() async throws {
+        // 1. T7: Over 2025-11-25, when manager.submit hits .conflict inside tasks/result,
+        // Server must release input and return an internal error instead of calling failInput,
+        // so a follow-up tasks/result can complete the task.
+        let store = HookedTaskStore()
+        let manager = TaskManager(store: store, configuration: .init(pollInterval: .milliseconds(10)))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
+        await server.serveTasks(with: manager)
+        await server.setHandler(for: ListTools.self) { _, _ in
+            .init(tools: [Tool(name: "ask", description: nil, inputSchema: [:], execution: .init(taskSupport: .required))])
+        }
+        await server.setHandler(for: CallTool.self) { _, context in
+            try await context.runAsTask { task in
+                let reply = try await task.requestElicitation(
+                    message: "Name?", requestedSchema: .init())
+                return .init(content: [.text(reply.content?["name"]?.stringValue ?? "none")])
+            }
+        }
+
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = Client(
+            info: .init(name: "c", version: "1"),
+            capabilities: .init(elicitation: .init()),
+            configuration: .init(protocolMode: .handshake, tasks: .init()))
+        actor Attempt {
+            var count = 0
+            func next() -> Int {
+                count += 1
+                return count
+            }
+        }
+        let attempt = Attempt()
+        await client.setElicitationHandler { _, _ in
+            let n = await attempt.next()
+            if n == 1 {
+                // Force manager.submit's CAS to conflict after the client replies.
+                await store.setAlwaysConflict(true)
+            }
+            return .init(action: .accept, content: ["name": .string("attempt-\(n)")])
+        }
+        try await client.connect(transport: clientTransport)
+        _ = try await client.listTools()
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        let started = try await client.startToolCall(name: "ask")
+        let taskID = try #require(try await started.value.task?.taskID)
+        let waitInputDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < waitInputDeadline {
+            if let rec = try await store.record(id: taskID), rec.status == .inputRequired { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        do {
+            _ = try await client.send(GetTaskPayload.request(.init(taskID: taskID))).value
+            Issue.record("Expected tasks/result to fail with internalError on submit CAS conflict")
+        } catch let error as MCPError {
+            #expect(error.code == .internalError)
+        }
+        await store.setAlwaysConflict(false)
+
+        // Task must STILL be waiting for input (not failed by failInput!).
+        let stillWaiting = try #require(try await manager.record(id: taskID))
+        #expect(stillWaiting.status == .inputRequired)
+
+        let retried = try await client.send(GetTaskPayload.request(.init(taskID: taskID))).value
+        let decodedResult = try JSONDecoder().decode(
+            CallTool.Result.self, from: JSONEncoder().encode(retried))
+        #expect(text(decodedResult) == "attempt-2")
+
+        // 2. T10: tasks/cancel returns JSON-RPC -32603 on CAS conflict in both v1 (2025-11-25) and v2 (2026-07-28).
+        let v1Task = try await client.startToolCall(name: "ask")
+        let v1ID = try #require(try await v1Task.value.task?.taskID)
+        let v1Deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < v1Deadline {
+            if let rec = try await store.record(id: v1ID), rec.status == .inputRequired { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await store.setAlwaysConflict(true)
+        do {
+            _ = try await client.send(CancelTask.request(.init(taskID: v1ID))).value
+            Issue.record("Expected v1 tasks/cancel to fail on CAS conflict")
+        } catch let error as MCPError {
+            #expect(error.code == .internalError)
+        }
+        await store.setAlwaysConflict(false)
+        _ = try await client.send(CancelTask.request(.init(taskID: v1ID))).value
+
+        // v2 (2026-07-28)
+        let storeV2 = HookedTaskStore()
+        let managerV2 = TaskManager(store: storeV2)
+        let serverV2 = Server(info: .init(name: "s2", version: "1"), capabilities: .init(tools: .init()))
+        await serverV2.serveTasks(with: managerV2)
+        let recordV2 = try #require(
+            try await managerV2.create(
+                context: Server.HandlerContext(requestID: 1, method: CallTool.name),
+                method: CallTool.name,
+                protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil,
+                ttl: .seconds(60),
+                pollInterval: nil))
+        let (ct2, st2) = InMemoryTransport.makePair()
+        try await serverV2.start(transport: st2)
+        let clientV2 = Client(
+            info: .init(name: "c2", version: "1"),
+            configuration: .init(protocolMode: .stateless(version: Version.v2026_07_28), tasks: .init()))
+        try await clientV2.connect(transport: ct2)
+        defer { Task { await clientV2.disconnect(); await serverV2.stop() } }
+
+        await storeV2.setAlwaysConflict(true)
+        do {
+            _ = try await clientV2.send(CancelTask.request(.init(taskID: recordV2.id))).value
+            Issue.record("Expected v2 tasks/cancel to fail on CAS conflict")
+        } catch let error as MCPError {
+            #expect(error.code == .internalError)
+        }
+        await storeV2.setAlwaysConflict(false)
+        _ = try await clientV2.send(CancelTask.request(.init(taskID: recordV2.id))).value
+        #expect(try await storeV2.record(id: recordV2.id)?.status == .cancelled)
     }
 }
 

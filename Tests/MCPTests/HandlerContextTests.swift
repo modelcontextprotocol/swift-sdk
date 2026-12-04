@@ -1382,4 +1382,113 @@ struct HandlerContextTests {
         #expect(recorded["readDirectory"] == "skill-caller")
         #expect(recorded["listResources"] == "skill-caller")
     }
+
+    @Test("In-flight server-to-client request send drains before the handler's response is written")
+    func serverRequestSendDrainsBeforeResponse() async throws {
+        actor GateTransport: TransportWrapper {
+            nonisolated let wrapped: any Transport
+            private var order: [String] = []
+            private var serverRequestEntered = false
+            private var waitAborted = false
+            private var holdServerRequest = true
+            private var requestSendEntered: CheckedContinuation<Void, Never>?
+            private var releaseServerRequest: CheckedContinuation<Void, Never>?
+
+            init(_ wrapped: any Transport) { self.wrapped = wrapped }
+
+            func waitForServerRequestSend() async {
+                if serverRequestEntered || waitAborted || !holdServerRequest { return }
+                await withCheckedContinuation { requestSendEntered = $0 }
+            }
+
+            func cancelWaitIfNotEntered() {
+                guard !serverRequestEntered else { return }
+                waitAborted = true
+                requestSendEntered?.resume()
+                requestSendEntered = nil
+            }
+
+            func resumeServerRequestSend() {
+                holdServerRequest = false
+                releaseServerRequest?.resume()
+                releaseServerRequest = nil
+            }
+
+            func recordedOrder() -> [String] { order }
+
+            func send(_ data: Data, options: TransportSendOptions) async throws {
+                let json = try? JSONDecoder().decode(Value.self, from: data).objectValue
+                let method = json?["method"]?.stringValue
+                if method == CreateElicitation.name {
+                    serverRequestEntered = true
+                    requestSendEntered?.resume()
+                    requestSendEntered = nil
+                    if holdServerRequest {
+                        await withCheckedContinuation { releaseServerRequest = $0 }
+                    }
+                    try await wrapped.send(data, options: options)
+                    order.append("elicitation/create")
+                    return
+                } else if json?["result"]?.objectValue?["content"] != nil {
+                    order.append("response")
+                }
+                try await wrapped.send(data, options: options)
+            }
+        }
+
+        let (clientTransport, rawServerTransport) = InMemoryTransport.makePair()
+        let gateTransport = GateTransport(rawServerTransport)
+        let capturedContext = CapturedValue<Server.HandlerContext>()
+        let server = Server(
+            info: .init(name: "drain-req", version: "1.0"),
+            capabilities: .init(tools: .init())
+        )
+        await server.setHandler(for: CallTool.self) { _, context in
+            await capturedContext.set(context)
+            let background = Task {
+                defer { Task { await gateTransport.cancelWaitIfNotEntered() } }
+                _ = try? await context.requestElicitation(message: "Confirm", requestedSchema: .init())
+            }
+            await gateTransport.waitForServerRequestSend()
+            _ = background
+            return .init(content: [.text("done")])
+        }
+        try await server.start(transport: gateTransport)
+        defer { Task { await server.stop() } }
+
+        let client = Client(
+            info: .init(name: "drain-client", version: "1.0"),
+            capabilities: .init(elicitation: .init(form: .init())),
+            configuration: .handshake
+        )
+        await client.setElicitationHandler { _, _ in
+            CreateElicitation.Result(action: .accept, content: [:])
+        }
+        _ = try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect() } }
+
+        let callTask = Task { try await client.callTool(name: "go") }
+        let context = await capturedContext.get()
+
+        // Once the handler returns, Server calls lifetime.finish() and immediately
+        // enters drainContextSends before yielding the actor. Seeing checkContextActive
+        // throw proves the server has reached the drain point.
+        let deadline = ContinuousClock.now + .seconds(3)
+        var handlerFinished = false
+        while !handlerFinished && ContinuousClock.now < deadline {
+            do {
+                try await server.checkContextActive(context)
+                await Task.yield()
+            } catch {
+                handlerFinished = true
+            }
+        }
+        #expect(handlerFinished)
+        #expect(await gateTransport.recordedOrder().isEmpty)
+
+        await gateTransport.resumeServerRequestSend()
+        let result = try await callTask.value
+        #expect(result.content == [.text("done")])
+        #expect(await gateTransport.recordedOrder() == ["elicitation/create", "response"])
+    }
 }
