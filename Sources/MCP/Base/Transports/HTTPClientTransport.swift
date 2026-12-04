@@ -1,5 +1,6 @@
 import Foundation
 import Logging
+import Synchronization
 
 #if canImport(FoundationNetworking)
     import FoundationNetworking
@@ -344,13 +345,16 @@ public actor HTTPClientTransport: Transport {
     /// session ID, the timeout, ``disconnect()``, `useStatelessProtocol(_:)`,
     /// the cancellation of the waiting task, or the release of the transport.
     /// The transport owns it; the waiting task holds it, not the transport.
-    private final class SessionIDSignal: @unchecked Sendable {
+    private final class SessionIDSignal: Sendable {
         enum Outcome { case signalled, timedOut }
 
-        private let lock = NSLock()
-        private var ended = false
-        private var timedOut = false
-        private var waiter: CheckedContinuation<Void, Never>?
+        private struct State {
+            var ended = false
+            var timedOut = false
+            var waiter: CheckedContinuation<Void, Never>?
+        }
+
+        private let state = Mutex(State())
 
         /// Ends the wait, or a later one at once.
         func signal() { end(timedOut: false) }
@@ -364,9 +368,9 @@ public actor HTTPClientTransport: Transport {
             defer { timer.cancel() }
             await withTaskCancellationHandler {
                 await withCheckedContinuation { continuation in
-                    let waiting = lock.withLock { () -> Bool in
-                        guard !ended else { return false }
-                        waiter = continuation
+                    let waiting = state.withLock { state -> Bool in
+                        guard !state.ended else { return false }
+                        state.waiter = continuation
                         return true
                     }
                     if !waiting { continuation.resume() }
@@ -374,16 +378,16 @@ public actor HTTPClientTransport: Transport {
             } onCancel: {
                 signal()
             }
-            return lock.withLock { timedOut ? .timedOut : .signalled }
+            return state.withLock { $0.timedOut ? .timedOut : .signalled }
         }
 
         private func end(timedOut: Bool) {
-            let waiter = lock.withLock { () -> CheckedContinuation<Void, Never>? in
-                guard !ended else { return nil }
-                ended = true
-                self.timedOut = timedOut
-                defer { self.waiter = nil }
-                return self.waiter
+            let waiter = state.withLock { state -> CheckedContinuation<Void, Never>? in
+                guard !state.ended else { return nil }
+                state.ended = true
+                state.timedOut = timedOut
+                defer { state.waiter = nil }
+                return state.waiter
             }
             waiter?.resume()
         }
@@ -392,8 +396,12 @@ public actor HTTPClientTransport: Transport {
     /// A weak reference to the transport: the GET stream task holds the
     /// transport only while it uses it, so a transport dropped without
     /// ``disconnect()`` is released.
+    ///
+    /// `@unchecked Sendable`: a `weak` stored property must be `var` before
+    /// Swift 6.2 (`weak let`, SE-0481), and this package supports Swift 6.1.
+    /// `transport` is set once in `init`, and reading a weak reference is
+    /// thread-safe.
     private final class WeakReference: @unchecked Sendable {
-        // Set once, in init; reading a weak reference is thread-safe.
         weak var transport: HTTPClientTransport?
         init(_ transport: HTTPClientTransport) { self.transport = transport }
     }

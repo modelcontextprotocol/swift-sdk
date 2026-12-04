@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Decodes a wire result and retains the raw value when decoding fails.
 func decodeResponseResult<T: Decodable>(_ value: Value, as type: T.Type = T.self) throws -> T {
@@ -23,44 +24,47 @@ struct PendingRequest<T> {
 /// A slot can be registered synchronously, before the request is sent, so a
 /// response or a cancellation that arrives first is never lost. The first
 /// outcome wins; later ones are ignored.
-final class ResponseSlot<T: Sendable>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var resolved = false
-    private var outcome: Result<T, Swift.Error>?
-    private var waiter: CheckedContinuation<T, Swift.Error>?
+final class ResponseSlot<T: Sendable>: Sendable {
+    private struct State {
+        var resolved = false
+        var outcome: Result<T, Swift.Error>?
+        var waiter: CheckedContinuation<T, Swift.Error>?
+    }
+
+    private let state = Mutex(State())
 
     /// Resolves the slot, unless it already is.
     /// - Returns: Whether this outcome is the one the sender gets.
     @discardableResult
     func resolve(_ result: Result<T, Swift.Error>) -> Bool {
-        lock.lock()
-        guard !resolved else {
-            lock.unlock()
-            return false
+        let (accepted, waiter) = state.withLock { state -> (Bool, CheckedContinuation<T, Swift.Error>?) in
+            guard !state.resolved else { return (false, nil) }
+            state.resolved = true
+            if let waiter = state.waiter {
+                state.waiter = nil
+                return (true, waiter)
+            } else {
+                state.outcome = result
+                return (true, nil)
+            }
         }
-        resolved = true
-        if let waiter {
-            self.waiter = nil
-            lock.unlock()
-            waiter.resume(with: result)
-        } else {
-            outcome = result
-            lock.unlock()
-        }
-        return true
+        waiter?.resume(with: result)
+        return accepted
     }
 
     /// Waits for the outcome. Call at most once.
     func value() async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
-            lock.lock()
+            let outcome = state.withLock { state -> Result<T, Swift.Error>? in
+                if let outcome = state.outcome {
+                    state.outcome = nil
+                    return outcome
+                }
+                state.waiter = continuation
+                return nil
+            }
             if let outcome {
-                self.outcome = nil
-                lock.unlock()
                 continuation.resume(with: outcome)
-            } else {
-                waiter = continuation
-                lock.unlock()
             }
         }
     }

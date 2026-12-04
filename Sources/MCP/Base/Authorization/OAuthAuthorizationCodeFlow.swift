@@ -31,6 +31,8 @@ protocol OAuthAuthorizationCodeFlowing: Sendable {
 
 // MARK: - No-Redirect Session Delegate
 
+/// `@unchecked Sendable`: `NSObject` is not `Sendable` on Linux; this delegate
+/// has no stored mutable state.
 final class OAuthNoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate,
     @unchecked Sendable
 {

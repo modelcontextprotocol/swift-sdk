@@ -7,6 +7,8 @@ import Synchronization
 #if canImport(System)
     import System
 #else
+    // swift-system does not declare `Sendable` for `FileDescriptor` through 1.9.0
+    // (apple/swift-system#112), and the package manifest allows `from: "1.0.0"`.
     @preconcurrency import SystemPackage
 #endif
 

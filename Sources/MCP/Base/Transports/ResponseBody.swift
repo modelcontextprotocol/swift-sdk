@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 #if canImport(FoundationNetworking)
     import FoundationNetworking
@@ -25,14 +26,12 @@ struct ResponseBody: AsyncSequence, Sendable {
         /// the stream's iterator then returns `nil`, as at the end of the
         /// body, or throws the error of the data task it cancelled. A body
         /// that ended before its reader was cancelled is whole.
-        /// `@unchecked Sendable`: `lock` guards `cancelled`.
-        final class Cancellation: @unchecked Sendable {
-            private let lock = NSLock()
-            private var cancelled = false
+        final class Cancellation: Sendable {
+            private let cancelled = Mutex(false)
 
-            var isCancelled: Bool { lock.withLock { cancelled } }
+            var isCancelled: Bool { cancelled.withLock { $0 } }
 
-            func record() { lock.withLock { cancelled = true } }
+            func record() { cancelled.withLock { $0 = true } }
         }
 
         struct AsyncIterator: AsyncIteratorProtocol {
@@ -98,19 +97,26 @@ struct ResponseBody: AsyncSequence, Sendable {
     /// The delegate of a session whose data tasks stream their bodies: it
     /// hands each task's response to the caller waiting for it, then the
     /// body's chunks to that task's stream.
+    ///
+    /// `@unchecked Sendable`: `NSObject` is not `Sendable` in
+    /// swift-corelibs-foundation; `redirects` is immutable `Sendable`, and all
+    /// mutable per-task state is guarded by `state` (`Mutex`).
     final class StreamingSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-        private struct Pending {
+        private struct Pending: Sendable {
             var response: CheckedContinuation<URLResponse, Swift.Error>?
             let body: AsyncThrowingStream<Data, Swift.Error>.Continuation
             var responded = false
         }
 
-        private let lock = NSLock()
+        private struct State {
+            var pending: [Int: Pending] = [:]
+            /// Tasks that completed before ``start(_:body:)`` registered them, as
+            /// one cancelled first does: their error, `nil` for success.
+            var completedEarly: [Int: Swift.Error?] = [:]
+        }
+
+        private let state = Mutex(State())
         private let redirects: (any HTTPRedirectDeciding)?
-        private var pending: [Int: Pending] = [:]
-        /// Tasks that completed before ``start(_:body:)`` registered them, as
-        /// one cancelled first does: their error, `nil` for success.
-        private var completedEarly: [Int: Swift.Error?] = [:]
 
         /// A delegate that leaves the redirects to
         /// ``URLSession/responseBody(for:streaming:)`` when there is a
@@ -126,11 +132,12 @@ struct ResponseBody: AsyncSequence, Sendable {
             _ task: URLSessionDataTask, body: AsyncThrowingStream<Data, Swift.Error>.Continuation,
             resumed: () -> Void = {}
         ) async throws -> URLResponse {
-            try await withTaskCancellationHandler {
+            let taskID = task.taskIdentifier
+            return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
-                    let early = lock.withLock { () -> Swift.Error?? in
-                        if let error = completedEarly.removeValue(forKey: task.taskIdentifier) { return error }
-                        pending[task.taskIdentifier] = Pending(response: continuation, body: body)
+                    let early = state.withLock { state -> Swift.Error?? in
+                        if let error = state.completedEarly.removeValue(forKey: taskID) { return error }
+                        state.pending[taskID] = Pending(response: continuation, body: body)
                         return nil
                     }
                     defer { resumed() }
@@ -150,12 +157,13 @@ struct ResponseBody: AsyncSequence, Sendable {
             _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
             completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
         ) {
-            let entry = lock.withLock { () -> Pending? in
-                guard var entry = pending[dataTask.taskIdentifier] else { return nil }
+            let taskID = dataTask.taskIdentifier
+            let entry = state.withLock { state -> Pending? in
+                guard var entry = state.pending[taskID] else { return nil }
                 defer {
                     entry.response = nil
                     entry.responded = true
-                    pending[dataTask.taskIdentifier] = entry
+                    state.pending[taskID] = entry
                 }
                 return entry
             }
@@ -182,14 +190,16 @@ struct ResponseBody: AsyncSequence, Sendable {
         }
 
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-            let body = lock.withLock { pending[dataTask.taskIdentifier]?.body }
+            let taskID = dataTask.taskIdentifier
+            let body = state.withLock { $0.pending[taskID]?.body }
             body?.yield(data)
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Swift.Error?) {
-            let finished = lock.withLock { () -> Pending? in
-                guard let finished = pending.removeValue(forKey: task.taskIdentifier) else {
-                    completedEarly[task.taskIdentifier] = .some(error)
+            let taskID = task.taskIdentifier
+            let finished = state.withLock { state -> Pending? in
+                guard let finished = state.pending.removeValue(forKey: taskID) else {
+                    state.completedEarly[taskID] = .some(error)
                     return nil
                 }
                 return finished
@@ -349,40 +359,43 @@ struct StreamingSession: Sendable {
     /// Orders the creation of tasks against invalidation: a session
     /// traps (swift-corelibs-foundation) or raises (Apple platforms) when a
     /// task is created after it was invalidated.
-    final class Lifetime: @unchecked Sendable {
-        private let lock = NSLock()
-        private var invalidated = false
-        private var starting = 0
-        private var deferred: [URLSession] = []
+    final class Lifetime: Sendable {
+        private struct State {
+            var invalidated = false
+            var starting = 0
+            var deferred: [URLSession] = []
+        }
 
-        var isInvalidated: Bool { lock.withLock { invalidated } }
+        private let state = Mutex(State())
+
+        var isInvalidated: Bool { state.withLock { $0.invalidated } }
 
         /// Whether a task may be created; when it may, ``end()`` follows
         /// once it exists and is resumed.
         func begin() -> Bool {
-            lock.withLock {
-                guard !invalidated else { return false }
-                starting += 1
+            state.withLock { state in
+                guard !state.invalidated else { return false }
+                state.starting += 1
                 return true
             }
         }
 
         func end() {
-            let sessions = lock.withLock { () -> [URLSession] in
-                starting -= 1
-                guard starting == 0, invalidated else { return [] }
-                defer { deferred = [] }
-                return deferred
+            let sessions = state.withLock { state -> [URLSession] in
+                state.starting -= 1
+                guard state.starting == 0, state.invalidated else { return [] }
+                defer { state.deferred = [] }
+                return state.deferred
             }
             for session in sessions { session.invalidateAndCancel() }
         }
 
         /// Invalidates `sessions` now, or once the tasks being created exist.
         func invalidate(_ sessions: [URLSession]) {
-            let now = lock.withLock { () -> [URLSession] in
-                invalidated = true
-                guard starting > 0 else { return sessions }
-                deferred += sessions
+            let now = state.withLock { state -> [URLSession] in
+                state.invalidated = true
+                guard state.starting > 0 else { return sessions }
+                state.deferred += sessions
                 return []
             }
             for session in now { session.invalidateAndCancel() }

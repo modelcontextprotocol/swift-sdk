@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 #if canImport(FoundationNetworking)
     import FoundationNetworking
@@ -394,13 +395,12 @@ extension OAuthConfiguration {
     }
 
     /// A URL shared by the calls of one assertion provider.
-    private final class ResolvedEndpoint: @unchecked Sendable {
-        private let lock = NSLock()
-        private var stored: URL?
+    private final class ResolvedEndpoint: Sendable {
+        private let stored = Mutex<URL?>(nil)
 
         var url: URL? {
-            get { lock.withLock { stored } }
-            set { lock.withLock { stored = newValue } }
+            get { stored.withLock { $0 } }
+            set { stored.withLock { $0 = newValue } }
         }
     }
 }

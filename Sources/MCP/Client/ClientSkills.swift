@@ -382,10 +382,10 @@ extension Client {
     ) async throws {
         let core: [String: Value]
         do {
-            core = try await SkillFrontmatter.parseInBackground(document: document)
+            core = try await SkillFrontmatter.parse(document: document)
         } catch {
             if options.acceptsYAML11Frontmatter,
-                let legacy = try? await SkillFrontmatter.parseInBackground(document: document, schema: .yaml11),
+                let legacy = try? await SkillFrontmatter.parse(document: document, schema: .yaml11),
                 SkillFrontmatter.matches(legacy, skill.frontmatter)
             {
                 return
@@ -394,7 +394,7 @@ extension Client {
         }
         if SkillFrontmatter.matches(core, skill.frontmatter) { return }
         if options.acceptsYAML11Frontmatter,
-            let legacy = try? await SkillFrontmatter.parseInBackground(document: document, schema: .yaml11),
+            let legacy = try? await SkillFrontmatter.parse(document: document, schema: .yaml11),
             SkillFrontmatter.matches(legacy, skill.frontmatter)
         {
             return

@@ -17,9 +17,11 @@ import Yams
 /// that is a collection, or an alias of one, is refused before Yams composes
 /// the tree: Yams hashes every key to find duplicates, aliases expanded.
 /// Yams composes recursively, and 1000 levels overflow the 512 KiB stack of a
-/// secondary thread, so parsing runs on a thread of its own with a larger
-/// stack; ``parse(document:schema:)`` blocks until it is done,
-/// ``parseInBackground(document:schema:)`` suspends.
+/// secondary thread, so ``parse(document:schema:)`` and ``parse(_:schema:)``
+/// run on a thread of their own with a larger stack and suspend until it
+/// finishes. ``parseSynchronously(document:schema:)`` parses on the caller's
+/// thread with a smaller nesting limit (``maximumSynchronousDepth``) for
+/// synchronous server-side setup.
 enum SkillFrontmatter {
     /// How plain scalars resolve.
     enum Schema: Sendable {
@@ -126,46 +128,42 @@ enum SkillFrontmatter {
 
     // MARK: - Parsing
 
-    /// The frontmatter of `document` as a JSON object.
-    static func parse(document: String, schema: Schema = .core) throws -> [String: Value] {
+    /// The frontmatter of `document` as a JSON object, parsed on a thread with
+    /// a ``parsingStackSize`` stack without blocking the caller's thread.
+    static func parse(document: String, schema: Schema = .core) async throws -> [String: Value] {
         guard let block = block(in: document) else { throw Failure.missing }
-        return try parse(String(block), schema: schema)
+        return try await parse(String(block), schema: schema)
     }
 
-    /// `yaml`, a frontmatter block, as a JSON object.
-    static func parse(_ yaml: String, schema: Schema = .core) throws -> [String: Value] {
-        guard yaml.utf8.count <= maximumSize else { throw Failure.tooLarge(yaml.utf8.count) }
-        return try onParsingThread { try compose(yaml, schema: schema) }
-    }
-
-    /// The frontmatter of `document` as a JSON object, parsed without
-    /// blocking the caller's thread, which is free while the parsing thread
-    /// runs. For an actor, such as the client loading a skill.
-    static func parseInBackground(document: String, schema: Schema = .core) async throws -> [String: Value] {
-        guard let block = block(in: document) else { throw Failure.missing }
-        let yaml = String(block)
+    /// `yaml`, a frontmatter block, as a JSON object, parsed on a thread with
+    /// a ``parsingStackSize`` stack without blocking the caller's thread.
+    static func parse(_ yaml: String, schema: Schema = .core) async throws -> [String: Value] {
         guard yaml.utf8.count <= maximumSize else { throw Failure.tooLarge(yaml.utf8.count) }
         return try await withCheckedThrowingContinuation { continuation in
             startParsingThread { continuation.resume(with: Result { try compose(yaml, schema: schema) }) }
         }
     }
 
+    /// The deepest nesting accepted by ``parseSynchronously(document:schema:)``,
+    /// chosen to stay well within a 512 KiB secondary-thread stack.
+    static let maximumSynchronousDepth = 128
+
+    /// The frontmatter of `document` as a JSON object, parsed synchronously on
+    /// the caller's thread.
+    ///
+    /// Used by ``SkillPackage``'s synchronous initializers. Refuses nesting
+    /// deeper than ``maximumSynchronousDepth`` before Yams recurses so a
+    /// secondary thread's stack cannot overflow.
+    static func parseSynchronously(document: String, schema: Schema = .core) throws -> [String: Value] {
+        guard let block = block(in: document) else { throw Failure.missing }
+        let yaml = String(block)
+        guard yaml.utf8.count <= maximumSize else { throw Failure.tooLarge(yaml.utf8.count) }
+        return try compose(yaml, schema: schema, maximumDepth: maximumSynchronousDepth)
+    }
+
     /// The stack of the parsing thread: 1000 levels of Yams and of the
     /// converter, with room to spare.
     static let parsingStackSize = 16 << 20
-
-    /// Runs `body` on a new thread with a ``parsingStackSize`` stack and
-    /// returns its result.
-    private static func onParsingThread<T: Sendable>(_ body: @escaping @Sendable () throws -> T) throws -> T {
-        let outcome = Outcome<T>()
-        let done = DispatchSemaphore(value: 0)
-        startParsingThread {
-            outcome.set(Result { try body() })
-            done.signal()
-        }
-        done.wait()
-        return try outcome.get()
-    }
 
     /// Runs `body` on a new thread with a ``parsingStackSize`` stack.
     private static func startParsingThread(_ body: @escaping @Sendable () -> Void) {
@@ -174,24 +172,8 @@ enum SkillFrontmatter {
         thread.start()
     }
 
-    private final class Outcome<T: Sendable>: @unchecked Sendable {
-        private let lock = NSLock()
-        private var result: Result<T, any Error>?
-
-        func set(_ result: Result<T, any Error>) {
-            lock.withLock { self.result = result }
-        }
-
-        func get() throws -> T {
-            guard let result = lock.withLock({ self.result }) else {
-                throw Failure.syntax("the parser did not finish")
-            }
-            return try result.get()
-        }
-    }
-
-    private static func compose(_ yaml: String, schema: Schema) throws -> [String: Value] {
-        try checkKeys(yaml)
+    private static func compose(_ yaml: String, schema: Schema, maximumDepth: Int? = nil) throws -> [String: Value] {
+        try checkKeys(yaml, maximumDepth: maximumDepth)
         let root: Node?
         do {
             root = try Yams.compose(yaml: yaml, schema == .core ? coreResolver : .default)
@@ -214,7 +196,7 @@ enum SkillFrontmatter {
     /// find duplicates, and an alias-shared key hashes its expanded tree, of
     /// any size. The converter refuses such keys too. A syntax error is left
     /// to the composer to report.
-    private static func checkKeys(_ yaml: String) throws {
+    private static func checkKeys(_ yaml: String, maximumDepth: Int? = nil) throws {
         var parser = yaml_parser_t()
         guard yaml_parser_initialize(&parser) == 1 else { throw Failure.syntax("libyaml did not start") }
         defer { yaml_parser_delete(&parser) }
@@ -256,6 +238,9 @@ enum SkillFrontmatter {
                     completed()
                 case YAML_SEQUENCE_START_EVENT, YAML_MAPPING_START_EVENT:
                     if isKey { throw Failure.invalidKey("that is a collection") }
+                    if let maximumDepth, open.count >= maximumDepth {
+                        throw Failure.syntax("exceeds maximum nesting depth of \(maximumDepth)")
+                    }
                     let isMapping = event.type == YAML_MAPPING_START_EVENT
                     anchor(isMapping ? event.data.mapping_start.anchor : event.data.sequence_start.anchor, collection: true)
                     open.append(isMapping ? true : nil)

@@ -118,7 +118,7 @@ public struct SkillPackage: Sendable {
         }
         let frontmatter: [String: Value]
         do {
-            frontmatter = try SkillFrontmatter.parse(document: document)
+            frontmatter = try SkillFrontmatter.parseSynchronously(document: document)
         } catch {
             throw ValidationError("\(path)/\(Skill.manifestFileName): \(error)")
         }
