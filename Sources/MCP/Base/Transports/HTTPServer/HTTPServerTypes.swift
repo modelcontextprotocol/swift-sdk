@@ -527,7 +527,7 @@ package enum JSONRPCMessageKind: Decodable {
 
     /// A message's `id`; `nil` when absent or not a string or an integer
     /// that fits `Int`. The id `1` and the id `"1"` are different ids.
-    package static func extractID(from json: [String: Any]) -> ID? {
+    static func extractID(from json: [String: Any]) -> ID? {
         switch json["id"] {
         case let string as String:
             return .string(string)

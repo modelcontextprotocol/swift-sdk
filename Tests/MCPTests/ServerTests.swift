@@ -1635,7 +1635,7 @@ struct ServerCompletionTests {
         #expect(started.mcpError == .internalError("refused"), "Got \(started)")
 
         await #expect(throws: MCPError.notConnected) {
-            try await server.send(Ping.response(id: 1, result: .init()))
+            try await server.sendResponse(Ping.response(id: 1, result: .init()))
         }
         await server.stop()
         #expect(await transport.disconnectCount == 0)

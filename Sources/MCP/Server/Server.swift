@@ -717,7 +717,7 @@ public actor Server {
                         } else if let request = try? decoder.decode(AnyRequest.self, from: data) {
                             guard admit(request.id) else {
                                 do {
-                                    try await send(
+                                    try await sendResponse(
                                         AnyMethod.response(
                                             id: request.id, error: .invalidRequest(Self.inProgress(request.id))))
                                 } catch {
@@ -742,7 +742,7 @@ public actor Server {
                             // `jsonrpc` is invalid gets -32600; it is not a
                             // notification.
                             if let id {
-                                try? await send(AnyMethod.response(id: id, error: .invalidRequest(reason)))
+                                try? await sendResponse(AnyMethod.response(id: id, error: .invalidRequest(reason)))
                             } else {
                                 await sendUnattributedError(.invalidRequest(reason))
                             }
@@ -766,7 +766,7 @@ public actor Server {
                             logger?.warning("Invalid message", metadata: ["error": "\(error)"])
                             switch item {
                             case .invalid(let id?, _):
-                                try? await send(AnyMethod.response(id: id, error: error))
+                                try? await sendResponse(AnyMethod.response(id: id, error: error))
                             case .invalidResponse(let id, _):
                                 if let id { failPendingRequest(answeredBy: id) }
                                 await sendUnattributedError(error)
@@ -1818,11 +1818,15 @@ public actor Server {
 
     // MARK: - Sending
 
+    /// Removed in 1.0: a handler's return value is the response.
+    @available(*, unavailable, message: "Return the result from the request handler; the server sends the response")
+    public func send<M: Method>(_ response: Response<M>) async throws { fatalError() }
+
     /// Send a response to a request.
     ///
     /// - Throws: ``MCPError/notConnected`` when the server is not started, or
     ///   the error of encoding or sending the response.
-    public func send<M: Method>(_ response: Response<M>) async throws {
+    func sendResponse<M: Method>(_ response: Response<M>) async throws {
         guard let connection = connection else {
             throw MCPError.notConnected
         }
@@ -2955,7 +2959,7 @@ public actor Server {
             guard generation == connectionGeneration else { return nil }
             let response = AnyMethod.response(id: request.id, error: error)
             if sendResponse {
-                try await send(response)
+                try await self.sendResponse(response)
                 return nil
             }
             return response
@@ -3267,7 +3271,7 @@ public actor Server {
                     tearsDown = true
                 }
                 if !tearsDown { release() }
-                try await send(response)
+                try await self.sendResponse(response)
                 if tearsDown, !handlerTask.isCancelled {
                     await sendListenTeardown(request.id)
                 }
@@ -3291,7 +3295,7 @@ public actor Server {
 
             if sendResponse {
                 release()
-                try await send(response)
+                try await self.sendResponse(response)
                 return nil
             }
 

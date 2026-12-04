@@ -52,7 +52,7 @@ public actor InMemoryTransport: Transport {
     /// Creates a new in-memory transport
     ///
     /// - Parameter logger: Optional logger instance for transport events
-    public init(logger: Logger? = nil) {
+    init(logger: Logger? = nil) {
         self.init(
             resolvedLogger: logger
                 ?? Logger(
