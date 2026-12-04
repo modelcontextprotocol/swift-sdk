@@ -570,16 +570,11 @@ public enum CreateSamplingMessage: Method {
             self.mode = mode
         }
 
-        /// Creates a tool choice with an optional mode. `nil` is the default
-        /// mode, `auto`.
-        ///
-        /// With an optional parameter, `.none` is `nil` and not ``Mode/none``,
-        /// so this initializer is deprecated.
+        /// Removed in 1.0: pass a ``Mode``. With an optional parameter, `.none`
+        /// was `nil` and so `auto`, not ``Mode/none``.
         @_disfavoredOverload
-        @available(*, deprecated, message: "Pass a Mode; nil is .auto")
-        public init(mode: Mode?) {
-            self.mode = mode ?? .auto
-        }
+        @available(*, unavailable, message: "Pass a Mode (.auto, .required or .none); nil was .auto")
+        public init(mode: Mode?) { fatalError() }
 
         private enum CodingKeys: String, CodingKey {
             case mode

@@ -220,19 +220,6 @@ struct SamplingToolMessageRuleTests {
                 == "messages[1] has tool results, which belong in a user message")
     }
 
-    @Test("ToolChoice(mode: nil) is the auto mode, also after a round trip")
-    @available(*, deprecated, message: "Tests the deprecated ToolChoice(mode: Mode?)")
-    func toolChoiceNil() throws {
-        typealias ToolChoice = CreateSamplingMessage.ToolChoice
-        let choice = ToolChoice(mode: nil as ToolChoice.Mode?)
-        #expect(choice == ToolChoice(mode: .auto))
-        #expect(choice.mode == .auto)
-        let data = try JSONEncoder().encode(choice)
-        #expect(try JSONDecoder().decode(Value.self, from: data) == [:])
-        #expect(try JSONDecoder().decode(ToolChoice.self, from: data) == choice)
-        #expect(ToolChoice(mode: ToolChoice.Mode?.some(.none)).mode == ToolChoice.Mode.none)
-    }
-
     @Test("ToolChoice(mode: .none) is the none mode, not the default")
     func toolChoiceNone() throws {
         #expect(CreateSamplingMessage.ToolChoice(mode: .none).mode == CreateSamplingMessage.ToolChoice.Mode.none)

@@ -191,7 +191,8 @@ release notes say when an extension changes stage.
 ## Deprecation
 
 - In minor releases, a public API on its way out is marked `@available(*, deprecated, message:)`
-  with its replacement (for example `Version.latest`, replaced by `Version.latestHandshake`).
+  with its replacement (for example, a method renamed in a minor release keeps its old name as a
+  deprecated method that calls the new one).
 - A deprecated API keeps working for at least one minor release and is removed only in a major.
   A deprecated API of a Beta extension may stop working before then, when the peer no longer
   sends what it reads ([Extensions](#extensions)).

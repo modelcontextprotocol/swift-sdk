@@ -34,9 +34,10 @@ public enum Version {
     /// revision the SDK implements is `stateless[0]`.
     public static let latestHandshake: String = v2025_11_25
 
-    /// The newest handshake revision.
-    @available(*, deprecated, renamed: "latestHandshake", message: "The newest revision is Version.stateless[0]")
-    public static var latest: String { latestHandshake }
+    /// Renamed to ``latestHandshake``. The newest revision the SDK implements
+    /// is `stateless[0]`.
+    @available(*, unavailable, renamed: "latestHandshake", message: "The newest revision is Version.stateless[0]")
+    public static var latest: String { fatalError() }
 
     /// Negotiates the protocol version of an `initialize` request.
     ///

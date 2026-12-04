@@ -45,8 +45,8 @@ truth:
 
 `Version.latestHandshake` is not the newest revision the SDK implements;
 that is `Version.stateless[0]`. Code that needs the served revisions in order
-reads `Version.stateless + Version.handshake`. `Version.latest`, its former
-name, is deprecated.
+reads `Version.stateless + Version.handshake`. `Version.latest`, its 0.12
+name, is unavailable.
 
 ## Protocol profiles
 

@@ -166,20 +166,33 @@ defines it: from 1.0.0, a breaking change to the public API needs a major releas
   major release:
 
 ```swift
-/// The newest handshake revision.
-@available(*, deprecated, renamed: "latestHandshake", message: "The newest revision is Version.stateless[0]")
-public static var latest: String { latestHandshake }
+// A 1.x minor release renames a method: the old name forwards to the new one.
+/// Lists the server's tools.
+@available(*, deprecated, renamed: "listTools(cursor:)")
+public func tools(cursor: String? = nil) async throws -> ListTools.Result {
+    try await listTools(cursor: cursor)
+}
 ```
 
 - **Pre-1.0 and major breaking changes**: remove flawed or superseded APIs cleanly rather than
   carrying callable 0.x compatibility shims through the whole next major version. For symbols that
   shipped in the previous release (such as `0.12.1` moving to `1.0.0`), add an
   `@available(*, unavailable, renamed:/message:)` tombstone so call sites fail with a targeted
-  compiler diagnostic or fix-it — omit the tombstone when it would collide with an internal name,
-  create overload ambiguity, or when the symbol only existed in prereleases/alphas (cover those in
-  [docs/migration.md](docs/migration.md)). Protocol features deprecated by the MCP specification
-  (such as SEP-2577 / SEP-2596) remain `@available(*, deprecated)` so they keep working on
-  revisions that include them.
+  compiler diagnostic or fix-it — use `renamed:` only when the old call maps label for label, and
+  `message:` otherwise. Omit the tombstone when it would collide with an internal name, create
+  overload ambiguity, when the removed API is a pattern (a pattern cannot have a stub), or when
+  the symbol only existed in prereleases/alphas (cover those in
+  [docs/migration.md](docs/migration.md)):
+
+```swift
+/// Renamed to ``latestHandshake``. The newest revision the SDK implements
+/// is `stateless[0]`.
+@available(*, unavailable, renamed: "latestHandshake", message: "The newest revision is Version.stateless[0]")
+public static var latest: String { fatalError() }
+```
+
+  Protocol features deprecated by the MCP specification (such as SEP-2577 / SEP-2596) remain
+  `@available(*, deprecated)` so they keep working on revisions that include them.
 
 - Every public enum is frozen, extensible, or an open type, as
   [VERSIONING.md](VERSIONING.md#enums-and-open-types) decides. Follow that rule for new enums.
