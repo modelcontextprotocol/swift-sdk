@@ -49,6 +49,10 @@ public struct UUIDSessionIDGenerator: SessionIDGenerator {
 /// ``init(method:headerFields:body:path:)``: the transports then see how many
 /// times a header was sent, and refuse a repeated single-valued header such
 /// as `MCP-Protocol-Version` or `Mcp-Name` (RFC 9110 §5.3).
+///
+/// A file that imports both `MCP` and `HTTPTypes` (`swift-http-types`) sees two
+/// types named `HTTPRequest`; write `MCP.HTTPRequest`. See
+/// <doc:MCP#Name-Collisions>.
 public struct HTTPRequest: Sendable {
     /// The HTTP method (e.g., "GET", "POST", "DELETE").
     public let method: String
@@ -221,6 +225,10 @@ public protocol HTTPServerTransport: Transport {
 ///     // Pipe the async stream to the HTTP response body
 /// }
 /// ```
+///
+/// A file that imports both `MCP` and `HTTPTypes` (`swift-http-types`) sees two
+/// types named `HTTPResponse`; write `MCP.HTTPResponse`. See
+/// <doc:MCP#Name-Collisions>.
 public struct HTTPResponse: Sendable {
     /// The body of a response.
     ///

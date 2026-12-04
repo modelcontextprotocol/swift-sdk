@@ -7,6 +7,10 @@ import Foundation
 /// Clients can discover available prompts, retrieve their contents,
 /// and provide arguments to customize them.
 ///
+/// A file that imports both `MCP` and `FoundationModels` sees two types named
+/// `Prompt`; write `MCP.Prompt` and `FoundationModels.Prompt`. See
+/// <doc:MCP#Name-Collisions>.
+///
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/prompts
 public struct Prompt: Hashable, Codable, Sendable {
     /// The prompt name

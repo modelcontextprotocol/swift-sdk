@@ -7,6 +7,10 @@ import Foundation
 /// Each tool is uniquely identified by a name and includes metadata
 /// describing its schema.
 ///
+/// A file that imports both `MCP` and `FoundationModels` sees two types named
+/// `Tool`; write `MCP.Tool` and `FoundationModels.Tool`. See
+/// <doc:MCP#Name-Collisions>.
+///
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools
 public struct Tool: Hashable, Codable, Sendable {
     /// The tool name

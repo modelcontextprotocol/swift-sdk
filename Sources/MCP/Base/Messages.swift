@@ -14,7 +14,7 @@ public protocol NotRequired {
 /// Parameters or a result with no members.
 ///
 /// Outside this module, in a file that imports Combine, write `MCP.Empty`:
-/// Combine declares an `Empty` publisher too.
+/// Combine declares an `Empty` publisher too. See <doc:MCP#Name-Collisions>.
 public struct Empty: NotRequired, Hashable, Codable, Sendable {
     /// Creates an empty value.
     public init() {}
@@ -37,7 +37,7 @@ extension Value: NotRequired {
 ///
 /// Outside this module on Apple platforms, in a file that imports Foundation
 /// or SwiftUI, write `MCP.Method`: the Objective-C runtime declares a `Method`
-/// typealias too.
+/// typealias too. See <doc:MCP#Name-Collisions>.
 public protocol Method: Sendable {
     /// The parameters of the method.
     associatedtype Parameters: Codable, Hashable, Sendable = Empty
@@ -479,7 +479,7 @@ extension AnyResponse {
 /// Conform a caseless `enum` to define a notification; ``Message`` carries
 /// an instance on the wire. Outside this module, in a file that imports
 /// Foundation, write `MCP.Notification`: Foundation declares a
-/// `Notification` type too.
+/// `Notification` type too. See <doc:MCP#Name-Collisions>.
 public protocol Notification: Sendable {
     /// The parameters of the notification.
     associatedtype Parameters: Hashable, Codable, Sendable = Empty
