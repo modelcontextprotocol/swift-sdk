@@ -2,7 +2,7 @@
 
 # MCP Swift SDK
 
-A Swift SDK for the [Model Context Protocol](https://modelcontextprotocol.io)
+A Swift SDK for the [Model Context Protocol](https://modelcontextprotocol.io/docs/2026-07-28/getting-started/intro)
 (MCP): clients, servers and transports for building tools, prompts and
 resources that language-model applications can use.
 

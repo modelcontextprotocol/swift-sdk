@@ -14,7 +14,7 @@ public enum Role: String, Hashable, Codable, Sendable {
 
 /// Hints about how a client uses or displays a resource or content block.
 ///
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#annotations
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources#annotations
 public struct Annotations: Hashable, Codable, Sendable {
     /// An array indicating the intended audience(s) for this object. For example,
     /// `[.user, .assistant]` indicates content useful for both.

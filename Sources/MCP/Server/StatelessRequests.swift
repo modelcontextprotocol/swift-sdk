@@ -78,7 +78,7 @@ enum StatelessRequests {
     /// `io.modelcontextprotocol/protocolVersion` on a server that serves no
     /// handshake revision, with the served versions in `data.supported`.
     ///
-    /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic#meta
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic#_meta
     static func missingProtocolVersion(served: [String]) -> MCPError {
         let detail = "params._meta[\"\(MetaKey.protocolVersion)\"] is required"
         return .serverError(

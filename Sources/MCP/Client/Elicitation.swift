@@ -100,7 +100,8 @@ public enum Elicitation {
 }
 
 /// To request information from a user, servers send an `elicitation/create` request.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-06-18/client/elicitation
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation
 public enum CreateElicitation: Method {
     public static let name = "elicitation/create"
 

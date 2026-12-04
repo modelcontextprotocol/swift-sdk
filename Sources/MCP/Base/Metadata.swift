@@ -7,7 +7,8 @@ import Foundation
 /// with a prefix ending in `modelcontextprotocol` or `mcp` (such as
 /// `io.modelcontextprotocol/...`) are reserved by the specification.
 ///
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/index#meta
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/index#_meta
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic#_meta
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/progress
 public struct Metadata: Hashable, Codable, Sendable, ExpressibleByDictionaryLiteral {

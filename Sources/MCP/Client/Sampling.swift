@@ -4,7 +4,8 @@ import Foundation
 /// through the client, enabling sophisticated agentic behaviors while maintaining
 /// security and privacy.
 ///
-/// - SeeAlso: https://modelcontextprotocol.io/docs/concepts/sampling#how-sampling-works
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/sampling
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/deprecated
 ///
 /// > Important: Sampling is deprecated by the specification (SEP-2577) and can be removed in the
 ///   first revision released on or after 2027-07-28. It works on every revision that has it. To
@@ -519,7 +520,8 @@ extension Sampling.Message.Content: ExpressibleByStringInterpolation {
 // MARK: -
 
 /// To request sampling from a client, servers send a `sampling/createMessage` request.
-/// - SeeAlso: https://modelcontextprotocol.io/docs/concepts/sampling#how-sampling-works
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/sampling
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/deprecated
 ///
 /// > Important: Sampling is deprecated by the specification (SEP-2577) and can be removed in the
 ///   first revision released on or after 2027-07-28. It works on every revision that has it. To

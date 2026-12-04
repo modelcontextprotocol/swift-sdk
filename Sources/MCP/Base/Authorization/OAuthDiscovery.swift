@@ -16,6 +16,10 @@ import Foundation
 /// filtering or transformation logic.
 ///
 /// ``OAuthAuthorizer`` calls it from several tasks at once, so a conforming type is `Sendable`.
+///
+/// Scope tokens follow RFC 6749 §3.3.
+///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#scope-selection-strategy
 public protocol OAuthScopeSelecting: Sendable {
     /// Selects the scope set to request for a token.
     ///
@@ -46,7 +50,9 @@ public protocol OAuthScopeSelecting: Sendable {
 /// Default ``OAuthScopeSelecting`` implementation.
 ///
 /// Selects scopes in priority order: challenge scope > `scopes_supported` > `nil`.
-/// Serializes scopes sorted alphabetically to produce deterministic `scope` parameters.
+/// Serializes scopes sorted alphabetically to produce deterministic `scope` parameters (RFC 6749 §3.3).
+///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#scope-selection-strategy
 public struct DefaultOAuthScopeSelector: OAuthScopeSelecting {
     /// Creates the default scope selector.
     public init() {}
@@ -89,11 +95,15 @@ public struct DefaultOAuthScopeSelector: OAuthScopeSelecting {
 /// Builds discovery URLs and normalizes resource identifiers for OAuth metadata discovery.
 ///
 /// ``OAuthAuthorizer`` uses this protocol to construct the candidate URL list for both
-/// Protected Resource Metadata (RFC 9728) and Authorization Server Metadata (RFC 8414 / OIDC)
-/// discovery, and to normalize resource URIs for RFC 8707 audience binding.
+/// Protected Resource Metadata (RFC 9728 §3, §5) and Authorization Server Metadata
+/// (RFC 8414 §3 / OIDC) discovery, and to normalize resource URIs (RFC 3986 §6) for
+/// RFC 8707 audience binding.
 ///
 /// Override the default ``DefaultOAuthMetadataDiscovery`` to customise discovery URL
 /// construction or resource-matching logic.
+///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#authorization-server-discovery
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#canonical-server-uri
 public protocol OAuthMetadataDiscovering: Sendable {
     /// Returns candidate URLs for Protected Resource Metadata, ordered by priority.
     ///
@@ -174,7 +184,8 @@ public protocol OAuthMetadataDiscovering: Sendable {
 
 // MARK: - Default Metadata Discovery
 
-/// Default ``OAuthMetadataDiscovering`` implementation following RFC 9728 and RFC 8414.
+/// Default ``OAuthMetadataDiscovering`` implementation following RFC 9728 §3, §5, RFC 8414 §3,
+/// and RFC 3986 §6.
 ///
 /// - Builds `/.well-known/oauth-protected-resource` URLs with and without the endpoint path suffix.
 /// - Builds RFC 8414 and OIDC discovery URLs with path-inserted and path-appended variants.
@@ -182,6 +193,9 @@ public protocol OAuthMetadataDiscovering: Sendable {
 ///   default port, the query and a trailing slash; normalizes percent-encodings; rejects a
 ///   fragment (see ``OAuthMetadataDiscovering/canonicalResourceURI(from:)``).
 /// - Matches resources using scheme/host/port equality and path prefix rules.
+///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#authorization-server-discovery
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#canonical-server-uri
 public struct DefaultOAuthMetadataDiscovery: OAuthMetadataDiscovering {
     /// Creates the default metadata discovery.
     public init() {}

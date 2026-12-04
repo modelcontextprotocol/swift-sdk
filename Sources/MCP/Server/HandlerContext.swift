@@ -330,7 +330,7 @@ extension Server.HandlerContext {
     /// - Throws: ``MCPError/requestFinished`` after the handler returned; `CancellationError`
     ///   after the request was cancelled; ``MCPError/notConnected`` when the server is not
     ///   connected or the context was created without a server; or a transport error.
-    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/logging/
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/logging
     @available(
         *, deprecated,
         message: "Logging is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, log to stderr (stdio) or use OpenTelemetry."
@@ -355,7 +355,7 @@ extension Server.HandlerContext {
     /// - Throws: ``MCPError/requestFinished`` after the handler returned; `CancellationError`
     ///   after the request was cancelled; ``MCPError/notConnected`` when the server is not
     ///   connected or the context was created without a server; or an encoding or transport error.
-    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/logging/
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/logging
     @available(
         *, deprecated,
         message: "Logging is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, log to stderr (stdio) or use OpenTelemetry."

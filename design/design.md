@@ -2,7 +2,7 @@
 
 This document records the design of the `MCP` Swift package and the reasons behind it. It covers
 1.x, which adds the 2026-07-28 revision of the
-[Model Context Protocol](https://modelcontextprotocol.io) next to the `initialize`-based revisions
+[Model Context Protocol](https://modelcontextprotocol.io/docs/2026-07-28/getting-started/intro) next to the `initialize`-based revisions
 (2025-11-25 and earlier). The base of 1.0.0 is `main` at `234e412` (the 0.12 line).
 
 Feature notes go deeper on single topics:

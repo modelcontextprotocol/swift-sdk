@@ -4,7 +4,7 @@ import Foundation
 /// following the format YYYY-MM-DD, to indicate
 /// the last date backwards incompatible changes were made.
 ///
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25
 public enum Version {
     /// Protocol revision 2024-11-05.
     public static let v2024_11_05 = "2024-11-05"

@@ -7,9 +7,11 @@ import Foundation
 /// header fields without their values and leave out ``sentAuthorization``, so
 /// logging a challenge reveals no token.
 ///
-/// - SeeAlso: https://www.rfc-editor.org/rfc/rfc6750#section-3
-/// - SeeAlso: https://www.rfc-editor.org/rfc/rfc9449#section-7.1
+/// - SeeAlso: https://www.rfc-editor.org/rfc/rfc6750.html#section-3
+/// - SeeAlso: https://www.rfc-editor.org/rfc/rfc9449.html#section-7.1
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#error-handling
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#scope-challenge-handling
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#runtime-insufficient-scope-errors
 public struct HTTPAuthorizationChallenge: Hashable, Sendable {
     /// The HTTP status code, `401` or `403`.
     public let statusCode: Int
@@ -73,7 +75,7 @@ extension HTTPAuthorizationChallenge {
     ///
     /// - Complexity: O(*n*), where *n* is the length of the `WWW-Authenticate` header; the
     ///   header is parsed on each access.
-    /// - SeeAlso: https://www.rfc-editor.org/rfc/rfc6750#section-3
+    /// - SeeAlso: https://www.rfc-editor.org/rfc/rfc6750.html#section-3
     public var bearerChallenge: OAuthBearerChallenge? {
         WWWAuthenticateParser().parseChallenge(scheme: OAuthTokenType.bearer, from: headers)
     }
@@ -87,7 +89,7 @@ extension HTTPAuthorizationChallenge {
     ///
     /// - Complexity: O(*n*), where *n* is the length of the `WWW-Authenticate` header; the
     ///   header is parsed on each access.
-    /// - SeeAlso: https://www.rfc-editor.org/rfc/rfc9449#section-7.1
+    /// - SeeAlso: https://www.rfc-editor.org/rfc/rfc9449.html#section-7.1
     public var dpopChallenge: OAuthBearerChallenge? {
         WWWAuthenticateParser().parseChallenge(scheme: OAuthTokenType.dpop, from: headers)
     }

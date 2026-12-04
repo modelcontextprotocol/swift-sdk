@@ -2910,7 +2910,7 @@ public actor Client {
     ///           Use `addNotificationHandler(for: ProgressNotification.self)` to receive progress updates.
     /// - Returns: The result: `content`, `structuredContent`, `isError` and `meta`. `isError`
     ///   means the tool ran and failed; a protocol failure is thrown.
-    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools/#calling-tools
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools#calling-tools
     public func callTool(
         name: String,
         arguments: [String: Value]? = nil,
@@ -2983,7 +2983,8 @@ public actor Client {
     ///
     /// - Parameter handler: A closure that processes sampling requests and returns completions
     /// - Returns: Self for method chaining
-    /// - SeeAlso: https://modelcontextprotocol.io/docs/concepts/sampling#how-sampling-works
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/sampling
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/deprecated
     @available(*, deprecated, message: "Sampling is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, call the API of an LLM provider from the server.")
     @discardableResult
     public func withSamplingHandler(
@@ -3075,7 +3076,7 @@ public actor Client {
     /// - Parameter level: The minimum log level to receive
     /// - Throws: ``MCPError/notConnected`` if the client is not connected, or
     ///   ``MCPError/methodNotFound(_:)`` if the server doesn't support logging
-    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/logging/
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/logging
     @available(*, deprecated, message: "Logging is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, log to stderr (stdio) or use OpenTelemetry.")
     public func setLoggingLevel(_ level: LogLevel) async throws {
         try validateServerCapability(\.logging, "Logging")
@@ -3100,7 +3101,7 @@ public actor Client {
     /// - Returns: The completion response result containing suggested values and optional metadata
     /// - Throws: ``MCPError/notConnected`` if the client is not connected, or
     ///   ``MCPError/methodNotFound(_:)`` if the server doesn't support completions
-    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/completion/
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/completion
     public func complete(
         promptName: String,
         argumentName: String,
@@ -3146,7 +3147,7 @@ public actor Client {
     /// - Returns: The completion response result containing suggested values and optional metadata
     /// - Throws: ``MCPError/notConnected`` if the client is not connected, or
     ///   ``MCPError/methodNotFound(_:)`` if the server doesn't support completions
-    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/completion/
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/completion
     public func complete(
         resourceURI: String,
         argumentName: String,

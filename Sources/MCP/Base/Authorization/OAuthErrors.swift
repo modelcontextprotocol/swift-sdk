@@ -23,6 +23,11 @@ import Foundation
 ///     }
 /// }
 /// ```
+///
+/// Token endpoint error responses carry the OAuth `error` code in ``oauthError`` (RFC 6749 §5.2).
+///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#error-handling
+/// - SeeAlso: [RFC 6749 §5.2](https://www.rfc-editor.org/rfc/rfc6749.html#section-5.2)
 public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
     /// What failed.
     public struct Code: RawRepresentable, Hashable, Sendable, CustomStringConvertible,

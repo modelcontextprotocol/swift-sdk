@@ -8,7 +8,7 @@ import Foundation
 /// Override the default ``WWWAuthenticateParser`` to handle custom challenge formats.
 /// Conforming types are `Sendable`: ``OAuthAuthorizer`` calls them from several tasks at once.
 ///
-/// - SeeAlso: https://www.rfc-editor.org/rfc/rfc6750#section-3
+/// - SeeAlso: https://www.rfc-editor.org/rfc/rfc6750.html#section-3
 protocol WWWAuthenticateParsing: Sendable {
     /// Parses the `WWW-Authenticate` header from a response header dictionary.
     ///

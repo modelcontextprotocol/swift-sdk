@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Overview
 
 This is the official [Swift SDK](https://github.com/modelcontextprotocol/swift-sdk)
-for the [Model Context Protocol](https://modelcontextprotocol.io) (MCP). The package (`mcp-swift-sdk`)
+for the [Model Context Protocol](https://modelcontextprotocol.io/docs/2026-07-28/getting-started/intro) (MCP). The package (`mcp-swift-sdk`)
 exposes a single library product, `MCP`, implementing both client and server sides of the protocol
 against the [2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25) and 2026-07-28 MCP
 specifications. See `README.md`

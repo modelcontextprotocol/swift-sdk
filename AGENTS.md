@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Guidance for AI coding agents, and the humans driving them, working on the Swift SDK for the
-[Model Context Protocol](https://modelcontextprotocol.io). Read this file before changing code.
+[Model Context Protocol](https://modelcontextprotocol.io/docs/2026-07-28/getting-started/intro). Read this file before changing code.
 [CLAUDE.md](CLAUDE.md) has the architecture notes (protocol versions, stateless serving, the
 request lifecycle, the conformance ratchet).
 
@@ -213,7 +213,7 @@ public static var latest: String { fatalError() }
 
 ```swift
 /// To discover available tools, clients send a `tools/list` request.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools/#listing-tools
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools#listing-tools
 ```
 
 - Use spec field names as wire keys, including `_meta` as the `CodingKeys` raw value. Decode leniently: use `decodeIfPresent` with

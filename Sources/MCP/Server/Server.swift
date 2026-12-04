@@ -119,7 +119,7 @@ public actor Server {
     public struct Capabilities: Hashable, Codable, Sendable {
         /// The `resources` capability: the server serves resources.
         ///
-        /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#capabilities
+        /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources#capabilities
         public struct Resources: Hashable, Codable, Sendable {
             /// Whether the server declares support for resource subscriptions
             /// (`notifications/resources/updated`).
@@ -2722,7 +2722,7 @@ public actor Server {
     ///   - data: Arbitrary JSON-serializable data for the log message
     /// - Throws: ``MCPError/notConnected`` if the server is not started, or a
     ///   transport error.
-    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/logging/
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/logging
     @available(*, deprecated, message: "Logging is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, log to stderr (stdio) or use OpenTelemetry.")
     public func log(
         level: LogLevel,
@@ -2748,7 +2748,7 @@ public actor Server {
     ///   - data: Any codable data for the log message
     /// - Throws: ``MCPError/notConnected`` if the server is not started, or an
     ///   encoding or transport error.
-    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/logging/
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/logging
     @available(*, deprecated, message: "Logging is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, log to stderr (stdio) or use OpenTelemetry.")
     public func log<T: Codable>(
         level: LogLevel,

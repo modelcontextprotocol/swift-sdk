@@ -6,7 +6,7 @@ import Foundation
 /// such as files, database schemas, or application-specific information.
 /// Each resource is uniquely identified by a URI.
 ///
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources
 public struct Resource: Hashable, Codable, Sendable {
     /// The resource name
     public var name: String
@@ -105,7 +105,7 @@ public struct Resource: Hashable, Codable, Sendable {
     /// An embedded resource in a tool result, a prompt message, or a sampling tool result
     /// decodes the same way, so a malformed item fails decoding of the containing result.
     ///
-    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#resource-contents
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources#resource-contents
     public struct Content: Hashable, Codable, Sendable {
         /// The URI of the resource.
         public var uri: String
@@ -282,7 +282,7 @@ public struct Resource: Hashable, Codable, Sendable {
 // MARK: -
 
 /// To discover available resources, clients send a `resources/list` request.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#listing-resources
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources#listing-resources
 public enum ListResources: Method {
     public static let name: String = "resources/list"
 
@@ -366,7 +366,7 @@ public enum ListResources: Method {
 }
 
 /// To retrieve resource contents, clients send a `resources/read` request:
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#reading-resources
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources#reading-resources
 public enum ReadResource: Method {
     public static let name: String = "resources/read"
 
@@ -530,7 +530,7 @@ extension ReadResource.Result: InputRequiringResult {
 }
 
 /// To discover available resource templates, clients send a `resources/templates/list` request.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#resource-templates
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources#resource-templates
 public enum ListResourceTemplates: Method {
     public static let name: String = "resources/templates/list"
 
@@ -617,7 +617,7 @@ public enum ListResourceTemplates: Method {
 }
 
 /// When the list of available resources changes, servers that declared the listChanged capability SHOULD send a notification.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#list-changed-notification
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources#list-changed-notification
 public enum ResourceListChangedNotification: Notification {
     public static let name: String = "notifications/resources/list_changed"
 
@@ -625,7 +625,7 @@ public enum ResourceListChangedNotification: Notification {
 }
 
 /// Clients can subscribe to specific resources and receive notifications when they change.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#subscriptions
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources#subscriptions
 public enum SubscribeToResource: Method {
     public static let name: String = "resources/subscribe"
 
@@ -656,7 +656,7 @@ public enum SubscribeToResource: Method {
 public typealias ResourceSubscribe = SubscribeToResource
 
 /// Sent from the client to request cancellation of resources/updated notifications from the server. This should follow a previous resources/subscribe request.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#subscriptions
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources#subscriptions
 public enum UnsubscribeFromResource: Method {
     public static let name: String = "resources/unsubscribe"
 
@@ -687,7 +687,7 @@ public enum UnsubscribeFromResource: Method {
 public typealias ResourceUnsubscribe = UnsubscribeFromResource
 
 /// When a resource changes, servers that declared the updated capability SHOULD send a notification to subscribed clients.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#subscriptions
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources#subscriptions
 public enum ResourceUpdatedNotification: Notification {
     public static let name: String = "notifications/resources/updated"
 

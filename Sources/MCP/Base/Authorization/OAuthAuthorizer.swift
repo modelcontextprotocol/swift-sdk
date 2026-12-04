@@ -184,7 +184,7 @@ extension HTTPClientAuthorizer {
 /// 3. **Dynamic Client Registration** (RFC 7591) — registers the client if no credentials are
 ///    pre-configured and the AS advertises a registration endpoint.
 /// 4. **Token acquisition** — performs the configured grant flow (`authorization_code` with PKCE,
-///    or `client_credentials`), binding tokens to the resource indicator (RFC 8707).
+///    or `client_credentials`, RFC 6749), binding tokens to the resource indicator (RFC 8707).
 /// 5. **Token refresh** — attempts a `refresh_token` grant before a full re-authorization.
 /// 6. **Scope step-up** — handles `403 insufficient_scope` challenges by re-requesting with
 ///    the union of existing and required scopes.
@@ -211,6 +211,11 @@ extension HTTPClientAuthorizer {
 ///   kept per resource (see ``OAuthTokenStorage``), so one storage can serve
 ///   authorizers for several servers. One authorizer serves one MCP server: use
 ///   one per server, and the same one for every transport to that server.
+///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#authorization-flow-steps
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#token-handling
+/// - SeeAlso: [RFC 6749](https://www.rfc-editor.org/rfc/rfc6749.html)
+/// - SeeAlso: [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707.html)
 public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
 
     // MARK: - Mutable State

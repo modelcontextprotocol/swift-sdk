@@ -965,7 +965,7 @@ Handlers see the request headers, including `Authorization`, through `context.ht
 
 ## Security
 
-The MCP [security best practices](https://modelcontextprotocol.io/docs/tutorials/security/security_best_practices) name five attacks. This section says what the SDK does about each and what your application must do.
+The MCP [security best practices](https://modelcontextprotocol.io/docs/2026-07-28/tutorials/security/security_best_practices) name five attacks. This section says what the SDK does about each and what your application must do.
 
 ### Confused deputy
 

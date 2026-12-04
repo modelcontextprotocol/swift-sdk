@@ -13,6 +13,10 @@ import Synchronization
 /// authorization server with the ``OAuthConfiguration/GrantType/jwtBearer``
 /// grant. ``OAuthConfiguration/enterpriseManaged(authentication:authorizationServer:identityProvider:idTokenProvider:retryPolicy:additionalTokenRequestParameters:allowsDiscoveredAuthorizationServer:)``
 /// combines both steps.
+///
+/// - SeeAlso: https://modelcontextprotocol.io/extensions/auth/enterprise-managed-authorization
+/// - SeeAlso: [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693.html)
+/// - SeeAlso: [RFC 7523](https://www.rfc-editor.org/rfc/rfc7523.html)
 public enum OAuthTokenExchange {
     /// Token type identifiers (RFC 8693 §3, SEP-990).
     ///
@@ -332,6 +336,9 @@ extension OAuthConfiguration {
     ///   - additionalTokenRequestParameters: Extra form fields for the jwt-bearer request.
     ///   - allowsDiscoveredAuthorizationServer: With `authorizationServer: nil`, lets the
     ///     MCP server's metadata choose the authorization server. Off by default.
+    /// - SeeAlso: https://modelcontextprotocol.io/extensions/auth/enterprise-managed-authorization
+    /// - SeeAlso: [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693.html)
+    /// - SeeAlso: [RFC 7523](https://www.rfc-editor.org/rfc/rfc7523.html)
     public static func enterpriseManaged(
         authentication: TokenEndpointAuthentication,
         authorizationServer: URL?,

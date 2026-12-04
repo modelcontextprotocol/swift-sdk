@@ -18,10 +18,17 @@ import Crypto
 /// ``jwtBearer(assertionProvider:authentication:)``, or
 /// ``enterpriseManaged(authentication:authorizationServer:identityProvider:idTokenProvider:retryPolicy:additionalTokenRequestParameters:allowsDiscoveredAuthorizationServer:)``
 /// — then adjust any optional properties.
+///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#authorization-flow-steps
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#client-registration-approaches
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization#client-registration
 public struct OAuthConfiguration: Sendable {
-    /// The OAuth 2.1 grant type to use for token acquisition.
+    /// The OAuth 2.1 grant type to use for token acquisition (RFC 6749 §4.1, §4.4; RFC 7523).
     ///
     /// New grant types can appear in a minor release, so a `switch` needs a `default`.
+    ///
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#authorization-flow-steps
+    /// - SeeAlso: https://modelcontextprotocol.io/extensions/auth/oauth-client-credentials
     public struct GrantType: Hashable, Sendable, CustomStringConvertible {
         /// The `grant_type` value of the token request.
         public let rawValue: String
@@ -32,10 +39,10 @@ public struct OAuthConfiguration: Sendable {
 
         public var description: String { rawValue }
 
-        /// OAuth 2.1 authorization_code flow with PKCE.
+        /// OAuth 2.1 authorization_code flow with PKCE (RFC 6749 §4.1).
         public static let authorizationCode = GrantType(rawValue: OAuthGrantTypeValue.authorizationCode)
 
-        /// OAuth 2.1 client_credentials flow.
+        /// OAuth 2.1 client_credentials flow (RFC 6749 §4.4).
         public static let clientCredentials = GrantType(rawValue: OAuthGrantTypeValue.clientCredentials)
 
         /// RFC 7523 JWT bearer grant (`urn:ietf:params:oauth:grant-type:jwt-bearer`).
@@ -47,11 +54,16 @@ public struct OAuthConfiguration: Sendable {
         public static let jwtBearer = GrantType(rawValue: OAuthGrantTypeValue.jwtBearer)
     }
 
-    /// How the client authenticates to the OAuth token endpoint.
+    /// How the client authenticates to the OAuth token endpoint (RFC 6749 §2.3, RFC 7523 §2.2, §3).
     ///
     /// Create one with a static member, such as
     /// ``clientSecretBasic(clientID:clientSecret:)`` or ``dynamicRegistration``.
     /// New methods can appear in a minor release.
+    ///
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#client-registration-approaches
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization#client-registration
+    /// - SeeAlso: [RFC 6749 §2.3](https://www.rfc-editor.org/rfc/rfc6749.html#section-2.3)
+    /// - SeeAlso: [RFC 7523 §2.2](https://www.rfc-editor.org/rfc/rfc7523.html#section-2.2)
     public struct TokenEndpointAuthentication: Sendable, Equatable {
         enum Method: Sendable {
             case clientSecretBasic(clientSecret: String)
@@ -633,12 +645,13 @@ public struct OAuthConfiguration: Sendable {
 
     // MARK: - Grant Factories
 
-    /// The authorization code grant with PKCE: the user signs in through `delegate`.
+    /// The authorization code grant with PKCE (RFC 6749 §4.1): the user signs in through `delegate`.
     ///
     /// - Parameters:
     ///   - authentication: How the client authenticates to the token endpoint.
     ///   - redirectURI: Redirect URI registered for this client.
     ///   - delegate: Delegate that presents the authorization URL to the user and returns the callback URL.
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#authorization-flow-steps
     public static func authorizationCode(
         authentication: TokenEndpointAuthentication,
         redirectURI: URL,
@@ -652,9 +665,10 @@ public struct OAuthConfiguration: Sendable {
         )
     }
 
-    /// The client credentials grant, for a client acting on its own behalf.
+    /// The client credentials grant (RFC 6749 §4.4), for a client acting on its own behalf.
     ///
     /// - Parameter authentication: How the client authenticates to the token endpoint.
+    /// - SeeAlso: https://modelcontextprotocol.io/extensions/auth/oauth-client-credentials
     public static func clientCredentials(
         authentication: TokenEndpointAuthentication
     ) -> Self {
@@ -734,6 +748,8 @@ public struct OAuthConfiguration: Sendable {
 }
 
 /// Delegate that handles user-facing authorization steps for the authorization_code flow.
+///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#authorization-flow-steps
 public protocol OAuthAuthorizationDelegate: Sendable {
     /// Presents the authorization URL to the user and returns the redirect URL containing
     /// the authorization code.

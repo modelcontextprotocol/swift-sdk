@@ -9,8 +9,8 @@ struct HTTPAuthenticationChallengeError: Error {
     let headers: [String: String]
 }
 
-/// Parsed representation of a `WWW-Authenticate` challenge (`Bearer`, or
-/// `DPoP` per RFC 9449 §7.1).
+/// Parsed representation of a `WWW-Authenticate` challenge (`Bearer` per RFC 6750 §3,
+/// `DPoP` per RFC 9449 §7.1, syntax per RFC 9110 §11.6.1).
 ///
 /// Servers return this challenge in `401 Unauthorized` and `403 Forbidden` responses
 /// to indicate that a token is required or that the presented token lacks
@@ -18,6 +18,11 @@ struct HTTPAuthenticationChallengeError: Error {
 ///
 /// ``HTTPAuthorizationChallenge/bearerChallenge`` and ``HTTPAuthorizationChallenge/dpopChallenge``
 /// produce instances of this type.
+///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#scope-challenge-handling
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#runtime-insufficient-scope-errors
+/// - SeeAlso: [RFC 6750 §3](https://www.rfc-editor.org/rfc/rfc6750.html#section-3)
+/// - SeeAlso: [RFC 9110 §11.6.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-11.6.1)
 public struct OAuthBearerChallenge: Sendable {
     /// Raw key-value parameters extracted from the `Bearer` challenge.
     public let parameters: [String: String]
@@ -176,10 +181,13 @@ struct OAuthTokenErrorResponse: Decodable {
     let error: String
 }
 
-/// An OAuth 2.1 access token and its associated metadata.
+/// An OAuth 2.1 access token and its associated metadata (RFC 6749 §5.1, RFC 8707 §2).
 ///
 /// Stored by ``OAuthTokenStorage`` and produced by ``OAuthAuthorizer`` after a successful
 /// token request. Use ``isExpired(at:skew:)`` to check validity before use.
+///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#token-handling
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#resource-parameter-implementation
 public struct OAuthAccessToken: Hashable, Codable, Sendable {
     /// An OAuth `token_type` value, such as `Bearer` or `DPoP` (RFC 6749 §5.1, RFC 9449 §5).
     ///
@@ -319,6 +327,8 @@ extension OAuthAccessToken {
 /// The validator uses this to enforce expiry and audience checks before allowing a request through.
 /// Produce an instance in your ``BearerTokenValidator/TokenVerifier`` closure after verifying
 /// the token's signature and extracting its claims.
+///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#token-handling
 public struct BearerTokenInfo: Sendable, Equatable {
     /// Audience values from the token (`aud` JWT claim or introspection response).
     ///
@@ -370,7 +380,8 @@ struct OAuthClientRegistrationResponse: Decodable {
 /// Pair with ``ProtectedResourceMetadataResponder`` to automatically serve this
 /// document in the server's validation pipeline.
 ///
-/// - SeeAlso: https://www.rfc-editor.org/rfc/rfc9728#section-2
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#authorization-server-discovery
+/// - SeeAlso: https://www.rfc-editor.org/rfc/rfc9728.html#section-2
 public struct OAuthProtectedResourceMetadata: Codable, Hashable, Sendable {
     /// The canonical resource identifier (`resource`, RFC 8707).
     public var resource: String

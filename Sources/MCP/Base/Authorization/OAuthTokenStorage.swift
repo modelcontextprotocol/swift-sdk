@@ -61,6 +61,7 @@ import Synchronization
 ///
 /// The default ``InMemoryOAuthTokenStorage`` loses its tokens when the process exits.
 ///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#token-handling
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#resource-parameter-implementation
 public protocol OAuthTokenStorage: Sendable {
     /// Returns the token stored for `resource`, or `nil` when there is none.
@@ -91,6 +92,8 @@ public protocol OAuthTokenStorage: Sendable {
 ///
 /// The tokens are lost when the process exits. Its methods are synchronous and
 /// never throw; they can be called from several tasks at once.
+///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#token-handling
 public final class InMemoryOAuthTokenStorage: OAuthTokenStorage {
     private let tokens = Mutex<[URL: OAuthAccessToken]>([:])
 

@@ -3,7 +3,7 @@ import Foundation
 /// The Model Context Protocol (MCP) provides a standardized way for servers to offer
 /// autocompletion suggestions for the arguments of prompts and resource templates.
 ///
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/completion/
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/completion
 
 // MARK: - Reference Types
 
@@ -90,7 +90,7 @@ public enum CompletionReference: Hashable, Codable, Sendable {
 // MARK: - Completion Request
 
 /// To get completion suggestions, clients send a `completion/complete` request.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/completion/
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/completion
 public enum Complete: Method {
     public static let name = "completion/complete"
 

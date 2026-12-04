@@ -3,7 +3,9 @@ import Foundation
 /// How ``HTTPClientTransport`` answers an authorization challenge: the result of
 /// ``HTTPClientAuthorizer/handleChallenge(_:session:)``.
 ///
-/// - SeeAlso: https://www.rfc-editor.org/rfc/rfc9449#section-9
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#step-up-authorization-flow
+/// - SeeAlso: https://www.rfc-editor.org/rfc/rfc9449.html#section-8
+/// - SeeAlso: https://www.rfc-editor.org/rfc/rfc9449.html#section-9
 public struct HTTPChallengeResult: Hashable, Sendable {
     /// Whether to send the challenged request again, with the authorizer's new headers.
     public var shouldRetry: Bool

@@ -13,14 +13,17 @@ import Synchronization
 /// `SecureEnclave.P256.Signing.PrivateKey`. Conform another type to sign with
 /// a key held elsewhere, such as a hardware security module.
 ///
-/// Used by ``OAuthConfiguration/DPoP`` to sign DPoP proofs (RFC 9449) and by
+/// Used by ``OAuthConfiguration/DPoP`` to sign DPoP proofs (RFC 9449 §4, §5, §8) and by
 /// ``OAuthConfiguration/TokenEndpointAuthentication/privateKeyJWT(clientID:privateKey:lifetime:)``
-/// to sign `private_key_jwt` client assertions (RFC 7523).
+/// to sign `private_key_jwt` client assertions (RFC 7523 §3).
 ///
 /// With DPoP enabled, the SDK signs once for every MCP request and every token
 /// request, and the request waits for the signature. A key behind a network call
 /// delays every request; prefer one that signs locally, such as one in the Secure
 /// Enclave.
+///
+/// - SeeAlso: [RFC 9449 §4](https://www.rfc-editor.org/rfc/rfc9449.html#section-4)
+/// - SeeAlso: [RFC 7523 §3](https://www.rfc-editor.org/rfc/rfc7523.html#section-3)
 public protocol OAuthSigningKey: Sendable {
     /// The public key, published in each DPoP proof's `jwk` header.
     var publicKey: P256.Signing.PublicKey { get }
@@ -42,7 +45,7 @@ extension P256.Signing.PrivateKey: OAuthSigningKey {}
 #endif
 
 extension OAuthConfiguration {
-    /// Sender-constrained access tokens with DPoP (RFC 9449, SEP-1932).
+    /// Sender-constrained access tokens with DPoP (RFC 9449 §4, §5, §8; SEP-1932).
     ///
     /// With DPoP set, ``OAuthAuthorizer`` signs a proof with the key for
     /// every token request and every MCP request. The authorization server
@@ -53,6 +56,10 @@ extension OAuthConfiguration {
     /// Only ES256 is supported. Tokens are bound to the key: a token in
     /// ``OAuthTokenStorage`` bound to another key is discarded, so persist the key
     /// together with the tokens.
+    ///
+    /// - SeeAlso: [RFC 9449 §4](https://www.rfc-editor.org/rfc/rfc9449.html#section-4)
+    /// - SeeAlso: [RFC 9449 §5](https://www.rfc-editor.org/rfc/rfc9449.html#section-5)
+    /// - SeeAlso: [RFC 9449 §8](https://www.rfc-editor.org/rfc/rfc9449.html#section-8)
     public struct DPoP: Sendable {
         let key: any OAuthSigningKey
 

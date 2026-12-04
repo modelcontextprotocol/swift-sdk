@@ -7,7 +7,7 @@ import Foundation
 /// Each tool is uniquely identified by a name and includes metadata
 /// describing its schema.
 ///
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools/
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools
 public struct Tool: Hashable, Codable, Sendable {
     /// The tool name
     public var name: String
@@ -302,7 +302,7 @@ struct ToolNameWarnings: Sendable {
 // MARK: -
 
 /// To discover available tools, clients send a `tools/list` request.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools/#listing-tools
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools#listing-tools
 public enum ListTools: Method {
     public static let name = "tools/list"
 
@@ -386,7 +386,7 @@ public enum ListTools: Method {
 }
 
 /// To call a tool, clients send a `tools/call` request.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools/#calling-tools
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools#calling-tools
 public enum CallTool: Method {
     public static let name = "tools/call"
 

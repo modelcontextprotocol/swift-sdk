@@ -10,7 +10,7 @@ import Foundation
 /// or neither of `text` and `blob` throws `DecodingError.dataCorrupted` and fails decoding of
 /// the containing result.
 ///
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools/#tool-result
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools#tool-result
 public enum ContentBlock: Hashable, Sendable {
     /// Text content.
     case text(_ text: String, annotations: Annotations? = nil, meta: Metadata? = nil)
