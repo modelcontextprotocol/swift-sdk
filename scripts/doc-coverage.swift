@@ -48,10 +48,10 @@ let publicDeclaredName = try NSRegularExpression(
 let protocolDeclaredName = try NSRegularExpression(
     pattern: #"^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:static|nonisolated|mutating|optional)\s+)*(?:func|var|let|associatedtype|typealias)\s+(`?[A-Za-z_]\w*`?)"#)
 /// Matches an argument label starting with `_` followed by a word character
-/// inside a parameter list: `(_meta:`, `, _meta:`, `(_meta x:`, `, _meta x:`.
+/// at the start of a single split parameter: `_meta:`, `_meta x:`.
 /// A bare `_` followed by space (`_ x: Int`) does NOT match.
 let underscoredLabel = try NSRegularExpression(
-    pattern: #"(?:^|,)\s*(_[A-Za-z0-9_]+)(?:\s+[A-Za-z_]\w*)?\s*:"#)
+    pattern: #"^\s*(_[A-Za-z0-9_]+)(?:\s+[A-Za-z_]\w*)?\s*:"#)
 /// String literals, raw (`#"…"#`) or not, so that braces and tokens in them are ignored.
 let stringLiteral = try NSRegularExpression(pattern: ##"#"(?:[^"]|"(?!#))*"#|"(?:[^"\\]|\\.)*""##)
 
@@ -134,32 +134,55 @@ func isUnavailable(_ index: Int, in lines: [String]) -> Bool {
 /// Joins the declaration starting at `index` across continuation lines until
 /// its top-level parameter list `(...)` closes (if it has one).
 func joinedSignature(startingAt index: Int, in lines: [String]) -> String {
+    let first = code(lines[index])
+    let hasCallable =
+        first.range(
+            of: #"\b(?:func\s+[^(\s<]+|init[?!]?|subscript)(?=[\s<(]|$)"#,
+            options: .regularExpression) != nil
+    if !hasCallable {
+        return first
+    }
     var parts: [String] = []
-    var depth = 0
+    var parenDepth = 0
+    var angleDepth = 0
     var seenOpenParen = false
     for i in index..<min(lines.count, index + 40) {
         let piece = code(lines[i])
         parts.append(piece)
-        for ch in piece {
+        let scanSlice: Substring
+        if i == index,
+            let kwRange = piece.range(
+                of: #"\b(?:func\s+[^(\s<]+|init[?!]?|subscript)(?=[\s<(]|$)"#,
+                options: .regularExpression)
+        {
+            scanSlice = piece[kwRange.upperBound...]
+        } else {
+            scanSlice = piece[...]
+        }
+        var previous: Character? = nil
+        for ch in scanSlice {
             if ch == "(" {
-                depth += 1
-                seenOpenParen = true
+                parenDepth += 1
+                if angleDepth == 0 {
+                    seenOpenParen = true
+                }
             } else if ch == ")" {
-                depth -= 1
-            } else if ch == "{" && depth == 0 {
+                parenDepth = max(0, parenDepth - 1)
+            } else if ch == "<" && parenDepth == 0 {
+                angleDepth += 1
+            } else if ch == ">" && previous != "-" && parenDepth == 0 && angleDepth > 0 {
+                angleDepth -= 1
+            } else if ch == "{" && parenDepth == 0 && angleDepth == 0 {
                 return parts.joined(separator: " ")
             }
+            previous = ch
         }
-        if seenOpenParen && depth <= 0 {
+        if seenOpenParen && parenDepth == 0 && angleDepth == 0 {
             break
         }
-        if !seenOpenParen {
-            // Stop if no parameter list opens on the declaration line or the next line.
+        if !seenOpenParen && angleDepth == 0 {
             let trimmed = piece.trimmingCharacters(in: .whitespaces)
-            if !trimmed.hasSuffix(",") && !trimmed.hasSuffix(">") && i > index {
-                break
-            }
-            if !trimmed.contains("func ") && !trimmed.contains("init") && !trimmed.contains("subscript") {
+            if i > index && !trimmed.hasSuffix(",") && !trimmed.hasSuffix(">") {
                 break
             }
         }
@@ -168,13 +191,40 @@ func joinedSignature(startingAt index: Int, in lines: [String]) -> String {
 }
 
 /// Extracts the text inside the first balanced `(...)` after the declaration
-/// keyword (`func`, `init`, `subscript`), ignoring `@attribute(...)` and `private(set)`.
+/// keyword (`func`, `init`, `subscript`), ignoring `@attribute(...)`, `private(set)`,
+/// and arbitrarily nested generic `<...>` clauses.
 func parameterListText(in signature: String) -> String? {
     guard let kwRange = signature.range(
-        of: #"\b(func\s+[^(\s<]+(?:\s*<[^>]*>)?|init[?!]?(?:\s*<[^>]*>)?|subscript(?:\s*<[^>]*>)?)\s*\("#,
+        of: #"\b(?:func\s+[^(\s<]+|init[?!]?|subscript)(?=[\s<(])"#,
         options: .regularExpression)
     else { return nil }
     var i = kwRange.upperBound
+    while i < signature.endIndex && signature[i].isWhitespace {
+        i = signature.index(after: i)
+    }
+    if i < signature.endIndex && signature[i] == "<" {
+        var angleDepth = 0
+        var previous: Character? = nil
+        while i < signature.endIndex {
+            let ch = signature[i]
+            if ch == "<" {
+                angleDepth += 1
+            } else if ch == ">" && previous != "-" {
+                angleDepth -= 1
+                if angleDepth == 0 {
+                    i = signature.index(after: i)
+                    break
+                }
+            }
+            previous = ch
+            i = signature.index(after: i)
+        }
+        while i < signature.endIndex && signature[i].isWhitespace {
+            i = signature.index(after: i)
+        }
+    }
+    guard i < signature.endIndex && signature[i] == "(" else { return nil }
+    i = signature.index(after: i)
     var depth = 1
     let start = i
     while i < signature.endIndex && depth > 0 {
@@ -196,15 +246,20 @@ func hasUnderscoredLabel(in paramList: String) -> Bool {
     var depth = 0
     var current = ""
     var items: [String] = []
+    var previous: Character? = nil
     for ch in paramList {
-        if ch == "(" || ch == "[" || ch == "<" { depth += 1 }
-        else if ch == ")" || ch == "]" || ch == ">" { depth -= 1 }
+        if ch == "(" || ch == "[" || ch == "<" {
+            depth += 1
+        } else if ch == ")" || ch == "]" || (ch == ">" && previous != "-") {
+            depth = max(0, depth - 1)
+        }
         if ch == "," && depth == 0 {
             items.append(current)
             current = ""
         } else {
             current.append(ch)
         }
+        previous = ch
     }
     if !current.trimmingCharacters(in: .whitespaces).isEmpty {
         items.append(current)
@@ -448,6 +503,117 @@ func runSelfTest() -> Bool {
                     /// Creates a choice.
                     @_disfavoredOverload
                     public init(value: Int) {}
+                }
+                """,
+            expected: []
+        ),
+        Fixture(
+            name: "function-type arrow does not hide following underscored label",
+            source: """
+                /// A runner.
+                public struct Runner {
+                    /// Runs a callback.
+                    public func run(cb: @Sendable (Int) -> Void, _meta: String? = nil) {}
+                }
+                """,
+            expected: [
+                "fixture.swift:4: public name or label starts with \"_\": public func run(cb: @Sendable (Int) -> Void, _meta: String? = nil) {}"
+            ]
+        ),
+        Fixture(
+            name: "nested tuple and dictionary defaults do not false-positive",
+            source: """
+                /// A helper.
+                public struct Helper {
+                    /// Accepts a dictionary and tuple.
+                    public func f(d: [String: Int] = [k1: 1, _k2: 2], t: (a: Int, _b: Int)) {}
+                }
+                """,
+            expected: []
+        ),
+        Fixture(
+            name: "nested generic clause does not hide underscored label",
+            source: """
+                /// A helper.
+                public struct Helper {
+                    /// Consumes a sequence.
+                    public func f<T: Sequence<Int>>(_meta: T) {}
+                }
+                """,
+            expected: [
+                "fixture.swift:4: public name or label starts with \"_\": public func f<T: Sequence<Int>>(_meta: T) {}"
+            ]
+        ),
+        Fixture(
+            name: "multiline generic clause does not hide underscored label",
+            source: """
+                /// A helper.
+                public struct Helper {
+                    /// Consumes a value.
+                    public func f<
+                        T: Sendable
+                    >(_meta: T) {}
+                }
+                """,
+            expected: [
+                "fixture.swift:4: public name or label starts with \"_\": public func f<"
+            ]
+        ),
+        Fixture(
+            name: "failable and implicitly unwrapped initializers check underscored labels",
+            source: """
+                /// A box.
+                public struct Box {
+                    /// Creates a box.
+                    public init?(_meta: Int) { nil }
+                    /// Creates an unwrapped box.
+                    public init!(_meta: String) { nil }
+                    /// Creates a generic box.
+                    public init?<T>(_meta: T) { nil }
+                }
+                """,
+            expected: [
+                "fixture.swift:4: public name or label starts with \"_\": public init?(_meta: Int) { nil }",
+                "fixture.swift:6: public name or label starts with \"_\": public init!(_meta: String) { nil }",
+                "fixture.swift:8: public name or label starts with \"_\": public init?<T>(_meta: T) { nil }",
+            ]
+        ),
+        Fixture(
+            name: "backtick-escaped function name checks underscored labels",
+            source: """
+                /// A helper.
+                public struct Helper {
+                    /// Returns the default.
+                    public func `default`(_meta: Int) {}
+                }
+                """,
+            expected: [
+                "fixture.swift:4: public name or label starts with \"_\": public func `default`(_meta: Int) {}"
+            ]
+        ),
+        Fixture(
+            name: "inline attribute parens before multiline generic do not truncate signature",
+            source: """
+                /// A helper.
+                public struct Helper {
+                    /// Consumes a value.
+                    @available(*, deprecated) public func f<
+                        T: Sendable
+                    >(_meta: T) {}
+                }
+                """,
+            expected: [
+                "fixture.swift:4: public name or label starts with \"_\": @available(*, deprecated) public func f<"
+            ]
+        ),
+        Fixture(
+            name: "property name containing init does not swallow following private init",
+            source: """
+                /// A helper.
+                public struct Helper {
+                    /// Initial value.
+                    public var initialValue: Int
+                    private init(_secret: Int) { self.initialValue = _secret }
                 }
                 """,
             expected: []
