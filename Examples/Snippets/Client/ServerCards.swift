@@ -20,7 +20,7 @@ func connectionURL(from card: ServerCard, tenant: String) throws -> URL? {
 
 /// What the live server contradicts in the card. The live values win.
 func checkCard(_ card: ServerCard, with client: Client) async throws -> [ServerCard.Mismatch] {
-    let live = try await client.send(DiscoverServer.request(.init())).value
+    let live = try await client.discoverServer()
     return card.mismatches(with: live)
 }
 // endsnippet

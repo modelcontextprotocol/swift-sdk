@@ -144,6 +144,7 @@ specification (SEP-2577) and remain supported on revisions that include them.
 - ``InMemoryTaskStore``
 - ``TaskContext``
 - ``TaskHandle``
+- ``Client/ToolCallSubmission``
 - ``TaskSnapshot``
 - ``TaskRecord``
 - ``TaskStatus``

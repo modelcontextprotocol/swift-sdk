@@ -46,7 +46,7 @@ func deployManually(transport: any Transport) async throws -> CallTool.Result {
     try await client.connect(transport: transport)
 
     var params = CallTool.Parameters(name: "deploy", arguments: ["env": "prod"])
-    var result = try await client.send(CallTool.request(params)).value
+    var result = try await client.perform(CallTool.request(params))
     var rounds = 0
     while let requirement = result.inputRequirement {
         rounds += 1
@@ -74,7 +74,7 @@ func deployManually(transport: any Transport) async throws -> CallTool.Result {
             name: params.name, arguments: params.arguments,
             inputResponses: responses.isEmpty ? nil : responses,
             requestState: requestState)
-        result = try await client.send(CallTool.request(params)).value
+        result = try await client.perform(CallTool.request(params))
     }
     // endsnippet
     return result

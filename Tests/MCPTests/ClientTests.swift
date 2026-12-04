@@ -1457,3 +1457,211 @@ struct ClientConnectionStateTests {
         await client.disconnect()
     }
 }
+
+@Suite("Client direct request conveniences")
+struct ClientDirectRequestConvenienceTests {
+    private actor MetaRecorder {
+        var metas: [Metadata?] = []
+        func record(_ meta: Metadata?) { metas.append(meta) }
+    }
+
+    private actor Gate {
+        private var started = false
+        private var cancelled = false
+        private var startWaiters: [CheckedContinuation<Void, Never>] = []
+        private var cancelWaiters: [CheckedContinuation<Void, Never>] = []
+
+        func markStarted() {
+            started = true
+            let waiters = startWaiters
+            startWaiters.removeAll()
+            waiters.forEach { $0.resume() }
+        }
+
+        func markCancelled() {
+            cancelled = true
+            let waiters = cancelWaiters
+            cancelWaiters.removeAll()
+            waiters.forEach { $0.resume() }
+        }
+
+        func waitUntilStarted() async {
+            if started { return }
+            await withCheckedContinuation { startWaiters.append($0) }
+        }
+
+        func waitUntilCancelled() async -> Bool {
+            if cancelled { return true }
+            return await withTaskGroup(of: Bool.self) { group in
+                group.addTask {
+                    await withCheckedContinuation { continuation in
+                        Task { await self.addCancelWaiter(continuation) }
+                    }
+                    return true
+                }
+                group.addTask {
+                    try? await Task.sleep(for: .seconds(5))
+                    return false
+                }
+                let result = await group.next() ?? false
+                group.cancelAll()
+                return result
+            }
+        }
+
+        private func addCancelWaiter(_ continuation: CheckedContinuation<Void, Never>) {
+            if cancelled {
+                continuation.resume()
+            } else {
+                cancelWaiters.append(continuation)
+            }
+        }
+    }
+
+    @Test("discoverServer returns live server metadata and forwards request meta")
+    func discoverServerReturnsLiveResult() async throws {
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let recorder = MetaRecorder()
+        let server = Server(
+            name: "discover-test",
+            version: "2.3.4",
+            instructions: "Use wisely.",
+            capabilities: [.tools]
+        )
+        await server.setHandler(for: DiscoverServer.self) { _, context in
+            await recorder.record(context.meta)
+            return DiscoverServer.Result(
+                supportedVersions: Version.stateless + Version.handshake,
+                capabilities: [.tools],
+                instructions: "Use wisely."
+            )
+        }
+        try await server.start(transport: serverTransport)
+        defer { Task { await server.stop() } }
+
+        let client = Client(name: "c", version: "1.0.0")
+        _ = try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect() } }
+
+        let live = try await client.discoverServer(meta: ["com.example/trace": "abc-123"])
+        #expect(live.supportedVersions == Version.stateless + Version.handshake)
+        #expect(live.capabilities.tools != nil)
+        #expect(live.instructions == "Use wisely.")
+        let lastMeta = await recorder.metas.last ?? nil
+        #expect(lastMeta?["com.example/trace"] == "abc-123")
+    }
+
+    @Test("perform awaits a raw request directly and cancels in-flight work on task cancellation")
+    func performAwaitsAndCancels() async throws {
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let gate = Gate()
+        let server = Server(name: "perform-test", version: "1.0.0", capabilities: [.tools])
+        await server.setHandler(for: CallTool.self) { params, _ in
+            if params.name == "wait" {
+                await gate.markStarted()
+                do {
+                    try await Task.sleep(for: .seconds(30))
+                } catch {
+                    await gate.markCancelled()
+                    throw error
+                }
+            }
+            return .text("echo:\(params.arguments?["v"]?.stringValue ?? "")")
+        }
+        try await server.start(transport: serverTransport)
+        defer { Task { await server.stop() } }
+
+        let client = Client(name: "c", version: "1.0.0")
+        _ = try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect() } }
+
+        let result = try await client.perform(
+            CallTool.request(.init(name: "echo", arguments: ["v": "hello"]))
+        )
+        #expect(result.content.compactMap(\.textValue) == ["echo:hello"])
+        #expect(!result.isError)
+
+        let inFlight = Task {
+            try await client.perform(CallTool.request(.init(name: "wait")))
+        }
+        await gate.waitUntilStarted()
+        inFlight.cancel()
+        await #expect(throws: CancellationError.self) {
+            _ = try await inFlight.value
+        }
+        #expect(await gate.waitUntilCancelled())
+    }
+
+    @Test("submitToolCall distinguishes inline completion from server-created tasks")
+    func submitToolCallInlineAndTask() async throws {
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let server = Server(name: "submit-test", version: "1.0.0", capabilities: [.tools])
+        await server.serveTasks()
+        await server.setHandler(for: ListTools.self) { _, _ in
+            [
+                Tool(name: "quick", description: "Inline", inputSchema: ["type": "object"]),
+                Tool(
+                    name: "slow",
+                    description: "Task",
+                    inputSchema: ["type": "object"],
+                    execution: .taskRequired
+                ),
+            ]
+        }
+        await server.setHandler(for: CallTool.self) { params, context in
+            if params.name == "slow" {
+                return try await context.runAsTask { _ in
+                    .text("task-done")
+                }
+            }
+            return .text("inline-done")
+        }
+        try await server.start(transport: serverTransport)
+        defer { Task { await server.stop() } }
+
+        let client = Client(
+            name: "c",
+            version: "1.0.0",
+            configuration: [.tasks]
+        )
+        _ = try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect() } }
+
+        // Inline tool returns .completed and resolves via submission.result()
+        let inlineSubmission = try await client.submitToolCall(name: "quick")
+        guard case .completed(let inlineResult) = inlineSubmission else {
+            Issue.record("Expected .completed for inline tool")
+            return
+        }
+        #expect(inlineResult.content.compactMap(\.textValue) == ["inline-done"])
+        #expect(!inlineResult.isError)
+        #expect(try await inlineSubmission.result() == inlineResult)
+
+        // Task-backed tool returns .task(handle) without blocking until completion
+        let taskSubmission = try await client.submitToolCall(name: "slow")
+        guard case .task(let handle) = taskSubmission else {
+            Issue.record("Expected .task for task-backed tool")
+            return
+        }
+        #expect(!handle.id.isEmpty)
+        let taskResult = try await taskSubmission.result()
+        #expect(taskResult.content.compactMap(\.textValue) == ["task-done"])
+        #expect(!taskResult.isError)
+    }
+
+    @Test("submitToolCall enforces tools capability in strict mode")
+    func submitToolCallStrictCapabilityCheck() async throws {
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let server = Server(name: "no-tools", version: "1.0.0")
+        try await server.start(transport: serverTransport)
+        defer { Task { await server.stop() } }
+
+        let client = Client(name: "c", version: "1.0.0", configuration: [.strict])
+        _ = try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect() } }
+
+        await #expect(throws: MCPError.self) {
+            _ = try await client.submitToolCall(name: "anything")
+        }
+    }
+}

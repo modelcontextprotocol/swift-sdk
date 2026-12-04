@@ -95,6 +95,32 @@ public struct TaskHandle: Sendable {
 }
 
 extension Client {
+    /// The server's initial response to ``Client/submitToolCall(name:arguments:meta:)``.
+    ///
+    /// Frozen: no case is added in 1.x (a submitted tool call either completes
+    /// inline or creates a server task).
+    public enum ToolCallSubmission: Sendable {
+        /// The server ran the tool inline and returned its final result.
+        case completed(CallTool.Result)
+        /// The server started a task for the tool call; inspect, cancel, or
+        /// await its result through the handle.
+        case task(TaskHandle)
+
+        /// Returns the inline result, or follows the task to completion and
+        /// returns its result.
+        ///
+        /// - Returns: The final tool call result.
+        /// - Throws: ``TaskCancelledError``, ``ResultDecodingError``,
+        ///   ``MCPError``, or a transport error if the task fails or is
+        ///   cancelled.
+        public func result() async throws -> CallTool.Result {
+            switch self {
+            case .completed(let result): return result
+            case .task(let task): return try await task.result()
+            }
+        }
+    }
+
     /// Creates a handle for the task described by `snapshot`, such as the
     /// `task` of a `tools/call` result.
     ///

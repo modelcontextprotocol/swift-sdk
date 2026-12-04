@@ -301,8 +301,10 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   headers, cache hints, `extensions`, error codes -32020 to -32022.
 - `RequestHandle.progress` (`AsyncSequence` of progress updates) and `RequestHandle.cancel(reason:)`;
   `NotificationHandlerRegistration.remove()`.
-- `Client.connectionInfo`, `Client.isConnected`, `Client.waitUntilDisconnected()`, and
-  `Client.HandlerContext` (with `Origin`).
+- `Client.connectionInfo`, `Client.isConnected`, `Client.waitUntilDisconnected()`,
+  `Client.HandlerContext` (with `Origin`), `Client.discoverServer(meta:)`,
+  `Client.submitToolCall(name:arguments:meta:)` (returning frozen `Client.ToolCallSubmission`),
+  and `Client.perform(_:)`.
 - Local lifecycle `MCPError` cases (`notConnected`, `alreadyConnected`, `requestFinished`) and
   `MCPError.Code: Comparable`.
 - `HTTPServerTransport` protocol, `HTTPResponse` struct with frozen `Body`, `Tool.HeaderParameter`

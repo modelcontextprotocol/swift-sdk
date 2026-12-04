@@ -301,7 +301,7 @@ The same handlers answer both eras. At 2025-11-25 an SDK server sends the input 
 
 | Field | Default | Effect |
 |---|---|---|
-| `isEnabled` | `true` | When `false`, `send(_:)` returns input-required results, and `callTool`, `getPrompt` and `readResource` throw `invalidRequest("<method> requires input; enable Configuration.multiRoundTrip or use send(_:)")`. |
+| `isEnabled` | `true` | When `false`, `perform(_:)` and `send(_:)` return input-required results, and `callTool`, `getPrompt` and `readResource` throw `invalidRequest("<method> requires input; enable Configuration.multiRoundTrip or use send(_:)")`. |
 | `maximumRounds` | `10` | The most retries before `internalError("<method>: the server asked for input more than <n> times")`. |
 | `maximumInputRequests` | `16` | The most input requests in one result; more fail the call with `internalError("<method>: the server asked for <n> inputs at once, more than <max>")` before any handler runs. |
 
@@ -349,7 +349,7 @@ When a handler throws, or the Swift task that calls `callTool` is cancelled, the
 
 ### Following a task
 
-`startToolCall` returns the result that creates the task as is; `client.taskHandle(for:)` gives a `TaskHandle` to follow it, and `client.taskHandle(id:)` one for a task known by its id, for example after a restart:
+`submitToolCall(name:arguments:meta:)` returns `.completed(result)` when the server runs the call inline or `.task(handle)` when it creates a task. `startToolCall` returns the raw `RequestHandle`, and `client.taskHandle(id:)` reconnects to a task known by its id, for example after a restart:
 
 %include Examples/Snippets/Client/Tasks.swift client-task-handle
 
@@ -483,7 +483,7 @@ At 2026-07-28 log notifications belong to the request that caused them. Set `log
 
 ### Cancellation
 
-`send(_:)` and `startToolCall(name:arguments:meta:)` return a `RequestHandle` with `id`, `progress`, `cancel(reason:)`, and the result (`value`). `handle.cancel(reason:)` or `cancelRequest(_:reason:)` cancels the request:
+`perform(_:)` sends a request and awaits its response directly. `send(_:)` and `startToolCall(name:arguments:meta:)` return a `RequestHandle` with `id`, `progress`, `cancel(reason:)`, and the result (`value`). `handle.cancel(reason:)` or `cancelRequest(_:reason:)` cancels the request:
 
 %include Examples/Snippets/Client/Notifications.swift cancel
 

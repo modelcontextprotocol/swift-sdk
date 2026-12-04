@@ -587,7 +587,7 @@ let content = try await client.callTool(name: "deploy", arguments: ["env": "prod
 
 | Field | Default | Effect |
 |---|---|---|
-| `isEnabled` | `true` | When `false`, `send(_:)` returns input-required results, and `callTool`, `getPrompt` and `readResource` throw `invalidRequest("<method> requires input; enable Configuration.multiRoundTrip or use send(_:)")`. |
+| `isEnabled` | `true` | When `false`, `perform(_:)` and `send(_:)` return input-required results, and `callTool`, `getPrompt` and `readResource` throw `invalidRequest("<method> requires input; enable Configuration.multiRoundTrip or use send(_:)")`. |
 | `maximumRounds` | `10` | The most retries before `internalError("<method>: the server asked for input more than <n> times")`. |
 | `maximumInputRequests` | `16` | The most input requests in one result; more fail the call with `internalError("<method>: the server asked for <n> inputs at once, more than <max>")` before any handler runs. |
 
@@ -603,7 +603,7 @@ let client = Client(
 try await client.connect(transport: transport)
 
 var params = CallTool.Parameters(name: "deploy", arguments: ["env": "prod"])
-var result = try await client.send(CallTool.request(params)).value
+var result = try await client.perform(CallTool.request(params))
 var rounds = 0
 while let requirement = result.inputRequirement {
     rounds += 1
@@ -631,7 +631,7 @@ while let requirement = result.inputRequirement {
         name: params.name, arguments: params.arguments,
         inputResponses: responses.isEmpty ? nil : responses,
         requestState: requestState)
-    result = try await client.send(CallTool.request(params)).value
+    result = try await client.perform(CallTool.request(params))
 }
 ```
 
@@ -691,21 +691,21 @@ When a handler throws, or the Swift task that calls `callTool` is cancelled, the
 
 ### Following a task
 
-`startToolCall` returns the result that creates the task as is; `client.taskHandle(for:)` gives a `TaskHandle` to follow it, and `client.taskHandle(id:)` one for a task known by its id, for example after a restart:
+`submitToolCall(name:arguments:meta:)` returns `.completed(result)` when the server runs the call inline or `.task(handle)` when it creates a task. `startToolCall` returns the raw `RequestHandle`, and `client.taskHandle(id:)` reconnects to a task known by its id, for example after a restart:
 
 ```swift
-let created = try await client.startToolCall(name: "report").value
-guard let snapshot = created.task else {
-    return (nil, created)  // The server ran the call inline.
-}
-// Keep the id to resume after a restart with client.taskHandle(id:).
-let task = client.taskHandle(for: snapshot)
-let status = try await task.snapshot().status
-print("Task \(task.id) is \(status)")
-do {
-    return (task.id, try await task.result())
-} catch is TaskCancelledError {
-    return (task.id, CallTool.Result(content: [.text("Cancelled")], isError: true))
+switch try await client.submitToolCall(name: "report") {
+case .completed(let result):
+    return (nil, result)  // The server ran the call inline.
+case .task(let task):
+    // Keep task.id to resume after a restart with client.taskHandle(id:).
+    let status = try await task.snapshot().status
+    print("Task \(task.id) is \(status)")
+    do {
+        return (task.id, try await task.result())
+    } catch is TaskCancelledError {
+        return (task.id, .error("Cancelled"))
+    }
 }
 ```
 
@@ -790,7 +790,7 @@ func connectionURL(from card: ServerCard, tenant: String) throws -> URL? {
 
 /// What the live server contradicts in the card. The live values win.
 func checkCard(_ card: ServerCard, with client: Client) async throws -> [ServerCard.Mismatch] {
-    let live = try await client.send(DiscoverServer.request(.init())).value
+    let live = try await client.discoverServer()
     return card.mismatches(with: live)
 }
 ```
@@ -938,7 +938,7 @@ At 2026-07-28 log notifications belong to the request that caused them. Set `log
 
 ### Cancellation
 
-`send(_:)` and `startToolCall(name:arguments:meta:)` return a `RequestHandle` with `id`, `progress`, `cancel(reason:)`, and the result (`value`). `handle.cancel(reason:)` or `cancelRequest(_:reason:)` cancels the request:
+`perform(_:)` sends a request and awaits its response directly. `send(_:)` and `startToolCall(name:arguments:meta:)` return a `RequestHandle` with `id`, `progress`, `cancel(reason:)`, and the result (`value`). `handle.cancel(reason:)` or `cancelRequest(_:reason:)` cancels the request:
 
 ```swift
 var cancelled = false

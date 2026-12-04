@@ -1512,6 +1512,10 @@ public actor Client {
 
     /// Sends a request and returns a ``RequestHandle`` that wraps both the request ID and the task.
     ///
+    /// Use ``perform(_:)`` when you only need the response and do not need to
+    /// inspect `id`, read ``RequestHandle/progress``, or call
+    /// ``RequestHandle/cancel(reason:)``.
+    ///
     /// Cancel the request with ``cancelRequest(_:reason:)``, passing the
     /// handle's `id`, or by cancelling the task that awaits its `value`.
     ///
@@ -1538,6 +1542,23 @@ public actor Client {
             progress: progress,
             client: self
         )
+    }
+
+    /// Sends a request and awaits its response.
+    ///
+    /// Equivalent to `try await send(request).value`. Cancelling the calling
+    /// task cancels the in-flight request. Use ``send(_:)`` instead when you
+    /// need the ``RequestHandle`` for explicit cancellation or
+    /// ``RequestHandle/progress``.
+    ///
+    /// - Parameter request: The request to send.
+    /// - Returns: The decoded result of `request`.
+    /// - Throws: `CancellationError` if the request is cancelled, ``MCPError``
+    ///   if the client is not connected or the server responds with an error,
+    ///   ``ResultDecodingError`` if the response cannot be decoded as
+    ///   `M.Result`, or a transport error.
+    public func perform<M: Method>(_ request: Request<M>) async throws -> M.Result {
+        try await send(request).value
     }
 
     /// Runs the multi round-trip loop on the result of `first` when the
@@ -2814,6 +2835,24 @@ public actor Client {
         await connection?.didNegotiate(protocolVersion: version)
     }
 
+    /// Queries the server's supported protocol versions, capabilities, and
+    /// instructions (`server/discover`).
+    ///
+    /// ``connect(transport:)`` runs discovery automatically on stateless
+    /// connections and stores the result in ``connectionInfo``. Call this method
+    /// when you need a fresh ``DiscoverServer/Result``, for example to compare
+    /// live server metadata against a ``ServerCard`` with
+    /// ``ServerCard/mismatches(with:)``.
+    ///
+    /// - Parameter meta: Optional request metadata.
+    /// - Returns: The server's live discovery result.
+    /// - Throws: ``MCPError/notConnected`` when the client is not connected, or
+    ///   any transport, cancellation, or server error.
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/lifecycle
+    public func discoverServer(meta: Metadata? = nil) async throws -> DiscoverServer.Result {
+        try await perform(DiscoverServer.request(.init(), meta: meta))
+    }
+
     /// Checks that the server is reachable.
     ///
     /// On stateless connections, where `ping` does not exist, this sends
@@ -2823,11 +2862,10 @@ public actor Client {
     ///   any transport, cancellation, or server error.
     public func ping() async throws {
         if isStateless {
-            _ = try await send(DiscoverServer.request(.init())).value
+            _ = try await discoverServer()
             return
         }
-        let request = Ping.request()
-        _ = try await send(request).value
+        _ = try await perform(Ping.request())
     }
 
     // MARK: - Prompts
@@ -3107,8 +3145,11 @@ public actor Client {
     /// (``Configuration/multiRoundTrip``) and returns the final result. When
     /// the server runs the call as a task, the client polls the task,
     /// answers its input requests with the same handlers, and returns the
-    /// task's result; see ``TaskHandle/result()``. To cancel the call or read
-    /// its request ID, use ``startToolCall(name:arguments:meta:)``.
+    /// task's result; see ``TaskHandle/result()``. To receive a ``TaskHandle``
+    /// instead of waiting for a created task to finish, use
+    /// ``submitToolCall(name:arguments:meta:)``. To cancel the in-flight
+    /// request or read its ``RequestHandle/progress``, use
+    /// ``startToolCall(name:arguments:meta:)``.
     ///
     /// - Parameters:
     ///   - name: The name of the tool to call.
@@ -3131,11 +3172,43 @@ public actor Client {
         arguments: [String: Value]? = nil,
         meta: Metadata? = nil
     ) async throws -> CallTool.Result {
+        try await submitToolCall(name: name, arguments: arguments, meta: meta).result()
+    }
+
+    /// Submits a tool call (`tools/call`) and returns either an inline result
+    /// or a ``TaskHandle`` when the server starts a task.
+    ///
+    /// Unlike ``callTool(name:arguments:meta:)``, this method does not
+    /// automatically poll a created task to completion, letting you inspect or
+    /// persist ``TaskHandle/id``, read status snapshots, cancel the task, or
+    /// await ``TaskHandle/result()`` yourself. When the server asks for input
+    /// during submission, the client answers with its handlers
+    /// (``Configuration/multiRoundTrip``).
+    ///
+    /// - Parameters:
+    ///   - name: The name of the tool to call.
+    ///   - arguments: Arguments to use for the tool call.
+    ///   - meta: Optional request metadata, such as a progress token.
+    /// - Returns: ``ToolCallSubmission/completed(_:)`` when the server ran the
+    ///   tool inline, or ``ToolCallSubmission/task(_:)`` when the server
+    ///   created a task.
+    /// - Throws: ``MCPError/methodNotFound(_:)`` in strict mode when the server
+    ///   does not declare tools; ``MCPError/notConnected`` when the client is
+    ///   not connected; ``MCPError/invalidRequest(_:)`` when the server
+    ///   requires input and ``Configuration/MultiRoundTripOptions/isEnabled``
+    ///   is `false`; or any transport, cancellation, or server error.
+    public func submitToolCall(
+        name: String,
+        arguments: [String: Value]? = nil,
+        meta: Metadata? = nil
+    ) async throws -> ToolCallSubmission {
         try validateServerCapability(\.tools, "Tools")
         let request = CallTool.request(toolCall(name: name, arguments: arguments, meta: meta))
-        let result = try Self.complete(try await send(request).value, CallTool.name)
-        guard let task = result.task else { return result }
-        return try await self.taskHandle(for: task).result()
+        let result = try Self.complete(try await perform(request), CallTool.name)
+        if let snapshot = result.task {
+            return .task(taskHandle(for: snapshot))
+        }
+        return .completed(result)
     }
 
     /// Starts a tool call and returns at once, with the call's ``RequestHandle``.
@@ -3145,7 +3218,9 @@ public actor Client {
     /// cancels the call too. Unlike ``callTool(name:arguments:meta:)``, an
     /// input-required result is returned as is when multi round-trip is off,
     /// and a result that creates a task is returned as is: pass its
-    /// `task` to ``taskHandle(for:)`` to follow it.
+    /// `task` to ``taskHandle(for:)`` to follow it, or use
+    /// ``submitToolCall(name:arguments:meta:)`` when you do not need the
+    /// ``RequestHandle``.
     ///
     /// - Parameters:
     ///   - name: The name of the tool to call.
