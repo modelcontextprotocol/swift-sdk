@@ -99,7 +99,10 @@ that implement the "everything" reference client/server used by the
 **`Examples/`** — `HelloServer`, `HelloClient`, `HTTPServerExample` and the doc snippet targets
 (`*Snippets`, tests in `SnippetTests`). `docs/*.md` and `README.md` are generated from
 `docs/src/*.src.md` and `README.src.md` by `swift scripts/weave.swift` (`--check` in CI);
-never edit the generated files.
+never edit the generated files. `.gitattributes` marks them `linguist-generated` (collapsed in
+PR diffs); a new generator adds its output there only when CI proves it matches its source,
+while output reviewers need to see (conformance baselines, `interop/RESULTS.md`, and
+`Tests/MCPTests/Generated/`) stays unmarked.
 
 **`Tests/MCPTests/`** — one test file per source area; most transport/client/server tests run
 against `InMemoryTransport` or `Helpers/MockTransport.swift` rather than real sockets/processes.
