@@ -6,13 +6,14 @@ import MCP
 // snippet: create-server
 func makeServer() -> Server {
     Server(
-        info: .init(name: "weather", version: "1.0.0", title: "Weather"),
+        info: Implementation(name: "weather", version: "1.0.0", title: "Weather"),
         instructions: "Use get_weather for current conditions.",
-        capabilities: .init(
-            logging: .init(),
-            prompts: .init(listChanged: true),
-            resources: .init(subscribe: true, listChanged: true),
-            tools: .init(listChanged: true)))
+        capabilities: [
+            .logging,
+            .prompts(listChanged: true),
+            .resources(subscribe: true, listChanged: true),
+            .tools(listChanged: true),
+        ])
 }
 // endsnippet
 
@@ -21,11 +22,10 @@ func makeServer() -> Server {
 /// before `initialize`.
 func makeHandshakeOnlyServer() -> Server {
     Server(
-        info: .init(name: "legacy", version: "1.0.0"),
-        capabilities: .init(tools: .init()),
-        configuration: .init(
-            isStrict: true,
-            protocolVersions: Version.handshake))
+        name: "legacy",
+        version: "1.0.0",
+        capabilities: [.tools],
+        configuration: [.strict, .handshake])
 }
 // endsnippet
 
@@ -46,8 +46,9 @@ func serve(_ server: Server, on transport: any Transport) async throws {
 /// Creates a server with an admission check that runs for `initialize` and stateless requests.
 func makeAdmittedServer() -> Server {
     Server(
-        info: .init(name: "example", version: "1.0.0"),
-        capabilities: .init(tools: .init()),
+        name: "example",
+        version: "1.0.0",
+        capabilities: [.tools],
         admissionCheck: { context in
             guard context.clientInfo?.name != "blocked-client" else {
                 throw MCPError.invalidRequest("This client is not allowed")

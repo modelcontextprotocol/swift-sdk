@@ -11,17 +11,16 @@ import Testing
 // MARK: - Helpers
 
 /// A server with the era tool and the given configuration.
-private func eraServer(_ configuration: Server.Configuration = .init()) async -> Server {
+private func eraServer(_ configuration: Server.Configuration = .default) async -> Server {
     let server = Server(
-        info: .init(name: "eras", version: "1.0.0"), capabilities: .init(tools: .init()),
+        name: "eras", version: "1.0.0", capabilities: [.tools],
         configuration: configuration)
     await registerEraTool(on: server)
     return server
 }
 
 private func firstText(_ content: [ContentBlock]) -> String? {
-    guard case .text(let text, _, _)? = content.first else { return nil }
-    return text
+    content.first?.textValue
 }
 
 /// Sends one raw JSON-RPC message to `server` and returns the first message
@@ -97,9 +96,9 @@ struct GuidesSnippetTests {
         (Client.ProtocolMode.handshake, "true"), (Client.ProtocolMode.automatic, "false"),
     ])
     func serverRequestsAllowed(mode: Client.ProtocolMode, expected: String) async throws {
-        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
+        let server = Server(name: "s", version: "1", capabilities: [.tools])
         await server.setHandler(for: CallTool.self) { _, context in
-            .init(content: [.text("\(canSendServerRequests(context))")])
+            .text("\(canSendServerRequests(context))")
         }
         let client = try await connectInMemory(to: server, mode: mode)
         #expect(firstText(try await client.callTool(name: "x").content) == expected)
@@ -137,7 +136,7 @@ struct GuidesSnippetTests {
         let server = await eraServer(handshakeOnly)
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(info: .init(name: "c", version: "1"), configuration: pinnedMode)
+        let client = Client(name: "c", version: "1", configuration: pinnedMode)
         await #expect(throws: MCPError.unsupportedProtocolVersion(
             supported: Version.handshake, requested: Version.v2026_07_28)
         ) {
@@ -151,7 +150,7 @@ struct GuidesSnippetTests {
         let server = await eraServer()
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .stateless(version: "2099-01-01")))
+        let client = Client(name: "c", version: "1", configuration: [.stateless(version: "2099-01-01")])
         do {
             try await client.connect(transport: clientEnd)
             Issue.record("connect should fail")
@@ -169,7 +168,7 @@ struct GuidesSnippetTests {
         let server = await eraServer()
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(info: .init(name: "c", version: "1"), configuration: handshakeMode)
+        let client = Client(name: "c", version: "1", configuration: handshakeMode)
         #expect(try await client.connect(transport: clientEnd).protocolVersion == Version.v2025_11_25)
         await client.disconnect()
         await server.stop()
@@ -179,7 +178,7 @@ struct GuidesSnippetTests {
     func discoverLists() async throws {
         let server = await eraServer(recentOnly)
         let client = try await connectInMemory(to: server, mode: .automatic)
-        let discovered = try await client.send(DiscoverServer.request(.init())).value
+        let discovered = try await client.discoverServer()
         #expect(discovered.supportedVersions == ["2026-07-28", "2025-11-25", "2025-06-18"])
         await client.disconnect()
         await server.stop()
@@ -190,7 +189,7 @@ struct GuidesSnippetTests {
         let refusing = await eraServer(statelessOnly)
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await refusing.start(transport: serverEnd)
-        let legacy = Client(info: .init(name: "c", version: "1"), configuration: handshakeMode)
+        let legacy = Client(name: "c", version: "1", configuration: handshakeMode)
         await #expect(throws: MCPError.unsupportedProtocolVersion(
             supported: Version.stateless, requested: Version.v2025_11_25)
         ) {
@@ -272,7 +271,7 @@ struct GuidesSnippetTests {
     @Test("Migrated servers and clients")
     func migratedEndpoints() async throws {
         let server = makeHandshakeOnlyServer()
-        await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
+        await server.setHandler(for: ListTools.self) { _, _ in [] }
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = makeHandshakeClient()
@@ -313,22 +312,20 @@ struct GuidesSnippetTests {
 
     @Test("Migrated client results, connection info, content, and HTTP errors")
     func migratedClientResultsAndFailures() async throws {
-        let server = Server(
-            info: Implementation(name: "echo-server", version: "1.0.0"),
-            capabilities: .init(tools: .init()))
+        let server = Server(name: "echo-server", version: "1.0.0", capabilities: [.tools])
         await server.setHandler(for: ListTools.self) { _, _ in
-            .init(
+            ListTools.Result(
                 tools: [Tool(name: "echo", description: "Echoes text", inputSchema: ["type": "object"])],
                 nextCursor: "next-page")
         }
         await server.setHandler(for: CallTool.self) { params, _ in
             let text = params.arguments?["text"]?.stringValue ?? ""
-            return .init(content: [.text(text)])
+            return .text(text)
         }
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
 
-        let client = Client(info: Implementation(name: "c", version: "1.0.0"))
+        let client = Client(name: "c", version: "1.0.0")
         let summary = try await describeServer(client, transport: clientEnd)
         #expect(summary == "echo-server at \(Version.v2026_07_28)")
 
@@ -358,13 +355,11 @@ struct GuidesSnippetTests {
 
     @Test("Migrated handler context reports progress")
     func migratedHandlerContext() async throws {
-        let server = Server(
-            info: Implementation(name: "progress", version: "1.0.0"),
-            capabilities: .init(tools: .init()))
+        let server = Server(name: "progress", version: "1.0.0", capabilities: [.tools])
         await registerProgressTool(on: server)
         let client = try await connectInMemory(to: server)
 
-        let request = CallTool.request(.init(name: "build"), meta: Metadata(progressToken: "p-1"))
+        let request = CallTool.request(CallTool.Parameters(name: "build"), meta: Metadata(progressToken: "p-1"))
         let handle = try await client.send(request)
         let result = try await handle.value
         #expect(firstText(result.content) == "Done: build")
@@ -398,9 +393,7 @@ struct GuidesSnippetTests {
             }
         }
 
-        let server = Server(
-            info: Implementation(name: "notifier", version: "1.0.0"),
-            capabilities: .init(tools: .init(listChanged: true)))
+        let server = Server(name: "notifier", version: "1.0.0", capabilities: [.tools(listChanged: true)])
         let client = try await connectInMemory(to: server, mode: .handshake)
 
         let first = Counter()
@@ -432,16 +425,14 @@ struct GuidesSnippetTests {
     @Test("Migrated request handle cancellation and passive wait")
     func migratedRequestHandle() async throws {
         let (startedStream, startedContinuation) = AsyncStream<Void>.makeStream()
-        let server = Server(
-            info: Implementation(name: "handles", version: "1.0.0"),
-            capabilities: .init(tools: .init()))
+        let server = Server(name: "handles", version: "1.0.0", capabilities: [.tools])
         await server.setHandler(for: CallTool.self) { params, _ in
             if params.name == "fast" {
-                return .init(content: [.text("fast-ok")])
+                return .text("fast-ok")
             }
             startedContinuation.yield()
             try await Task.sleep(for: .seconds(60))
-            return .init(content: [.text("late")])
+            return .text("late")
         }
         let client = try await connectInMemory(to: server)
 
@@ -453,14 +444,14 @@ struct GuidesSnippetTests {
             try await waiter.value
         }
 
-        let explicitHandle = try await client.send(CallTool.request(.init(name: "slow")))
+        let explicitHandle = try await client.send(CallTool.request(CallTool.Parameters(name: "slow")))
         _ = await started.next()
         await cancelToolCall(explicitHandle)
         await #expect(throws: CancellationError.self) {
             try await explicitHandle.value
         }
 
-        let fastHandle = try await client.send(CallTool.request(.init(name: "fast")))
+        let fastHandle = try await client.send(CallTool.request(CallTool.Parameters(name: "fast")))
         let fastResult = try await waitWithoutCancelling(fastHandle)
         #expect(firstText(fastResult.content) == "fast-ok")
 
@@ -480,9 +471,9 @@ struct GuidesSnippetTests {
     @Test("Migrated capability flags default to false and encode absent")
     func migratedCapabilityFlags() throws {
         #expect(defaultToolsCapability.listChanged == false)
-        #expect(supportsToolListChanged(Server.Capabilities(tools: .init(listChanged: true))) == true)
-        #expect(supportsToolListChanged(Server.Capabilities(tools: .init(listChanged: false))) == false)
-        #expect(supportsToolListChanged(Server.Capabilities()) == false)
+        #expect(supportsToolListChanged([.tools(listChanged: true)]) == true)
+        #expect(supportsToolListChanged([.tools(listChanged: false)]) == false)
+        #expect(supportsToolListChanged([]) == false)
 
         let falseJSON = try JSONEncoder().encode(Server.Capabilities.Tools(listChanged: false))
         #expect(String(decoding: falseJSON, as: UTF8.self) == "{}")
@@ -516,20 +507,20 @@ struct GuidesSnippetTests {
     @Test("Migrated admission check refuses disallowed client and admits allowed client")
     func migratedAdmissionCheck() async throws {
         let blockedServer = makeRestrictedServer(allowedClientName: "allowed")
-        await blockedServer.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
+        await blockedServer.setHandler(for: ListTools.self) { _, _ in [] }
         let (blockedClientEnd, blockedServerEnd) = InMemoryTransport.makePair()
         try await blockedServer.start(transport: blockedServerEnd)
-        let blockedClient = Client(info: Implementation(name: "other", version: "1.0.0"))
+        let blockedClient = Client(name: "other", version: "1.0.0")
         await #expect(throws: MCPError.invalidRequest("Client not permitted")) {
             try await blockedClient.connect(transport: blockedClientEnd)
         }
         await blockedServer.stop()
 
         let allowedServer = makeRestrictedServer(allowedClientName: "allowed")
-        await allowedServer.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
+        await allowedServer.setHandler(for: ListTools.self) { _, _ in [] }
         let (allowedClientEnd, allowedServerEnd) = InMemoryTransport.makePair()
         try await allowedServer.start(transport: allowedServerEnd)
-        let allowedClient = Client(info: Implementation(name: "allowed", version: "1.0.0"))
+        let allowedClient = Client(name: "allowed", version: "1.0.0")
         _ = try await allowedClient.connect(transport: allowedClientEnd)
         #expect(try await allowedClient.listTools().tools.isEmpty)
         await allowedClient.disconnect()
@@ -607,8 +598,8 @@ struct GuidesSnippetTests {
     func contextHandler() async throws {
         let context = Server.HandlerContext(
             requestID: 1, method: CallTool.name, protocolVersion: Version.v2026_07_28,
-            clientInfo: .init(name: "tester", version: "1"), isStateless: true)
-        let result = try await whoAmI(.init(name: "whoami"), context: context)
+            clientInfo: Implementation(name: "tester", version: "1"), isStateless: true)
+        let result = try await whoAmI(CallTool.Parameters(name: "whoami"), context: context)
         #expect(result.content == [.text("tester")])
     }
     // endsnippet
@@ -616,14 +607,14 @@ struct GuidesSnippetTests {
     // snippet: testing-handler-test
     @Test("The add handler, called directly")
     func addHandler() async throws {
-        let result = try await addNumbers(.init(name: "add", arguments: ["a": 2, "b": 3]))
+        let result = try await addNumbers(CallTool.Parameters(name: "add", arguments: ["a": 2, "b": 3]))
         #expect(result.structuredContent == ["sum": 5])
 
-        let invalid = try await addNumbers(.init(name: "add", arguments: ["a": "two"]))
+        let invalid = try await addNumbers(CallTool.Parameters(name: "add", arguments: ["a": "two"]))
         #expect(invalid.isError)
 
         await #expect(throws: MCPError.self) {
-            try await addNumbers(.init(name: "subtract"))
+            try await addNumbers(CallTool.Parameters(name: "subtract"))
         }
     }
     // endsnippet
@@ -675,7 +666,7 @@ struct GuidesSnippetTests {
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let log = WireLog(clientEnd, logger: makeDebugLogger())
-        let client = Client(info: .init(name: "c", version: "1"))
+        let client = Client(name: "c", version: "1")
         try await client.connect(transport: log)
         let lines = await log.lines
         #expect(lines.first?.hasPrefix("send: ") == true)
@@ -746,10 +737,10 @@ struct GuidesSnippetTests {
 
     @Test("A slow call times out")
     func timeout() async throws {
-        let server = Server(info: .init(name: "slow", version: "1"), capabilities: .init(tools: .init()))
+        let server = Server(name: "slow", version: "1", capabilities: [.tools])
         await server.setHandler(for: CallTool.self) { _, _ in
             try await Task.sleep(for: .seconds(30))
-            return .init(content: [])
+            return []
         }
         let client = try await connectInMemory(to: server)
         await #expect(throws: CancellationError.self) {
@@ -761,14 +752,14 @@ struct GuidesSnippetTests {
 
     @Test("Input requests work in both eras", arguments: [Client.ProtocolMode.handshake, .automatic])
     func eraNeutralInput(mode: Client.ProtocolMode) async throws {
-        let server = Server(info: .init(name: "files", version: "1"), capabilities: .init(tools: .init()))
+        let server = Server(name: "files", version: "1", capabilities: [.tools])
         await registerConfirmTool(on: server)
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = Client(
-            info: .init(name: "c", version: "1"), capabilities: .init(elicitation: .init()),
-            configuration: .init(protocolMode: mode))
-        await client.setElicitationHandler { _, _ in .init(action: .accept) }
+            name: "c", version: "1", capabilities: [.elicitation],
+            configuration: Client.Configuration(protocolMode: mode))
+        await client.setElicitationHandler { _, _ in .accept }
         try await client.connect(transport: clientEnd)
         #expect(firstText(try await client.callTool(name: "delete").content) == "Deleted")
         await client.disconnect()
@@ -777,11 +768,11 @@ struct GuidesSnippetTests {
 
     @Test("Missing client capabilities at 2026-07-28 are -32021")
     func missingCapabilities() async throws {
-        let server = Server(info: .init(name: "files", version: "1"), capabilities: .init(tools: .init()))
+        let server = Server(name: "files", version: "1", capabilities: [.tools])
         await registerConfirmTool(on: server)
         let client = try await connectInMemory(to: server, mode: .automatic)
         await #expect(throws: MCPError.missingRequiredClientCapabilities(
-            .init(elicitation: .init(form: .init())),
+            [.elicitation],
             message: "tools/call needs client capabilities for elicitation/create")
         ) {
             try await client.callTool(name: "delete")
@@ -792,7 +783,7 @@ struct GuidesSnippetTests {
 
     @Test("A handshake client without the elicitation capability gets -32021")
     func missingCapabilityAtHandshake() async throws {
-        let server = Server(info: .init(name: "files", version: "1"), capabilities: .init(tools: .init()))
+        let server = Server(name: "files", version: "1", capabilities: [.tools])
         await registerConfirmTool(on: server)
         let client = try await connectInMemory(to: server)
         do {
@@ -808,10 +799,10 @@ struct GuidesSnippetTests {
     @Test("Server requests at 2026-07-28 are -32600")
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func serverRequestAtStateless() async throws {
-        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
+        let server = Server(name: "s", version: "1", capabilities: [.tools])
         await server.setHandler(for: CallTool.self) { _, context in
             _ = try await context.requestSampling(messages: [], maxTokens: 10)
-            return .init(content: [])
+            return []
         }
         let client = try await connectInMemory(to: server, mode: .automatic)
         do {
@@ -826,11 +817,11 @@ struct GuidesSnippetTests {
 
     @Test("A forged requestState is -32602")
     func forgedState() async throws {
-        let server = Server(info: .init(name: "files", version: "1"), capabilities: .init(tools: .init()))
+        let server = Server(name: "files", version: "1", capabilities: [.tools])
         await registerConfirmTool(on: server)
         let client = try await connectInMemory(to: server, mode: .automatic)
         await #expect(throws: MCPError.invalidParams("Invalid or expired requestState")) {
-            try await client.send(CallTool.request(.init(name: "delete", requestState: "forged"))).value
+            _ = try await client.perform(CallTool.request(CallTool.Parameters(name: "delete", requestState: "forged")))
         }
         await client.disconnect()
         await server.stop()
@@ -888,7 +879,7 @@ struct GuidesSnippetTests {
     ])
     func cacheHints(mode: Client.ProtocolMode, filled: Bool) async throws {
         let server = await makeCalculatorServer()
-        await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
+        await server.setHandler(for: ListTools.self) { _, _ in [] }
         let client = try await connectInMemory(to: server, mode: mode)
         let result = try await client.listTools()
         #expect((result.timeToLive == .zero) == filled)

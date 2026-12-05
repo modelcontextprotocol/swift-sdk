@@ -17,7 +17,7 @@ import MCP
 /// with a fallback to `initialize`.
 func connectWithDefaults(transport: any Transport) async throws -> (Client, Client.ConnectionInfo) {
     // snippet: connect
-    let client = Client(info: .init(name: "my-client", version: "1.0.0"))
+    let client = Client(name: "my-client", version: "1.0.0")
     let result = try await client.connect(transport: transport)
     print("Connected to \(result.serverInfo?.name ?? "a server") at \(result.protocolVersion)")
     if result.capabilities.tools != nil {
@@ -32,8 +32,9 @@ func connectWithDefaults(transport: any Transport) async throws -> (Client, Clie
 func connectAutomatically(transport: any Transport) async throws -> Client {
     // snippet: connect-automatic
     let client = Client(
-        info: .init(name: "my-client", version: "1.0.0"),
-        configuration: .init(protocolMode: .automatic, logLevel: .warning))
+        name: "my-client",
+        version: "1.0.0",
+        configuration: [.automatic, .logLevel(.warning)])
     try await client.connect(transport: transport)
 
     let info = await client.connectionInfo
@@ -50,8 +51,9 @@ func connectAutomatically(transport: any Transport) async throws -> Client {
 func connectStatelessOnly(transport: any Transport) async throws -> Client {
     // snippet: connect-stateless
     let client = Client(
-        info: .init(name: "my-client", version: "1.0.0"),
-        configuration: .init(protocolMode: .stateless(version: Version.v2026_07_28)))
+        name: "my-client",
+        version: "1.0.0",
+        configuration: [.stateless(version: Version.v2026_07_28)])
     do {
         try await client.connect(transport: transport)
     } catch let error as MCPError {
@@ -92,7 +94,8 @@ func connectStatelessOnly(transport: any Transport) async throws -> Client {
 func listPromptsStrictly(transport: any Transport) async throws -> Client {
     // snippet: strict
     let client = Client(
-        info: .init(name: "my-client", version: "1.0.0"),
+        name: "my-client",
+        version: "1.0.0",
         configuration: .strict)
     try await client.connect(transport: transport)
     do {

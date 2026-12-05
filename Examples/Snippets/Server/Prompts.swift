@@ -9,13 +9,13 @@ let reviewPrompt = Prompt(
     title: "Code review",
     description: "Asks the model to review a change",
     arguments: [
-        .init(name: "language", description: "Programming language", isRequired: true),
-        .init(name: "focus", description: "What to look at first"),
+        Prompt.Argument(name: "language", description: "Programming language", isRequired: true),
+        Prompt.Argument(name: "focus", description: "What to look at first"),
     ])
 
 func registerPrompts(on server: Server) async {
     await server.setHandler(for: ListPrompts.self) { _, _ in
-        ListPrompts.Result(prompts: [reviewPrompt])
+        [reviewPrompt]
     }
     await server.setHandler(for: GetPrompt.self) { params, _ in
         guard params.name == reviewPrompt.name else {

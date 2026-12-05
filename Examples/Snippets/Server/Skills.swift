@@ -8,7 +8,7 @@ import MCP
 /// `pdf-processing/SKILL.md`, `pdf-processing/references/FORMS.md`, ...
 func makeSkillsServer(directory: URL) async throws -> Server {
     let server = Server(
-        info: .init(name: "docs", version: "1.0.0"), capabilities: .init(resources: .init(listChanged: true)))
+        name: "docs", version: "1.0.0", capabilities: [.resources(listChanged: true)])
     var skills: [SkillPackage] = []
     for entry in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
         guard (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
@@ -58,7 +58,7 @@ struct DailyReportSkill: SkillCatalog {
     func readResource(uri: String, context: Server.HandlerContext) async throws -> ReadResource.Result? {
         guard uri == Self.uri else { return nil }
         let text = "---\nname: daily\ndescription: Today's figures\n---\n\nSales: \(Int.random(in: 1...100))\n"
-        return ReadResource.Result(contents: [.text(text, uri: uri, mimeType: "text/markdown")])
+        return [.text(text, uri: uri, mimeType: "text/markdown")]
     }
 }
 // endsnippet

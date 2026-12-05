@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 264" width="380" height="418" role="img" aria-label="Live MCP resource document broadcasting real-time subscription updates">
+  <defs>
+    <linearGradient id="res-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#30D158" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#64D2FF" stop-opacity="0.18"/>
+    </linearGradient>
+    <linearGradient id="res-card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#303034"/>
+      <stop offset="100%" stop-color="#202024"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed Backdrop -->
+  <rect x="1" y="1" width="238" height="262" rx="34" fill="url(#res-bg)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
+
+  <!-- Layered Resource Document Card -->
+  <rect x="28" y="26" width="132" height="142" rx="22" fill="#1E2022" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1.3"/>
+  <rect x="16" y="16" width="132" height="142" rx="22" fill="url(#res-card)" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.5"/>
+
+  <!-- Document Icon Badge -->
+  <rect x="32" y="32" width="44" height="44" rx="13" fill="#30D158" fill-opacity="0.20" stroke="#30D158" stroke-opacity="0.45" stroke-width="1.3"/>
+  <g stroke="#30D158" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M45 43 H57 L63 49 V65 H45 Z"/>
+    <path d="M56 43 V50 H63"/>
+  </g>
+  <circle cx="124" cy="44" r="6" fill="#30D158"/>
+
+  <!-- Document Content Lines -->
+  <rect x="32" y="92" width="98" height="11" rx="5.5" fill="#FFFFFF" fill-opacity="0.20"/>
+  <rect x="32" y="112" width="88" height="11" rx="5.5" fill="#30D158" fill-opacity="0.48"/>
+  <rect x="32" y="132" width="64" height="11" rx="5.5" fill="#FFFFFF" fill-opacity="0.12"/>
+
+  <!-- Live Broadcast Signal Waves -->
+  <g fill="none" stroke="#30D158" stroke-linecap="round">
+    <path d="M168 62 A30 30 0 0 1 168 112" stroke-width="4.2" stroke-opacity="0.95"/>
+    <path d="M185 48 A48 48 0 0 1 185 126" stroke-width="4.2" stroke-opacity="0.65"/>
+    <path d="M202 34 A66 66 0 0 1 202 140" stroke-width="4.2" stroke-opacity="0.38"/>
+  </g>
+
+  <!-- Bottom Live Subscriber Banner -->
+  <rect x="16" y="180" width="208" height="68" rx="22" fill="url(#res-card)" stroke="#30D158" stroke-opacity="0.55" stroke-width="1.6"/>
+  <circle cx="52" cy="214" r="22" fill="#30D158" fill-opacity="0.20"/>
+  <g stroke="#30D158" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M42 218 C42 210 45.5 203 52 203 C58.5 203 62 210 62 218 L64 222 H40 Z"/>
+    <path d="M49 225 A3.5 3.5 0 0 0 55 225"/>
+  </g>
+  <circle cx="67" cy="198" r="5.5" fill="#30D158"/>
+  <text x="88" y="213" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="21" font-weight="700" fill="#F5F5F7">Live Sync</text>
+  <rect x="88" y="223" width="84" height="9" rx="4.5" fill="#30D158" fill-opacity="0.36"/>
+</svg>

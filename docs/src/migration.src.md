@@ -23,7 +23,7 @@ each change that breaks source code.
 | Handler registration & context | `setHandler(for:_:)` replaces `withMethodHandler`; handlers receive an explicit `Server.HandlerContext` or `Client.HandlerContext`; `Server.currentHandlerContext` is removed | Update handler registrations to take `(params, context)` and call `context.notify(...)` / `context.reportProgress(...)` |
 | Notification handlers | `addNotificationHandler(for:_:)` replaces `onNotification` and returns `NotificationHandlerRegistration`; `Client` drops `async` | Update registrations and call `await registration.remove()` to unsubscribe |
 | `RequestHandle` | Renamed from `RequestContext`; `requestID` → `id`; adds `progress` and `cancel(reason:)`; awaiting `value` cancels the request if the waiter is cancelled | Update type names; wrap in `Task { try await handle.value }.value` to wait without cancelling |
-| Content blocks, roles & annotations | Consolidated `ContentBlock`, `Role` and top-level `Annotations`; `.text(_:)` and `.resource(_:)` unlabeled; `image`/`audio` take `Data`; `Tool.Annotations` drops `ExpressibleByNilLiteral` | Pass `Data` to `.image`/`.audio`, drop labeled `.text(text:)`/`.resource(resource:)` patterns, pass `.init()` instead of `annotations: nil` |
+| Content blocks, roles & annotations | Consolidated `ContentBlock`, `Role` and top-level `Annotations`; `.text(_:)` and `.resource(_:)` unlabeled; `image`/`audio` take `Data`; `Tool.Annotations` drops `ExpressibleByNilLiteral` | Pass `Data` to `.image`/`.audio`, drop labeled `.text(text:)`/`.resource(resource:)` patterns, pass `[]` instead of `annotations: nil` |
 | `Implementation`, `Client` & `Server` | `Client.Info`/`Server.Info` unified into `Implementation` (`websiteURL`); display metadata (`title`, `description`, `websiteURL`, `icons`) moves to `init(info:)` (`init(name:version:...)` stays as a shorthand); `Client` gains `connectionInfo`, `isConnected`, `waitUntilDisconnected()` | Pass `Implementation(...)` to `Client(info:)`/`Server(info:)` when setting display metadata; read `info.name`/`info.version` |
 | `MCPError.code` | `MCPError.code` and `.serverError(code:)` are `MCPError.Code` (`Comparable`, integer-literal) instead of `Int` | Use `.rawValue` where `Int` is needed and `MCPError.Code(rawValue:)` for dynamic integers |
 | `MCPError` cases | Frozen case set gains `resourceNotFound`, `headerMismatch`, `missingRequiredClientCapabilities`, `unsupportedProtocolVersion`, `notConnected`, `alreadyConnected`, `requestFinished`; `serverError` carries `data` | Update exhaustive `switch` statements and `serverError` patterns |
@@ -44,7 +44,7 @@ each change that breaks source code.
 | `Client.connect(transport:)` | Returns `Client.ConnectionInfo`, whose `serverInfo` is optional | Unwrap `serverInfo` |
 | Peer result decoding | An undecodable result throws `ResultDecodingError` (separate from `MCPError`) | Catch `ResultDecodingError` to inspect malformed results; use a `Method` with `Result == Value` for raw access |
 | `Version.latest` | Unavailable tombstone with fix-it to `Version.latestHandshake` | Rename to `Version.latestHandshake` (or `Version.stateless[0]` for newest overall) |
-| `ToolChoice(mode:)` | Optional-mode `init(mode: Mode?)` is unavailable | Pass a `Mode` (`.auto`, `.required` or `.none`); `.init(mode: .none)` is now the `none` mode |
+| `ToolChoice(mode:)` | Optional-mode `init(mode: Mode?)` is unavailable | Pass a `Mode` (`.auto`, `.required` or `.none`), or use the static presets `.auto`, `.required`, and `.disabled` |
 | `Resource.Content` | `body: Resource.Content.Body` (`.text(String)` or `.blob(Data)`) replaces `text` and `blob` | Switch on `body` |
 | `Value.data` and `DataURL` | `Value.data` is removed; `DataURL` replaces `Value.dataValue` and `Data` data-URL helpers | Remove `case .data` branches; parse strings explicitly with `DataURL(_:)` |
 | `HTTPClientTransport` errors | HTTP statuses and OAuth failures are `transportError(HTTPStatusError)` or `transportError(OAuthAuthorizationError)` | Match the typed errors |
@@ -62,7 +62,7 @@ each change that breaks source code.
 | Roots, sampling and logging | Deprecated by the specification (SEP-2577); `includeContext` `.thisServer`/`.allServers` deprecated (SEP-2596) | Plan the migration in [rough_edges.md](rough_edges.md#deprecated-by-the-specification) |
 | `Server` & `Client` protocol defaults | `Server` serves 2026-07-28 by default; `Client` connects with `.automatic` (`server/discover`, fallback to `initialize`); `Version.supported` lists 2026-07-28 | Opt out with `Version.handshake` / `.handshake` if needed |
 | Handlers & responses | Undecodable params fail with -32602; `HandlerContext` operations throw `requestFinished` after return; null-id `result` refused and `""` id distinct from `null`; `Server.start` keeps pre-registered handlers and answers `logging/setLevel` | Update tests checking -32603 or null IDs |
-| Client handlers & lifecycle | Run off receive loop (max 4 concurrent server requests); server `ping` answered; stream end fails pending requests with `connectionClosed`; `connect()` on connected client disconnects prior transport; unsupported handshake version throws `internalError`; strict `subscribe` requires `resources.subscribe == true` | Handle `connectionClosed` and declare `resources: .init(subscribe: true)` for strict clients |
+| Client handlers & lifecycle | Run off receive loop (max 4 concurrent server requests); server `ping` answered; stream end fails pending requests with `connectionClosed`; `connect()` on connected client disconnects prior transport; unsupported handshake version throws `internalError`; strict `subscribe` requires `resources.subscribe == true` | Handle `connectionClosed` and declare `[.resources(subscribe: true)]` for strict clients |
 | Sampling with tools | `Client.Configuration.maximumContextInclusion` defaults to `.none`; tool-use/result rules and `sampling.tools` checked with -32602 / -32601 | Declare `sampling.tools`; raise `maximumContextInclusion` only if needed |
 | OAuth & HTTP redirects | Loopback URLs restricted to loopback peers; canonical RFC 3986 §6 resource URIs; same-origin credentials and redirect security; step-up key includes tool name for `tools/call` | Set `endpointOverrides` for local AS with remote MCP endpoint |
 | HTTP & stream transports | Terminated stateful session returns 400/404; 16 MiB message limit on stdio/network/HTTP; single-use transports (`connect()` after `disconnect()` throws `connectionClosed`); `HTTPClientTransport` connection limit 64 and SSE on Linux | Create a new transport to reconnect; raise `maximumMessageLength` on `NetworkTransport` if needed |
@@ -336,7 +336,7 @@ The separate content, role, and annotation types are unified:
   `resourceLink(uri:name:title:description:mimeType:annotations:)` case
   (unavailable tombstone).
 - `Tool.Annotations` drops `ExpressibleByNilLiteral`: omit `annotations:` or
-  pass `.init()` instead of `annotations: nil`.
+  pass `[]` instead of `annotations: nil`.
 
 > Warning: Positional patterns such as `case .image(let d, let mimeType, _, _)`
 > or `case .image(let d, let mimeType)` still compile, but `d` now binds `Data`
@@ -1353,7 +1353,7 @@ To keep the previous behavior, raise the cap:
 ```swift
 let client = Client(
     info: Implementation(name: "App", version: "1.0"),
-    configuration: .init(maximumContextInclusion: .allServers)
+    configuration: [.maximumContextInclusion(.allServers)]
 )
 ```
 
@@ -1586,9 +1586,10 @@ counter `0` is rejected with HTTP 400.
 - `start(transport:)` keeps a handler you registered for `initialize`, `ping`,
   `server/discover` or `subscriptions/listen` before it. The previous release
   replaced it with the built-in one. An `initialize` handler of yours replaces
-  the handshake: version negotiation does not run and the server does not count
-  as initialized, though any `admissionCheck` passed to `Server.init` still
-  runs before the handler.
+  the SDK's default version negotiation; when it returns a result on a stateful
+  connection, the server records the client's info and capabilities, the
+  returned `protocolVersion`, and marks the session initialized. Any
+  `admissionCheck` passed to `Server.init` still runs before the handler.
 - A server with the `logging` capability answers `logging/setLevel` itself on
   handshake connections and `log(level:logger:data:)` drops messages below the
   level. The previous release had no such handler (clients got -32601) and sent

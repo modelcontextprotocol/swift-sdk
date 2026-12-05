@@ -44,12 +44,10 @@ until standard input closes
 import Foundation
 import MCP
 
-let server = Server(
-    info: .init(name: "hello-server", version: "1.0.0"),
-    capabilities: .init(tools: .init()))
+let server = Server(name: "hello-server", version: "1.0.0", capabilities: [.tools])
 
 await server.setHandler(for: ListTools.self) { _, _ in
-    ListTools.Result(tools: [
+    [
         Tool(
             name: "greet",
             description: "Greets someone by name",
@@ -58,7 +56,7 @@ await server.setHandler(for: ListTools.self) { _, _ in
                 "properties": ["name": ["type": "string", "description": "Who to greet"]],
                 "required": ["name"],
             ])
-    ])
+    ]
 }
 
 await server.setHandler(for: CallTool.self) { params, _ in
@@ -66,7 +64,7 @@ await server.setHandler(for: CallTool.self) { params, _ in
         throw MCPError.invalidParams("Unknown tool: \(params.name)")
     }
     let name = params.arguments?["name"]?.stringValue ?? "world"
-    return CallTool.Result(content: [.text("Hello, \(name)!")])
+    return .text("Hello, \(name)!")
 }
 
 try await server.start(transport: StdioTransport())
@@ -82,7 +80,7 @@ do {
 - `setHandler(for:_:)` registers one handler per method type. The
   handler receives the decoded parameters and request context and returns the result.
 - Throwing an `MCPError` sends a JSON-RPC error. A tool failure that the model
-  should see is a result with `isError: true` instead; see [server.md](server.md#errors-and-iserror).
+  should see is a result with `isError: true` (`.error(...)`) instead; see [server.md](server.md#errors-and-iserror).
 - `start(transport:)` connects the transport and returns. The server handles
   messages in a background task; `waitUntilFinished()` waits until that task
   ends, and throws when reading standard input failed, so the server exits
@@ -130,14 +128,14 @@ Then connect, list the tools and call `greet`:
 let transport = StdioTransport(
     input: FileDescriptor(rawValue: fromServer.fileHandleForReading.fileDescriptor),
     output: FileDescriptor(rawValue: toServer.fileHandleForWriting.fileDescriptor))
-let client = Client(info: .init(name: "hello-client", version: "1.0.0"))
+let client = Client(name: "hello-client", version: "1.0.0")
 try await client.connect(transport: transport)
 
 let tools = try await client.listTools().tools
 print("Tools:", tools.map(\.name).joined(separator: ", "))
 
 let result = try await client.callTool(name: "greet", arguments: ["name": "Swift"])
-for case .text(let text, _, _) in result.content {
+for text in result.content.compactMap(\.textValue) {
     print(text)
 }
 ```
@@ -186,17 +184,18 @@ same process, without pipes. Tests use it; see [testing.md](testing.md).
 /// Connects a client to a server in the same process and calls `greet`.
 func greetInProcess() async throws -> String {
     let server = await makeGreetServer()
+    // InMemoryTransport links both sides in one process for quick demos and tests.
+    // A real app swaps in StdioTransport or an HTTP transport instead.
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
 
-    let client = Client(info: .init(name: "hello-client", version: "1.0.0"))
+    let client = Client(name: "hello-client", version: "1.0.0")
     try await client.connect(transport: clientTransport)
     let content = try await client.callTool(name: "greet", arguments: ["name": "Swift"]).content
 
     await client.disconnect()
     await server.stop()
-    guard case .text(let text, _, _)? = content.first else { return "" }
-    return text
+    return content.first?.textValue ?? ""
 }
 ```
 
@@ -237,7 +236,7 @@ older servers:
 /// Connects to an MCP server over Streamable HTTP.
 func connectOverHTTP(to endpoint: URL) async throws -> Client {
     let transport = HTTPClientTransport(endpoint: endpoint)
-    let client = Client(info: .init(name: "hello-client", version: "1.0.0"))
+    let client = Client(name: "hello-client", version: "1.0.0")
     try await client.connect(transport: transport)
     return client
 }

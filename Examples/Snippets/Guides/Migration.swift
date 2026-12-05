@@ -51,9 +51,10 @@ func responseBody(_ response: HTTPResponse) -> Data? {
 /// Keeps the previous behavior: serve `initialize` clients only.
 func makeHandshakeOnlyServer() -> Server {
     Server(
-        info: .init(name: "legacy", version: "1.0.0"),
-        capabilities: .init(tools: .init()),
-        configuration: .init(protocolVersions: Version.handshake))
+        name: "legacy",
+        version: "1.0.0",
+        capabilities: [.tools],
+        configuration: .handshake)
 }
 // endsnippet
 
@@ -61,8 +62,9 @@ func makeHandshakeOnlyServer() -> Server {
 /// Keeps the previous behavior: connect with `initialize` only.
 func makeHandshakeClient() -> Client {
     Client(
-        info: .init(name: "app", version: "1.0.0"),
-        configuration: .init(protocolMode: .handshake))
+        name: "app",
+        version: "1.0.0",
+        configuration: .handshake)
 }
 // endsnippet
 
@@ -96,10 +98,7 @@ func describeGrant(_ grantType: OAuthConfiguration.GrantType) -> String {
 /// The convenience methods return the request's result.
 func callAndList(_ client: Client) async throws -> (text: [String], nextCursor: String?) {
     let result = try await client.callTool(name: "echo", arguments: ["text": "hi"])
-    let text = result.content.compactMap { block -> String? in
-        if case .text(let text, _, _) = block { return text }
-        return nil
-    }
+    let text = result.content.compactMap(\.textValue)
     let page = try await client.listTools()
     return (text, page.nextCursor)
 }
@@ -156,7 +155,7 @@ func describeFailure(_ error: any Error) -> String {
 func registerProgressTool(on server: Server) async {
     await server.setHandler(for: CallTool.self) { params, context in
         try await context.reportProgress(1, total: 2, message: "Working on \(params.name)")
-        return .init(content: [.text("Done: \(params.name)")])
+        return .text("Done: \(params.name)")
     }
 }
 // endsnippet
@@ -184,7 +183,7 @@ func observingToolListChanges(
 // snippet: migration-request-handle
 /// Sends a request; cancelling the calling task cancels the request.
 func sendToolCall(_ client: Client, name: String) async throws -> CallTool.Result {
-    let request = CallTool.request(.init(name: name))
+    let request = CallTool.request(CallTool.Parameters(name: name))
     return try await client.send(request).value
 }
 
@@ -258,7 +257,7 @@ func makeImplementedEndpoints() -> (server: Server, client: Client) {
             name: "docs-server",
             version: "1.0.0",
             websiteURL: "https://example.com/server"),
-        capabilities: .init(tools: .init()))
+        capabilities: [.tools])
     let client = Client(
         info: Implementation(
             name: "docs-client",
@@ -272,8 +271,9 @@ func makeImplementedEndpoints() -> (server: Server, client: Client) {
 /// Gates incoming requests with `admissionCheck` on `Server.init`, replacing `initializeHook`.
 func makeRestrictedServer(allowedClientName: String) -> Server {
     Server(
-        info: Implementation(name: "restricted", version: "1.0.0"),
-        capabilities: .init(tools: .init()),
+        name: "restricted",
+        version: "1.0.0",
+        capabilities: [.tools],
         admissionCheck: { context in
             guard context.clientInfo?.name == allowedClientName else {
                 throw MCPError.invalidRequest("Client not permitted")
@@ -330,7 +330,7 @@ func runRenamedExamples() async throws -> (value: Value, meta: Metadata, isStric
     let isStrict = Server.Configuration.default.isStrict
 
     let (clientEnd, serverEnd) = InMemoryTransport.makePair()
-    let server = Server(info: Implementation(name: "s", version: "1.0"))
+    let server = Server(name: "s", version: "1.0")
     try await server.start(transport: serverEnd)
     await server.stop()
     try await server.waitUntilFinished()

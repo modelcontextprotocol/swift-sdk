@@ -27,8 +27,9 @@ With `.handshake`, or after an `.automatic` fallback, the client sends `initiali
 
 ```swift
 let client = Client(
-    info: .init(name: "example-client", version: "1.0.0"),
-    configuration: .init(protocolMode: .handshake))
+    name: "example-client",
+    version: "1.0.0",
+    configuration: .handshake)
 let result = try await client.connect(transport: clientTransport)
 print(result.protocolVersion)  // 2025-11-25
 print(await client.connectionInfo?.isStateless ?? false)  // false
@@ -40,7 +41,8 @@ After `connect` returns, `client.connectionInfo` holds the server's `protocolVer
 
 ```swift
 let server = Server(
-    info: .init(name: "example", version: "1.0.0"),
+    name: "example",
+    version: "1.0.0",
     admissionCheck: { context in
         guard context.clientInfo?.name != "blocked" else {
             throw MCPError.invalidRequest("Client not allowed")
@@ -78,7 +80,7 @@ At 2026-07-28 there is no handshake. A client may send `server/discover` to lear
 Other transport errors are thrown in every mode: authorization failures, 408, 429, 5xx, `transportError`, and errors that are not `MCPError`, such as a `URLError`.
 
 ```swift
-let client = Client(info: .init(name: "example-client", version: "1.0.0"))  // protocolMode: .automatic
+let client = Client(name: "example-client", version: "1.0.0")  // protocolMode: .automatic
 
 let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 try await server.start(transport: serverTransport)
@@ -116,10 +118,10 @@ The client adds the envelope itself when `connectionInfo?.isStateless` is `true`
 ```swift
 var meta = Metadata()
 meta.protocolVersion = Version.v2026_07_28
-meta.clientCapabilities = Client.Capabilities()
+meta.clientCapabilities = []
 meta.clientInfo = Implementation(name: "raw-client", version: "1.0.0")
 meta.logLevel = .info
-let request = DiscoverServer.request(.init(), meta: meta)
+let request = DiscoverServer.request(meta: meta)
 
 print(request.meta?[MetaKey.protocolVersion] ?? "")  // "2026-07-28"
 ```
@@ -160,7 +162,7 @@ await server.setHandler(for: CallTool.self) { _, context in
     let version = context.protocolVersion ?? "unknown"
     let caller = context.clientInfo?.name ?? "anonymous"
     let stateless = context.isStateless
-    return .init(content: [.text("\(caller) at \(version), stateless: \(stateless)")])
+    return .text("\(caller) at \(version), stateless: \(stateless)")
 }
 ```
 
@@ -181,8 +183,9 @@ Stateless results are annotated before they are sent: `resultType: "complete"` u
 
 ```swift
 let server = Server(
-    info: .init(name: "example", version: "1.0.0"),
-    configuration: .init(protocolVersions: [Version.v2026_07_28, Version.v2025_11_25]))
+    name: "example",
+    version: "1.0.0",
+    configuration: [.protocolVersions([Version.v2026_07_28, Version.v2025_11_25])])
 ```
 
 ### Unsupported protocol version (-32022)
@@ -191,8 +194,9 @@ A stateless request for a version the server does not serve fails with -32022 `M
 
 ```swift
 let client = Client(
-    info: .init(name: "example-client", version: "1.0.0"),
-    configuration: .init(protocolMode: .stateless(version: Version.v2026_07_28)))
+    name: "example-client",
+    version: "1.0.0",
+    configuration: [.stateless(version: Version.v2026_07_28)])
 do {
     try await client.connect(transport: clientTransport)
 } catch let MCPError.unsupportedProtocolVersion(supported, requested) {
@@ -233,7 +237,7 @@ Build the request with `HTTPRequest(method:headerFields:body:path:)`, passing th
 A server started by its client reads requests from stdin and writes responses to stdout. Write logs to stderr, never to stdout.
 
 ```swift
-let server = Server(info: .init(name: "example", version: "1.0.0"), capabilities: .init(tools: .init()))
+let server = Server(name: "example", version: "1.0.0", capabilities: [.tools])
 try await server.start(transport: StdioTransport())
 try await server.waitUntilFinished()
 ```
@@ -254,7 +258,7 @@ try process.run()
 let transport = StdioTransport(
     input: FileDescriptor(rawValue: fromServer.fileHandleForReading.fileDescriptor),
     output: FileDescriptor(rawValue: toServer.fileHandleForWriting.fileDescriptor))
-let client = Client(info: .init(name: "example-client", version: "1.0.0"))
+let client = Client(name: "example-client", version: "1.0.0")
 try await client.connect(transport: transport)
 ```
 
@@ -271,7 +275,7 @@ let transport = HTTPClientTransport(
     requestModifier: { request in
         request.setValue("example/1.0", forHTTPHeaderField: "User-Agent")
     })
-let client = Client(info: .init(name: "example-client", version: "1.0.0"))
+let client = Client(name: "example-client", version: "1.0.0")
 try await client.connect(transport: transport)
 ```
 
@@ -402,8 +406,8 @@ A 2026-07-28 request over HTTP needs these headers and `_meta` keys:
 ```swift
 var meta = Metadata()
 meta.protocolVersion = Version.v2026_07_28
-meta.clientCapabilities = Client.Capabilities()
-let body = try JSONEncoder().encode(ListTools.request(.init(), meta: meta))
+meta.clientCapabilities = []
+let body = try JSONEncoder().encode(ListTools.request(meta: meta))
 
 let request = HTTPRequest(
     method: "POST",
@@ -461,7 +465,7 @@ actor MCPEndpoint {
 
 The first stateless request starts the shared server, and requests that arrive meanwhile wait for the same start. If it fails, they get 500 and the next request tries again.
 
-[`Examples/http-server/main.swift`](../Examples/http-server/main.swift) is this router with a SwiftNIO adapter and one tool. Run it with `swift run HTTPServerExample --port 3000`; the comment at the top of the file has `curl` commands for an `initialize` request and a 2026-07-28 `server/discover` request. It also has the limits a deployed router needs: a session is created only for a POST `initialize` (400 otherwise), at most 100 sessions exist, counting handshakes still in progress (503 beyond), bodies are capped at 4 MiB (413), the validators check Host and Origin for its port, and a session is closed after 10 minutes without requests only when no response or SSE stream is open. It has no authentication, so it listens on 127.0.0.1. A refused `initialize` (an admission check threw) is also an SSE response with an `Mcp-Session-Id`, sent before the router can see the outcome, so the router stores it: the transport refuses later requests with that ID (400), and the slot is freed when the reaper closes the session 10 minutes after its stream ended. The SSE adapter writes each event only after the previous write completed, so a slow client slows its stream down instead of filling the server's buffers.
+[`Examples/http-server/main.swift`](../Examples/http-server/main.swift) is this router with a SwiftNIO adapter, a tool (`echo`), a prompt (`code_review`), and a verified skill (`swift/code-review`). Run it with `swift run HTTPServerExample --port 3000`, and exercise it with `swift run HTTPClientExample http://127.0.0.1:3000/mcp` ([`Examples/http-client/main.swift`](../Examples/http-client/main.swift)); the comment at the top of the server file also has `curl` commands for an `initialize` request and a 2026-07-28 `server/discover` request. It also has the limits a deployed router needs: a session is created only for a POST `initialize` (400 otherwise), at most 100 sessions exist, counting handshakes still in progress (503 beyond), bodies are capped at 4 MiB (413), the validators check Host and Origin for its port, and a session is closed after 10 minutes without requests only when no response or SSE stream is open. It has no authentication, so it listens on 127.0.0.1. A refused `initialize` (an admission check threw) is also an SSE response with an `Mcp-Session-Id`, sent before the router can see the outcome, so the router stores it: the transport refuses later requests with that ID (400), and the slot is freed when the reaper closes the session 10 minutes after its stream ended. The SSE adapter writes each event only after the previous write completed, so a slow client slows its stream down instead of filling the server's buffers.
 
 A client in `.automatic` mode then works against this endpoint in both directions: its `server/discover` reaches the stateless transport; an older client's `initialize` (no stateless header) reaches the session router. Unknown future versions also go to the stateless transport, which answers with -32022 and the versions it serves.
 
@@ -504,8 +508,8 @@ On the server, `StatelessHTTPServerTransport` checks `Mcp-Method` and `Mcp-Name`
 
 ```swift
 let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-let server = Server(info: .init(name: "example", version: "1.0.0"))
-let client = Client(info: .init(name: "example-client", version: "1.0.0"))
+let server = Server(name: "example", version: "1.0.0")
+let client = Client(name: "example-client", version: "1.0.0")
 try await server.start(transport: serverTransport)
 try await client.connect(transport: clientTransport)
 ```
@@ -608,7 +612,7 @@ await server.setHandler(for: CallTool.self) { _, context in
     let userAgent = await Task.detached {
         context.httpRequest?.value(forHeader: "User-Agent") ?? "unknown"
     }.value
-    return .init(content: [.text(userAgent)])
+    return .text(userAgent)
 }
 ```
 
@@ -644,8 +648,9 @@ On the server there is nothing to register: every `Server` has a built-in listen
 
 ```swift
 let server = Server(
-    info: .init(name: "example", version: "1.0.0"),
-    capabilities: .init(tools: .init(listChanged: true)))
+    name: "example",
+    version: "1.0.0",
+    capabilities: [.tools(listChanged: true)])
 ```
 
 ```swift
@@ -675,7 +680,7 @@ await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ i
     change.yield()  // refetch with listTools()
 }
 let subscription = try await client.listen(
-    for: .init(toolsListChanged: true, promptsListChanged: true))
+    for: [.toolsListChanged, .promptsListChanged])
 // The server does not declare prompts.listChanged, so only tools is honored.
 print(subscription.notifications)
 ```
@@ -843,7 +848,7 @@ let configuration = OAuthConfiguration.enterpriseManaged(
     authentication: .clientSecretBasic(clientID: "chat-app", clientSecret: "app-secret"),
     // Pinned: the MCP server cannot send the identity assertion elsewhere.
     authorizationServer: URL(string: "https://auth.example.com")!,
-    identityProvider: .init(
+    identityProvider: OAuthConfiguration.EnterpriseIdentityProvider(
         endpoint: .issuer(URL(string: "https://login.example.com")!),
         authentication: .clientSecretPost(clientID: "chat-app-idp", clientSecret: "idp-secret")),
     // The user's ID token, from the app's sign-in at the identity provider.
@@ -870,7 +875,8 @@ var configuration = OAuthConfiguration.jwtBearer(
         try readToken()
     })
 // Pinned: the workload's JWT goes only to this authorization server.
-configuration.endpointOverrides = .init(authorizationServer: URL(string: "https://auth.example.com")!)
+configuration.endpointOverrides = OAuthConfiguration.EndpointOverrides(
+    authorizationServer: URL(string: "https://auth.example.com")!)
 ```
 
 `AssertionContext` carries the `audience` (the authorization server's issuer), the `resource`, the `tokenEndpoint` and the `requestedScopes`. The provider runs for every token request, and before the token expires; return a JWT that is still valid.
@@ -990,7 +996,7 @@ await server.setHandler(for: CallTool.self) { _, context in
         throw MCPError.invalidRequest("Unauthenticated")
     }
     // Use claims.subject to scope data access. Never forward the token itself.
-    return .init(content: [.text("Hello, \(claims.subject)")])
+    return .text("Hello, \(claims.subject)")
 }
 ```
 
@@ -1033,7 +1039,8 @@ At 2026-07-28 an input-required result (SEP-2322) may carry `requestState`, whic
 
 ```swift
 let server = Server(
-    info: .init(name: "example", version: "1.0.0"),
+    name: "example",
+    version: "1.0.0",
     requestStateProtection: try RequestStateProtection(
         keys: [key],  // at least 32 random bytes, shared by every instance
         principal: PrincipalResolver { context in  // bind state to the authenticated user
@@ -1071,7 +1078,7 @@ await server.setHandler(for: CallTool.self) { params, _ in
         outcome.yield("tool cancelled")
         throw CancellationError()  // the server sends no response
     }
-    return .init(content: [])
+    return []
 }
 ```
 
@@ -1116,7 +1123,7 @@ await server.setHandler(for: CallTool.self) { _, context in
     for step in 1...3 {
         try await context.reportProgress(Double(step), total: 3, message: "step \(step)")
     }
-    return .init(content: [])
+    return []
 }
 ```
 
@@ -1165,7 +1172,7 @@ await server.setHandler(for: ReadResource.self) { params, _ in
     guard params.uri == "file:///README.md" else {
         throw MCPError.resourceNotFound(uri: params.uri)  // -32602, data.uri
     }
-    return .init(contents: [.text("Hello", uri: params.uri)])
+    return [.text("Hello", uri: params.uri)]
 }
 ```
 

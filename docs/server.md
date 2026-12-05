@@ -11,13 +11,14 @@ A `Server` is an actor. You create it with a name, a version and the capabilitie
 ```swift
 func makeServer() -> Server {
     Server(
-        info: .init(name: "weather", version: "1.0.0", title: "Weather"),
+        info: Implementation(name: "weather", version: "1.0.0", title: "Weather"),
         instructions: "Use get_weather for current conditions.",
-        capabilities: .init(
-            logging: .init(),
-            prompts: .init(listChanged: true),
-            resources: .init(subscribe: true, listChanged: true),
-            tools: .init(listChanged: true)))
+        capabilities: [
+            .logging,
+            .prompts(listChanged: true),
+            .resources(subscribe: true, listChanged: true),
+            .tools(listChanged: true),
+        ])
 }
 ```
 
@@ -39,18 +40,17 @@ The parameters of `Server.init`:
 | `protocolVersions` | `Version.stateless + Version.handshake` | The revisions the server serves, newest first. `initialize` negotiates among the handshake revisions in this list. With no handshake revision, `initialize` and every handshake-era request fail with -32022. |
 | `cacheHints`, `defaultCacheHint` | `[:]`, `.uncached` | See [Cacheable results](#cacheable-results). |
 
-A server for handshake clients only lists `Version.handshake`:
+`Server.Configuration` accepts presets (`.default`, `.strict`, `.handshake`) or an array literal of options (`.strict`, `.handshake`, `.protocolVersions(...)`, `.cacheHints(...)`, `.defaultCacheHint(...)`, `.maximumSubscriptionStreams(...)`, `.maximumResourceSubscriptions(...)`). A strict server for handshake clients only:
 
 ```swift
 /// A server for `initialize` clients only, that rejects requests sent
 /// before `initialize`.
 func makeHandshakeOnlyServer() -> Server {
     Server(
-        info: .init(name: "legacy", version: "1.0.0"),
-        capabilities: .init(tools: .init()),
-        configuration: .init(
-            isStrict: true,
-            protocolVersions: Version.handshake))
+        name: "legacy",
+        version: "1.0.0",
+        capabilities: [.tools],
+        configuration: [.strict, .handshake])
 }
 ```
 
@@ -104,11 +104,11 @@ let weatherTool = Tool(
         "required": ["city"],
     ],
     title: "Weather",
-    annotations: .init(readOnlyHint: true, openWorldHint: true))
+    annotations: [.readOnly, .openWorld])
 
 func registerToolList(on server: Server) async {
     await server.setHandler(for: ListTools.self) { _, _ in
-        ListTools.Result(tools: [weatherTool, forecastTool, queryTool])
+        [weatherTool, forecastTool, queryTool]
     }
 }
 ```
@@ -139,14 +139,10 @@ func registerToolCall(on server: Server) async {
         case "get_weather":
             guard let city = params.arguments?["city"]?.stringValue else {
                 // A tool failure: the model sees it and can retry.
-                return CallTool.Result(
-                    content: [.text("Missing argument: city")],
-                    isError: true)
+                return .error("Missing argument: city")
             }
             let units = params.arguments?["units"]?.stringValue ?? "metric"
-            return CallTool.Result(content: [
-                .text("18 degrees (\(units)), clear, in \(city)")
-            ])
+            return .text("18 degrees (\(units)), clear, in \(city)")
         case "get_forecast":
             return try forecastResult(for: params.arguments?["city"]?.stringValue ?? "Paris")
         default:
@@ -159,7 +155,7 @@ func registerToolCall(on server: Server) async {
 
 ### Tool result content
 
-`CallTool.Result.content` is a list of `ContentBlock` values (`Tool.Content` is a typealias):
+`CallTool.Result` can be constructed from an array literal of `ContentBlock` values (`Tool.Content` is a typealias), or with static factories for a single block (`.text(_:)`, `.error(_:)`, `.image(_:mimeType:)`, `.audio(_:mimeType:)`, `.resource(_:)`, `.resourceLink(_:)`):
 
 | Case | Wire `type` | Use |
 | --- | --- | --- |
@@ -171,7 +167,7 @@ func registerToolCall(on server: Server) async {
 
 ```swift
 func chartResult(png: Data) -> CallTool.Result {
-    CallTool.Result(content: [
+    [
         .text("Temperature over 24 hours"),
         .image(png, mimeType: "image/png"),
         .resource(
@@ -180,13 +176,13 @@ func chartResult(png: Data) -> CallTool.Result {
             Resource(
                 name: "week", uri: "weather://paris/week", title: "Weekly forecast",
                 mimeType: "application/json")),
-    ])
+    ]
 }
 ```
 
 ### Structured content
 
-A tool with an `outputSchema` returns its data in `structuredContent`. `CallTool.Result(content:structuredContent:isError:meta:)` takes any `Codable` value and throws if it cannot be encoded. It converts the value with `Value(encoding:)`, which sends strings as written. A `Value` that you pass is kept as is. Send the same data as text too, for clients that read only `content`.
+A tool with an `outputSchema` returns its data in `structuredContent`. `CallTool.Result.structured(_:content:isError:meta:)` (or `CallTool.Result(content:structuredContent:isError:meta:)`) takes a `Value` or any `Encodable` value and throws if it cannot be encoded. It converts an `Encodable` value with `Value(encoding:)`, which sends strings as written. A `Value` that you pass is kept as is. Send the same data as text too, for clients that read only `content`.
 
 ```swift
 struct Forecast: Codable, Sendable {
@@ -217,9 +213,7 @@ func forecastResult(for city: String) throws -> CallTool.Result {
     let forecast = Forecast(city: city, celsius: 18, conditions: "clear")
     // Also send the JSON as text, for clients that ignore structuredContent.
     let json = String(decoding: try JSONEncoder().encode(forecast), as: UTF8.self)
-    return try CallTool.Result(
-        content: [.text(json)],
-        structuredContent: forecast)
+    return try .structured(forecast, content: [.text(json)])
 }
 ```
 
@@ -231,7 +225,7 @@ A tool can fail in two ways:
 
 | Failure | How | What the client receives |
 | --- | --- | --- |
-| The tool ran and failed | Return a result with `isError: true` | A normal result. The model reads the content and can correct its call. |
+| The tool ran and failed | Return `.error("...")` (a result with `isError: true`) | A normal result. The model reads the content and can correct its call. |
 | The request is wrong | Throw an `MCPError` | A JSON-RPC error with that code |
 
 Other errors thrown by a handler become -32603 with the error's `localizedDescription` as the message. A handler that throws `CancellationError` sends no response: this is how a cancelled request ends.
@@ -313,7 +307,7 @@ func registerGenerableTool(on server: Server) async throws {
         output: DailyForecast.self)
 
     await server.setHandler(for: ListTools.self) { _, _ in
-        ListTools.Result(tools: [forecast])
+        [forecast]
     }
     await server.setHandler(for: CallTool.self) { params, _ in
         switch params.name {
@@ -322,9 +316,7 @@ func registerGenerableTool(on server: Server) async throws {
             // bounds in the handler: decoding checks types, not guides.
             let query = try params.arguments(as: ForecastQuery.self)
             guard (1...7).contains(query.days) else {
-                return CallTool.Result(
-                    content: [.text("days must be between 1 and 7")],
-                    isError: true)
+                return .error("days must be between 1 and 7")
             }
             let highs = (1...query.days).map { 18 + Double($0) }
             // structuredContent, and its JSON as text.
@@ -367,10 +359,10 @@ struct UVIndexTool: FoundationModels.Tool {
 func registerUVIndexTool(on server: Server) async throws {
     let uvIndex = UVIndexTool()
     // The same tool serves a local LanguageModelSession and MCP clients.
-    let definition = try MCP.Tool(uvIndex, annotations: .init(readOnlyHint: true))
+    let definition = try MCP.Tool(uvIndex, annotations: [.readOnly])
 
     await server.setHandler(for: ListTools.self) { _, _ in
-        ListTools.Result(tools: [definition])
+        [definition]
     }
     await server.setHandler(for: CallTool.self) { params, _ in
         guard params.name == uvIndex.name else {
@@ -395,13 +387,13 @@ let reviewPrompt = Prompt(
     title: "Code review",
     description: "Asks the model to review a change",
     arguments: [
-        .init(name: "language", description: "Programming language", isRequired: true),
-        .init(name: "focus", description: "What to look at first"),
+        Prompt.Argument(name: "language", description: "Programming language", isRequired: true),
+        Prompt.Argument(name: "focus", description: "What to look at first"),
     ])
 
 func registerPrompts(on server: Server) async {
     await server.setHandler(for: ListPrompts.self) { _, _ in
-        ListPrompts.Result(prompts: [reviewPrompt])
+        [reviewPrompt]
     }
     await server.setHandler(for: GetPrompt.self) { params, _ in
         guard params.name == reviewPrompt.name else {
@@ -456,31 +448,27 @@ A resource is data identified by a URI that the client can read, such as a file 
 ```swift
 func registerResources(on server: Server) async {
     await server.setHandler(for: ListResources.self) { _, _ in
-        ListResources.Result(resources: [
+        [
             Resource(name: "readme", uri: "file:///project/README.md", title: "README", mimeType: "text/markdown"),
             Resource(name: "logo", uri: "file:///project/logo.png", mimeType: "image/png", size: 4),
-        ])
+        ]
     }
     await server.setHandler(for: ListResourceTemplates.self) { _, _ in
-        ListResourceTemplates.Result(templates: [
+        [
             Resource.Template(uriTemplate: "file:///project/{path}", name: "project-file", mimeType: "text/plain")
-        ])
+        ]
     }
     await server.setHandler(for: ReadResource.self) { params, _ in
         switch params.uri {
         case "file:///project/README.md":
-            return ReadResource.Result(contents: [
-                .text("# Project\n", uri: params.uri, mimeType: "text/markdown")
-            ])
+            return [.text("# Project\n", uri: params.uri, mimeType: "text/markdown")]
         case "file:///project/logo.png":
             // Binary contents travel base64-encoded in `blob`.
-            return ReadResource.Result(contents: [
-                .binary(Data([0x89, 0x50, 0x4E, 0x47]), uri: params.uri, mimeType: "image/png")
-            ])
+            return [.binary(Data([0x89, 0x50, 0x4E, 0x47]), uri: params.uri, mimeType: "image/png")]
         case let uri where uri.hasPrefix("file:///project/"):
             // URIs that match the template: the handler does the matching.
             let path = uri.dropFirst("file:///project/".count)
-            return ReadResource.Result(contents: [.text("Contents of \(path)", uri: uri)])
+            return [.text("Contents of \(path)", uri: uri)]
         default:
             // -32602 with data.uri (SEP-2164).
             throw MCPError.resourceNotFound(uri: params.uri)
@@ -536,7 +524,7 @@ func registerSubscriptions(on server: Server, watched: WatchedResources) async {
 ```swift
 /// Announces a change to every client that may care, in both eras.
 func resourceDidChange(_ uri: String, on server: Server) async throws {
-    try await server.notify(ResourceUpdatedNotification.message(.init(uri: uri)))
+    try await server.notify(ResourceUpdatedNotification.message(uri: uri))
 }
 ```
 
@@ -573,12 +561,13 @@ actor ToolCatalog {
 
 func makeDynamicServer() async -> (Server, ToolCatalog) {
     let server = Server(
-        info: .init(name: "dynamic", version: "1.0.0"),
+        name: "dynamic",
+        version: "1.0.0",
         // listChanged: true, or listen streams do not carry tool changes.
-        capabilities: .init(tools: .init(listChanged: true)))
+        capabilities: [.tools(listChanged: true)])
     let catalog = ToolCatalog(server: server)
     await server.setHandler(for: ListTools.self) { _, _ in
-        ListTools.Result(tools: await catalog.all)
+        ListTools.Result(await catalog.all)
     }
     return (server, catalog)
 }
@@ -626,13 +615,11 @@ func registerDeployTool(on server: Server) async {
         // Round 2: the client sent the answer under the key of the request.
         if let answer = params.inputResponses?["confirm"]?.elicitation {
             guard answer.action == .accept, answer.content?["confirm"]?.boolValue == true else {
-                return CallTool.Result(content: [.text("Cancelled")])
+                return .text("Cancelled")
             }
             // requestState is the plaintext this handler returned in round 1.
             let build = params.requestState ?? "unknown"
-            return CallTool.Result(content: [
-                .text("Deployed \(build) to \(environment)")
-            ])
+            return .text("Deployed \(build) to \(environment)")
         }
 
         // Round 1: ask, and keep what round 2 needs in requestState.
@@ -641,7 +628,7 @@ func registerDeployTool(on server: Server) async {
                 [
                     "confirm": .elicitation(
                         message: "Deploy to \(environment)?",
-                        requestedSchema: .init(properties: ["confirm": ["type": "boolean"]], requiredProperties: ["confirm"]))
+                        requestedSchema: Elicitation.RequestedSchema(properties: ["confirm": ["type": "boolean"]], requiredProperties: ["confirm"]))
                 ],
                 requestState: "build-1234"))
     }
@@ -653,7 +640,7 @@ The pieces:
 | Type | Values |
 | --- | --- |
 | `InputRequirement` | `.requests([String: InputRequest], requestState: String? = nil)`, `.requestState(String)` |
-| `InputRequest` | `.elicitation(_:)` (also `.elicitation(message:requestedSchema:)` for a form), `.sampling(_:)`, `.listRoots` |
+| `InputRequest` | `.elicitation(_:)` (also `.elicitation(message:requestedSchema:)` for a form and `.elicitation(message:url:elicitationID:)` for a URL), `.sampling(_:)`, `.listRoots` |
 | `InputResponse` | Read with `.elicitation`, `.sampling` or `.roots` |
 | `requestState` | A string the handler writes and reads as plaintext. The SDK seals it on the way out. |
 | `resultType` | `.inputRequired` on such results, `.complete` otherwise |
@@ -675,11 +662,12 @@ func summarizeWorkspace(_ params: CallTool.Parameters) -> CallTool.Result {
             .requests([
                 "roots": .listRoots,
                 "summary": .sampling(
-                    .init(messages: [.user(.text("Summarize the workspace layout."))], maxTokens: 200)),
+                    CreateSamplingMessage.Parameters(
+                        messages: [.user(.text("Summarize the workspace layout."))], maxTokens: 200)),
             ]))
     }
     let text = "\(roots.count) roots. Model: \(summary.model)"
-    return CallTool.Result(content: [.text(text)])
+    return .text(text)
 }
 ```
 
@@ -706,9 +694,7 @@ At 2026-07-28 the SDK checks each input request against the capabilities the cli
 func confirmation(_ message: String, context: Server.HandlerContext) -> CallTool.Result {
     guard context.clientCapabilities?.elicitation != nil else {
         // Returning the input request anyway fails with -32021 at 2026-07-28.
-        return CallTool.Result(
-            content: [.text("This tool needs a client with elicitation")],
-            isError: true)
+        return .error("This tool needs a client with elicitation")
     }
     return .inputRequired(.requests(["confirm": .elicitation(message: message)]))
 }
@@ -740,14 +726,15 @@ func adviseTravel(_ params: CallTool.Parameters, maxRounds: Int = 4) throws -> C
         let results = reply.content.blocks.compactMap { block -> Sampling.Message.Content.ContentBlock? in
             guard case .toolUse(let call) = block else { return nil }
             let city = call.input["city"]?.stringValue ?? ""
-            return .toolResult(.init(toolUseID: call.id, content: [.text(currentWeather(in: city))]))
+            return .toolResult(
+                Sampling.ToolResultContent(toolUseID: call.id, content: [.text(currentWeather(in: city))]))
         }
         history.append(.user(.multiple(results)))
     }
     let round = (history.count + 1) / 2
     let request = CreateSamplingMessage.Parameters(
         messages: history, maxTokens: 500, tools: [weatherTool],
-        toolChoice: round >= maxRounds ? .init(mode: .none) : nil)
+        toolChoice: round >= maxRounds ? .disabled : nil)
     let state = String(decoding: try JSONEncoder().encode(history), as: UTF8.self)
     return .inputRequired(.requests(["model": .sampling(request)], requestState: state))
 }
@@ -755,7 +742,7 @@ func adviseTravel(_ params: CallTool.Parameters, maxRounds: Int = 4) throws -> C
 
 - `tools` and `toolChoice` need the client's `sampling.tools` capability. An `includeContext` other than `none` needs `sampling.context`. Without them the call fails with -32021 at both eras.
 - The SDK checks the messages of each sampling request before it goes to the client. Tool uses are in assistant messages, tool results in user messages. A message with tool results holds only tool results. Each tool use has a result in the next message, which is a user message. Each tool result answers a tool use in the message before it. A request that breaks a rule fails the call with -32603.
-- Limit the rounds. On the last round, send `toolChoice: .init(mode: .none)`: the model must then answer without tools.
+- Limit the rounds. On the last round, send `toolChoice: .disabled`: the model must then answer without tools.
 
 ### Errors
 
@@ -798,8 +785,9 @@ func makeClusteredServer(
     authenticatedUser: @escaping @Sendable (HTTPRequest) -> String?
 ) throws -> Server {
     Server(
-        info: .init(name: "deployer", version: "1.0.0"),
-        capabilities: .init(tools: .init()),
+        name: "deployer",
+        version: "1.0.0",
+        capabilities: [.tools],
         requestStateProtection: try RequestStateProtection(
             keys: [currentKey, previousKey],  // keys[0] seals; every key verifies
             timeToLive: .seconds(300),
@@ -839,7 +827,7 @@ actor StoredRequestState: RequestStateCodec {
 
 func makeServerWithStoredState() -> Server {
     Server(
-        info: .init(name: "deployer", version: "1.0.0"), capabilities: .init(tools: .init()),
+        name: "deployer", version: "1.0.0", capabilities: [.tools],
         requestStateProtection: RequestStateProtection(codec: StoredRequestState()))
 }
 ```
@@ -852,7 +840,7 @@ func makeServerWithStoredState() -> Server {
 /// business logic, such as a page number.
 func makeServerWithPlainState() -> Server {
     Server(
-        info: .init(name: "pager", version: "1.0.0"), capabilities: .init(tools: .init()),
+        name: "pager", version: "1.0.0", capabilities: [.tools],
         requestStateProtection: .unprotected)
 }
 ```
@@ -875,14 +863,14 @@ One handler serves both. Set the server up with `serveTasks(with:)`, declare eac
 ```swift
 /// A server whose `report` tool runs as a task when the client can use one.
 func makeReportServer(tasks: TaskManager = TaskManager()) async -> Server {
-    let server = Server(info: .init(name: "reports", version: "1.0.0"), capabilities: .init(tools: .init()))
+    let server = Server(name: "reports", version: "1.0.0", capabilities: [.tools])
     await server.serveTasks(with: tasks)
     await server.setHandler(for: ListTools.self) { _, _ in
-        .init(tools: [
+        [
             Tool(
                 name: "report", description: "Builds a report", inputSchema: ["type": "object"],
-                execution: .init(taskSupport: .optional))
-        ])
+                execution: .taskOptional)
+        ]
     }
     await server.setHandler(for: CallTool.self) { params, context in
         guard params.name == "report" else { throw MCPError.invalidParams("Unknown tool: \(params.name)") }
@@ -890,10 +878,10 @@ func makeReportServer(tasks: TaskManager = TaskManager()) async -> Server {
             await task.setStatusMessage("Collecting data")
             let answer = try await task.requestElicitation(
                 message: "Include drafts?",
-                requestedSchema: .init(properties: ["drafts": ["type": "boolean"]], requiredProperties: ["drafts"]))
+                requestedSchema: Elicitation.RequestedSchema(properties: ["drafts": ["type": "boolean"]], requiredProperties: ["drafts"]))
             try await task.reportProgress(1, total: 1)
             let drafts = answer.action == .accept && answer.content?["drafts"]?.boolValue == true
-            return CallTool.Result(content: [.text(drafts ? "Report with drafts" : "Report")])
+            return .text(drafts ? "Report with drafts" : "Report")
         }
     }
     return server
@@ -932,12 +920,13 @@ A `TaskManager` runs the work and keeps the tasks in a `TaskStore` (`InMemoryTas
 /// token.
 func makeTaskManager(authenticatedUser: @escaping @Sendable (HTTPRequest) -> String?) -> TaskManager {
     TaskManager(
-        configuration: .init(
-            defaultTimeToLive: .seconds(600),  // when the client asks for none
-            maximumTimeToLive: .seconds(3600),  // a longer requested ttl is shortened
-            pollInterval: .seconds(2),
-            maximumActiveTasks: 200,
-            maximumActiveTasksPerPrincipal: 10),
+        configuration: [
+            .defaultTimeToLive(.seconds(600)),  // when the client asks for none
+            .maximumTimeToLive(.seconds(3600)),  // a longer requested ttl is shortened
+            .pollInterval(.seconds(2)),
+            .maximumActiveTasks(200),
+            .maximumActiveTasksPerPrincipal(10),
+        ],
         principal: PrincipalResolver { context in
             // Never a header the client sets itself, such as X-User-ID.
             context.httpRequest.flatMap(authenticatedUser)
@@ -971,7 +960,7 @@ func startExternalJob(
             throw MCPError.invalidRequest("\(name) runs only as a task")
         }
         submit(name) { output in
-            try? await manager.complete(id: id, with: CallTool.Result(content: [.text(output)]))
+            try? await manager.complete(id: id, with: .text(output))
         }
         try await task.waitUntilFinished()
     }
@@ -1003,7 +992,7 @@ A skill is a directory of files with a `SKILL.md` at its root, whose YAML frontm
 /// `pdf-processing/SKILL.md`, `pdf-processing/references/FORMS.md`, ...
 func makeSkillsServer(directory: URL) async throws -> Server {
     let server = Server(
-        info: .init(name: "docs", version: "1.0.0"), capabilities: .init(resources: .init(listChanged: true)))
+        name: "docs", version: "1.0.0", capabilities: [.resources(listChanged: true)])
     var skills: [SkillPackage] = []
     for entry in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
         guard (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
@@ -1062,7 +1051,7 @@ Creating a package checks the skill and throws `SkillPackage.ValidationError` fo
 
 The package computes the entry: every file with the SHA-256 and length of its bytes, `SKILL.md` first, and the frontmatter as JSON. The frontmatter is read as YAML 1.2 with the core schema, as the other implementations read it: `yes` and `2024-01-01` stay strings. Read from a directory, files whose names start with `.` are skipped, and so are links that lead out of the directory or to a file under such a name inside it. Files are sent as `text` when they are UTF-8 with a textual MIME type, chosen from the extension, and as `blob` otherwise.
 
-`InMemorySkillCatalog` serves packages, 100 to a page, and reads every directory of the namespace: each skill's root and subdirectories, and the prefixes of the paths, such as `skill://acme`. Of packages with the same skill URI, the last one is served. A cursor it did not issue, or past the end, is -32602. After `replaceSkills(with:)`, send a `ResourceListChangedNotification`, and declare `resources: .init(listChanged: true)`, as the snippet above does: `serveSkills` declares `resources` without it, and listen streams carry the notification only when it is declared.
+`InMemorySkillCatalog` serves packages, 100 to a page, and reads every directory of the namespace: each skill's root and subdirectories, and the prefixes of the paths, such as `skill://acme`. Of packages with the same skill URI, the last one is served. A cursor it did not issue, or past the end, is -32602. After `replaceSkills(with:)`, send a `ResourceListChangedNotification`, and declare `capabilities: [.resources(listChanged: true)]`, as the snippet above does: `serveSkills` declares `resources` without it, and listen streams carry the notification only when it is declared.
 
 ### Custom catalogs
 
@@ -1086,7 +1075,7 @@ struct DailyReportSkill: SkillCatalog {
     func readResource(uri: String, context: Server.HandlerContext) async throws -> ReadResource.Result? {
         guard uri == Self.uri else { return nil }
         let text = "---\nname: daily\ndescription: Today's figures\n---\n\nSales: \(Int.random(in: 1...100))\n"
-        return ReadResource.Result(contents: [.text(text, uri: uri, mimeType: "text/markdown")])
+        return [.text(text, uri: uri, mimeType: "text/markdown")]
     }
 }
 ```
@@ -1130,12 +1119,12 @@ MCP Apps (SEP-1865) lets a tool show its results in an interactive HTML view, wh
 /// A weather tool whose results a view renders, and a tool that only the view
 /// calls.
 func makeWeatherAppServer() async throws -> Server {
-    let server = Server(info: .init(name: "weather", version: "1.0.0"), capabilities: .init(tools: .init()))
+    let server = Server(name: "weather", version: "1.0.0", capabilities: [.tools])
     let dashboard = try UIResource(
         uri: "ui://weather/dashboard.html", name: "dashboard",
         html: "<!DOCTYPE html><html><body><div id=\"weather\"></div></body></html>",
         title: "Weather dashboard",
-        ui: UIResourceMetadata(csp: .init(connectDomains: ["https://api.weather.example"]), prefersBorder: true))
+        ui: UIResourceMetadata(csp: [.connect(["https://api.weather.example"])], prefersBorder: true))
     await server.serveAppResources([dashboard])
 
     var weather = Tool(
@@ -1147,13 +1136,13 @@ func makeWeatherAppServer() async throws -> Server {
     refresh.ui = UIToolMetadata(resourceURI: dashboard.uri, visibility: [.app])
     let tools = [weather, refresh]
 
-    await server.setHandler(for: ListTools.self) { _, _ in .init(tools: tools) }
+    await server.setHandler(for: ListTools.self) { _, _ in ListTools.Result(tools) }
     await server.setHandler(for: CallTool.self) { params, _ in
         let city = params.arguments?["city"]?.stringValue ?? "Cupertino"
         // The text is for hosts without views; the view reads the structure.
-        return .init(
-            content: [.text("\(city): sunny, 21 °C")],
-            structuredContent: ["city": .string(city), "condition": "sunny", "celsius": 21])
+        return .structured(
+            ["city": .string(city), "condition": "sunny", "celsius": 21],
+            content: [.text("\(city): sunny, 21 °C")])
     }
     return server
 }
@@ -1165,13 +1154,13 @@ The server then:
 - answers `resources/read` of a view before your `resources/read` handler, with the HTML as `text` (or base64 `blob` for `.blob`) and `_meta.ui` on the content item. Other URIs, also other `ui://` URIs, go to your handler, so you can serve views that change;
 - adds the views to `resources/list` with `_meta.ui` on the entry, so a host can review the metadata before it reads a view. The first page is your handler's first page and the views' first page, as for [skills](#skills). At 2026-07-28 a merged page has the shortest `timeToLive` of its pages and is `.private` when any of them is; a page without hints, such as the views', counts with the [cache hint](#cacheable-results) of `resources/list`. Pass `listsInResources: false` to leave them out; hosts then find them through the tools.
 
-`UIResource(uri:name:html:title:description:ui:)` throws `UIResource.ValidationError` for a URI that does not start with `ui://` in lowercase. A later view with the URI of an earlier one replaces it. Call `serveAppResources` again to replace the views, then send a `ResourceListChangedNotification`, and declare `resources: .init(listChanged: true)` when you create the server: `serveAppResources` declares `resources` without it, and listen streams carry the notification only when it is declared.
+`UIResource(uri:name:html:title:description:ui:)` throws `UIResource.ValidationError` for a URI that does not start with `ui://` in lowercase. A later view with the URI of an earlier one replaces it. Call `serveAppResources` again to replace the views, then send a `ResourceListChangedNotification`, and declare `capabilities: [.resources(listChanged: true)]` when you create the server: `serveAppResources` declares `resources` without it, and listen streams carry the notification only when it is declared.
 
 `UIResourceMetadata` is the view's configuration:
 
 | Field | What the host does with it |
 |---|---|
-| `csp` | Allows the declared origins: `connectDomains` (network requests), `resourceDomains` (scripts, styles, images, fonts, media), `frameDomains` (nested frames), `baseURIDomains`. Without `csp`, the host uses a policy that allows no external origin |
+| `csp` | Allows the declared origins as an array literal of directives (`.connect(...)`, `.resources(...)`, `.frames(...)`, `.baseURIs(...)`) or via `connectDomains` (network requests), `resourceDomains` (scripts, styles, images, fonts, media), `frameDomains` (nested frames), and `baseURIDomains`. Without `csp`, the host uses a policy that allows no external origin |
 | `permissions` | Can grant the camera, the microphone, the location and clipboard writes. A view must not assume them |
 | `domain` | A dedicated origin for the view, in a format that the host defines |
 | `prefersBorder` | Shows a border and background, or not. Without it, the host decides |
@@ -1204,9 +1193,9 @@ func registerCleanTool(on server: Server) async {
     await server.setHandler(for: CallTool.self) { _, context in
         let answer = try await context.requestElicitation(
             message: "Clean the workspace?",
-            requestedSchema: .init(properties: ["confirm": ["type": "boolean"]], requiredProperties: ["confirm"]))
+            requestedSchema: Elicitation.RequestedSchema(properties: ["confirm": ["type": "boolean"]], requiredProperties: ["confirm"]))
         let confirmed = answer.action == .accept && answer.content?["confirm"]?.boolValue == true
-        return CallTool.Result(content: [.text("\(confirmed)")])
+        return .text("\(confirmed)")
     }
 }
 ```
@@ -1228,7 +1217,7 @@ func registerRootsTool(on server: Server, roots: RootsCache) async {
     await server.setHandler(for: CallTool.self) { [weak server] _, _ in
         guard let server else { throw MCPError.internalError("Server is gone") }
         let current = try await roots.roots(of: server)
-        return CallTool.Result(content: [.text("\(current.count) roots")])
+        return .text("\(current.count) roots")
     }
 }
 
@@ -1277,14 +1266,16 @@ The SDK fills in hints the handler leaves `nil`, from `Configuration.cacheHints`
 ```swift
 func makeCachingServer() -> Server {
     Server(
-        info: .init(name: "catalog", version: "1.0.0"),
-        capabilities: .init(resources: .init(), tools: .init()),
-        configuration: .init(
-            cacheHints: [
+        name: "catalog",
+        version: "1.0.0",
+        capabilities: [.resources, .tools],
+        configuration: [
+            .cacheHints([
                 ListTools.name: CacheHint(timeToLive: .seconds(60), scope: .public),
                 DiscoverServer.name: CacheHint(timeToLive: .seconds(300), scope: .public),
-            ],
-            defaultCacheHint: CacheHint(timeToLive: .seconds(5), scope: .private)))
+            ]),
+            .defaultCacheHint(CacheHint(timeToLive: .seconds(5), scope: .private)),
+        ])
 }
 ```
 
@@ -1329,7 +1320,7 @@ func registerCompletions(on server: Server) async {
         let matches = candidates.filter { $0.lowercased().hasPrefix(prefix) }
         // At most 100 values per result.
         return Complete.Result(
-            completion: .init(values: Array(matches.prefix(100)), total: matches.count, hasMore: matches.count > 100))
+            values: Array(matches.prefix(100)), total: matches.count, hasMore: matches.count > 100)
     }
 }
 ```
@@ -1358,12 +1349,13 @@ The eras choose the level differently:
 @available(*, deprecated, message: "Uses the deprecated logging API (SEP-2577)")
 func makeLoggingServer() async -> Server {
     let server = Server(
-        info: .init(name: "deployer", version: "1.0.0"),
-        capabilities: .init(logging: .init(), tools: .init()))
+        name: "deployer",
+        version: "1.0.0",
+        capabilities: [.logging, .tools])
     await server.setHandler(for: CallTool.self) { _, context in
         try await context.log(level: .info, logger: "deploy", data: ["message": "starting"])
         try await context.log(level: .error, logger: "deploy", data: ["message": "failed"])
-        return .init(content: [])
+        return []
     }
     return server
 }
@@ -1449,12 +1441,14 @@ let auditExtension = "com.example/audit"
 
 func makeServerWithExtension() -> Server {
     Server(
-        info: .init(name: "audited", version: "1.0.0"),
-        capabilities: .init(
-            completions: .init(),
-            tools: .init(listChanged: true),
-            experimental: ["com.example/beta": true],
-            extensions: [auditExtension: ["retentionDays": 30]]))
+        name: "audited",
+        version: "1.0.0",
+        capabilities: [
+            .completions,
+            .tools(listChanged: true),
+            .experimental("com.example/beta", value: true),
+            .extension(auditExtension, settings: ["retentionDays": 30]),
+        ])
 }
 
 /// Whether the client declared the audit extension, for this request.
@@ -1512,8 +1506,9 @@ Pass an `admissionCheck` (`Server.AdmissionCheck`) to `Server.init` to gate requ
 /// Creates a server with an admission check that runs for `initialize` and stateless requests.
 func makeAdmittedServer() -> Server {
     Server(
-        info: .init(name: "example", version: "1.0.0"),
-        capabilities: .init(tools: .init()),
+        name: "example",
+        version: "1.0.0",
+        capabilities: [.tools],
         admissionCheck: { context in
             guard context.clientInfo?.name != "blocked-client" else {
                 throw MCPError.invalidRequest("This client is not allowed")
@@ -1577,7 +1572,7 @@ struct MCPService: Service {
     }
 }
 
-let server = Server(info: .init(name: "MyServer", version: "1.0.0"), capabilities: .init(tools: .init()))
+let server = Server(name: "MyServer", version: "1.0.0", capabilities: [.tools])
 // Register your handlers here.
 let service = ServiceGroupConfiguration.ServiceConfiguration(
     service: MCPService(server: server),

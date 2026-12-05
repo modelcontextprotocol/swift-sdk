@@ -79,7 +79,7 @@ does.
 | `authentication` | `.clientSecretBasic`, `.clientSecretPost`, `.publicClient(clientID:)`, `.dynamicRegistration`, `.clientIDMetadataDocument(_:)`, `.privateKeyJWT` |
 | `retryPolicy` | 3 authorization attempts, 2 scope step-ups |
 | `endpointOverrides` | `.discovered`; PRM URL, AS issuer, token endpoint, resource |
-| `authorizationRedirectURI` | random loopback `http://127.0.0.1:<port>/callback` |
+| `authorizationRedirectURI` | none (`URL?`); required by `.authorizationCode(...)` |
 | `clientName`, `applicationType` | `"mcp-swift-sdk"`, inferred |
 | `accessTokenProvider` | none; supplies an external token after discovery |
 | `assertionProvider` | none; the JWT of the `.jwtBearer` grant |
@@ -291,7 +291,7 @@ Registration runs only for `.dynamicRegistration` or `.clientIDMetadataDocument(
 
 | Condition | Action |
 |---|---|
-| `.clientIDMetadataDocument(url)` is not `https` with a path and AS supports CIMD | `invalidClientIDMetadataURL` |
+| `.clientIDMetadataDocument(url)` is not `https` with a path | `invalidClientIDMetadataURL` |
 | `.clientIDMetadataDocument(url)` is `https` with a path and AS supports CIMD | no registration; the URL is the client id |
 | `.publicClient(clientID:)` | no registration; a pre-registered public client |
 | no `registration_endpoint`, `.clientIDMetadataDocument(_:)` | `clientIDMetadataDocumentNotSupported` |

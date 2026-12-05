@@ -45,10 +45,30 @@ let examples: [Target] =
             path: "Examples/http-server"
         ),
         .executableTarget(
+            name: "HTTPClientExample",
+            dependencies: ["MCP"],
+            path: "Examples/http-client"
+        ),
+        .executableTarget(
             name: "FoundationModelsExample",
             dependencies: ["MCP"],
             path: "Examples/foundation-models",
             exclude: ["README.md"]
+        ),
+        .executableTarget(
+            name: "MCPAppsExample",
+            dependencies: ["MCP"],
+            path: "Examples/mcp-apps"
+        ),
+        .executableTarget(
+            name: "TasksExample",
+            dependencies: ["MCP"],
+            path: "Examples/tasks"
+        ),
+        .executableTarget(
+            name: "ResourcesExample",
+            dependencies: ["MCP"],
+            path: "Examples/resources"
         ),
     ]
 

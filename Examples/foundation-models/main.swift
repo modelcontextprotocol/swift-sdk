@@ -237,34 +237,22 @@ import MCP
             let definitions = [
                 try MCP.Tool(
                     addTask,
-                    annotations: .init(
-                        title: "Add Task",
-                        readOnlyHint: false,
-                        destructiveHint: false,
-                        idempotentHint: false,
-                        openWorldHint: false)),
+                    annotations: [.title("Add Task"), .readOnly(false), .nonDestructive, .idempotent(false), .closedWorld]),
                 try MCP.Tool(
                     completeTask,
-                    annotations: .init(
-                        title: "Complete Task",
-                        readOnlyHint: false,
-                        destructiveHint: false,
-                        idempotentHint: true,
-                        openWorldHint: false)),
+                    annotations: [.title("Complete Task"), .readOnly(false), .nonDestructive, .idempotent, .closedWorld]),
                 try MCP.Tool(
                     listTasks,
-                    annotations: .init(
-                        title: "List Tasks",
-                        readOnlyHint: true,
-                        openWorldHint: false)),
+                    annotations: [.title("List Tasks"), .readOnly, .closedWorld]),
             ]
 
             let server = Server(
-                info: .init(name: "checklist-foundation-models", version: "1.0.0"),
-                capabilities: .init(tools: .init()))
+                name: "checklist-foundation-models",
+                version: "1.0.0",
+                capabilities: [.tools])
 
             await server.setHandler(for: ListTools.self) { _, _ in
-                ListTools.Result(tools: definitions)
+                ListTools.Result(definitions)
             }
 
             let addTask = self.addTask
@@ -353,12 +341,12 @@ import MCP
         } else {
             print("  SystemLanguageModel unavailable (\(SystemLanguageModel.default.availability)); invoking tools directly:")
             let first = try await toolset.addTask.call(
-                arguments: .init(
+                arguments: AddTaskTool.Arguments(
                     title: "Ship FoundationModels MCP bridge",
                     priority: .high,
                     notes: "Local tool call"))
             let second = try await toolset.addTask.call(
-                arguments: .init(title: "Write release notes", priority: .medium, notes: nil))
+                arguments: AddTaskTool.Arguments(title: "Write release notes", priority: .medium, notes: nil))
             print("  Added #\(first.id) (\(first.title)) and #\(second.id) (\(second.title)).")
         }
 
@@ -367,7 +355,7 @@ import MCP
         let server = try await toolset.makeMCPServer()
         try await server.start(transport: serverTransport)
 
-        let client = Client(info: .init(name: "opencode-example-client", version: "1.0.0"))
+        let client = Client(name: "opencode-example-client", version: "1.0.0")
         _ = try await client.connect(transport: clientTransport)
 
         let exported = try await client.listTools().tools
@@ -392,11 +380,13 @@ import MCP
         }
 
         // Client-side bridge (#169): wrap the MCP server's tools back for a LanguageModelSession.
+        // Tool annotations are untrusted server hints, so enforce host policy explicitly.
+        let hostAllowedTools: Set<String> = ["list_tasks"]
         let bridgedTools = try await client.languageModelTools { tool, arguments in
-            if tool.annotations.readOnlyHint == true {
-                return true
+            guard hostAllowedTools.contains(tool.name) else {
+                print("  [Host approval] Denying unapproved tool call \(tool.name)(\(arguments))")
+                return false
             }
-            print("  [Host approval] Approving \(tool.name)(\(arguments))")
             return true
         }
         print("\n3. Client-side bridge: wrapped \(bridgedTools.count) remote MCP tools as FoundationModels.Tool.")

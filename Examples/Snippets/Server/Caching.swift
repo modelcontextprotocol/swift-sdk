@@ -5,14 +5,16 @@ import MCP
 // snippet: cache-configuration
 func makeCachingServer() -> Server {
     Server(
-        info: .init(name: "catalog", version: "1.0.0"),
-        capabilities: .init(resources: .init(), tools: .init()),
-        configuration: .init(
-            cacheHints: [
+        name: "catalog",
+        version: "1.0.0",
+        capabilities: [.resources, .tools],
+        configuration: [
+            .cacheHints([
                 ListTools.name: CacheHint(timeToLive: .seconds(60), scope: .public),
                 DiscoverServer.name: CacheHint(timeToLive: .seconds(300), scope: .public),
-            ],
-            defaultCacheHint: CacheHint(timeToLive: .seconds(5), scope: .private)))
+            ]),
+            .defaultCacheHint(CacheHint(timeToLive: .seconds(5), scope: .private)),
+        ])
 }
 // endsnippet
 

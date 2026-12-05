@@ -26,7 +26,7 @@ The parameters of `Server.init`:
 | `protocolVersions` | `Version.stateless + Version.handshake` | The revisions the server serves, newest first. `initialize` negotiates among the handshake revisions in this list. With no handshake revision, `initialize` and every handshake-era request fail with -32022. |
 | `cacheHints`, `defaultCacheHint` | `[:]`, `.uncached` | See [Cacheable results](#cacheable-results). |
 
-A server for handshake clients only lists `Version.handshake`:
+`Server.Configuration` accepts presets (`.default`, `.strict`, `.handshake`) or an array literal of options (`.strict`, `.handshake`, `.protocolVersions(...)`, `.cacheHints(...)`, `.defaultCacheHint(...)`, `.maximumSubscriptionStreams(...)`, `.maximumResourceSubscriptions(...)`). A strict server for handshake clients only:
 
 %include Examples/Snippets/Server/Server.swift configuration
 
@@ -92,7 +92,7 @@ The MIME type is `text/plain` for an empty media type, and keeps `;charset=` onl
 
 ### Tool result content
 
-`CallTool.Result.content` is a list of `ContentBlock` values (`Tool.Content` is a typealias):
+`CallTool.Result` can be constructed from an array literal of `ContentBlock` values (`Tool.Content` is a typealias), or with static factories for a single block (`.text(_:)`, `.error(_:)`, `.image(_:mimeType:)`, `.audio(_:mimeType:)`, `.resource(_:)`, `.resourceLink(_:)`):
 
 | Case | Wire `type` | Use |
 | --- | --- | --- |
@@ -106,7 +106,7 @@ The MIME type is `text/plain` for an empty media type, and keeps `;charset=` onl
 
 ### Structured content
 
-A tool with an `outputSchema` returns its data in `structuredContent`. `CallTool.Result(content:structuredContent:isError:meta:)` takes any `Codable` value and throws if it cannot be encoded. It converts the value with `Value(encoding:)`, which sends strings as written. A `Value` that you pass is kept as is. Send the same data as text too, for clients that read only `content`.
+A tool with an `outputSchema` returns its data in `structuredContent`. `CallTool.Result.structured(_:content:isError:meta:)` (or `CallTool.Result(content:structuredContent:isError:meta:)`) takes a `Value` or any `Encodable` value and throws if it cannot be encoded. It converts an `Encodable` value with `Value(encoding:)`, which sends strings as written. A `Value` that you pass is kept as is. Send the same data as text too, for clients that read only `content`.
 
 %include Examples/Snippets/Server/Tools.swift tools-structured
 
@@ -118,7 +118,7 @@ A tool can fail in two ways:
 
 | Failure | How | What the client receives |
 | --- | --- | --- |
-| The tool ran and failed | Return a result with `isError: true` | A normal result. The model reads the content and can correct its call. |
+| The tool ran and failed | Return `.error("...")` (a result with `isError: true`) | A normal result. The model reads the content and can correct its call. |
 | The request is wrong | Throw an `MCPError` | A JSON-RPC error with that code |
 
 Other errors thrown by a handler become -32603 with the error's `localizedDescription` as the message. A handler that throws `CancellationError` sends no response: this is how a cancelled request ends.
@@ -272,7 +272,7 @@ The pieces:
 | Type | Values |
 | --- | --- |
 | `InputRequirement` | `.requests([String: InputRequest], requestState: String? = nil)`, `.requestState(String)` |
-| `InputRequest` | `.elicitation(_:)` (also `.elicitation(message:requestedSchema:)` for a form), `.sampling(_:)`, `.listRoots` |
+| `InputRequest` | `.elicitation(_:)` (also `.elicitation(message:requestedSchema:)` for a form and `.elicitation(message:url:elicitationID:)` for a URL), `.sampling(_:)`, `.listRoots` |
 | `InputResponse` | Read with `.elicitation`, `.sampling` or `.roots` |
 | `requestState` | A string the handler writes and reads as plaintext. The SDK seals it on the way out. |
 | `resultType` | `.inputRequired` on such results, `.complete` otherwise |
@@ -315,7 +315,7 @@ A sampling request can give the client's model tools (SEP-1577). The tools need 
 
 - `tools` and `toolChoice` need the client's `sampling.tools` capability. An `includeContext` other than `none` needs `sampling.context`. Without them the call fails with -32021 at both eras.
 - The SDK checks the messages of each sampling request before it goes to the client. Tool uses are in assistant messages, tool results in user messages. A message with tool results holds only tool results. Each tool use has a result in the next message, which is a user message. Each tool result answers a tool use in the message before it. A request that breaks a rule fails the call with -32603.
-- Limit the rounds. On the last round, send `toolChoice: .init(mode: .none)`: the model must then answer without tools.
+- Limit the rounds. On the last round, send `toolChoice: .disabled`: the model must then answer without tools.
 
 ### Errors
 
@@ -477,7 +477,7 @@ Creating a package checks the skill and throws `SkillPackage.ValidationError` fo
 
 The package computes the entry: every file with the SHA-256 and length of its bytes, `SKILL.md` first, and the frontmatter as JSON. The frontmatter is read as YAML 1.2 with the core schema, as the other implementations read it: `yes` and `2024-01-01` stay strings. Read from a directory, files whose names start with `.` are skipped, and so are links that lead out of the directory or to a file under such a name inside it. Files are sent as `text` when they are UTF-8 with a textual MIME type, chosen from the extension, and as `blob` otherwise.
 
-`InMemorySkillCatalog` serves packages, 100 to a page, and reads every directory of the namespace: each skill's root and subdirectories, and the prefixes of the paths, such as `skill://acme`. Of packages with the same skill URI, the last one is served. A cursor it did not issue, or past the end, is -32602. After `replaceSkills(with:)`, send a `ResourceListChangedNotification`, and declare `resources: .init(listChanged: true)`, as the snippet above does: `serveSkills` declares `resources` without it, and listen streams carry the notification only when it is declared.
+`InMemorySkillCatalog` serves packages, 100 to a page, and reads every directory of the namespace: each skill's root and subdirectories, and the prefixes of the paths, such as `skill://acme`. Of packages with the same skill URI, the last one is served. A cursor it did not issue, or past the end, is -32602. After `replaceSkills(with:)`, send a `ResourceListChangedNotification`, and declare `capabilities: [.resources(listChanged: true)]`, as the snippet above does: `serveSkills` declares `resources` without it, and listen streams carry the notification only when it is declared.
 
 ### Custom catalogs
 
@@ -509,13 +509,13 @@ The server then:
 - answers `resources/read` of a view before your `resources/read` handler, with the HTML as `text` (or base64 `blob` for `.blob`) and `_meta.ui` on the content item. Other URIs, also other `ui://` URIs, go to your handler, so you can serve views that change;
 - adds the views to `resources/list` with `_meta.ui` on the entry, so a host can review the metadata before it reads a view. The first page is your handler's first page and the views' first page, as for [skills](#skills). At 2026-07-28 a merged page has the shortest `timeToLive` of its pages and is `.private` when any of them is; a page without hints, such as the views', counts with the [cache hint](#cacheable-results) of `resources/list`. Pass `listsInResources: false` to leave them out; hosts then find them through the tools.
 
-`UIResource(uri:name:html:title:description:ui:)` throws `UIResource.ValidationError` for a URI that does not start with `ui://` in lowercase. A later view with the URI of an earlier one replaces it. Call `serveAppResources` again to replace the views, then send a `ResourceListChangedNotification`, and declare `resources: .init(listChanged: true)` when you create the server: `serveAppResources` declares `resources` without it, and listen streams carry the notification only when it is declared.
+`UIResource(uri:name:html:title:description:ui:)` throws `UIResource.ValidationError` for a URI that does not start with `ui://` in lowercase. A later view with the URI of an earlier one replaces it. Call `serveAppResources` again to replace the views, then send a `ResourceListChangedNotification`, and declare `capabilities: [.resources(listChanged: true)]` when you create the server: `serveAppResources` declares `resources` without it, and listen streams carry the notification only when it is declared.
 
 `UIResourceMetadata` is the view's configuration:
 
 | Field | What the host does with it |
 |---|---|
-| `csp` | Allows the declared origins: `connectDomains` (network requests), `resourceDomains` (scripts, styles, images, fonts, media), `frameDomains` (nested frames), `baseURIDomains`. Without `csp`, the host uses a policy that allows no external origin |
+| `csp` | Allows the declared origins as an array literal of directives (`.connect(...)`, `.resources(...)`, `.frames(...)`, `.baseURIs(...)`) or via `connectDomains` (network requests), `resourceDomains` (scripts, styles, images, fonts, media), `frameDomains` (nested frames), and `baseURIDomains`. Without `csp`, the host uses a policy that allows no external origin |
 | `permissions` | Can grant the camera, the microphone, the location and clipboard writes. A view must not assume them |
 | `domain` | A dedicated origin for the view, in a format that the host defines |
 | `prefersBorder` | Shows a border and background, or not. Without it, the host decides |
@@ -729,7 +729,7 @@ struct MCPService: Service {
     }
 }
 
-let server = Server(info: .init(name: "MyServer", version: "1.0.0"), capabilities: .init(tools: .init()))
+let server = Server(name: "MyServer", version: "1.0.0", capabilities: [.tools])
 // Register your handlers here.
 let service = ServiceGroupConfiguration.ServiceConfiguration(
     service: MCPService(server: server),

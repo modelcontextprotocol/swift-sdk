@@ -11,17 +11,13 @@ import MCP
         throw MCPError.invalidParams("Unknown tool: \(params.name)")
     }
     guard let a = params.arguments?["a"]?.intValue, let b = params.arguments?["b"]?.intValue else {
-        return CallTool.Result(
-            content: [.text("a and b must be integers")],
-            isError: true)
+        return .error("a and b must be integers")
     }
-    return CallTool.Result(
-        content: [.text("\(a + b)")],
-        structuredContent: ["sum": .int(a + b)])
+    return .structured(["sum": .int(a + b)], content: [.text("\(a + b)")])
 }
 
 func makeCalculatorServer() async -> Server {
-    let server = Server(info: .init(name: "calculator", version: "1.0.0"), capabilities: .init(tools: .init()))
+    let server = Server(name: "calculator", version: "1.0.0", capabilities: [.tools])
     await server.setHandler(for: CallTool.self) { params, _ in try await addNumbers(params) }
     return server
 }
@@ -31,7 +27,7 @@ func makeCalculatorServer() async -> Server {
 /// A handler that reads the request's context.
 @Sendable func whoAmI(_ params: CallTool.Parameters, context: Server.HandlerContext) async throws -> CallTool.Result {
     let client = context.clientInfo?.name ?? "unknown"
-    return CallTool.Result(content: [.text(client)])
+    return .text(client)
 }
 // endsnippet
 
@@ -41,13 +37,13 @@ func makeCalculatorServer() async -> Server {
 func connectInMemory(
     to server: Server,
     mode: Client.ProtocolMode = .handshake,
-    capabilities: Client.Capabilities = .init()
+    capabilities: Client.Capabilities = []
 ) async throws -> Client {
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     let client = Client(
-        info: .init(name: "test-client", version: "1.0.0"), capabilities: capabilities,
-        configuration: .init(protocolMode: mode))
+        name: "test-client", version: "1.0.0", capabilities: capabilities,
+        configuration: Client.Configuration(protocolMode: mode))
     try await client.connect(transport: clientTransport)
     return client
 }

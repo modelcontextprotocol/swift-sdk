@@ -255,8 +255,8 @@ On a stateless connection the client:
 
 ### Handshake only
 
-Configure `protocolVersions: Version.handshake` (the `handshakeOnly`
-configuration above). Stateless requests, including `server/discover`, then
+Use `Server.Configuration.handshake` (or `[.handshake]`, which sets
+`protocolVersions` to `Version.handshake`). Stateless requests, including `server/discover`, then
 fail with -32022, and `.automatic` clients fall back to `initialize`. Over
 HTTP, a `StatefulHTTPServerTransport` alone also serves only this era: it
 answers requests whose `MCP-Protocol-Version` header names a stateless
@@ -264,7 +264,7 @@ revision with HTTP 400 and -32022, listing `Version.handshake`.
 
 ### Stateless only
 
-Configure `protocolVersions: Version.stateless`:
+Configure `[.protocolVersions(Version.stateless)]`:
 
 %include Examples/Snippets/Guides/ProtocolVersions.swift versions-stateless-only
 

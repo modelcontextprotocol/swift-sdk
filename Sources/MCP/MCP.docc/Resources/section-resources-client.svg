@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 264" width="380" height="418" role="img" aria-label="Client subscribed to config:// receiving a green Updated push notification and refreshing to theme: dark">
+  <defs>
+    <linearGradient id="res-client-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#30D158" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#64D2FF" stop-opacity="0.18"/>
+    </linearGradient>
+    <linearGradient id="res-client-card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#303034"/>
+      <stop offset="100%" stop-color="#202024"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed Backdrop -->
+  <rect x="1" y="1" width="238" height="262" rx="34" fill="url(#res-client-bg)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
+
+  <!-- Top Client Subscription Card -->
+  <rect x="16" y="16" width="208" height="82" rx="22" fill="url(#res-client-card)" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.5"/>
+  <rect x="28" y="31" width="48" height="48" rx="14" fill="#64D2FF" fill-opacity="0.18" stroke="#64D2FF" stroke-opacity="0.45" stroke-width="1.4"/>
+  <!-- SF Display/Client Glyph -->
+  <g stroke="#64D2FF" stroke-width="2.3" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="38" y="42" width="28" height="19" rx="3.5"/>
+    <line x1="45" y1="67" x2="59" y2="67"/>
+    <line x1="52" y1="61" x2="52" y2="67"/>
+  </g>
+  <text x="88" y="51" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="20" font-weight="700" fill="#F5F5F7">Client</text>
+  <rect x="88" y="60" width="98" height="22" rx="11" fill="#30D158" fill-opacity="0.18" stroke="#30D158" stroke-opacity="0.45" stroke-width="1.2"/>
+  <circle cx="100" cy="71" r="3.5" fill="#30D158"/>
+  <text x="110" y="75" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="11.5" font-weight="600" fill="#30D158">config://</text>
+
+  <!-- Connector & Green Updated Push Notification Pill -->
+  <g stroke="#30D158" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="120" y1="100" x2="120" y2="112"/>
+    <line x1="120" y1="152" x2="120" y2="164"/>
+    <path d="M114 159 L120 165 L126 159"/>
+  </g>
+
+  <rect x="36" y="114" width="168" height="36" rx="18" fill="#30D158" fill-opacity="0.22" stroke="#30D158" stroke-opacity="0.65" stroke-width="1.6"/>
+  <!-- Bell Glyph -->
+  <g stroke="#30D158" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M54 135 C54 129.5 56.5 125 61 125 C65.5 125 68 129.5 68 135 L69.5 137.5 H52.5 Z"/>
+    <path d="M59 139.5 A2.2 2.2 0 0 0 63 139.5"/>
+  </g>
+  <circle cx="69" cy="125" r="3" fill="#30D158"/>
+  <text x="82" y="137.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="16.5" font-weight="700" fill="#30D158">Updated</text>
+  <!-- Refresh Glyph -->
+  <g stroke="#30D158" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M185 129 A6.5 6.5 0 1 0 185.5 135"/>
+    <path d="M181.5 129.5 H185.5 V125.5"/>
+  </g>
+
+  <!-- Bottom Refreshed State Card -->
+  <rect x="16" y="168" width="208" height="80" rx="22" fill="url(#res-client-card)" stroke="#30D158" stroke-opacity="0.55" stroke-width="1.6"/>
+  <g stroke="#64D2FF" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M41 186 A5.5 5.5 0 1 0 41.5 191"/>
+    <path d="M38 186.5 H41.5 V183"/>
+  </g>
+  <text x="51" y="193" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="13" font-weight="600" fill="#64D2FF">Refreshed</text>
+  <circle cx="204" cy="188" r="4.5" fill="#30D158"/>
+
+  <!-- theme: dark Value Pill -->
+  <rect x="28" y="204" width="184" height="32" rx="11" fill="#FFFFFF" fill-opacity="0.08" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.2"/>
+  <text x="120" y="225" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="13.5" font-weight="700"><tspan fill="#AEAEB2">theme: </tspan><tspan fill="#30D158">dark</tspan></text>
+</svg>

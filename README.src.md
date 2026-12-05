@@ -15,7 +15,7 @@ The SDK serves two protocol eras at once:
 
 A `Server` serves both by default. A `Client` sends `server/discover` and
 connects at 2026-07-28, and falls back to `initialize` for older servers;
-`Client.Configuration(protocolMode: .handshake)` keeps the handshake. See
+`Client.Configuration.handshake` keeps the handshake. See
 [docs/protocol_versions.md](docs/protocol_versions.md).
 
 At 2026-07-28 the SDK supports server discovery, SEP-2243 request headers,
@@ -95,8 +95,11 @@ code block in the docs:
 | Target | What it shows |
 |---|---|
 | `HelloServer`, `HelloClient` | A stdio server with one tool, and a client that starts it as a subprocess |
-| `HTTPServerExample` | One HTTP endpoint for both eras: stateful sessions and stateless requests |
+| `HTTPServerExample`, `HTTPClientExample` | One HTTP endpoint for both eras serving a tool, a prompt, and a verified skill, plus its Streamable HTTP client |
 | `FoundationModelsExample` | Shared `FoundationModels.Tool` actions run locally in a `LanguageModelSession` and exported over stdio to MCP clients such as OpenCode |
+| `MCPAppsExample` | MCP Apps (SEP-1865) server serving an HTML view with CSP metadata, model-visible and app-only tools, and a host client walkthrough |
+| `TasksExample` | Long-running MCP tasks with `TaskManager`, progress updates, mid-task elicitation, and `TaskHandle` tracking across both eras |
+| `ResourcesExample` | Live resources, URI templates, and `ResourceUpdatedNotification` subscriptions across both protocol eras |
 | `*Snippets`, `SnippetTests` | The doc snippets, compiled and tested with the package |
 
 ## Repository layout

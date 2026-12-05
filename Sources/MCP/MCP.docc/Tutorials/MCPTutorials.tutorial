@@ -1,0 +1,33 @@
+@Tutorials(name: "MCP") {
+    @Intro(title: "Build with MCP") {
+        Learn how to build Model Context Protocol servers and clients in Swift—starting with your first tool in memory and moving through stdio subprocesses, Streamable HTTP servers, live resource subscriptions, long-running tasks, MCP Apps, and Apple Foundation Models.
+    }
+
+    @Chapter(name: "Getting Started") {
+        Write your first MCP tool and test it in memory, then serve it over standard input and output and spawn it from a companion Swift client app.
+
+        @Image(source: "chapter-first-tool", alt: "An MCP server exposing a greet tool with JSON Schema input and read-only annotations through ListTools and CallTool handlers.")
+
+        @TutorialReference(tutorial: "doc:WriteYourFirstTool")
+        @TutorialReference(tutorial: "doc:StdioServerAndClient")
+    }
+
+    @Chapter(name: "Servers and Live Data") {
+        Deploy tools, parameterized prompts, and verified skills over Streamable HTTP, and push real-time resource updates to subscribed clients across both protocol eras.
+
+        @Image(source: "chapter-http", alt: "HTTPClient connecting over Streamable HTTP to HTTPServer serving a tool, prompt, and verified skill.")
+
+        @TutorialReference(tutorial: "doc:HTTPPromptsAndSkills")
+        @TutorialReference(tutorial: "doc:LiveResourcesAndSubscriptions")
+    }
+
+    @Chapter(name: "Advanced Workflows and Integrations") {
+        Orchestrate long-running tasks with mid-task elicitation, serve sandboxed HTML views with MCP Apps, and bridge MCP tools directly with Apple's on-device Foundation Models.
+
+        @Image(source: "chapter-foundation-models", alt: "Shared FoundationModels tools powering both a local LanguageModelSession and an MCP server backed by a shared checklist store.")
+
+        @TutorialReference(tutorial: "doc:LongRunningTasks")
+        @TutorialReference(tutorial: "doc:MCPApps")
+        @TutorialReference(tutorial: "doc:FoundationModelsIntegration")
+    }
+}
