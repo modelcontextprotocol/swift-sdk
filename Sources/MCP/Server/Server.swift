@@ -1030,6 +1030,7 @@ public actor Server {
         for lifetime in handlerLifetimes.values { lifetime.cancel() }
         for handler in handlerTasks.values { handler.cancel() }
         startingRequests = [:]
+        listenRequests = [:]
 
         // Clear pending requests with errors. A request not registered yet
         // fails when it would register.
@@ -2320,6 +2321,9 @@ public actor Server {
     /// The number of `subscriptions/listen` requests still being handled.
     var listenRequestCount: Int { listenRequests.count }
 
+    /// The task handling `subscriptions/listen` for `id`, if tracked. Tests await it.
+    func listenRequestTask(for id: ID) -> Task<Void, Never>? { listenRequests[id] }
+
     /// Ends every open `subscriptions/listen` stream with its result.
     public func closeSubscriptions() {
         for listener in listeners.values {
@@ -3090,13 +3094,15 @@ public actor Server {
         // in `pendingRequestTasks`, and, for a listen stream the receive loop
         // started, in `listenRequests`. Tracking stops before the response is
         // sent: a client that has the response may reuse the id. After
-        // `stop()` the entries of `startingRequests` and `pendingRequestTasks`
-        // are gone, or belong to the next connection.
+        // `stop()` the entries of `startingRequests`, `pendingRequestTasks`,
+        // and `listenRequests` are gone, or belong to the next connection.
         let isListenStream = sendResponse && request.method == OpenSubscriptionStream.name
         // Each return before the handler task is registered calls this once.
         func untrackStarting() {
-            if isListenStream { listenRequests[request.id] = nil }
-            if generation == connectionGeneration { startingRequests.removeValue(forKey: request.id) }
+            if generation == connectionGeneration {
+                if isListenStream { listenRequests.removeValue(forKey: request.id) }
+                startingRequests.removeValue(forKey: request.id)
+            }
         }
 
         // Received on a connection that `stop()` ended, whose state is gone.
@@ -3412,10 +3418,12 @@ public actor Server {
         func release() {
             guard isTracked else { return }
             isTracked = false
-            if isListenStream { listenRequests[request.id] = nil }
-            if generation == connectionGeneration, pendingRequestTasks[request.id] == handlerTask {
-                pendingRequestTasks.removeValue(forKey: request.id)
-                pendingRequestLifetimes.removeValue(forKey: request.id)
+            if generation == connectionGeneration {
+                if isListenStream { listenRequests.removeValue(forKey: request.id) }
+                if pendingRequestTasks[request.id] == handlerTask {
+                    pendingRequestTasks.removeValue(forKey: request.id)
+                    pendingRequestLifetimes.removeValue(forKey: request.id)
+                }
             }
         }
         defer {

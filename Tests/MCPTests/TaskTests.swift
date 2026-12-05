@@ -4248,18 +4248,18 @@ struct TaskLifecycleEdgeTests {
         }
         for await _ in entered1 { break }
 
-        let (failStarted, signalFailStarted) = AsyncStream<Void>.makeStream()
         let failTask1 = Task {
-            signalFailStarted.yield()
-            signalFailStarted.finish()
             await manager.fail(id: rec1.id, with: .internalError("late failure"))
         }
-        for await _ in failStarted { break }
-        // Let `failTask1` enqueue on `manager` and queue its persist behind `completeTask1`.
-        for _ in 0..<5 {
-            await Task.yield()
-            _ = try await manager.record(id: rec1.id)
+        let failEnteredDeadline = ContinuousClock.now + .seconds(5)
+        while await manager.inFlightTerminalCount(rec1.id) < 2 {
+            if ContinuousClock.now >= failEnteredDeadline {
+                Issue.record("Timed out waiting for fail(id:with:) to enter persist")
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
         }
+        #expect(await manager.inFlightTerminalCount(rec1.id) == 2)
 
         signalRelease1.yield()
         signalRelease1.finish()
@@ -4311,14 +4311,14 @@ struct TaskLifecycleEdgeTests {
             return try await manager.cancel(id: rec2.id)
         }
         let cancelEnteredDeadline = ContinuousClock.now + .seconds(5)
-        while !(await manager.isCancelling(rec2.id)) {
+        while await manager.inFlightTerminalCount(rec2.id) < 2 {
             if ContinuousClock.now >= cancelEnteredDeadline {
                 Issue.record("Timed out waiting for cancel(id:) to enter persist")
                 break
             }
             try await Task.sleep(for: .milliseconds(5))
         }
-        #expect(await manager.isCancelling(rec2.id))
+        #expect(await manager.inFlightTerminalCount(rec2.id) == 2)
         // In-flight cancel must not prematurely expose `.cancelled` before persist settles.
         #expect(try await manager.record(id: rec2.id)?.status == .working)
         signalRelease2.yield()
@@ -4506,7 +4506,7 @@ struct TaskLifecycleEdgeTests {
 
         let failingCancel = Task { try await manager.cancel(id: rec1.id) }
         for await _ in entered1 { break }
-        #expect(await manager.isCancelling(rec1.id))
+        #expect(await manager.inFlightTerminalCount(rec1.id) == 1)
 
         let flag1 = WorkFlag()
         let taskContext1 = TaskContext(
@@ -4570,6 +4570,530 @@ struct TaskLifecycleEdgeTests {
         let rec2Final = try #require(try await succeedingCancel.value)
         #expect(rec2Final.status == .cancelled)
         #expect(await !flag2.ran)
+    }
+
+    @Test("TaskManager.start defers work during in-flight complete and fail", .timeLimit(.minutes(2)))
+    func startDefersWorkDuringInFlightCompleteAndFail() async throws {
+        struct TransientFinishError: Error, Sendable {}
+        actor WorkFlag {
+            private(set) var ran = false
+            func markRan() { ran = true }
+        }
+
+        let store = HookedTaskStore()
+        let manager = TaskManager(store: store, configuration: .init(pollInterval: .milliseconds(10)))
+        let context = Server.HandlerContext(requestID: 1, method: CallTool.name, protocolVersion: Version.v2026_07_28)
+
+        // 1. In-flight complete(id:with:) that fails to persist releases deferred work.
+        let rec1 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let (entered1, signalEntered1) = AsyncStream<Void>.makeStream()
+        let (release1, signalRelease1) = AsyncStream<Void>.makeStream()
+        defer { signalRelease1.finish() }
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec1.id, updated.status == .completed else { return }
+            signalEntered1.yield()
+            signalEntered1.finish()
+            for await _ in release1 { break }
+            throw TransientFinishError()
+        }
+
+        let failingComplete = Task {
+            try await manager.complete(id: rec1.id, with: .init(content: [.text("failed-complete")]))
+        }
+        for await _ in entered1 { break }
+        #expect(await manager.inFlightTerminalCount(rec1.id) == 1)
+
+        let flag1 = WorkFlag()
+        let taskContext1 = TaskContext(
+            taskID: rec1.id, handlerContext: context, manager: manager, bridge: nil, progress: nil)
+        await manager.start(
+            rec1.id,
+            { _ in
+                await flag1.markRan()
+                return .text("recovered-after-complete-failure")
+            },
+            context: taskContext1)
+        // Deterministically assert work is deferred rather than spawned while complete is in flight.
+        #expect(await !manager.hasActiveWork(rec1.id))
+        #expect(await manager.hasDeferredWork(rec1.id))
+        #expect(await !flag1.ran)
+
+        signalRelease1.yield()
+        signalRelease1.finish()
+        await #expect(throws: TransientFinishError.self) {
+            try await failingComplete.value
+        }
+
+        let completeDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < completeDeadline {
+            if try await manager.record(id: rec1.id)?.status == .completed { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await !manager.hasDeferredWork(rec1.id))
+        #expect(await flag1.ran)
+        let rec1Final = try #require(try await manager.record(id: rec1.id))
+        #expect(rec1Final.status == .completed)
+        #expect(rec1Final.snapshot(detailed: true).callToolResult?.content.first == .text("recovered-after-complete-failure"))
+
+        // 2. In-flight complete(id:with:) that succeeds discards deferred work.
+        let rec2 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let (entered2, signalEntered2) = AsyncStream<Void>.makeStream()
+        let (release2, signalRelease2) = AsyncStream<Void>.makeStream()
+        defer { signalRelease2.finish() }
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec2.id, updated.status == .completed else { return }
+            signalEntered2.yield()
+            signalEntered2.finish()
+            for await _ in release2 { break }
+        }
+
+        let succeedingComplete = Task {
+            try await manager.complete(id: rec2.id, with: .init(content: [.text("completed-before-start")]))
+        }
+        for await _ in entered2 { break }
+        #expect(await manager.inFlightTerminalCount(rec2.id) == 1)
+
+        let flag2 = WorkFlag()
+        let taskContext2 = TaskContext(
+            taskID: rec2.id, handlerContext: context, manager: manager, bridge: nil, progress: nil)
+        await manager.start(
+            rec2.id,
+            { _ in
+                await flag2.markRan()
+                return .text("should-not-run")
+            },
+            context: taskContext2)
+        #expect(await !manager.hasActiveWork(rec2.id))
+        #expect(await manager.hasDeferredWork(rec2.id))
+
+        signalRelease2.yield()
+        signalRelease2.finish()
+        try await succeedingComplete.value
+        #expect(await !manager.hasDeferredWork(rec2.id))
+        #expect(await !manager.hasActiveWork(rec2.id))
+        let rec2Final = try #require(try await manager.record(id: rec2.id))
+        #expect(rec2Final.status == .completed)
+        #expect(rec2Final.snapshot(detailed: true).callToolResult?.content.first == .text("completed-before-start"))
+        #expect(await !flag2.ran)
+
+        // 3. In-flight fail(id:with:) that succeeds discards deferred work; one that fails releases it.
+        let rec3 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let (entered3, signalEntered3) = AsyncStream<Void>.makeStream()
+        let (release3, signalRelease3) = AsyncStream<Void>.makeStream()
+        defer { signalRelease3.finish() }
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec3.id, updated.status == .failed else { return }
+            signalEntered3.yield()
+            signalEntered3.finish()
+            for await _ in release3 { break }
+        }
+
+        let succeedingFail = Task {
+            await manager.fail(id: rec3.id, with: .internalError("failed-before-start"))
+        }
+        for await _ in entered3 { break }
+        #expect(await manager.inFlightTerminalCount(rec3.id) == 1)
+
+        let flag3 = WorkFlag()
+        let taskContext3 = TaskContext(
+            taskID: rec3.id, handlerContext: context, manager: manager, bridge: nil, progress: nil)
+        await manager.start(
+            rec3.id,
+            { _ in
+                await flag3.markRan()
+                return .text("should-not-run")
+            },
+            context: taskContext3)
+        #expect(await !manager.hasActiveWork(rec3.id))
+        #expect(await manager.hasDeferredWork(rec3.id))
+
+        signalRelease3.yield()
+        signalRelease3.finish()
+        await succeedingFail.value
+        #expect(await !manager.hasDeferredWork(rec3.id))
+        let rec3Final = try #require(try await manager.record(id: rec3.id))
+        #expect(rec3Final.status == .failed)
+        #expect(await !flag3.ran)
+
+        // 4. Failing fail(id:with:) (which swallows persist errors) still releases deferred work.
+        let rec4 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let (entered4, signalEntered4) = AsyncStream<Void>.makeStream()
+        let (release4, signalRelease4) = AsyncStream<Void>.makeStream()
+        defer { signalRelease4.finish() }
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec4.id, updated.status == .failed else { return }
+            signalEntered4.yield()
+            signalEntered4.finish()
+            for await _ in release4 { break }
+            throw TransientFinishError()
+        }
+        let failingFail = Task {
+            await manager.fail(id: rec4.id, with: .internalError("transient-fail"))
+        }
+        for await _ in entered4 { break }
+        #expect(await manager.inFlightTerminalCount(rec4.id) == 1)
+
+        let flag4 = WorkFlag()
+        let taskContext4 = TaskContext(
+            taskID: rec4.id, handlerContext: context, manager: manager, bridge: nil, progress: nil)
+        await manager.start(
+            rec4.id,
+            { _ in
+                await flag4.markRan()
+                return .text("recovered-after-fail-error")
+            },
+            context: taskContext4)
+        #expect(await !manager.hasActiveWork(rec4.id))
+        #expect(await manager.hasDeferredWork(rec4.id))
+
+        signalRelease4.yield()
+        signalRelease4.finish()
+        await failingFail.value
+        let deadline4 = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline4 {
+            if try await manager.record(id: rec4.id)?.status == .completed { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await flag4.ran)
+        #expect(try await manager.record(id: rec4.id)?.status == .completed)
+
+        // 5. Concurrent cancel + complete (ref-counted terminating == 2): deferred work waits until BOTH settle.
+        let rec5 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let (entered5a, signalEntered5a) = AsyncStream<Void>.makeStream()
+        let (release5a, signalRelease5a) = AsyncStream<Void>.makeStream()
+        let (entered5b, signalEntered5b) = AsyncStream<Void>.makeStream()
+        let (release5b, signalRelease5b) = AsyncStream<Void>.makeStream()
+        defer {
+            signalRelease5a.finish()
+            signalRelease5b.finish()
+        }
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec5.id, updated.status == .completed else { return }
+            signalEntered5a.yield()
+            signalEntered5a.finish()
+            for await _ in release5a { break }
+            throw TransientFinishError()
+        }
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec5.id, updated.status == .cancelled else { return }
+            signalEntered5b.yield()
+            signalEntered5b.finish()
+            for await _ in release5b { break }
+            throw TransientFinishError()
+        }
+        let complete5 = Task { try await manager.complete(id: rec5.id, with: .text("c5")) }
+        for await _ in entered5a { break }
+        let cancel5 = Task { try await manager.cancel(id: rec5.id) }
+        let wait5Deadline = ContinuousClock.now + .seconds(5)
+        while await manager.inFlightTerminalCount(rec5.id) < 2 {
+            if ContinuousClock.now >= wait5Deadline {
+                Issue.record("Timed out waiting for second terminal persist")
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await manager.inFlightTerminalCount(rec5.id) == 2)
+
+        let flag5 = WorkFlag()
+        let taskContext5 = TaskContext(
+            taskID: rec5.id, handlerContext: context, manager: manager, bridge: nil, progress: nil)
+        await manager.start(
+            rec5.id,
+            { _ in
+                await flag5.markRan()
+                return .text("after-both-failed")
+            },
+            context: taskContext5)
+        #expect(await !manager.hasActiveWork(rec5.id))
+        #expect(await manager.hasDeferredWork(rec5.id))
+
+        // First terminal fails; second (cancel) is still in flight so work MUST remain deferred.
+        signalRelease5a.yield()
+        signalRelease5a.finish()
+        await #expect(throws: TransientFinishError.self) { try await complete5.value }
+        for await _ in entered5b { break }
+        #expect(await manager.inFlightTerminalCount(rec5.id) == 1)
+        #expect(await !manager.hasActiveWork(rec5.id))
+        #expect(await manager.hasDeferredWork(rec5.id))
+
+        // Second terminal fails too; deferred work now spawns and completes.
+        signalRelease5b.yield()
+        signalRelease5b.finish()
+        await #expect(throws: TransientFinishError.self) { _ = try await cancel5.value }
+        let deadline5 = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline5 {
+            if try await manager.record(id: rec5.id)?.status == .completed { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await flag5.ran)
+        #expect(try await manager.record(id: rec5.id)?.status == .completed)
+
+        // 6. Background work finishing (`fromWorkToken != nil`) paused in persist blocks a duplicate `start`,
+        //    and retires cleanly on failure without spawning deferred work.
+        let rec6 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let (entered6, signalEntered6) = AsyncStream<Void>.makeStream()
+        let (release6, signalRelease6) = AsyncStream<Void>.makeStream()
+        defer { signalRelease6.finish() }
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec6.id, updated.status == .completed else { return }
+            signalEntered6.yield()
+            signalEntered6.finish()
+            for await _ in release6 { break }
+            throw TransientFinishError()
+        }
+        let taskContext6 = TaskContext(
+            taskID: rec6.id, handlerContext: context, manager: manager, bridge: nil, progress: nil)
+        await manager.start(rec6.id, { _ in .text("first-work") }, context: taskContext6)
+        for await _ in entered6 { break }
+        // `work[key]` was already cleared before persist; `terminating[key]` must still defer a second start.
+        #expect(await manager.inFlightTerminalCount(rec6.id) == 1)
+        #expect(await !manager.hasActiveWork(rec6.id))
+
+        let flag6 = WorkFlag()
+        await manager.start(
+            rec6.id,
+            { _ in
+                await flag6.markRan()
+                return .text("duplicate-should-not-run")
+            },
+            context: taskContext6)
+        #expect(await !manager.hasActiveWork(rec6.id))
+        #expect(await manager.hasDeferredWork(rec6.id))
+
+        signalRelease6.yield()
+        signalRelease6.finish()
+        let deadline6 = ContinuousClock.now + .seconds(5)
+        while await manager.inFlightTerminalCount(rec6.id) > 0 && ContinuousClock.now < deadline6 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await manager.inFlightTerminalCount(rec6.id) == 0)
+        #expect(await !manager.hasDeferredWork(rec6.id))
+        #expect(await !flag6.ran)
+    }
+
+    @Test("Failed withdrawInput and failInput persists do not resurrect dead inputRequests", .timeLimit(.minutes(2)))
+    func failedWithdrawAndFailInputDoNotResurrectDeadInputRequests() async throws {
+        struct TransientStoreError: Error, Sendable {}
+
+        let store = HookedTaskStore()
+        let manager = TaskManager(store: store, configuration: .init(pollInterval: .milliseconds(10)))
+        let context = Server.HandlerContext(requestID: 1, method: CallTool.name, protocolVersion: Version.v2026_07_28)
+
+        // 1. Failed withdrawInput persist followed by setStatusMessage heals both cache and store,
+        //    and clears removedInputKeys once persisted.
+        let rec1 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let reqTask1 = Task {
+            try await manager.requestInput(rec1.id, ["ask": .elicitation(message: "Name?")])
+        }
+        defer { reqTask1.cancel() }
+        let wait1Deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < wait1Deadline {
+            if let stored = try await store.record(id: rec1.id), stored.status == .inputRequired { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        _ = try #require(try await store.record(id: rec1.id)?.inputRequests["ask"])
+
+        let (withdrawFailed, signalWithdrawFailed) = AsyncStream<Void>.makeStream()
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec1.id, updated.inputRequests.isEmpty else { return }
+            signalWithdrawFailed.yield()
+            signalWithdrawFailed.finish()
+            throw TransientStoreError()
+        }
+        reqTask1.cancel()
+        await #expect(throws: CancellationError.self) {
+            _ = try await reqTask1.value
+        }
+        for await _ in withdrawFailed { break }
+        _ = try #require(try await store.record(id: rec1.id)?.inputRequests["ask"])
+        #expect(await manager.removedInputKeyCount(rec1.id) == 1)
+
+        await manager.setStatusMessage(rec1.id, "moving-on")
+        let active1 = try #require(try await manager.record(id: rec1.id))
+        let stored1 = try #require(try await store.record(id: rec1.id))
+        #expect(active1.status == .working)
+        #expect(active1.inputRequests.isEmpty)
+        #expect(active1.statusMessage == "moving-on")
+        #expect(stored1.status == .working)
+        #expect(stored1.inputRequests.isEmpty)
+        #expect(stored1.statusMessage == "moving-on")
+        #expect(await manager.removedInputKeyCount(rec1.id) == 0)
+
+        // 2. Failed failInput on one key of a multi-key exchange while a second live exchange remains,
+        //    followed by a new requestInput and then submit: dead keys never resurrect and live exchanges survive.
+        let rec2 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let reqTask2a = Task {
+            try await manager.requestInput(
+                rec2.id,
+                ["a1": .elicitation(message: "A1?"), "a2": .elicitation(message: "A2?")])
+        }
+        let reqTask2b = Task {
+            try await manager.requestInput(rec2.id, ["b": .elicitation(message: "B?")])
+        }
+        defer {
+            reqTask2a.cancel()
+            reqTask2b.cancel()
+        }
+        let wait2Deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < wait2Deadline {
+            if let stored = try await store.record(id: rec2.id),
+                stored.inputRequests.keys.contains("a1"),
+                stored.inputRequests.keys.contains("a2"),
+                stored.inputRequests.keys.contains("b")
+            {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let beforeFail2 = try #require(try await store.record(id: rec2.id))
+        #expect(Set(beforeFail2.inputRequests.keys) == ["a1", "a2", "b"])
+
+        // Fail only "a1" (partial key of multi-key exchange a1/a2); persist fails so store keeps a1 & a2.
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec2.id, updated.inputRequests["a1"] == nil else { return }
+            throw TransientStoreError()
+        }
+        await manager.failInput(rec2.id, ["a1"], .invalidRequest("client declined"))
+        await #expect(throws: MCPError.self) {
+            _ = try await reqTask2a.value
+        }
+        #expect(try await store.record(id: rec2.id)?.inputRequests["a1"] != nil)
+        #expect(try await store.record(id: rec2.id)?.inputRequests["a2"] != nil)
+
+        // Follow-up requestInput prunes dead a1 & a2 while adding c, leaving only b and c.
+        let reqTask2c = Task {
+            try await manager.requestInput(rec2.id, ["c": .elicitation(message: "C?")])
+        }
+        defer { reqTask2c.cancel() }
+        let wait2cDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < wait2cDeadline {
+            if let stored = try await store.record(id: rec2.id), stored.inputRequests["c"] != nil { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let afterReq2cActive = try #require(try await manager.record(id: rec2.id))
+        let afterReq2cStored = try #require(try await store.record(id: rec2.id))
+        #expect(afterReq2cActive.status == .inputRequired)
+        #expect(Set(afterReq2cActive.inputRequests.keys) == ["b", "c"])
+        #expect(Set(afterReq2cStored.inputRequests.keys) == ["b", "c"])
+
+        // Now withdraw "c" with a failed persist, then answer "b" via submit: "c" must not resurrect.
+        let (withdraw2cFailed, signalWithdraw2cFailed) = AsyncStream<Void>.makeStream()
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec2.id, updated.inputRequests["c"] == nil else { return }
+            signalWithdraw2cFailed.yield()
+            signalWithdraw2cFailed.finish()
+            throw TransientStoreError()
+        }
+        reqTask2c.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await reqTask2c.value }
+        for await _ in withdraw2cFailed { break }
+        _ = try #require(try await store.record(id: rec2.id)?.inputRequests["c"])
+
+        try await manager.submit(rec2.id, ["b": .elicitation(.init(action: .accept, content: [:]))])
+        let bReply = try await reqTask2b.value
+        #expect(bReply["b"]?.elicitation?.action == .accept)
+        let final2Active = try #require(try await manager.record(id: rec2.id))
+        let final2Stored = try #require(try await store.record(id: rec2.id))
+        #expect(final2Active.status == .working)
+        #expect(final2Active.inputRequests.isEmpty)
+        #expect(final2Stored.status == .working)
+        #expect(final2Stored.inputRequests.isEmpty)
+        #expect(await manager.removedInputKeyCount(rec2.id) == 0)
+
+        // 3. In-flight setStatusMessage started BEFORE failInput settling AFTER failInput
+        //    must be reconciled by applyPersistedUpdate and never resurrect failed keys.
+        let rec3 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let reqTask3 = Task {
+            try await manager.requestInput(rec3.id, ["ask": .elicitation(message: "Confirm?")])
+        }
+        defer { reqTask3.cancel() }
+        let wait3Deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < wait3Deadline {
+            if let stored = try await store.record(id: rec3.id), stored.status == .inputRequired { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        _ = try #require(try await store.record(id: rec3.id)?.inputRequests["ask"])
+
+        let (msgEntered, signalMsgEntered) = AsyncStream<Void>.makeStream()
+        let (msgRelease, signalMsgRelease) = AsyncStream<Void>.makeStream()
+        defer { signalMsgRelease.finish() }
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec3.id, updated.statusMessage == "early-msg" else { return }
+            signalMsgEntered.yield()
+            signalMsgEntered.finish()
+            for await _ in msgRelease { break }
+        }
+        let msgTask3 = Task { await manager.setStatusMessage(rec3.id, "early-msg") }
+        for await _ in msgEntered { break }
+
+        // Fail the input while early-msg is paused in CAS, with failInput's persist failing.
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec3.id, updated.inputRequests.isEmpty else { return }
+            throw TransientStoreError()
+        }
+        let failTask3 = Task { await manager.failInput(rec3.id, ["ask"], .invalidRequest("no")) }
+        await #expect(throws: MCPError.self) { _ = try await reqTask3.value }
+        signalMsgRelease.yield()
+        signalMsgRelease.finish()
+        await msgTask3.value
+        await failTask3.value
+
+        let afterRace3 = try #require(try await manager.record(id: rec3.id))
+        #expect(afterRace3.status == .working)
+        #expect(afterRace3.inputRequests.isEmpty)
+        #expect(afterRace3.statusMessage == "early-msg")
+
+        // 4. Expiring a task while requestInput's persist fails must not leak removedInputKeys.
+        let rec4 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let (req4Entered, signalReq4Entered) = AsyncStream<Void>.makeStream()
+        let (req4Release, signalReq4Release) = AsyncStream<Void>.makeStream()
+        defer { signalReq4Release.finish() }
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec4.id, updated.inputRequests["late"] != nil else { return }
+            signalReq4Entered.yield()
+            signalReq4Entered.finish()
+            for await _ in req4Release { break }
+            throw TransientStoreError()
+        }
+        let reqTask4 = Task {
+            try await manager.requestInput(rec4.id, ["late": .elicitation(message: "Late?")])
+        }
+        for await _ in req4Entered { break }
+        await manager.expireNow(rec4.id)
+        signalReq4Release.yield()
+        signalReq4Release.finish()
+        await #expect(throws: TransientStoreError.self) { _ = try await reqTask4.value }
+        #expect(await manager.removedInputKeyCount(rec4.id) == 0)
     }
 
     @Test("Server serveTaskPayload preserves input on submit conflict and serveCancelTask errors on cancel conflict")

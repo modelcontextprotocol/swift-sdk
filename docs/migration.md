@@ -91,7 +91,7 @@ internalized initializers — the table notes the reason.
 | `CancelledNotification.Parameters.requestId` | `requestID` | fix-it |
 | `Client.Batch.addRequest(_:)` | `add(_:)` (returns `RequestHandle`) | message |
 | `Client.Capabilities.Elicitation.URL` | `URLMode` | fix-it |
-| `Client.Configuration` / `Server.Configuration` `init(strict:)` / `.strict` | `init(isStrict:...)` / `.isStrict` | fix-it (`init`); none: shares name with `static .strict` (property) |
+| `Client.Configuration.init(strict:)` / `.strict` | `init(isStrict:...)` / `.isStrict` | fix-it (`init`); none: shares name with `static .strict` (property) |
 | `Client.Info` / `Server.Info` | `Implementation` | fix-it |
 | `Client.complete(promptName:...context:)` / `complete(resourceURI:...context:)` | `complete(...resolvedArguments:)` returning `Complete.Result` | message |
 | `Client.name` / `.title` / `.version` | `client.info.name` / `.title` / `.version` | message |
@@ -136,6 +136,7 @@ internalized initializers — the table notes the reason.
 | `ResourceSubscribe` / `ResourceUnsubscribe` | `SubscribeToResource` / `UnsubscribeFromResource` (gain `meta`) | fix-it |
 | `Sampling.Message.Content.asArray` | `blocks` | fix-it |
 | `Sampling.ToolResultContent.toolUseId` | `toolUseID` | fix-it |
+| `Server.Configuration.strict` | `isStrict` | none: shares name with `static .strict` |
 | `Server.HandlerContext.httpContext` | `httpRequest` | fix-it |
 | `Server.name` / `.title` / `.version` | `server.info.name` / `.title` / `.version` | message |
 | `Server.onNotification(_:handler:)` | `addNotificationHandler(for:_:)` | message |

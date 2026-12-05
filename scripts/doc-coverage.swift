@@ -239,27 +239,104 @@ func parameterListText(in signature: String) -> String? {
     return nil
 }
 
+/// Whether `chars[index]` (a `<`) sits at a generic-open boundary: immediately after
+/// an identifier character and not followed by `<` or `=`.
+func looksLikeGenericOpen(at index: Int, in chars: [Character]) -> Bool {
+    guard index > 0 else { return false }
+    let prev = chars[index - 1]
+    guard prev.isLetter || prev.isNumber || prev == "_" || prev == "`" else {
+        return false
+    }
+    if index + 1 < chars.count {
+        let next = chars[index + 1]
+        if next == "<" || next == "=" {
+            return false
+        }
+    }
+    return true
+}
+
+/// If `chars[index]` (a `<`) opens a balanced generic argument list rather than a
+/// comparison or bit-shift operator (`<`, `<=`, `<<`), returns the index of its
+/// matching closing `>`.
+func matchingGenericCloseAngle(at index: Int, in chars: [Character]) -> Int? {
+    guard looksLikeGenericOpen(at: index, in: chars) else { return nil }
+    var paren = 0
+    var bracket = 0
+    var brace = 0
+    var angle = 1
+    var i = index + 1
+    while i < chars.count {
+        let ch = chars[i]
+        switch ch {
+        case "(": paren += 1
+        case ")":
+            if paren == 0 { return nil }
+            paren -= 1
+        case "[": bracket += 1
+        case "]":
+            if bracket == 0 { return nil }
+            bracket -= 1
+        case "{": brace += 1
+        case "}":
+            if brace == 0 { return nil }
+            brace -= 1
+        case "<":
+            if paren == 0 && bracket == 0 && brace == 0 && looksLikeGenericOpen(at: i, in: chars) {
+                angle += 1
+            }
+        case ">":
+            if paren == 0 && bracket == 0 && brace == 0 && chars[i - 1] != "-" {
+                angle -= 1
+                if angle == 0 { return i }
+            }
+        case ":", "=", ";":
+            if paren == 0 && bracket == 0 && brace == 0 { return nil }
+        default:
+            break
+        }
+        i += 1
+    }
+    return nil
+}
+
 /// Splits top-level comma-separated parameters from `paramList` (ignoring commas
-/// inside nested `(...)`, `[...]`, `<...>`) and returns whether any parameter's
-/// external argument label starts with `_` followed by a word character.
+/// inside nested `(...)`, `[...]`, `{...}`, and generic `<...>`) and returns whether
+/// any parameter's external argument label starts with `_` followed by a word character.
 func hasUnderscoredLabel(in paramList: String) -> Bool {
-    var depth = 0
+    let chars = Array(paramList)
+    var parenDepth = 0
+    var bracketDepth = 0
+    var braceDepth = 0
     var current = ""
     var items: [String] = []
-    var previous: Character? = nil
-    for ch in paramList {
-        if ch == "(" || ch == "[" || ch == "<" {
-            depth += 1
-        } else if ch == ")" || ch == "]" || (ch == ">" && previous != "-") {
-            depth = max(0, depth - 1)
+    var i = 0
+    while i < chars.count {
+        let ch = chars[i]
+        if ch == "<" && parenDepth == 0 && bracketDepth == 0 && braceDepth == 0,
+            let closeIndex = matchingGenericCloseAngle(at: i, in: chars)
+        {
+            current.append(contentsOf: chars[i...closeIndex])
+            i = closeIndex + 1
+            continue
         }
-        if ch == "," && depth == 0 {
+        switch ch {
+        case "(": parenDepth += 1
+        case ")": parenDepth = max(0, parenDepth - 1)
+        case "[": bracketDepth += 1
+        case "]": bracketDepth = max(0, bracketDepth - 1)
+        case "{": braceDepth += 1
+        case "}": braceDepth = max(0, braceDepth - 1)
+        default:
+            break
+        }
+        if ch == "," && parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 {
             items.append(current)
             current = ""
         } else {
             current.append(ch)
         }
-        previous = ch
+        i += 1
     }
     if !current.trimmingCharacters(in: .whitespaces).isEmpty {
         items.append(current)
@@ -617,6 +694,30 @@ func runSelfTest() -> Bool {
                 }
                 """,
             expected: []
+        ),
+        Fixture(
+            name: "shift and comparison operators in defaults do not hide following underscored label",
+            source: """
+                /// A transport.
+                public struct Config {
+                    /// Creates a config with a bit-shift default.
+                    public init(limit: Int = 16 << 20, _meta: String? = nil) {}
+                    /// Checks a comparison default.
+                    public func check(ok: Bool = 1 < 2, _meta: String? = nil) {}
+                    /// Checks unspaced shift and comparison defaults.
+                    public func unspaced(a: Int = 16<<20, b: Bool = x<=y, c: Bool = x<y, _meta: String? = nil) {}
+                    /// Checks a nested generic type followed by an underscored label.
+                    public func map(d: Dictionary<String, Array<(Int) -> Void>>, _meta: String? = nil) {}
+                    /// Parenthesized comparison before a comma does not false-positive.
+                    public func pick(n: Int = make(2 > 1, _helper: 0), f: () -> Int = { call(1, _arg: 2) }) {}
+                }
+                """,
+            expected: [
+                "fixture.swift:4: public name or label starts with \"_\": public init(limit: Int = 16 << 20, _meta: String? = nil) {}",
+                "fixture.swift:6: public name or label starts with \"_\": public func check(ok: Bool = 1 < 2, _meta: String? = nil) {}",
+                "fixture.swift:8: public name or label starts with \"_\": public func unspaced(a: Int = 16<<20, b: Bool = x<=y, c: Bool = x<y, _meta: String? = nil) {}",
+                "fixture.swift:10: public name or label starts with \"_\": public func map(d: Dictionary<String, Array<(Int) -> Void>>, _meta: String? = nil) {}",
+            ]
         ),
     ]
 

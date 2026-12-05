@@ -180,6 +180,94 @@ struct MultiRoundTripWireTests {
         }
     }
 
+    @Test("Mutating inputRequirement keeps resultType, equality, and wire output in sync")
+    func testMutatingInputRequirementStaysInSync() throws {
+        // CallTool.Result: clearing inputRequirement returns to complete and encodes content.
+        var tool = CallTool.Result.inputRequired(.requestState("s"))
+        tool.inputRequirement = nil
+        tool.content = [.text("done")]
+        #expect(tool.resultType == .complete)
+        #expect(tool == CallTool.Result(content: [.text("done")]))
+        let toolCompleteWire = try Value(encoding: tool)
+        #expect(toolCompleteWire == ["content": [["type": "text", "text": "done"]]])
+        #expect(try CallTool.Result(decoding: toolCompleteWire) == tool)
+
+        // CallTool.Result: setting inputRequirement on a constructed result matches factory and round-trips.
+        var builtTool = CallTool.Result()
+        builtTool.inputRequirement = .requestState("s")
+        let factoryTool = CallTool.Result.inputRequired(.requestState("s"))
+        #expect(builtTool.resultType == .inputRequired)
+        #expect(builtTool == factoryTool)
+        #expect(builtTool.hashValue == factoryTool.hashValue)
+        #expect(try CallTool.Result(decoding: Value(encoding: builtTool)) == builtTool)
+
+        // CallTool.Result: setting inputRequirement overrides an unknown future resultType.
+        var futureTool = try CallTool.Result(decoding: ["resultType": "future_kind", "content": []])
+        #expect(futureTool.resultType == ResultType(rawValue: "future_kind"))
+        futureTool.inputRequirement = .requestState("f")
+        #expect(futureTool.resultType == .inputRequired)
+        #expect(try Value(encoding: futureTool) == ["resultType": "input_required", "requestState": "f"])
+        futureTool.inputRequirement = nil
+        #expect(futureTool.resultType == .complete)
+        #expect(try Value(encoding: futureTool) == ["content": []])
+
+        // CallTool.Result: task creation equality and task precedence over inputRequirement.
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var taskResult = CallTool.Result.creating(
+            TaskSnapshot(taskID: "t1", status: .working, createdAt: now, lastUpdatedAt: now))
+        let decodedTaskResult = try CallTool.Result(decoding: Value(encoding: taskResult))
+        #expect(decodedTaskResult == taskResult)
+        #expect(decodedTaskResult.resultType == .task)
+        taskResult.inputRequirement = .requestState("ignored-by-task")
+        #expect(taskResult.resultType == .task)
+
+        // GetPrompt.Result
+        var prompt = try GetPrompt.Result(decoding: ["resultType": "input_required", "requestState": "p"])
+        prompt.inputRequirement = nil
+        prompt.messages = [.user(.text("hi"))]
+        #expect(prompt.resultType == .complete)
+        #expect(prompt == GetPrompt.Result(messages: [.user(.text("hi"))]))
+        #expect(try Value(encoding: prompt).objectValue?["resultType"] == nil)
+        #expect(try GetPrompt.Result(decoding: Value(encoding: prompt)) == prompt)
+
+        var builtPrompt = GetPrompt.Result(messages: [])
+        builtPrompt.inputRequirement = .requestState("p")
+        #expect(builtPrompt == GetPrompt.Result.inputRequired(.requestState("p")))
+        #expect(try GetPrompt.Result(decoding: Value(encoding: builtPrompt)) == builtPrompt)
+
+        var futurePrompt = try GetPrompt.Result(decoding: ["resultType": "future_kind", "messages": []])
+        #expect(futurePrompt.resultType == ResultType(rawValue: "future_kind"))
+        futurePrompt.inputRequirement = .requestState("fp")
+        #expect(futurePrompt.resultType == .inputRequired)
+        #expect(try Value(encoding: futurePrompt) == ["resultType": "input_required", "requestState": "fp"])
+        futurePrompt.inputRequirement = nil
+        #expect(futurePrompt.resultType == .complete)
+        #expect(try Value(encoding: futurePrompt) == ["messages": []])
+
+        // ReadResource.Result
+        var resource = try ReadResource.Result(decoding: ["resultType": "input_required", "requestState": "r"])
+        resource.inputRequirement = nil
+        resource.contents = [.text("body", uri: "file:///a")]
+        #expect(resource.resultType == .complete)
+        #expect(resource == ReadResource.Result(contents: [.text("body", uri: "file:///a")]))
+        #expect(try Value(encoding: resource).objectValue?["resultType"] == nil)
+        #expect(try ReadResource.Result(decoding: Value(encoding: resource)) == resource)
+
+        var builtResource = ReadResource.Result(contents: [])
+        builtResource.inputRequirement = .requestState("r")
+        #expect(builtResource == ReadResource.Result.inputRequired(.requestState("r")))
+        #expect(try ReadResource.Result(decoding: Value(encoding: builtResource)) == builtResource)
+
+        var futureResource = try ReadResource.Result(decoding: ["resultType": "future_kind", "contents": []])
+        #expect(futureResource.resultType == ResultType(rawValue: "future_kind"))
+        futureResource.inputRequirement = .requestState("fr")
+        #expect(futureResource.resultType == .inputRequired)
+        #expect(try Value(encoding: futureResource) == ["resultType": "input_required", "requestState": "fr"])
+        futureResource.inputRequirement = nil
+        #expect(futureResource.resultType == .complete)
+        #expect(try Value(encoding: futureResource) == ["contents": []])
+    }
+
     @Test("Params carry inputResponses and requestState; null responses are rejected")
     func testParameterCoding() throws {
         let params = CallTool.Parameters(
