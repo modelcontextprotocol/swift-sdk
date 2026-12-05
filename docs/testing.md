@@ -21,13 +21,13 @@ the other, in order. A helper that starts a server and connects a client:
 func connectInMemory(
     to server: Server,
     mode: Client.ProtocolMode = .handshake,
-    capabilities: Client.Capabilities = .init()
+    capabilities: Client.Capabilities = []
 ) async throws -> Client {
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     let client = Client(
-        info: .init(name: "test-client", version: "1.0.0"), capabilities: capabilities,
-        configuration: .init(protocolMode: mode))
+        name: "test-client", version: "1.0.0", capabilities: capabilities,
+        configuration: Client.Configuration(protocolMode: mode))
     try await client.connect(transport: clientTransport)
     return client
 }
@@ -72,17 +72,13 @@ Written as a function, it can be registered and also called directly:
         throw MCPError.invalidParams("Unknown tool: \(params.name)")
     }
     guard let a = params.arguments?["a"]?.intValue, let b = params.arguments?["b"]?.intValue else {
-        return CallTool.Result(
-            content: [.text("a and b must be integers")],
-            isError: true)
+        return .error("a and b must be integers")
     }
-    return CallTool.Result(
-        content: [.text("\(a + b)")],
-        structuredContent: ["sum": .int(a + b)])
+    return .structured(["sum": .int(a + b)], content: [.text("\(a + b)")])
 }
 
 func makeCalculatorServer() async -> Server {
-    let server = Server(info: .init(name: "calculator", version: "1.0.0"), capabilities: .init(tools: .init()))
+    let server = Server(name: "calculator", version: "1.0.0", capabilities: [.tools])
     await server.setHandler(for: CallTool.self) { params, _ in try await addNumbers(params) }
     return server
 }
@@ -91,14 +87,14 @@ func makeCalculatorServer() async -> Server {
 ```swift
 @Test("The add handler, called directly")
 func addHandler() async throws {
-    let result = try await addNumbers(.init(name: "add", arguments: ["a": 2, "b": 3]))
+    let result = try await addNumbers(CallTool.Parameters(name: "add", arguments: ["a": 2, "b": 3]))
     #expect(result.structuredContent == ["sum": 5])
 
-    let invalid = try await addNumbers(.init(name: "add", arguments: ["a": "two"]))
+    let invalid = try await addNumbers(CallTool.Parameters(name: "add", arguments: ["a": "two"]))
     #expect(invalid.isError)
 
     await #expect(throws: MCPError.self) {
-        try await addNumbers(.init(name: "subtract"))
+        try await addNumbers(CallTool.Parameters(name: "subtract"))
     }
 }
 ```
@@ -110,7 +106,7 @@ A handler that reads its context takes a `Server.HandlerContext` built with
 /// A handler that reads the request's context.
 @Sendable func whoAmI(_ params: CallTool.Parameters, context: Server.HandlerContext) async throws -> CallTool.Result {
     let client = context.clientInfo?.name ?? "unknown"
-    return CallTool.Result(content: [.text(client)])
+    return .text(client)
 }
 ```
 
@@ -119,8 +115,8 @@ A handler that reads its context takes a `Server.HandlerContext` built with
 func contextHandler() async throws {
     let context = Server.HandlerContext(
         requestID: 1, method: CallTool.name, protocolVersion: Version.v2026_07_28,
-        clientInfo: .init(name: "tester", version: "1"), isStateless: true)
-    let result = try await whoAmI(.init(name: "whoami"), context: context)
+        clientInfo: Implementation(name: "tester", version: "1"), isStateless: true)
+    let result = try await whoAmI(CallTool.Parameters(name: "whoami"), context: context)
     #expect(result.content == [.text("tester")])
 }
 ```

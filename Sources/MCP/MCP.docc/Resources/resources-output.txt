@@ -1,0 +1,9 @@
+Connected to live-config-server at 2026-07-28
+Resources: config://app/settings.json
+Templates: config://env/{name}
+Initial config://app/settings.json: {"theme":"system","refreshSeconds":30}
+Template config://env/staging:
+LOG_LEVEL=debug
+FEATURE_FLAGS=beta
+Subscribed URIs: config://app/settings.json
+  [Updated] config://app/settings.json -> {"theme":"dark","refreshSeconds":10}

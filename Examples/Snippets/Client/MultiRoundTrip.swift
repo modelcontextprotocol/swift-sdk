@@ -4,19 +4,20 @@ import MCP
 // Snippets for docs/client.md: multi round-trip requests (SEP-2322).
 
 /// Calls a tool whose server asks for a confirmation first.
-func deployWithConfirmation(transport: any Transport, mode: Client.ProtocolMode) async throws
+func deployWithConfirmation(transport: any Transport) async throws
     -> (Client, [ContentBlock])
 {
     // snippet: mrtr-auto
     let client = Client(
-        info: .init(name: "my-client", version: "1.0.0"),
-        capabilities: .init(elicitation: .init()),
-        configuration: .init(protocolMode: mode, multiRoundTrip: .init(maximumRounds: 5)))
+        name: "my-client",
+        version: "1.0.0",
+        capabilities: [.elicitation],
+        configuration: [.multiRoundTrip(Client.Configuration.MultiRoundTripOptions(maximumRounds: 5))])
 
     // This handler answers elicitation/create sent by a 2025-11-25 server and
     // the elicitation input requests of a 2026-07-28 input-required result.
     await client.setElicitationHandler { _, _ in
-        .init(action: .accept, content: ["confirm": true])
+        .accept(["confirm": true])
     }
     try await client.connect(transport: transport)
 
@@ -28,21 +29,22 @@ func deployWithConfirmation(transport: any Transport, mode: Client.ProtocolMode)
 
 /// A stand-in for asking the user.
 func askUser(_ params: CreateElicitation.Parameters) async -> CreateElicitation.Result {
-    .init(action: .accept, content: ["confirm": true])
+    .accept(["confirm": true])
 }
 
 /// A stand-in for the application's model.
 func runModel(_ params: CreateSamplingMessage.Parameters) async throws -> CreateSamplingMessage.Result {
-    .init(model: "my-model", role: .assistant, content: .text("OK"))
+    CreateSamplingMessage.Result(model: "my-model", role: .assistant, content: .text("OK"))
 }
 
 /// Answers input-required results without the automatic loop.
 func deployManually(transport: any Transport) async throws -> CallTool.Result {
     // snippet: mrtr-manual
     let client = Client(
-        info: .init(name: "my-client", version: "1.0.0"),
-        capabilities: .init(sampling: .init(), elicitation: .init(), roots: .init()),
-        configuration: .init(multiRoundTrip: .init(isEnabled: false)))
+        name: "my-client",
+        version: "1.0.0",
+        capabilities: [.sampling, .elicitation, .roots],
+        configuration: [.multiRoundTrip(.disabled)])
     try await client.connect(transport: transport)
 
     var params = CallTool.Parameters(name: "deploy", arguments: ["env": "prod"])
@@ -60,7 +62,7 @@ func deployManually(transport: any Transport) async throws -> CallTool.Result {
                 switch request {
                 case .elicitation(let params): responses[key] = .elicitation(await askUser(params))
                 case .sampling(let params): responses[key] = .sampling(try await runModel(params))
-                case .listRoots: responses[key] = .roots(.init(roots: []))
+                case .listRoots: responses[key] = .roots([])
                 case .unknown(let method, _): throw MCPError.methodNotFound(method)
                 }
             }

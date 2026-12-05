@@ -5,18 +5,19 @@ import MCP
 /// A server with one tool that reports what the SDK knows about the caller.
 func makeLifecycleServer(configuration: Server.Configuration = .default) async -> Server {
     let server = Server(
-        info: .init(name: "example", version: "1.0.0"),
-        capabilities: .init(tools: .init()),
+        name: "example",
+        version: "1.0.0",
+        capabilities: [.tools],
         configuration: configuration)
     await server.setHandler(for: ListTools.self) { _, _ in
-        .init(tools: [Tool(name: "whoami", description: "Describe the caller", inputSchema: ["type": "object"])])
+        [Tool(name: "whoami", description: "Describe the caller", inputSchema: ["type": "object"])]
     }
     // snippet: lifecycle-handler-context
     await server.setHandler(for: CallTool.self) { _, context in
         let version = context.protocolVersion ?? "unknown"
         let caller = context.clientInfo?.name ?? "anonymous"
         let stateless = context.isStateless
-        return .init(content: [.text("\(caller) at \(version), stateless: \(stateless)")])
+        return .text("\(caller) at \(version), stateless: \(stateless)")
     }
     // endsnippet
     return server
@@ -28,8 +29,9 @@ func connectWithHandshake(server: Server) async throws -> String {
     try await server.start(transport: serverTransport)
     // snippet: lifecycle-handshake
     let client = Client(
-        info: .init(name: "example-client", version: "1.0.0"),
-        configuration: .init(protocolMode: .handshake))
+        name: "example-client",
+        version: "1.0.0",
+        configuration: .handshake)
     let result = try await client.connect(transport: clientTransport)
     print(result.protocolVersion)  // 2025-11-25
     print(await client.connectionInfo?.isStateless ?? false)  // false
@@ -43,7 +45,8 @@ func connectWithHandshake(server: Server) async throws -> String {
 func makeAdmittingServer() -> Server {
     // snippet: lifecycle-initialize-hook
     let server = Server(
-        info: .init(name: "example", version: "1.0.0"),
+        name: "example",
+        version: "1.0.0",
         admissionCheck: { context in
             guard context.clientInfo?.name != "blocked" else {
                 throw MCPError.invalidRequest("Client not allowed")
@@ -57,7 +60,7 @@ func makeAdmittingServer() -> Server {
 /// Connects with `server/discover`. Returns the negotiated version.
 func connectAutomatically(server: Server) async throws -> String {
     // snippet: lifecycle-automatic
-    let client = Client(info: .init(name: "example-client", version: "1.0.0"))  // protocolMode: .automatic
+    let client = Client(name: "example-client", version: "1.0.0")  // protocolMode: .automatic
 
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
@@ -79,10 +82,10 @@ func statelessEnvelope() -> Request<DiscoverServer> {
     // snippet: lifecycle-meta-keys
     var meta = Metadata()
     meta.protocolVersion = Version.v2026_07_28
-    meta.clientCapabilities = Client.Capabilities()
+    meta.clientCapabilities = []
     meta.clientInfo = Implementation(name: "raw-client", version: "1.0.0")
     meta.logLevel = .info
-    let request = DiscoverServer.request(.init(), meta: meta)
+    let request = DiscoverServer.request(meta: meta)
 
     print(request.meta?[MetaKey.protocolVersion] ?? "")  // "2026-07-28"
     // endsnippet
@@ -93,8 +96,9 @@ func statelessEnvelope() -> Request<DiscoverServer> {
 func narrowedServer() -> Server {
     // snippet: lifecycle-server-versions
     let server = Server(
-        info: .init(name: "example", version: "1.0.0"),
-        configuration: .init(protocolVersions: [Version.v2026_07_28, Version.v2025_11_25]))
+        name: "example",
+        version: "1.0.0",
+        configuration: [.protocolVersions([Version.v2026_07_28, Version.v2025_11_25])])
     // endsnippet
     return server
 }
@@ -103,15 +107,17 @@ func narrowedServer() -> Server {
 /// Returns the versions the server lists in the -32022 error.
 func connectToHandshakeOnlyServer() async throws -> [String] {
     let server = Server(
-        info: .init(name: "legacy", version: "1.0.0"),
-        configuration: .init(protocolVersions: Version.handshake))
+        name: "legacy",
+        version: "1.0.0",
+        configuration: .handshake)
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     defer { Task { await server.stop() } }
     // snippet: lifecycle-unsupported-version
     let client = Client(
-        info: .init(name: "example-client", version: "1.0.0"),
-        configuration: .init(protocolMode: .stateless(version: Version.v2026_07_28)))
+        name: "example-client",
+        version: "1.0.0",
+        configuration: [.stateless(version: Version.v2026_07_28)])
     do {
         try await client.connect(transport: clientTransport)
     } catch let MCPError.unsupportedProtocolVersion(supported, requested) {

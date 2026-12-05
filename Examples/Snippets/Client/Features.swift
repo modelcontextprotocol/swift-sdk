@@ -17,8 +17,9 @@ actor Workspace {
 func connectWithRoots(transport: any Transport, workspace: Workspace) async throws -> Client {
     // snippet: roots
     let client = Client(
-        info: .init(name: "my-client", version: "1.0.0"),
-        capabilities: .init(roots: .init(listChanged: true)))
+        name: "my-client",
+        version: "1.0.0",
+        capabilities: [.roots(listChanged: true)])
     await client.withRootsHandler {
         await workspace.roots
     }
@@ -43,8 +44,9 @@ func generate(_ prompt: String, system: String?, maxTokens: Int) async throws ->
 func connectWithSampling(transport: any Transport) async throws -> Client {
     // snippet: sampling
     let client = Client(
-        info: .init(name: "my-client", version: "1.0.0"),
-        capabilities: .init(sampling: .init()))
+        name: "my-client",
+        version: "1.0.0",
+        capabilities: [.sampling])
     await client.withSamplingHandler { params in
         // Show the request to the user here, and let them edit or reject it.
         let prompt = params.messages.flatMap { message in
@@ -55,7 +57,7 @@ func connectWithSampling(transport: any Transport) async throws -> Client {
         }.joined(separator: "\n")
         let completion = try await generate(
             prompt, system: params.systemPrompt, maxTokens: params.maxTokens)
-        return .init(
+        return CreateSamplingMessage.Result(
             model: "my-model", stopReason: .endTurn, role: .assistant,
             content: .text(completion))
     }
@@ -82,26 +84,27 @@ func userAgreesToOpen(_ url: String, _ message: String) async -> Bool { true }
 func connectWithElicitation(transport: any Transport) async throws -> Client {
     // snippet: elicitation
     let client = Client(
-        info: .init(name: "my-client", version: "1.0.0"),
-        capabilities: .init(elicitation: .init(form: .init(), url: .init())))
+        name: "my-client",
+        version: "1.0.0",
+        capabilities: [.elicitation(form: true, url: true)])
     await client.setElicitationHandler { params, _ in
         switch params {
         case .form(let form):
             // `requestedSchema.properties` holds one flat JSON Schema per field.
             guard let answers = await showForm(form.message, form.requestedSchema) else {
-                return .init(action: .decline)
+                return .decline
             }
-            return .init(action: .accept, content: answers)
+            return .accept(answers)
         case .url(let request):
             // Accepting means the user agreed to open the URL; the result
             // carries no content. Open it outside the handler.
             guard await userAgreesToOpen(request.url, request.message) else {
-                return .init(action: .decline)
+                return .decline
             }
-            return .init(action: .accept)
+            return .accept
         case .unknown:
             // A mode from a later revision.
-            return .init(action: .decline)
+            return .decline
         }
     }
     try await client.connect(transport: transport)

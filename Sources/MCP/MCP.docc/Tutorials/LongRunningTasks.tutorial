@@ -1,0 +1,78 @@
+@Tutorial(time: 15) {
+    @Intro(title: "Run long-running tasks with elicitation") {
+        Run multi-step tool calls asynchronously with ``TaskManager``, report status and progress updates, pause mid-task to collect user input via elicitation, and track tasks transparently or with ``TaskHandle`` from a client app.
+
+        The complete runnable target lives in `Examples/tasks` (`TasksExample`).
+    }
+
+    @Section(title: "Install TaskManager and implement a task tool") {
+        @ContentAndMedia {
+            ``Server/serveTasks(with:)`` wires up task lifecycle methods on a single ``Server`` across both protocol eras (`tasks/get` and `tasks/cancel` in both eras; `tasks/result` and `tasks/list` at `2025-11-25`; and `tasks/update`, with outcomes inlined in `tasks/get`, at `2026-07-28`).
+
+            Inside a ``CallTool`` handler, `context.runAsTask` runs your work asynchronously when the client supports tasks and falls back to inline execution when appropriate.
+
+            @Image(source: "chapter-tasks", alt: "A client tracking a long-running MCP server task through progress updates, mid-task elicitation, and final completion.")
+        }
+
+        @Steps {
+            @Step {
+                Install a ``TaskManager`` with ``Server/serveTasks(with:)`` before calling `start(transport:)`, and declare a `generate_report` tool with `execution: .taskOptional`.
+
+                @Code(name: "ReportServer.swift", file: "tasks-server-01.swift")
+            }
+
+            @Step {
+                Wrap the tool logic in `context.runAsTask { task in ... }`, emitting status messages with ``TaskContext/setStatusMessage(_:)``, progress notifications with ``TaskContext/reportProgress(_:total:message:)``, and a mid-task elicitation prompt with ``TaskContext/requestElicitation(message:requestedSchema:meta:)``.
+
+                @Code(name: "ReportServer.swift", file: "tasks-server-02.swift")
+            }
+        }
+    }
+
+    @Section(title: "Consume tasks and answer elicitations from a client") {
+        @ContentAndMedia {
+            When you configure `Client.Configuration.tasks` and register an elicitation handler, ``Client`` manages task creation, polling, and mid-task input requests automatically — or gives you an explicit ``TaskHandle`` when you want to inspect status, persist the task ID, or cancel it.
+
+            @Image(source: "section-tasks-client", alt: "TaskHandle status timeline progressing from working to input_required to completed.")
+        }
+
+        @Steps {
+            @Step {
+                Configure a ``Client`` with the `elicitation` capability and task augmentation, register ``Client/setElicitationHandler(_:)`` (handling `.form`, `.url`, and forward-compatible `.unknown` parameters), list tools so the client sees `taskSupport`, and invoke `generate_report` transparently with `callTool`.
+
+                @Code(name: "ReportClient.swift", file: "tasks-client-01.swift")
+            }
+
+            @Step {
+                Use ``Client/submitToolCall(name:arguments:meta:)`` when you want a ``TaskHandle`` immediately (`.task(handle)`) or an inline result (`.completed(result)`), poll ``TaskHandle/snapshot()`` to inspect status, and await ``TaskHandle/result()`` for the final ``CallTool/Result``.
+
+                @Code(name: "ReportClient.swift", file: "tasks-client-02.swift")
+            }
+        }
+    }
+
+    @Section(title: "Run the walkthrough or stdio server") {
+        @ContentAndMedia {
+            Run the in-process walkthrough or start the server over stdio:
+
+            ```bash
+            # Run both transparent callTool and explicit TaskHandle flows
+            swift run TasksExample
+
+            # Serve over stdio for an external MCP host
+            swift build --target TasksExample
+            "$(swift build --show-bin-path)/TasksExample" --mcp
+            ```
+
+            @Image(source: "section-tasks-run", alt: "Terminal window showing completed Q3 Report and Q4 Report results with TaskHandle done status.")
+        }
+
+        @Steps {
+            @Step {
+                Review the expected console output showing both transparent execution and explicit ``TaskHandle`` status tracking with mid-task elicitation.
+
+                @Code(name: "Output.txt", file: "tasks-output.txt")
+            }
+        }
+    }
+}

@@ -13,12 +13,10 @@
 import Foundation
 import MCP
 
-let server = Server(
-    info: .init(name: "hello-server", version: "1.0.0"),
-    capabilities: .init(tools: .init()))
+let server = Server(name: "hello-server", version: "1.0.0", capabilities: [.tools])
 
 await server.setHandler(for: ListTools.self) { _, _ in
-    ListTools.Result(tools: [
+    [
         Tool(
             name: "greet",
             description: "Greets someone by name",
@@ -27,7 +25,7 @@ await server.setHandler(for: ListTools.self) { _, _ in
                 "properties": ["name": ["type": "string", "description": "Who to greet"]],
                 "required": ["name"],
             ])
-    ])
+    ]
 }
 
 await server.setHandler(for: CallTool.self) { params, _ in
@@ -35,7 +33,7 @@ await server.setHandler(for: CallTool.self) { params, _ in
         throw MCPError.invalidParams("Unknown tool: \(params.name)")
     }
     let name = params.arguments?["name"]?.stringValue ?? "world"
-    return CallTool.Result(content: [.text("Hello, \(name)!")])
+    return .text("Hello, \(name)!")
 }
 
 try await server.start(transport: StdioTransport())

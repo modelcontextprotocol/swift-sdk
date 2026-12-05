@@ -20,7 +20,7 @@ import Testing
         private func connect(_ server: Server, mode: Client.ProtocolMode) async throws -> Client {
             let (clientTransport, serverTransport) = InMemoryTransport.makePair()
             try await server.start(transport: serverTransport)
-            let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: mode))
+            let client = Client(name: "probe", version: "1.0", configuration: Client.Configuration(protocolMode: mode))
             try await client.connect(transport: clientTransport)
             return client
         }
@@ -28,7 +28,7 @@ import Testing
         @Test("A Generable tool lists its schemas and answers with structured content", arguments: eras)
         @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
         func generableTool(mode: Client.ProtocolMode) async throws {
-            let server = Server(info: .init(name: "weather", version: "1.0"), capabilities: .init(tools: .init()))
+            let server = Server(name: "weather", version: "1.0", capabilities: [.tools])
             try await registerGenerableTool(on: server)
             let client = try await connect(server, mode: mode)
 
@@ -55,7 +55,7 @@ import Testing
         @Test("A Foundation Models tool is served and offered back to a session", arguments: eras)
         @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
         func foundationModelsTool(mode: Client.ProtocolMode) async throws {
-            let server = Server(info: .init(name: "weather", version: "1.0"), capabilities: .init(tools: .init()))
+            let server = Server(name: "weather", version: "1.0", capabilities: [.tools])
             try await registerUVIndexTool(on: server)
             let client = try await connect(server, mode: mode)
 

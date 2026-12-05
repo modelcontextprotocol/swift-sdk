@@ -6,9 +6,7 @@ import MCP
 // snippet: client-apps
 /// A host that renders HTML views.
 func makeAppHost() -> Client {
-    var capabilities = Client.Capabilities()
-    capabilities.ui = UIExtensionSettings()
-    return Client(info: .init(name: "host", version: "1.0.0"), capabilities: capabilities)
+    Client(name: "host", version: "1.0.0", capabilities: [.ui])
 }
 
 /// The tools to give the model, and the view of each tool that has one.

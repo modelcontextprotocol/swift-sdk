@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 264" width="380" height="418" role="img" aria-label="On-device LanguageModelSession and MCP Server both backed by a shared ChecklistStore JSON store">
+  <defs>
+    <linearGradient id="sfe-bg-d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5E5CE6" stop-opacity="0.32"/>
+      <stop offset="50%" stop-color="#BF5AF2" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#FF375F" stop-opacity="0.18"/>
+    </linearGradient>
+    <linearGradient id="sfe-spark-d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6E6CFF"/>
+      <stop offset="50%" stop-color="#BF5AF2"/>
+      <stop offset="100%" stop-color="#FF6482"/>
+    </linearGradient>
+    <linearGradient id="sfe-card-d" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#303034"/>
+      <stop offset="100%" stop-color="#202024"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed Backdrop -->
+  <rect x="1" y="1" width="238" height="262" rx="34" fill="url(#sfe-bg-d)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
+
+  <!-- Left Card: On-Device Session -->
+  <rect x="16" y="18" width="98" height="130" rx="22" fill="url(#sfe-card-d)" stroke="#8E8CFF" stroke-opacity="0.48" stroke-width="1.5"/>
+  <circle cx="65" cy="64" r="24" fill="#232328" stroke="url(#sfe-spark-d)" stroke-width="2.8"/>
+  <path d="M65 48 C66.2 58, 71 62.8, 81 64 C71 65.2, 66.2 70, 65 80 C63.8 70, 59 65.2, 49 64 C59 62.8, 63.8 58, 65 48 Z" fill="url(#sfe-spark-d)"/>
+  <text x="65" y="112" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="16" font-weight="700" fill="#F5F5F7">Session</text>
+  <rect x="30" y="121" width="70" height="17" rx="8.5" fill="#8E8CFF" fill-opacity="0.20"/>
+  <text x="65" y="133" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="9.5" font-weight="600" fill="#D5D4FF">on-device</text>
+
+  <!-- Right Card: MCP Server -->
+  <rect x="126" y="18" width="98" height="130" rx="22" fill="url(#sfe-card-d)" stroke="#2997FF" stroke-opacity="0.48" stroke-width="1.5"/>
+  <circle cx="175" cy="64" r="24" fill="#0A84FF" fill-opacity="0.16" stroke="#2997FF" stroke-opacity="0.52" stroke-width="1.8"/>
+  <g stroke="#2997FF" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="160" y="53" width="30" height="9.5" rx="3.2"/>
+    <rect x="160" y="65.5" width="30" height="9.5" rx="3.2"/>
+    <circle cx="166.5" cy="57.75" r="1.8" fill="#2997FF" stroke="none"/>
+    <circle cx="166.5" cy="70.25" r="1.8" fill="#2997FF" stroke="none"/>
+  </g>
+  <text x="175" y="112" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="14.5" font-weight="700" fill="#F5F5F7">MCP Server</text>
+  <rect x="145" y="121" width="60" height="17" rx="8.5" fill="#2997FF" fill-opacity="0.20"/>
+  <text x="175" y="133" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="9.5" font-weight="600" fill="#64D2FF">stdio</text>
+
+  <!-- Converging Connectors to Shared Store -->
+  <g fill="none" stroke-width="3.2" stroke-linecap="round">
+    <path d="M65 148 C65 166, 102 162, 102 180" stroke="url(#sfe-spark-d)"/>
+    <path d="M175 148 C175 166, 138 162, 138 180" stroke="#2997FF"/>
+  </g>
+  <circle cx="102" cy="182" r="3.4" fill="#BF5AF2"/>
+  <circle cx="138" cy="182" r="3.4" fill="#2997FF"/>
+
+  <!-- Bottom Shared ChecklistStore JSON Pill -->
+  <rect x="16" y="182" width="208" height="66" rx="22" fill="url(#sfe-card-d)" stroke="#BF5AF2" stroke-opacity="0.45" stroke-width="1.5"/>
+  <rect x="28" y="195" width="40" height="40" rx="12" fill="#BF5AF2" fill-opacity="0.20" stroke="#BF5AF2" stroke-opacity="0.45" stroke-width="1.3"/>
+  <text x="48" y="220.5" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="16" font-weight="700" fill="#DA8FFF">{}</text>
+  <text x="78" y="212" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="16" font-weight="700" fill="#F5F5F7">ChecklistStore</text>
+  <rect x="78" y="220" width="48" height="17" rx="8.5" fill="#30D158" fill-opacity="0.20"/>
+  <text x="102" y="232" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="10" font-weight="700" fill="#30D158">JSON</text>
+  <text x="134" y="232" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="10.5" font-weight="500" fill="#AEAEB2">shared</text>
+</svg>

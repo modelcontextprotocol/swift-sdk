@@ -20,7 +20,7 @@ func registerCompletions(on server: Server) async {
         let matches = candidates.filter { $0.lowercased().hasPrefix(prefix) }
         // At most 100 values per result.
         return Complete.Result(
-            completion: .init(values: Array(matches.prefix(100)), total: matches.count, hasMore: matches.count > 100))
+            values: Array(matches.prefix(100)), total: matches.count, hasMore: matches.count > 100)
     }
 }
 // endsnippet
@@ -31,12 +31,13 @@ func registerCompletions(on server: Server) async {
 @available(*, deprecated, message: "Uses the deprecated logging API (SEP-2577)")
 func makeLoggingServer() async -> Server {
     let server = Server(
-        info: .init(name: "deployer", version: "1.0.0"),
-        capabilities: .init(logging: .init(), tools: .init()))
+        name: "deployer",
+        version: "1.0.0",
+        capabilities: [.logging, .tools])
     await server.setHandler(for: CallTool.self) { _, context in
         try await context.log(level: .info, logger: "deploy", data: ["message": "starting"])
         try await context.log(level: .error, logger: "deploy", data: ["message": "failed"])
-        return .init(content: [])
+        return []
     }
     return server
 }

@@ -11,3 +11,5 @@ ci_step "swift scripts/doc-coverage.swift"
 swift scripts/doc-coverage.swift
 ci_step "swift scripts/weave.swift --check"
 swift scripts/weave.swift --check
+ci_step "scripts/verify-tutorials.sh"
+bash "$ROOT/scripts/verify-tutorials.sh"

@@ -7,11 +7,12 @@ import MCP
 func listenForToolChanges() async throws -> SubscriptionFilter {
     // snippet: listen-server
     let server = Server(
-        info: .init(name: "example", version: "1.0.0"),
-        capabilities: .init(tools: .init(listChanged: true)))
+        name: "example",
+        version: "1.0.0",
+        capabilities: [.tools(listChanged: true)])
     // endsnippet
-    await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
-    let client = Client(info: .init(name: "example-client", version: "1.0.0"))
+    await server.setHandler(for: ListTools.self) { _, _ in [] }
+    let client = Client(name: "example-client", version: "1.0.0")
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     try await client.connect(transport: clientTransport)
@@ -22,7 +23,7 @@ func listenForToolChanges() async throws -> SubscriptionFilter {
         change.yield()  // refetch with listTools()
     }
     let subscription = try await client.listen(
-        for: .init(toolsListChanged: true, promptsListChanged: true))
+        for: [.toolsListChanged, .promptsListChanged])
     // The server does not declare prompts.listChanged, so only tools is honored.
     print(subscription.notifications)
     // endsnippet
@@ -44,8 +45,9 @@ func listenForToolChanges() async throws -> SubscriptionFilter {
 /// stream for `public://a` and `private://b` serves.
 func listenToPublicResources() async throws -> [String] {
     let server = Server(
-        info: .init(name: "example", version: "1.0.0"),
-        capabilities: .init(resources: .init(subscribe: true)))
+        name: "example",
+        version: "1.0.0",
+        capabilities: [.resources(subscribe: true)])
     // snippet: listen-authorizer
     await server.setSubscriptionAuthorizer { filter, context in
         var allowed = filter
@@ -54,12 +56,13 @@ func listenToPublicResources() async throws -> [String] {
     }
     // endsnippet
     let client = Client(
-        info: .init(name: "example-client", version: "1.0.0"),
-        configuration: .init(protocolMode: .automatic))
+        name: "example-client",
+        version: "1.0.0",
+        configuration: [.automatic])
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     try await client.connect(transport: clientTransport)
-    let subscription = try await client.listen(for: .init(resourceSubscriptions: ["public://a", "private://b"]))
+    let subscription = try await client.listen(for: [.resources(["public://a", "private://b"])])
     await subscription.cancel()
     await client.disconnect()
     await server.stop()

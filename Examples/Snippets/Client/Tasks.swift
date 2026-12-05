@@ -4,18 +4,17 @@ import MCP
 // Snippets for docs/client.md: tasks (SEP-1686 at 2025-11-25, SEP-2663 at 2026-07-28).
 
 /// Calls a tool the server may run as a task.
-func buildReport(transport: any Transport, mode: Client.ProtocolMode) async throws -> (Client, [ContentBlock]) {
+func buildReport(transport: any Transport) async throws -> (Client, [ContentBlock]) {
     // snippet: client-tasks
     let client = Client(
-        info: .init(name: "my-client", version: "1.0.0"),
-        capabilities: .init(elicitation: .init()),
-        configuration: .init(
-            protocolMode: mode,
-            tasks: .init(augmentation: .whenSupported, requestedTimeToLive: .seconds(600))))
+        name: "my-client",
+        version: "1.0.0",
+        capabilities: [.elicitation],
+        configuration: [.tasks(augmentation: .whenSupported, requestedTimeToLive: .seconds(600))])
 
     // Answers the task's questions at both revisions.
     await client.setElicitationHandler { _, _ in
-        .init(action: .accept, content: ["drafts": true])
+        .accept(["drafts": true])
     }
     try await client.connect(transport: transport)
 

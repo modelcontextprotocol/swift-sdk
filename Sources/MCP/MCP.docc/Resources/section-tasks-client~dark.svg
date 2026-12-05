@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 264" width="380" height="418" role="img" aria-label="TaskHandle vertical status timeline progressing from working to input_required to completed">
+  <defs>
+    <linearGradient id="tasks-client-bg-d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FF9F0A" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#0A84FF" stop-opacity="0.18"/>
+    </linearGradient>
+    <linearGradient id="tasks-client-card-d" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#303034"/>
+      <stop offset="100%" stop-color="#202024"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed Backdrop -->
+  <rect x="1" y="1" width="238" height="262" rx="34" fill="url(#tasks-client-bg-d)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
+
+  <!-- Main TaskHandle Timeline Card -->
+  <rect x="16" y="16" width="208" height="232" rx="24" fill="url(#tasks-client-card-d)" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.5"/>
+
+  <!-- Card Header -->
+  <rect x="28" y="27" width="28" height="28" rx="9" fill="#2997FF" fill-opacity="0.20" stroke="#2997FF" stroke-opacity="0.48" stroke-width="1.3"/>
+  <circle cx="42" cy="41" r="7" fill="none" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="2.4"/>
+  <circle cx="42" cy="41" r="7" fill="none" stroke="#2997FF" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="28 44" transform="rotate(-90 42 41)"/>
+  <text x="66" y="47" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="16" font-weight="700" fill="#F5F5F7">TaskHandle</text>
+  <line x1="26" y1="64" x2="214" y2="64" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1.2"/>
+
+  <!-- Timeline Vertical Connectors -->
+  <g stroke="#FFFFFF" stroke-opacity="0.26" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="44" y1="108" x2="44" y2="138"/>
+    <path d="M40 123 L44 127.5 L48 123"/>
+    <line x1="44" y1="168" x2="44" y2="198"/>
+    <path d="M40 183 L44 187.5 L48 183"/>
+  </g>
+
+  <!-- Step 1: working (Blue) -->
+  <circle cx="44" cy="94" r="12" fill="#2997FF" fill-opacity="0.22" stroke="#2997FF" stroke-width="1.9"/>
+  <circle cx="44" cy="94" r="5.5" fill="none" stroke="#2997FF" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="22 35" transform="rotate(-90 44 94)"/>
+  <rect x="66" y="76" width="146" height="36" rx="13" fill="#2997FF" fill-opacity="0.16" stroke="#2997FF" stroke-opacity="0.52" stroke-width="1.4"/>
+  <text x="80" y="99" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="13" font-weight="700" fill="#64D2FF">working</text>
+  <circle cx="182" cy="94" r="2.3" fill="#2997FF" fill-opacity="0.95"/>
+  <circle cx="191" cy="94" r="2.3" fill="#2997FF" fill-opacity="0.60"/>
+  <circle cx="200" cy="94" r="2.3" fill="#2997FF" fill-opacity="0.32"/>
+
+  <!-- Step 2: input_required (Amber) -->
+  <circle cx="44" cy="154" r="12" fill="#FF9F0A" fill-opacity="0.22" stroke="#FF9F0A" stroke-width="1.9"/>
+  <text x="44" y="159" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="14" font-weight="700" fill="#FF9F0A">?</text>
+  <rect x="66" y="136" width="146" height="36" rx="13" fill="#FF9F0A" fill-opacity="0.16" stroke="#FF9F0A" stroke-opacity="0.55" stroke-width="1.4"/>
+  <text x="78" y="159" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="12.5" font-weight="700" fill="#FFB340">input_required</text>
+
+  <!-- Step 3: completed (Green) -->
+  <circle cx="44" cy="214" r="12" fill="#30D158" fill-opacity="0.24" stroke="#30D158" stroke-width="1.9"/>
+  <path d="M39.5 214 L42.8 217.3 L49.2 210.5" fill="none" stroke="#30D158" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="66" y="196" width="146" height="36" rx="13" fill="#30D158" fill-opacity="0.18" stroke="#30D158" stroke-opacity="0.58" stroke-width="1.4"/>
+  <text x="80" y="219" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="13" font-weight="700" fill="#30D158">completed</text>
+  <path d="M188 214 L192.2 218.2 L200.5 209.5" fill="none" stroke="#30D158" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 320" width="760" height="320" role="img" aria-label="Model Context Protocol architecture showing a Host App using MCP.Client communicating over a Transport with an MCP Server exposing Tools, Resources, Prompts, Skills, Tasks, and UI Views">
+  <!-- Surface -->
+  <rect x="0.5" y="0.5" width="759" height="319" rx="20" fill="#F5F5F7" stroke="#E5E5EA" stroke-width="1"/>
+
+  <!-- Left Card: Host App -->
+  <rect x="28" y="28" width="216" height="264" rx="14" fill="#FFFFFF" stroke="#E5E5EA" stroke-width="1"/>
+  <rect x="198" y="44" width="28" height="28" rx="8" fill="#0071E3" fill-opacity="0.09"/>
+  <g stroke="#0066CC" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="205.5" y="51.5" width="13" height="13" rx="3"/>
+    <line x1="205.5" y1="56" x2="218.5" y2="56"/>
+  </g>
+  <line x1="46" y1="106" x2="226" y2="106" stroke="#ECECF0" stroke-width="1"/>
+
+  <!-- Left Card Rows -->
+  <rect x="44" y="120" width="184" height="38" rx="9" fill="#F5F5F7"/>
+  <rect x="44" y="166" width="184" height="38" rx="9" fill="#F5F5F7"/>
+  <rect x="44" y="212" width="184" height="38" rx="9" fill="#F5F5F7"/>
+
+  <!-- Left Row Glyphs -->
+  <g stroke="#0066CC" stroke-width="1.4" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Sparkle / model node -->
+    <path d="M60 133.5 L61.5 137.5 L65.5 139 L61.5 140.5 L60 144.5 L58.5 140.5 L54.5 139 L58.5 137.5 Z"/>
+    <!-- Check / elicitation -->
+    <circle cx="60" cy="185" r="5.5"/>
+    <path d="M57.5 185 L59.3 186.8 L62.8 183.3"/>
+    <!-- Window / view -->
+    <rect x="54.5" y="226" width="11" height="10" rx="2"/>
+    <line x1="54.5" y1="229.5" x2="65.5" y2="229.5"/>
+  </g>
+
+  <!-- Center Card: Transport -->
+  <rect x="280" y="126" width="200" height="68" rx="12" fill="#FFFFFF" stroke="#D2D2D7" stroke-width="1"/>
+
+  <!-- Right Card: MCP Server -->
+  <rect x="516" y="28" width="216" height="264" rx="14" fill="#FFFFFF" stroke="#E5E5EA" stroke-width="1"/>
+  <rect x="686" y="44" width="28" height="28" rx="8" fill="#0071E3" fill-opacity="0.09"/>
+  <g stroke="#0066CC" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="693.5" y="51.5" width="13" height="5" rx="1.5"/>
+    <rect x="693.5" y="59.5" width="13" height="5" rx="1.5"/>
+  </g>
+  <line x1="534" y1="106" x2="714" y2="106" stroke="#ECECF0" stroke-width="1"/>
+
+  <!-- Right Card Capability Tiles (2x3) -->
+  <rect x="532" y="120" width="88" height="38" rx="9" fill="#F5F5F7"/>
+  <rect x="628" y="120" width="88" height="38" rx="9" fill="#F5F5F7"/>
+  <rect x="532" y="166" width="88" height="38" rx="9" fill="#F5F5F7"/>
+  <rect x="628" y="166" width="88" height="38" rx="9" fill="#F5F5F7"/>
+  <rect x="532" y="212" width="88" height="38" rx="9" fill="#F5F5F7"/>
+  <rect x="628" y="212" width="88" height="38" rx="9" fill="#F5F5F7"/>
+
+  <!-- Bidirectional Connectors -->
+  <g fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="258" y1="98" x2="500" y2="98" stroke="#0066CC"/>
+    <path d="M495 93.5 L500.5 98 L495 102.5" stroke="#0066CC"/>
+    <line x1="502" y1="222" x2="260" y2="222" stroke="#86868B"/>
+    <path d="M265 217.5 L259.5 222 L265 226.5" stroke="#86868B"/>
+  </g>
+
+  <!-- Left Card Typography -->
+  <text x="46" y="53" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', Helvetica, Arial, sans-serif" font-size="9.5" font-weight="600" letter-spacing="0.8" fill="#86868B">HOST</text>
+  <text x="46" y="74" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" letter-spacing="-0.2" fill="#1D1D1F">Host App</text>
+  <text x="46" y="92" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="11.5" fill="#0066CC">MCP.Client</text>
+
+  <text x="74" y="143" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500" fill="#1D1D1F">Language Models</text>
+  <text x="74" y="189" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500" fill="#1D1D1F">User Elicitation</text>
+  <text x="74" y="235" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500" fill="#1D1D1F">Sandboxed Views</text>
+  <text x="46" y="274" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', Helvetica, Arial, sans-serif" font-size="10.5" fill="#86868B">Auto-discovers protocol era</text>
+
+  <!-- Center Typography -->
+  <text x="380" y="86" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500" fill="#1D1D1F">JSON-RPC 2.0 Requests</text>
+  <text x="380" y="145" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', Helvetica, Arial, sans-serif" font-size="9.5" font-weight="600" letter-spacing="0.8" fill="#86868B">TRANSPORT</text>
+  <text x="380" y="164" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500" fill="#1D1D1F">Stdio · Streamable HTTP</text>
+  <text x="380" y="181" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', Helvetica, Arial, sans-serif" font-size="11" fill="#6E6E73">Network · In-Memory</text>
+  <text x="380" y="241" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', Helvetica, Arial, sans-serif" font-size="11.5" fill="#6E6E73">Results, Streams &amp; Updates</text>
+
+  <!-- Right Card Typography -->
+  <text x="534" y="53" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', Helvetica, Arial, sans-serif" font-size="9.5" font-weight="600" letter-spacing="0.8" fill="#86868B">SERVER</text>
+  <text x="534" y="74" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, Arial, sans-serif" font-size="16" font-weight="600" letter-spacing="-0.2" fill="#1D1D1F">MCP Server</text>
+  <text x="534" y="92" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="11.5" fill="#0066CC">MCP.Server</text>
+
+  <text x="576" y="143" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500" fill="#1D1D1F">Tools</text>
+  <text x="672" y="143" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500" fill="#1D1D1F">Resources</text>
+  <text x="576" y="189" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500" fill="#1D1D1F">Prompts</text>
+  <text x="672" y="189" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500" fill="#1D1D1F">Skills</text>
+  <text x="576" y="235" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500" fill="#1D1D1F">Tasks</text>
+  <text x="672" y="235" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="500" fill="#1D1D1F">UI Views</text>
+  <text x="534" y="274" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="10.5" fill="#86868B">2026-07-28 · 2025-11-25</text>
+</svg>

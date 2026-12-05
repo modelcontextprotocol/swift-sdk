@@ -24,10 +24,10 @@ This guide covers the `Client` actor: connecting at either protocol era, calling
 
 ## Connecting
 
-`Client(info:capabilities:configuration:)` describes the client with an `Implementation` (`name`, `version`, `title`, `description`, `websiteURL`, `icons`), its capabilities and its configuration. `connect(transport:)` connects the transport, starts the receive loop, opens the protocol connection and returns a `Client.ConnectionInfo` (see [Connection state](#connection-state)). The result is discardable. With the default configuration the client sends `server/discover` and connects at 2026-07-28 when the server serves it, and otherwise falls back to `initialize`.
+`Client(name:version:capabilities:configuration:)` constructs a client with a name and version (use `Client(info:capabilities:configuration:)` with an `Implementation` when you also need `title`, `description`, `websiteURL`, or `icons`). `connect(transport:)` connects the transport, starts the receive loop, opens the protocol connection and returns a `Client.ConnectionInfo` (see [Connection state](#connection-state)). The result is discardable. With the default configuration the client sends `server/discover` and connects at 2026-07-28 when the server serves it, and otherwise falls back to `initialize`.
 
 ```swift
-let client = Client(info: .init(name: "my-client", version: "1.0.0"))
+let client = Client(name: "my-client", version: "1.0.0")
 let result = try await client.connect(transport: transport)
 print("Connected to \(result.serverInfo?.name ?? "a server") at \(result.protocolVersion)")
 if result.capabilities.tools != nil {
@@ -36,7 +36,7 @@ if result.capabilities.tools != nil {
 }
 ```
 
-`Client.Configuration` has four settings, all set in the initializer:
+`Client.Configuration` can be constructed from presets (`.default`, `.strict`, `.handshake`), an array literal of options (such as `[.automatic, .logLevel(.warning)]`, `[.stateless(version: Version.v2026_07_28)]`, `[.tasks]`, `[.multiRoundTrip(.disabled)]`), or its memberwise initializer:
 
 | Setting | Default | Effect |
 |---|---|---|
@@ -44,9 +44,9 @@ if result.capabilities.tools != nil {
 | `protocolMode` | `.automatic` | How `connect` opens the connection. See [Protocol modes](#protocol-modes). |
 | `logLevel` | `nil` | The lowest log level requested in the `_meta` of each 2026-07-28 request. See [Logging](#logging). |
 | `discoveryTimeout` | 10 seconds | How long `.automatic` waits for the answer to `server/discover` before it sends `initialize`. `nil` waits indefinitely. Time `HTTPClientTransport` spends authorizing the request, such as a user signing in, does not count. |
-| `multiRoundTrip` | `.init()` (enabled, 10 rounds) | How input-required results are answered. See [Multi round-trip requests](#multi-round-trip-requests). |
+| `multiRoundTrip` | `.enabled` (10 rounds) | How input-required results are answered. See [Multi round-trip requests](#multi-round-trip-requests). |
 
-`Client.Configuration.default` and `.strict` are the default configuration with `isStrict` off and on.
+`Client.Configuration.default`, `.strict`, and `.handshake` are presets for common configurations.
 
 ### Protocol modes
 
@@ -68,8 +68,9 @@ On -32022, `.automatic` first retries once with the first stateless version in t
 
 ```swift
 let client = Client(
-    info: .init(name: "my-client", version: "1.0.0"),
-    configuration: .init(protocolMode: .automatic, logLevel: .warning))
+    name: "my-client",
+    version: "1.0.0",
+    configuration: [.automatic, .logLevel(.warning)])
 try await client.connect(transport: transport)
 
 let info = await client.connectionInfo
@@ -84,8 +85,9 @@ With `.stateless`, a server that does not serve the version makes `connect` thro
 
 ```swift
 let client = Client(
-    info: .init(name: "my-client", version: "1.0.0"),
-    configuration: .init(protocolMode: .stateless(version: Version.v2026_07_28)))
+    name: "my-client",
+    version: "1.0.0",
+    configuration: [.stateless(version: Version.v2026_07_28)])
 do {
     try await client.connect(transport: transport)
 } catch let error as MCPError {
@@ -151,7 +153,8 @@ With `isStrict: true`, `listTools`, `callTool`, `listPrompts`, `getPrompt`, `lis
 
 ```swift
 let client = Client(
-    info: .init(name: "my-client", version: "1.0.0"),
+    name: "my-client",
+    version: "1.0.0",
     configuration: .strict)
 try await client.connect(transport: transport)
 do {
@@ -196,7 +199,7 @@ repeat {
 } while cursor != nil
 ```
 
-`callTool(name:arguments:meta:)` returns the `CallTool.Result`: `content`, `structuredContent`, `isError` and `meta`. `startToolCall(name:arguments:meta:)` returns at once with a `RequestHandle`, for cancellation; see [Cancellation and progress](#cancellation-and-progress).
+`callTool(name:arguments:meta:)` returns the `CallTool.Result`: `content`, `structuredContent`, `isError` and `meta`. `submitToolCall(name:arguments:meta:)` returns `.completed(result)` or `.task(handle)` when you want to follow a server task explicitly, and `startToolCall(name:arguments:meta:)` returns at once with a `RequestHandle`, for cancellation; see [Cancellation and progress](#cancellation-and-progress).
 
 ```swift
 let result = try await client.callTool(
@@ -358,7 +361,7 @@ let prompt = try await client.getPrompt(
 print(prompt.description ?? "")
 var lines: [String] = []
 for message in prompt.messages {
-    if case .text(let text, _, _) = message.content {
+    if let text = message.content.textValue {
         lines.append("\(message.role.rawValue): \(text)")
     }
 }
@@ -409,8 +412,9 @@ Roots tell the server which directories or files the user made available. Declar
 
 ```swift
 let client = Client(
-    info: .init(name: "my-client", version: "1.0.0"),
-    capabilities: .init(roots: .init(listChanged: true)))
+    name: "my-client",
+    version: "1.0.0",
+    capabilities: [.roots(listChanged: true)])
 await client.withRootsHandler {
     await workspace.roots
 }
@@ -443,8 +447,9 @@ Sampling lets the server ask the client's model for a completion. Declare `sampl
 
 ```swift
 let client = Client(
-    info: .init(name: "my-client", version: "1.0.0"),
-    capabilities: .init(sampling: .init()))
+    name: "my-client",
+    version: "1.0.0",
+    capabilities: [.sampling])
 await client.withSamplingHandler { params in
     // Show the request to the user here, and let them edit or reject it.
     let prompt = params.messages.flatMap { message in
@@ -455,7 +460,7 @@ await client.withSamplingHandler { params in
     }.joined(separator: "\n")
     let completion = try await generate(
         prompt, system: params.systemPrompt, maxTokens: params.maxTokens)
-    return .init(
+    return CreateSamplingMessage.Result(
         model: "my-model", stopReason: .endTurn, role: .assistant,
         content: .text(completion))
 }
@@ -484,36 +489,37 @@ Elicitation lets the server ask the user for input. There are two modes:
 - Form: the server sends a message and a flat JSON Schema (`Elicitation.RequestedSchema`). The client shows a form and returns the content.
 - URL: the server sends a URL for the user to open, for example a sign-in page. The client asks for consent and opens it. The content never passes through the client.
 
-Declare the modes in `Client.Capabilities.Elicitation`. `Elicitation()` declares form only; pass `url: .init()` for URL mode. When a peer sends an empty `elicitation` object, it decodes as form only.
+Declare elicitation modes using array-literal capability descriptors: `[.elicitation]` enables form mode only, `[.elicitation(form: true, url: true)]` enables both modes, and `[.elicitation(url: true)]` enables URL mode only (note that `form:` and `url:` both default to `false` on `.elicitation(form:url:)`). When constructing `Client.Capabilities.Elicitation()` directly, form mode is enabled by default; when a peer sends an empty `elicitation` object on the wire, it decodes as form only.
 
 ```swift
 let client = Client(
-    info: .init(name: "my-client", version: "1.0.0"),
-    capabilities: .init(elicitation: .init(form: .init(), url: .init())))
+    name: "my-client",
+    version: "1.0.0",
+    capabilities: [.elicitation(form: true, url: true)])
 await client.setElicitationHandler { params, _ in
     switch params {
     case .form(let form):
         // `requestedSchema.properties` holds one flat JSON Schema per field.
         guard let answers = await showForm(form.message, form.requestedSchema) else {
-            return .init(action: .decline)
+            return .decline
         }
-        return .init(action: .accept, content: answers)
+        return .accept(answers)
     case .url(let request):
         // Accepting means the user agreed to open the URL; the result
         // carries no content. Open it outside the handler.
         guard await userAgreesToOpen(request.url, request.message) else {
-            return .init(action: .decline)
+            return .decline
         }
-        return .init(action: .accept)
+        return .accept
     case .unknown:
         // A mode from a later revision.
-        return .init(action: .decline)
+        return .decline
     }
 }
 try await client.connect(transport: transport)
 ```
 
-The result's `action` is `.accept`, `.decline` or `.cancel`. Only a form `.accept` carries `content`. The handler registered with `setElicitationHandler(_:)` (or `setHandler(for:_:)`) receives a `Client.HandlerContext` as its second parameter, with the request's `origin` (`.request`, `.inputRequest` or `.taskInput`), `requestID`, `protocolVersion` and `meta`. The two eras differ as for [Roots](#roots).
+The result's `action` is `.accept`, `.decline` or `.cancel`, with static result factories `.accept`, `.accept(_:)`, `.decline`, and `.cancel`. Only a form `.accept` carries `content`. The handler registered with `setElicitationHandler(_:)` (or `setHandler(for:_:)`) receives a `Client.HandlerContext` as its second parameter, with the request's `origin` (`.request`, `.inputRequest` or `.taskInput`), `requestID`, `protocolVersion` and `meta`. The two eras differ as for [Roots](#roots).
 
 ### URL elicitation required
 
@@ -568,14 +574,15 @@ The same handlers answer both eras. At 2025-11-25 an SDK server sends the input 
 
 ```swift
 let client = Client(
-    info: .init(name: "my-client", version: "1.0.0"),
-    capabilities: .init(elicitation: .init()),
-    configuration: .init(protocolMode: mode, multiRoundTrip: .init(maximumRounds: 5)))
+    name: "my-client",
+    version: "1.0.0",
+    capabilities: [.elicitation],
+    configuration: [.multiRoundTrip(Client.Configuration.MultiRoundTripOptions(maximumRounds: 5))])
 
 // This handler answers elicitation/create sent by a 2025-11-25 server and
 // the elicitation input requests of a 2026-07-28 input-required result.
 await client.setElicitationHandler { _, _ in
-    .init(action: .accept, content: ["confirm": true])
+    .accept(["confirm": true])
 }
 try await client.connect(transport: transport)
 
@@ -597,9 +604,10 @@ With the loop disabled, inspect `inputRequirement`, fulfill any requests and ret
 
 ```swift
 let client = Client(
-    info: .init(name: "my-client", version: "1.0.0"),
-    capabilities: .init(sampling: .init(), elicitation: .init(), roots: .init()),
-    configuration: .init(multiRoundTrip: .init(isEnabled: false)))
+    name: "my-client",
+    version: "1.0.0",
+    capabilities: [.sampling, .elicitation, .roots],
+    configuration: [.multiRoundTrip(.disabled)])
 try await client.connect(transport: transport)
 
 var params = CallTool.Parameters(name: "deploy", arguments: ["env": "prod"])
@@ -617,7 +625,7 @@ while let requirement = result.inputRequirement {
             switch request {
             case .elicitation(let params): responses[key] = .elicitation(await askUser(params))
             case .sampling(let params): responses[key] = .sampling(try await runModel(params))
-            case .listRoots: responses[key] = .roots(.init(roots: []))
+            case .listRoots: responses[key] = .roots([])
             case .unknown(let method, _): throw MCPError.methodNotFound(method)
             }
         }
@@ -653,19 +661,18 @@ Keep the method, name and arguments unchanged between rounds. An SDK server seal
 
 ## Tasks
 
-A server may run a tool call as a task: it answers at once with a task, and the result comes later. `Client.Configuration.tasks` opts in; it is `nil` by default.
+A server may run a tool call as a task: it answers at once with a task, and the result comes later. Opt in with `.tasks` (or `.tasks(...)`) in `Client.Configuration`; `tasks` is `nil` by default.
 
 ```swift
 let client = Client(
-    info: .init(name: "my-client", version: "1.0.0"),
-    capabilities: .init(elicitation: .init()),
-    configuration: .init(
-        protocolMode: mode,
-        tasks: .init(augmentation: .whenSupported, requestedTimeToLive: .seconds(600))))
+    name: "my-client",
+    version: "1.0.0",
+    capabilities: [.elicitation],
+    configuration: [.tasks(augmentation: .whenSupported, requestedTimeToLive: .seconds(600))])
 
 // Answers the task's questions at both revisions.
 await client.setElicitationHandler { _, _ in
-    .init(action: .accept, content: ["drafts": true])
+    .accept(["drafts": true])
 }
 try await client.connect(transport: transport)
 
@@ -808,9 +815,7 @@ A host that renders the HTML views of MCP Apps (SEP-1865) declares the extension
 ```swift
 /// A host that renders HTML views.
 func makeAppHost() -> Client {
-    var capabilities = Client.Capabilities()
-    capabilities.ui = UIExtensionSettings()
-    return Client(info: .init(name: "host", version: "1.0.0"), capabilities: capabilities)
+    Client(name: "host", version: "1.0.0", capabilities: [.ui])
 }
 
 /// The tools to give the model, and the view of each tool that has one.
@@ -828,7 +833,7 @@ func appTools(_ client: Client) async throws -> (model: [Tool], views: [String: 
 }
 ```
 
-- `Client.Capabilities.ui` writes `extensions["io.modelcontextprotocol/ui"]`. `UIExtensionSettings()` declares `text/html;profile=mcp-app`, the only view type of the specification. At 2026-07-28 the client sends it with each request.
+- `capabilities: [.ui]` (or setting `Client.Capabilities.ui = .enabled`) writes `extensions["io.modelcontextprotocol/ui"]` with `text/html;profile=mcp-app`, the only view type of the specification. At 2026-07-28 the client sends it with each request.
 - `Tool.ui` reads `_meta.ui`, and the deprecated flat key `_meta["ui/resourceUri"]` when `_meta.ui` has no `resourceUri`; the SDK never writes the flat key.
 - Do not give the agent a tool for which `isVisibleToModel` is `false`. When a view calls a tool, refuse a tool for which `isCallableFromApp` is `false`, and every tool of another server.
 - `readAppResource(uri:listing:)` throws `AppResourceError` without a request for a URI that does not start with `ui://` in lowercase, and after the read for content that is not an HTML view. The view's metadata is the content item's `_meta.ui` or, when it has none, the `resources/list` entry's. Pass the entry when you have it; otherwise the client reads up to 100 `resources/list` pages to find it.
@@ -873,7 +878,7 @@ await client.addNotificationHandler(for: ResourceUpdatedNotification.self) { mes
     print("changed: \(message.params.uri)")
 }
 let subscription = try await client.listen(
-    for: .init(toolsListChanged: true, resourceSubscriptions: ["file:///notes.txt"]))
+    for: [.toolsListChanged, .resources(["file:///notes.txt"])])
 
 // What the server agreed to send; kinds it does not support are absent.
 let honored = subscription.notifications
@@ -994,7 +999,7 @@ let handles = try await client.withBatch { batch in
     var handles: [RequestHandle<CallTool.Result>] = []
     for word in ["one", "two", "three"] {
         handles.append(try await batch.add(
-            CallTool.request(.init(name: "echo", arguments: ["text": .string(word)]))))
+            CallTool.request(CallTool.Parameters(name: "echo", arguments: ["text": .string(word)]))))
     }
     return handles
 }
@@ -1025,12 +1030,14 @@ Declare a capability for each handler you register; nothing is inferred. `capabi
 
 ```swift
 let client = Client(
-    info: .init(name: "my-client", version: "1.0.0"),
-    capabilities: .init(
-        sampling: .init(tools: .init()),
-        elicitation: .init(form: .init(), url: .init()),
-        roots: .init(listChanged: true),
-        extensions: ["com.example/audit": ["level": "full"]]))
+    name: "my-client",
+    version: "1.0.0",
+    capabilities: [
+        .sampling(tools: true),
+        .elicitation(form: true, url: true),
+        .roots(listChanged: true),
+        .extension("com.example/audit", settings: ["level": "full"]),
+    ])
 try await client.connect(transport: transport)
 
 let server = await client.connectionInfo?.capabilities

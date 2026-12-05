@@ -22,11 +22,11 @@ This guide covers the `Client` actor: connecting at either protocol era, calling
 
 ## Connecting
 
-`Client(info:capabilities:configuration:)` describes the client with an `Implementation` (`name`, `version`, `title`, `description`, `websiteURL`, `icons`), its capabilities and its configuration. `connect(transport:)` connects the transport, starts the receive loop, opens the protocol connection and returns a `Client.ConnectionInfo` (see [Connection state](#connection-state)). The result is discardable. With the default configuration the client sends `server/discover` and connects at 2026-07-28 when the server serves it, and otherwise falls back to `initialize`.
+`Client(name:version:capabilities:configuration:)` constructs a client with a name and version (use `Client(info:capabilities:configuration:)` with an `Implementation` when you also need `title`, `description`, `websiteURL`, or `icons`). `connect(transport:)` connects the transport, starts the receive loop, opens the protocol connection and returns a `Client.ConnectionInfo` (see [Connection state](#connection-state)). The result is discardable. With the default configuration the client sends `server/discover` and connects at 2026-07-28 when the server serves it, and otherwise falls back to `initialize`.
 
 %include Examples/Snippets/Client/Client.swift connect
 
-`Client.Configuration` has four settings, all set in the initializer:
+`Client.Configuration` can be constructed from presets (`.default`, `.strict`, `.handshake`), an array literal of options (such as `[.automatic, .logLevel(.warning)]`, `[.stateless(version: Version.v2026_07_28)]`, `[.tasks]`, `[.multiRoundTrip(.disabled)]`), or its memberwise initializer:
 
 | Setting | Default | Effect |
 |---|---|---|
@@ -34,9 +34,9 @@ This guide covers the `Client` actor: connecting at either protocol era, calling
 | `protocolMode` | `.automatic` | How `connect` opens the connection. See [Protocol modes](#protocol-modes). |
 | `logLevel` | `nil` | The lowest log level requested in the `_meta` of each 2026-07-28 request. See [Logging](#logging). |
 | `discoveryTimeout` | 10 seconds | How long `.automatic` waits for the answer to `server/discover` before it sends `initialize`. `nil` waits indefinitely. Time `HTTPClientTransport` spends authorizing the request, such as a user signing in, does not count. |
-| `multiRoundTrip` | `.init()` (enabled, 10 rounds) | How input-required results are answered. See [Multi round-trip requests](#multi-round-trip-requests). |
+| `multiRoundTrip` | `.enabled` (10 rounds) | How input-required results are answered. See [Multi round-trip requests](#multi-round-trip-requests). |
 
-`Client.Configuration.default` and `.strict` are the default configuration with `isStrict` off and on.
+`Client.Configuration.default`, `.strict`, and `.handshake` are presets for common configurations.
 
 ### Protocol modes
 
@@ -125,7 +125,7 @@ A connected client must be disconnected. Its receive loop and inbound queue keep
 
 %include Examples/Snippets/Client/Tools.swift list-tools
 
-`callTool(name:arguments:meta:)` returns the `CallTool.Result`: `content`, `structuredContent`, `isError` and `meta`. `startToolCall(name:arguments:meta:)` returns at once with a `RequestHandle`, for cancellation; see [Cancellation and progress](#cancellation-and-progress).
+`callTool(name:arguments:meta:)` returns the `CallTool.Result`: `content`, `structuredContent`, `isError` and `meta`. `submitToolCall(name:arguments:meta:)` returns `.completed(result)` or `.task(handle)` when you want to follow a server task explicitly, and `startToolCall(name:arguments:meta:)` returns at once with a `RequestHandle`, for cancellation; see [Cancellation and progress](#cancellation-and-progress).
 
 %include Examples/Snippets/Client/Tools.swift call-tool
 
@@ -262,11 +262,11 @@ Elicitation lets the server ask the user for input. There are two modes:
 - Form: the server sends a message and a flat JSON Schema (`Elicitation.RequestedSchema`). The client shows a form and returns the content.
 - URL: the server sends a URL for the user to open, for example a sign-in page. The client asks for consent and opens it. The content never passes through the client.
 
-Declare the modes in `Client.Capabilities.Elicitation`. `Elicitation()` declares form only; pass `url: .init()` for URL mode. When a peer sends an empty `elicitation` object, it decodes as form only.
+Declare elicitation modes using array-literal capability descriptors: `[.elicitation]` enables form mode only, `[.elicitation(form: true, url: true)]` enables both modes, and `[.elicitation(url: true)]` enables URL mode only (note that `form:` and `url:` both default to `false` on `.elicitation(form:url:)`). When constructing `Client.Capabilities.Elicitation()` directly, form mode is enabled by default; when a peer sends an empty `elicitation` object on the wire, it decodes as form only.
 
 %include Examples/Snippets/Client/Features.swift elicitation
 
-The result's `action` is `.accept`, `.decline` or `.cancel`. Only a form `.accept` carries `content`. The handler registered with `setElicitationHandler(_:)` (or `setHandler(for:_:)`) receives a `Client.HandlerContext` as its second parameter, with the request's `origin` (`.request`, `.inputRequest` or `.taskInput`), `requestID`, `protocolVersion` and `meta`. The two eras differ as for [Roots](#roots).
+The result's `action` is `.accept`, `.decline` or `.cancel`, with static result factories `.accept`, `.accept(_:)`, `.decline`, and `.cancel`. Only a form `.accept` carries `content`. The handler registered with `setElicitationHandler(_:)` (or `setHandler(for:_:)`) receives a `Client.HandlerContext` as its second parameter, with the request's `origin` (`.request`, `.inputRequest` or `.taskInput`), `requestID`, `protocolVersion` and `meta`. The two eras differ as for [Roots](#roots).
 
 ### URL elicitation required
 
@@ -329,7 +329,7 @@ Keep the method, name and arguments unchanged between rounds. An SDK server seal
 
 ## Tasks
 
-A server may run a tool call as a task: it answers at once with a task, and the result comes later. `Client.Configuration.tasks` opts in; it is `nil` by default.
+A server may run a tool call as a task: it answers at once with a task, and the result comes later. Opt in with `.tasks` (or `.tasks(...)`) in `Client.Configuration`; `tasks` is `nil` by default.
 
 %include Examples/Snippets/Client/Tasks.swift client-tasks
 
@@ -409,7 +409,7 @@ A host that renders the HTML views of MCP Apps (SEP-1865) declares the extension
 
 %include Examples/Snippets/Client/Apps.swift client-apps
 
-- `Client.Capabilities.ui` writes `extensions["io.modelcontextprotocol/ui"]`. `UIExtensionSettings()` declares `text/html;profile=mcp-app`, the only view type of the specification. At 2026-07-28 the client sends it with each request.
+- `capabilities: [.ui]` (or setting `Client.Capabilities.ui = .enabled`) writes `extensions["io.modelcontextprotocol/ui"]` with `text/html;profile=mcp-app`, the only view type of the specification. At 2026-07-28 the client sends it with each request.
 - `Tool.ui` reads `_meta.ui`, and the deprecated flat key `_meta["ui/resourceUri"]` when `_meta.ui` has no `resourceUri`; the SDK never writes the flat key.
 - Do not give the agent a tool for which `isVisibleToModel` is `false`. When a view calls a tool, refuse a tool for which `isCallableFromApp` is `false`, and every tool of another server.
 - `readAppResource(uri:listing:)` throws `AppResourceError` without a request for a URI that does not start with `ui://` in lowercase, and after the read for content that is not an HTML view. The view's metadata is the content item's `_meta.ui` or, when it has none, the `resources/list` entry's. Pass the entry when you have it; otherwise the client reads up to 100 `resources/list` pages to find it.

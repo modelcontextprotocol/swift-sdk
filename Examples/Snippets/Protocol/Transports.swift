@@ -13,7 +13,7 @@ import MCP
     /// throws when reading stdin fails.
     func runStdioServer() async throws {
         // snippet: transport-stdio-server
-        let server = Server(info: .init(name: "example", version: "1.0.0"), capabilities: .init(tools: .init()))
+        let server = Server(name: "example", version: "1.0.0", capabilities: [.tools])
         try await server.start(transport: StdioTransport())
         try await server.waitUntilFinished()
         // endsnippet
@@ -35,7 +35,7 @@ import MCP
         let transport = StdioTransport(
             input: FileDescriptor(rawValue: fromServer.fileHandleForReading.fileDescriptor),
             output: FileDescriptor(rawValue: toServer.fileHandleForWriting.fileDescriptor))
-        let client = Client(info: .init(name: "example-client", version: "1.0.0"))
+        let client = Client(name: "example-client", version: "1.0.0")
         try await client.connect(transport: transport)
         // endsnippet
         return client
@@ -51,7 +51,7 @@ func connectOverHTTP(endpoint: URL) async throws -> Client {
         requestModifier: { request in
             request.setValue("example/1.0", forHTTPHeaderField: "User-Agent")
         })
-    let client = Client(info: .init(name: "example-client", version: "1.0.0"))
+    let client = Client(name: "example-client", version: "1.0.0")
     try await client.connect(transport: transport)
     // endsnippet
     return client
@@ -59,8 +59,8 @@ func connectOverHTTP(endpoint: URL) async throws -> Client {
 
 /// Builds a server. Each HTTP session gets its own instance.
 @Sendable func makeHTTPServer() async -> Server {
-    let server = Server(info: .init(name: "example", version: "1.0.0"), capabilities: .init(tools: .init()))
-    await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
+    let server = Server(name: "example", version: "1.0.0", capabilities: [.tools])
+    await server.setHandler(for: ListTools.self) { _, _ in [] }
     return server
 }
 
@@ -138,8 +138,8 @@ func statelessListToolsRequest() throws -> HTTPRequest {
     // snippet: transport-stateless-request
     var meta = Metadata()
     meta.protocolVersion = Version.v2026_07_28
-    meta.clientCapabilities = Client.Capabilities()
-    let body = try JSONEncoder().encode(ListTools.request(.init(), meta: meta))
+    meta.clientCapabilities = []
+    let body = try JSONEncoder().encode(ListTools.request(meta: meta))
 
     let request = HTTPRequest(
         method: "POST",
@@ -180,8 +180,8 @@ func toolHeaderParameters() throws -> [Tool.HeaderParameter] {
 func connectInMemory() async throws -> (Client, Server) {
     // snippet: transport-in-memory
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-    let server = Server(info: .init(name: "example", version: "1.0.0"))
-    let client = Client(info: .init(name: "example-client", version: "1.0.0"))
+    let server = Server(name: "example", version: "1.0.0")
+    let client = Client(name: "example-client", version: "1.0.0")
     try await server.start(transport: serverTransport)
     try await client.connect(transport: clientTransport)
     // endsnippet
@@ -249,7 +249,7 @@ func registerDetachedWork(on server: Server) async {
         let userAgent = await Task.detached {
             context.httpRequest?.value(forHeader: "User-Agent") ?? "unknown"
         }.value
-        return .init(content: [.text(userAgent)])
+        return .text(userAgent)
     }
     // endsnippet
 }

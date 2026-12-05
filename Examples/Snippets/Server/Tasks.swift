@@ -6,14 +6,14 @@ import MCP
 // snippet: tasks-server
 /// A server whose `report` tool runs as a task when the client can use one.
 func makeReportServer(tasks: TaskManager = TaskManager()) async -> Server {
-    let server = Server(info: .init(name: "reports", version: "1.0.0"), capabilities: .init(tools: .init()))
+    let server = Server(name: "reports", version: "1.0.0", capabilities: [.tools])
     await server.serveTasks(with: tasks)
     await server.setHandler(for: ListTools.self) { _, _ in
-        .init(tools: [
+        [
             Tool(
                 name: "report", description: "Builds a report", inputSchema: ["type": "object"],
-                execution: .init(taskSupport: .optional))
-        ])
+                execution: .taskOptional)
+        ]
     }
     await server.setHandler(for: CallTool.self) { params, context in
         guard params.name == "report" else { throw MCPError.invalidParams("Unknown tool: \(params.name)") }
@@ -21,10 +21,10 @@ func makeReportServer(tasks: TaskManager = TaskManager()) async -> Server {
             await task.setStatusMessage("Collecting data")
             let answer = try await task.requestElicitation(
                 message: "Include drafts?",
-                requestedSchema: .init(properties: ["drafts": ["type": "boolean"]], requiredProperties: ["drafts"]))
+                requestedSchema: Elicitation.RequestedSchema(properties: ["drafts": ["type": "boolean"]], requiredProperties: ["drafts"]))
             try await task.reportProgress(1, total: 1)
             let drafts = answer.action == .accept && answer.content?["drafts"]?.boolValue == true
-            return CallTool.Result(content: [.text(drafts ? "Report with drafts" : "Report")])
+            return .text(drafts ? "Report with drafts" : "Report")
         }
     }
     return server
@@ -38,12 +38,13 @@ func makeReportServer(tasks: TaskManager = TaskManager()) async -> Server {
 /// token.
 func makeTaskManager(authenticatedUser: @escaping @Sendable (HTTPRequest) -> String?) -> TaskManager {
     TaskManager(
-        configuration: .init(
-            defaultTimeToLive: .seconds(600),  // when the client asks for none
-            maximumTimeToLive: .seconds(3600),  // a longer requested ttl is shortened
-            pollInterval: .seconds(2),
-            maximumActiveTasks: 200,
-            maximumActiveTasksPerPrincipal: 10),
+        configuration: [
+            .defaultTimeToLive(.seconds(600)),  // when the client asks for none
+            .maximumTimeToLive(.seconds(3600)),  // a longer requested ttl is shortened
+            .pollInterval(.seconds(2)),
+            .maximumActiveTasks(200),
+            .maximumActiveTasksPerPrincipal(10),
+        ],
         principal: PrincipalResolver { context in
             // Never a header the client sets itself, such as X-User-ID.
             context.httpRequest.flatMap(authenticatedUser)
@@ -62,7 +63,7 @@ func startExternalJob(
             throw MCPError.invalidRequest("\(name) runs only as a task")
         }
         submit(name) { output in
-            try? await manager.complete(id: id, with: CallTool.Result(content: [.text(output)]))
+            try? await manager.complete(id: id, with: .text(output))
         }
         try await task.waitUntilFinished()
     }

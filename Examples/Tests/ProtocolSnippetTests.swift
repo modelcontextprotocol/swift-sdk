@@ -18,7 +18,7 @@ struct ProtocolSnippetTests {
 
     @Test func handlerContextReportsTheEra() async throws {
         let server = await makeLifecycleServer()
-        let client = Client(info: .init(name: "example-client", version: "1.0.0"))
+        let client = Client(name: "example-client", version: "1.0.0")
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         try await client.connect(transport: clientTransport)
@@ -33,7 +33,7 @@ struct ProtocolSnippetTests {
         let server = makeAdmittingServer()
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(info: .init(name: "blocked", version: "1.0.0"), configuration: .init(protocolMode: mode))
+        let client = Client(name: "blocked", version: "1.0.0", configuration: Client.Configuration(protocolMode: mode))
         await #expect(throws: MCPError.self) { try await client.connect(transport: clientTransport) }
         await client.disconnect()
         await server.stop()
@@ -82,8 +82,8 @@ struct ProtocolSnippetTests {
     @Test func endpointRoutesInitializeToASession() async throws {
         let endpoint = MCPEndpoint()
         let initialize = Initialize.request(
-            .init(
-                capabilities: .init(), clientInfo: .init(name: "curl", version: "1"),
+            Initialize.Parameters(
+                capabilities: [], clientInfo: Implementation(name: "curl", version: "1"),
                 protocolVersion: Version.v2025_11_25))
         let request = HTTPRequest(
             method: "POST",
@@ -114,8 +114,8 @@ struct ProtocolSnippetTests {
             Task { for await data in toClient { await clientTransport.deliver(data) } },
         ]
         defer { bridges.forEach { $0.cancel() } }
-        let server = Server(info: .init(name: "example", version: "1.0.0"))
-        let client = Client(info: .init(name: "example-client", version: "1.0.0"))
+        let server = Server(name: "example", version: "1.0.0")
+        let client = Client(name: "example-client", version: "1.0.0")
         try await server.start(transport: serverTransport)
         let result = try await client.connect(transport: clientTransport)
         #expect(result.serverInfo?.name == "example")
@@ -126,7 +126,7 @@ struct ProtocolSnippetTests {
 
     @Test func listenStreamDeliversToolChanges() async throws {
         let honored = try await listenForToolChanges()
-        #expect(honored == SubscriptionFilter(toolsListChanged: true))
+        #expect(honored == [.toolsListChanged])
     }
 
     @Test("The subscription authorizer narrows the filter")
@@ -146,11 +146,11 @@ struct ProtocolSnippetTests {
     }
 
     @Test func resourceNotFoundIsMinus32602() async throws {
-        let server = Server(info: .init(name: "example", version: "1.0.0"), capabilities: .init(resources: .init()))
+        let server = Server(name: "example", version: "1.0.0", capabilities: [.resources])
         await registerResourceNotFound(on: server)
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(info: .init(name: "example-client", version: "1.0.0"))
+        let client = Client(name: "example-client", version: "1.0.0")
         try await client.connect(transport: clientTransport)
         #expect(await classifyError(client) == -32602)
         await client.disconnect()

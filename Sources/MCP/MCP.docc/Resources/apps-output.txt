@@ -1,0 +1,9 @@
+Connected to weather-app-server at 2026-07-28
+Model-visible tools: get_weather
+App-only tools: refresh_dashboard
+Loaded view: ui://weather/dashboard.html (511 bytes)
+CSP: default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://api.weather.example; img-src 'self' data:; font-src 'self'; media-src 'self' data:; frame-src 'none'; object-src 'none'; base-uri 'self'
+Prefers border: true
+Text fallback: Paris: partly cloudy, 19 °C
+Structured content: {"celsius":19,"city":"Paris","condition":"partly cloudy"}
+App refresh: Tokyo: clear, 24 °C

@@ -14,13 +14,11 @@ func registerDeployTool(on server: Server) async {
         // Round 2: the client sent the answer under the key of the request.
         if let answer = params.inputResponses?["confirm"]?.elicitation {
             guard answer.action == .accept, answer.content?["confirm"]?.boolValue == true else {
-                return CallTool.Result(content: [.text("Cancelled")])
+                return .text("Cancelled")
             }
             // requestState is the plaintext this handler returned in round 1.
             let build = params.requestState ?? "unknown"
-            return CallTool.Result(content: [
-                .text("Deployed \(build) to \(environment)")
-            ])
+            return .text("Deployed \(build) to \(environment)")
         }
 
         // Round 1: ask, and keep what round 2 needs in requestState.
@@ -29,7 +27,7 @@ func registerDeployTool(on server: Server) async {
                 [
                     "confirm": .elicitation(
                         message: "Deploy to \(environment)?",
-                        requestedSchema: .init(properties: ["confirm": ["type": "boolean"]], requiredProperties: ["confirm"]))
+                        requestedSchema: Elicitation.RequestedSchema(properties: ["confirm": ["type": "boolean"]], requiredProperties: ["confirm"]))
                 ],
                 requestState: "build-1234"))
     }
@@ -45,11 +43,12 @@ func summarizeWorkspace(_ params: CallTool.Parameters) -> CallTool.Result {
             .requests([
                 "roots": .listRoots,
                 "summary": .sampling(
-                    .init(messages: [.user(.text("Summarize the workspace layout."))], maxTokens: 200)),
+                    CreateSamplingMessage.Parameters(
+                        messages: [.user(.text("Summarize the workspace layout."))], maxTokens: 200)),
             ]))
     }
     let text = "\(roots.count) roots. Model: \(summary.model)"
-    return CallTool.Result(content: [.text(text)])
+    return .text(text)
 }
 // endsnippet
 
@@ -58,9 +57,7 @@ func summarizeWorkspace(_ params: CallTool.Parameters) -> CallTool.Result {
 func confirmation(_ message: String, context: Server.HandlerContext) -> CallTool.Result {
     guard context.clientCapabilities?.elicitation != nil else {
         // Returning the input request anyway fails with -32021 at 2026-07-28.
-        return CallTool.Result(
-            content: [.text("This tool needs a client with elicitation")],
-            isError: true)
+        return .error("This tool needs a client with elicitation")
     }
     return .inputRequired(.requests(["confirm": .elicitation(message: message)]))
 }
@@ -88,14 +85,15 @@ func adviseTravel(_ params: CallTool.Parameters, maxRounds: Int = 4) throws -> C
         let results = reply.content.blocks.compactMap { block -> Sampling.Message.Content.ContentBlock? in
             guard case .toolUse(let call) = block else { return nil }
             let city = call.input["city"]?.stringValue ?? ""
-            return .toolResult(.init(toolUseID: call.id, content: [.text(currentWeather(in: city))]))
+            return .toolResult(
+                Sampling.ToolResultContent(toolUseID: call.id, content: [.text(currentWeather(in: city))]))
         }
         history.append(.user(.multiple(results)))
     }
     let round = (history.count + 1) / 2
     let request = CreateSamplingMessage.Parameters(
         messages: history, maxTokens: 500, tools: [weatherTool],
-        toolChoice: round >= maxRounds ? .init(mode: .none) : nil)
+        toolChoice: round >= maxRounds ? .disabled : nil)
     let state = String(decoding: try JSONEncoder().encode(history), as: UTF8.self)
     return .inputRequired(.requests(["model": .sampling(request)], requestState: state))
 }
@@ -113,9 +111,9 @@ func registerCleanTool(on server: Server) async {
     await server.setHandler(for: CallTool.self) { _, context in
         let answer = try await context.requestElicitation(
             message: "Clean the workspace?",
-            requestedSchema: .init(properties: ["confirm": ["type": "boolean"]], requiredProperties: ["confirm"]))
+            requestedSchema: Elicitation.RequestedSchema(properties: ["confirm": ["type": "boolean"]], requiredProperties: ["confirm"]))
         let confirmed = answer.action == .accept && answer.content?["confirm"]?.boolValue == true
-        return CallTool.Result(content: [.text("\(confirmed)")])
+        return .text("\(confirmed)")
     }
 }
 // endsnippet
@@ -127,7 +125,7 @@ func registerRootsTool(on server: Server, roots: RootsCache) async {
     await server.setHandler(for: CallTool.self) { [weak server] _, _ in
         guard let server else { throw MCPError.internalError("Server is gone") }
         let current = try await roots.roots(of: server)
-        return CallTool.Result(content: [.text("\(current.count) roots")])
+        return .text("\(current.count) roots")
     }
 }
 
@@ -172,8 +170,9 @@ func makeClusteredServer(
     authenticatedUser: @escaping @Sendable (HTTPRequest) -> String?
 ) throws -> Server {
     Server(
-        info: .init(name: "deployer", version: "1.0.0"),
-        capabilities: .init(tools: .init()),
+        name: "deployer",
+        version: "1.0.0",
+        capabilities: [.tools],
         requestStateProtection: try RequestStateProtection(
             keys: [currentKey, previousKey],  // keys[0] seals; every key verifies
             timeToLive: .seconds(300),
@@ -204,7 +203,7 @@ actor StoredRequestState: RequestStateCodec {
 
 func makeServerWithStoredState() -> Server {
     Server(
-        info: .init(name: "deployer", version: "1.0.0"), capabilities: .init(tools: .init()),
+        name: "deployer", version: "1.0.0", capabilities: [.tools],
         requestStateProtection: RequestStateProtection(codec: StoredRequestState()))
 }
 // endsnippet
@@ -215,7 +214,7 @@ func makeServerWithStoredState() -> Server {
 /// business logic, such as a page number.
 func makeServerWithPlainState() -> Server {
     Server(
-        info: .init(name: "pager", version: "1.0.0"), capabilities: .init(tools: .init()),
+        name: "pager", version: "1.0.0", capabilities: [.tools],
         requestStateProtection: .unprotected)
 }
 // endsnippet

@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 264" width="380" height="418" role="img" aria-label="MCP Apps interactive weather dashboard HTML view with sandboxed CSP badge">
+  <defs>
+    <linearGradient id="apps-bg-d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0A84FF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#BF5AF2" stop-opacity="0.22"/>
+    </linearGradient>
+    <linearGradient id="apps-win-d" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#303034"/>
+      <stop offset="100%" stop-color="#202024"/>
+    </linearGradient>
+    <linearGradient id="apps-weather-d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#20497A"/>
+      <stop offset="100%" stop-color="#17243C"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed Backdrop -->
+  <rect x="1" y="1" width="238" height="262" rx="34" fill="url(#apps-bg-d)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
+
+  <!-- Sandboxed HTML App Window -->
+  <rect x="14" y="14" width="212" height="236" rx="26" fill="url(#apps-win-d)" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.5"/>
+
+  <!-- Titlebar + ui:// pill -->
+  <circle cx="34" cy="35" r="4.8" fill="#FF5F57" fill-opacity="0.90"/>
+  <circle cx="50" cy="35" r="4.8" fill="#FEBC2E" fill-opacity="0.90"/>
+  <circle cx="66" cy="35" r="4.8" fill="#28C840" fill-opacity="0.90"/>
+  <rect x="86" y="24" width="124" height="22" rx="11" fill="#FFFFFF" fill-opacity="0.09"/>
+  <text x="148" y="39" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="12" font-weight="600" fill="#D1D1D6">ui://weather</text>
+  <line x1="14" y1="55" x2="226" y2="55" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1.2"/>
+
+  <!-- Hero Weather HTML View Card -->
+  <rect x="24" y="66" width="192" height="128" rx="20" fill="url(#apps-weather-d)" stroke="#2997FF" stroke-opacity="0.38" stroke-width="1.4"/>
+
+  <!-- Sun + Cloud Illustration -->
+  <circle cx="61" cy="107" r="19.5" fill="#FFD60A"/>
+  <path d="M52 138 H92 C100 138 106 132 106 124.5 C106 117.5 100.5 112 93.5 111.2 C90.5 101 81.5 94.5 71 94.5 C59.5 94.5 50.5 103 49.5 114 C43 115.8 38.5 121 38.5 127.5 C38.5 133.5 44.5 138 52 138 Z" fill="#F5F5F7" fill-opacity="0.95"/>
+
+  <!-- Large Temperature Readout -->
+  <text x="115" y="132" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="48" font-weight="600" letter-spacing="-1.5" fill="#FFFFFF">21°</text>
+  <text x="42" y="174" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="16" font-weight="600" fill="#B5D3F8">Cork · Clear</text>
+
+  <!-- Bottom Action Bar + CSP Badge -->
+  <rect x="26" y="209" width="42" height="14" rx="7" fill="#FFFFFF" fill-opacity="0.16"/>
+  <rect x="76" y="209" width="52" height="14" rx="7" fill="#2997FF" fill-opacity="0.40"/>
+
+  <!-- CSP Sandbox Badge -->
+  <rect x="140" y="202" width="76" height="30" rx="15" fill="#30D158" fill-opacity="0.22" stroke="#30D158" stroke-opacity="0.55" stroke-width="1.4"/>
+  <g stroke="#30D158" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="151" y="216" width="11" height="8" rx="2"/>
+    <path d="M153.5 216 V213.5 A3 3 0 0 1 159.5 213.5 V216"/>
+  </g>
+  <text x="186" y="222" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="13.5" font-weight="700" fill="#30D158">CSP</text>
+</svg>

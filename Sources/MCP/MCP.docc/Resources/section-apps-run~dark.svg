@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 264" width="380" height="418" role="img" aria-label="Terminal and weather preview stack displaying Cork 21 degrees alongside a JSON structuredContent badge and green check">
+  <defs>
+    <linearGradient id="apps-run-bg-d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0A84FF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#BF5AF2" stop-opacity="0.22"/>
+    </linearGradient>
+    <linearGradient id="apps-run-card-d" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#303034"/>
+      <stop offset="100%" stop-color="#202024"/>
+    </linearGradient>
+    <linearGradient id="apps-run-weather-d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#20497A"/>
+      <stop offset="100%" stop-color="#17243C"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed Backdrop -->
+  <rect x="1" y="1" width="238" height="262" rx="34" fill="url(#apps-run-bg-d)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
+
+  <!-- Top Terminal Card -->
+  <rect x="16" y="16" width="208" height="70" rx="20" fill="url(#apps-run-card-d)" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.5"/>
+  <circle cx="34" cy="33" r="4.5" fill="#FF5F57" fill-opacity="0.90"/>
+  <circle cx="49" cy="33" r="4.5" fill="#FEBC2E" fill-opacity="0.90"/>
+  <circle cx="64" cy="33" r="4.5" fill="#28C840" fill-opacity="0.90"/>
+  <rect x="140" y="24" width="72" height="18" rx="9" fill="#0A84FF" fill-opacity="0.20"/>
+  <text x="176" y="37" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="10.5" font-weight="600" fill="#64D2FF">swift run</text>
+  <line x1="16" y1="47" x2="224" y2="47" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1.2"/>
+
+  <!-- Command Prompt -->
+  <path d="M29 61 L36 66.5 L29 72" fill="none" stroke="#2997FF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="45" y="71" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="12" font-weight="600" fill="#F5F5F7">MCPAppsExample</text>
+
+  <!-- Preview & Structured Content Stack -->
+  <rect x="16" y="96" width="208" height="152" rx="22" fill="url(#apps-run-card-d)" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.5"/>
+
+  <!-- Cork Weather Preview Card -->
+  <rect x="26" y="106" width="188" height="66" rx="16" fill="url(#apps-run-weather-d)" stroke="#2997FF" stroke-opacity="0.42" stroke-width="1.4"/>
+  <!-- Mini Sun + Cloud Glyph -->
+  <circle cx="53" cy="132" r="11.5" fill="#FFD60A"/>
+  <path d="M47 152 H70 C74.8 152 78.5 148.5 78.5 144 C78.5 139.8 75.2 136.5 71 136 C69.2 130 63.8 126.2 57.5 126.2 C50.8 126.2 45.5 131.2 44.8 137.8 C41 139 38.5 142 38.5 145.8 C38.5 149.4 42.2 152 47 152 Z" fill="#F5F5F7" fill-opacity="0.95"/>
+  <text x="88" y="147" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="21" font-weight="700" fill="#FFFFFF">Cork · 21°</text>
+
+  <!-- Structured Content Badge & Green Check -->
+  <rect x="26" y="182" width="188" height="56" rx="15" fill="#FFFFFF" fill-opacity="0.06" stroke="#30D158" stroke-opacity="0.48" stroke-width="1.4"/>
+  <rect x="35" y="191" width="72" height="22" rx="11" fill="#BF5AF2" fill-opacity="0.22" stroke="#BF5AF2" stroke-opacity="0.52" stroke-width="1.2"/>
+  <text x="71" y="206" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="11" font-weight="700" fill="#DA8FFF">{ JSON }</text>
+  <circle cx="195" cy="202" r="10" fill="#30D158" fill-opacity="0.24" stroke="#30D158" stroke-opacity="0.60" stroke-width="1.3"/>
+  <path d="M190.5 202 L193.5 205 L199.8 198.5" fill="none" stroke="#30D158" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="36" y="229" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="12" font-weight="600" fill="#E5E5EA">structuredContent</text>
+</svg>
