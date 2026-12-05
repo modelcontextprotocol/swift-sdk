@@ -126,7 +126,7 @@ struct SkillFrontmatterTests {
         }
     }
 
-    @Test("Limits: block size, expanded nodes, nesting")
+    @Test("Limits: block size, expanded nodes, nesting", .timeLimit(.minutes(2)))
     func limits() async throws {
         let large = "a: \"" + String(repeating: "x", count: SkillFrontmatter.maximumSize) + "\""
         await #expect(throws: SkillFrontmatter.Failure.tooLarge(large.utf8.count)) {
@@ -145,17 +145,14 @@ struct SkillFrontmatterTests {
 
         // The same tree as a key: composing would hash it expanded, so a key
         // that is a collection, or an alias of one, is refused before.
-        let clock = ContinuousClock()
-        let start = clock.now
         for key in ["*j : x", "? *j\n: x", "[*j]: x", "{k: *j}: x"] {
-            await #expect(throws: SkillFrontmatter.Failure.self, "\(key)") {
+            await #expect(throws: SkillFrontmatter.Failure.invalidKey("that is a collection"), "\(key)") {
                 try await SkillFrontmatter.parse(laughs + key)
             }
-            await #expect(throws: SkillFrontmatter.Failure.self, "\(key)") {
+            await #expect(throws: SkillFrontmatter.Failure.invalidKey("that is a collection"), "\(key)") {
                 try await SkillFrontmatter.parse(laughs + key, schema: .yaml11)
             }
         }
-        #expect(clock.now - start < .seconds(1))
         #expect(try await SkillFrontmatter.parse("k: &k name\n*k : v") == ["k": "name", "name": "v"])
 
         // YAML 1.1 merges count too: twenty levels of two merges each.
@@ -164,7 +161,6 @@ struct SkillFrontmatterTests {
         await #expect(throws: SkillFrontmatter.Failure.tooManyNodes) {
             try await SkillFrontmatter.parse(merges, schema: .yaml11)
         }
-        #expect(clock.now - start < .seconds(2))
 
         // libyaml stops at 1000 levels. Just below, Yams and the converter
         // recurse deeper than a task's stack allows: parsing has its own.

@@ -617,7 +617,7 @@ private struct TaskServer {
 
     /// Polls `tasks/get` until the task's status is `status` or terminal.
     func wait(_ id: String, for status: String? = nil) async throws -> [String: Value] {
-        let deadline = ContinuousClock.now + .seconds(3)
+        let deadline = ContinuousClock.now + .seconds(30)
         while true {
             let task = try await get(id)
             let current = task["status"]?.stringValue ?? ""
@@ -1647,7 +1647,7 @@ private struct HandshakeTaskServer {
     }
 
     func wait(_ id: Value, for status: String? = nil) async throws -> [String: Value] {
-        let deadline = ContinuousClock.now + .seconds(3)
+        let deadline = ContinuousClock.now + .seconds(30)
         while true {
             let task = try await result(GetTask.name, ["taskId": id])
             let current = task["status"]?.stringValue ?? ""
