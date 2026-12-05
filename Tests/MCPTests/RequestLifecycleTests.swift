@@ -1621,6 +1621,14 @@ struct ServerReplyTests {
         try await unreadableMessage(#"{"jsonrpc":"2.0","id":null,"result":{}}"#, -32600, .null)
     }
 
+    @Test("A null-id error with a method gets -32600")
+    @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
+    func nullIDErrorWithMethod() async throws {
+        try await unreadableMessage(
+            #"{"jsonrpc":"2.0","id":null,"method":"tools/list","error":{"code":-32603,"message":"x"}}"#,
+            -32600, .null)
+    }
+
     @Test("An error response with a null id does not answer a pending Client request with id \"\"")
     func clientNullIDErrorDoesNotAnswerEmptyStringID() async throws {
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
