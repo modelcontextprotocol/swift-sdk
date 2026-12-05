@@ -1458,64 +1458,36 @@ struct ClientConnectionStateTests {
     }
 }
 
-@Suite("Client direct request conveniences")
+@Suite("Client direct request conveniences", .timeLimit(.minutes(2)))
 struct ClientDirectRequestConvenienceTests {
     private actor MetaRecorder {
         var metas: [Metadata?] = []
         func record(_ meta: Metadata?) { metas.append(meta) }
     }
 
-    private actor Gate {
-        private var started = false
-        private var cancelled = false
-        private var startWaiters: [CheckedContinuation<Void, Never>] = []
-        private var cancelWaiters: [CheckedContinuation<Void, Never>] = []
+    private actor CancellationSignal {
+        private(set) var started = false
+        private(set) var cancelled = false
 
-        func markStarted() {
-            started = true
-            let waiters = startWaiters
-            startWaiters.removeAll()
-            waiters.forEach { $0.resume() }
-        }
+        func markStarted() { started = true }
+        func markCancelled() { cancelled = true }
+    }
 
-        func markCancelled() {
-            cancelled = true
-            let waiters = cancelWaiters
-            cancelWaiters.removeAll()
-            waiters.forEach { $0.resume() }
-        }
+    private actor ReleaseSignal {
+        private(set) var isReleased = false
+        func release() { isReleased = true }
+    }
 
-        func waitUntilStarted() async {
-            if started { return }
-            await withCheckedContinuation { startWaiters.append($0) }
+    private func waitUntil(
+        timeout: Duration = .seconds(5),
+        _ condition: @Sendable () async -> Bool
+    ) async throws -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if await condition() { return true }
+            try await Task.sleep(for: .milliseconds(5))
         }
-
-        func waitUntilCancelled() async -> Bool {
-            if cancelled { return true }
-            return await withTaskGroup(of: Bool.self) { group in
-                group.addTask {
-                    await withCheckedContinuation { continuation in
-                        Task { await self.addCancelWaiter(continuation) }
-                    }
-                    return true
-                }
-                group.addTask {
-                    try? await Task.sleep(for: .seconds(5))
-                    return false
-                }
-                let result = await group.next() ?? false
-                group.cancelAll()
-                return result
-            }
-        }
-
-        private func addCancelWaiter(_ continuation: CheckedContinuation<Void, Never>) {
-            if cancelled {
-                continuation.resume()
-            } else {
-                cancelWaiters.append(continuation)
-            }
-        }
+        return await condition()
     }
 
     @Test("discoverServer returns live server metadata and forwards request meta")
@@ -1554,16 +1526,16 @@ struct ClientDirectRequestConvenienceTests {
     @Test("perform awaits a raw request directly and cancels in-flight work on task cancellation")
     func performAwaitsAndCancels() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        let gate = Gate()
+        let signal = CancellationSignal()
         let server = Server(name: "perform-test", version: "1.0.0", capabilities: [.tools])
         await server.setHandler(for: CallTool.self) { params, _ in
             if params.name == "wait" {
-                await gate.markStarted()
+                await signal.markStarted()
                 do {
                     try await Task.sleep(for: .seconds(30))
-                } catch {
-                    await gate.markCancelled()
-                    throw error
+                } catch is CancellationError {
+                    await signal.markCancelled()
+                    throw CancellationError()
                 }
             }
             return .text("echo:\(params.arguments?["v"]?.stringValue ?? "")")
@@ -1584,17 +1556,20 @@ struct ClientDirectRequestConvenienceTests {
         let inFlight = Task {
             try await client.perform(CallTool.request(.init(name: "wait")))
         }
-        await gate.waitUntilStarted()
+        #expect(try await waitUntil { await signal.started })
         inFlight.cancel()
         await #expect(throws: CancellationError.self) {
             _ = try await inFlight.value
         }
-        #expect(await gate.waitUntilCancelled())
+        #expect(try await waitUntil { await signal.cancelled })
     }
 
-    @Test("submitToolCall distinguishes inline completion from server-created tasks")
+    @Test("submitToolCall distinguishes inline completion from non-blocking server-created tasks")
     func submitToolCallInlineAndTask() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let releaseSlowTask = ReleaseSignal()
+        defer { Task { await releaseSlowTask.release() } }
+
         let server = Server(name: "submit-test", version: "1.0.0", capabilities: [.tools])
         await server.serveTasks()
         await server.setHandler(for: ListTools.self) { _, _ in
@@ -1611,7 +1586,14 @@ struct ClientDirectRequestConvenienceTests {
         await server.setHandler(for: CallTool.self) { params, context in
             if params.name == "slow" {
                 return try await context.runAsTask { _ in
-                    .text("task-done")
+                    let deadline = ContinuousClock.now + .seconds(10)
+                    while !(await releaseSlowTask.isReleased) {
+                        if ContinuousClock.now >= deadline {
+                            throw MCPError.internalError("Timed out waiting to release slow task")
+                        }
+                        try await Task.sleep(for: .milliseconds(5))
+                    }
+                    return .text("task-done")
                 }
             }
             return .text("inline-done")
@@ -1637,31 +1619,85 @@ struct ClientDirectRequestConvenienceTests {
         #expect(!inlineResult.isError)
         #expect(try await inlineSubmission.result() == inlineResult)
 
-        // Task-backed tool returns .task(handle) without blocking until completion
+        // Task-backed tool returns .task(handle) before the background task completes
         let taskSubmission = try await client.submitToolCall(name: "slow")
         guard case .task(let handle) = taskSubmission else {
             Issue.record("Expected .task for task-backed tool")
             return
         }
         #expect(!handle.id.isEmpty)
+        #expect(try await handle.snapshot().status == .working)
+
+        await releaseSlowTask.release()
         let taskResult = try await taskSubmission.result()
         #expect(taskResult.content.compactMap(\.textValue) == ["task-done"])
         #expect(!taskResult.isError)
     }
 
-    @Test("submitToolCall enforces tools capability in strict mode")
-    func submitToolCallStrictCapabilityCheck() async throws {
+    @Test("submitToolCall throws invalidRequest on input-required results when multiRoundTrip is disabled")
+    func submitToolCallRejectsInputRequiredWhenMultiRoundTripDisabled() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        let server = Server(name: "no-tools", version: "1.0.0")
+        let server = Server(name: "mrtr-test", version: "1.0.0", capabilities: [.tools])
+        await server.setHandler(for: CallTool.self) { _, _ in
+            .inputRequired(
+                .requests(
+                    ["confirm": .elicitation(message: "Proceed?")],
+                    requestState: "state-1"
+                )
+            )
+        }
         try await server.start(transport: serverTransport)
         defer { Task { await server.stop() } }
 
-        let client = Client(name: "c", version: "1.0.0", configuration: [.strict])
+        let client = Client(
+            name: "c",
+            version: "1.0.0",
+            capabilities: [.elicitation],
+            configuration: [.multiRoundTrip(.disabled)]
+        )
         _ = try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect() } }
 
-        await #expect(throws: MCPError.self) {
+        await #expect(
+            throws: MCPError.invalidRequest(
+                "tools/call requires input; enable Configuration.multiRoundTrip or use send(_:)")
+        ) {
+            _ = try await client.submitToolCall(name: "confirm")
+        }
+    }
+
+    @Test("submitToolCall enforces tools capability client-side in strict mode")
+    func submitToolCallStrictCapabilityCheck() async throws {
+        let transport = MockTransport()
+        let client = Client(name: "c", version: "1.0.0", configuration: [.strict, .handshake])
+
+        let initTask = Task {
+            try await transport.waitForSentMessages()
+            if let lastMessage = await transport.sentMessages.last,
+                let data = lastMessage.data(using: .utf8),
+                let request = try? JSONDecoder().decode(Request<Initialize>.self, from: data)
+            {
+                let response = Initialize.response(
+                    id: request.id,
+                    result: .init(
+                        protocolVersion: Version.latestHandshake,
+                        capabilities: .init(),
+                        serverInfo: .init(name: "no-tools", version: "1.0.0"),
+                        instructions: nil
+                    )
+                )
+                try await transport.queue(response: response)
+            }
+        }
+        try await client.connect(transport: transport)
+        initTask.cancel()
+        defer { Task { await client.disconnect() } }
+
+        let sentBefore = await transport.sentMessages.count
+        await #expect(throws: MCPError.methodNotFound("Tools is not supported by the server")) {
             _ = try await client.submitToolCall(name: "anything")
         }
+        // Strict capability check must fail locally before sending tools/call.
+        #expect(await transport.sentMessages.count == sentBefore)
     }
 }

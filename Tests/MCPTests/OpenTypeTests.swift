@@ -972,15 +972,24 @@ struct CapabilityPresetAndDescriptorTests {
         #expect(clientConfig == expectedClientConfig)
         #expect(try sortedJSON(clientConfig) == sortedJSON(expectedClientConfig))
 
-        // Client option overrides (last wins) and task option overloads
+        // Client option overrides (last wins) and each task option overload
+        let augmentedTasks: Client.Configuration = [.tasks(.whenSupported)]
+        #expect(augmentedTasks.tasks == .enabled(augmentation: .whenSupported))
+
+        let customTasks: Client.Configuration = [
+            .tasks,
+            .tasks(.init(minimumPollInterval: .milliseconds(50), augmentation: .never)),
+        ]
+        #expect(customTasks.tasks == .init(minimumPollInterval: .milliseconds(50), augmentation: .never))
+
+        let disabledTasks: Client.Configuration = [.tasks, .tasks(nil)]
+        #expect(disabledTasks.tasks == nil)
+
         let clientOverrides: Client.Configuration = [
             .strict,
             .strict(false),
             .handshake,
             .automatic,
-            .tasks,
-            .tasks(.whenSupported),
-            .tasks(.init(minimumPollInterval: .milliseconds(50), augmentation: .never)),
             .tasks(nil),
             .tasks,
         ]

@@ -4307,18 +4307,20 @@ struct TaskLifecycleEdgeTests {
             try await manager.complete(id: rec2.id, with: .init(content: [.text("done-2")]))
         }
         for await _ in entered2 { break }
-        let (cancelStarted2, signalCancelStarted2) = AsyncStream<Void>.makeStream()
         let cancelTask2 = Task {
-            signalCancelStarted2.yield()
-            signalCancelStarted2.finish()
             return try await manager.cancel(id: rec2.id)
         }
-        for await _ in cancelStarted2 { break }
-        for _ in 0..<5 {
-            await Task.yield()
-            // In-flight cancel must not prematurely expose `.cancelled` before persist settles.
-            #expect(try await manager.record(id: rec2.id)?.status == .working)
+        let cancelEnteredDeadline = ContinuousClock.now + .seconds(5)
+        while !(await manager.isCancelling(rec2.id)) {
+            if ContinuousClock.now >= cancelEnteredDeadline {
+                Issue.record("Timed out waiting for cancel(id:) to enter persist")
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
         }
+        #expect(await manager.isCancelling(rec2.id))
+        // In-flight cancel must not prematurely expose `.cancelled` before persist settles.
+        #expect(try await manager.record(id: rec2.id)?.status == .working)
         signalRelease2.yield()
         signalRelease2.finish()
         try await completeTask2.value
@@ -4472,6 +4474,102 @@ struct TaskLifecycleEdgeTests {
         let finished = try #require(try await manager.record(id: taskID))
         #expect(finished.status == .completed)
         #expect(finished.snapshot(detailed: true).callToolResult?.content.first == .text("survived"))
+    }
+
+    @Test("TaskManager.start defers work during in-flight cancel and spawns it if cancel fails")
+    func startDefersWorkDuringInFlightCancelAndRecoversOnFailure() async throws {
+        struct TransientCancelError: Error, Sendable {}
+        actor WorkFlag {
+            private(set) var ran = false
+            func markRan() { ran = true }
+        }
+
+        let store = HookedTaskStore()
+        let manager = TaskManager(store: store, configuration: .init(pollInterval: .milliseconds(10)))
+        let context = Server.HandlerContext(requestID: 1, method: CallTool.name, protocolVersion: Version.v2026_07_28)
+
+        // 1. If cancel(id:) fails while start(_:_:context:) was called mid-cancel,
+        //    the deferred work must not be dropped: it runs once cancel settles.
+        let rec1 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let (entered1, signalEntered1) = AsyncStream<Void>.makeStream()
+        let (release1, signalRelease1) = AsyncStream<Void>.makeStream()
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec1.id, updated.status == .cancelled else { return }
+            signalEntered1.yield()
+            signalEntered1.finish()
+            for await _ in release1 { break }
+            throw TransientCancelError()
+        }
+
+        let failingCancel = Task { try await manager.cancel(id: rec1.id) }
+        for await _ in entered1 { break }
+        #expect(await manager.isCancelling(rec1.id))
+
+        let flag1 = WorkFlag()
+        let taskContext1 = TaskContext(
+            taskID: rec1.id, handlerContext: context, manager: manager, bridge: nil, progress: nil)
+        await manager.start(
+            rec1.id,
+            { _ in
+                await flag1.markRan()
+                return .text("recovered-after-cancel-failure")
+            },
+            context: taskContext1)
+        // Work must remain deferred while cancellation is still in flight.
+        #expect(await !flag1.ran)
+
+        signalRelease1.yield()
+        signalRelease1.finish()
+        await #expect(throws: TransientCancelError.self) {
+            _ = try await failingCancel.value
+        }
+
+        let completeDeadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < completeDeadline {
+            if try await manager.record(id: rec1.id)?.status == .completed { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await flag1.ran)
+        let rec1Final = try #require(try await manager.record(id: rec1.id))
+        #expect(rec1Final.status == .completed)
+        #expect(rec1Final.snapshot(detailed: true).callToolResult?.content.first == .text("recovered-after-cancel-failure"))
+
+        // 2. If cancel(id:) succeeds while start(_:_:context:) was deferred,
+        //    the deferred work is discarded and never runs.
+        let rec2 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let (entered2, signalEntered2) = AsyncStream<Void>.makeStream()
+        let (release2, signalRelease2) = AsyncStream<Void>.makeStream()
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec2.id, updated.status == .cancelled else { return }
+            signalEntered2.yield()
+            signalEntered2.finish()
+            for await _ in release2 { break }
+        }
+
+        let succeedingCancel = Task { try await manager.cancel(id: rec2.id) }
+        for await _ in entered2 { break }
+
+        let flag2 = WorkFlag()
+        let taskContext2 = TaskContext(
+            taskID: rec2.id, handlerContext: context, manager: manager, bridge: nil, progress: nil)
+        await manager.start(
+            rec2.id,
+            { _ in
+                await flag2.markRan()
+                return .text("should-not-run")
+            },
+            context: taskContext2)
+        signalRelease2.yield()
+        signalRelease2.finish()
+        let rec2Final = try #require(try await succeedingCancel.value)
+        #expect(rec2Final.status == .cancelled)
+        #expect(await !flag2.ran)
     }
 
     @Test("Server serveTaskPayload preserves input on submit conflict and serveCancelTask errors on cancel conflict")

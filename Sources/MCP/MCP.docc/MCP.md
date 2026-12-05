@@ -199,7 +199,6 @@ specification (SEP-2577) and remain supported on revisions that include them.
 - ``TransportSendOptions``
 - ``StdioTransport``
 - ``HTTPClientTransport``
-- ``NetworkTransport``
 - ``InMemoryTransport``
 - ``HTTPStatusError``
 - ``HTTPHeaderName``

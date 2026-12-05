@@ -575,9 +575,18 @@ public actor TaskManager {
     /// `setStatusMessage` calls revert to persisted state rather than an earlier failed value.
     private var lastPersistedStatusMessage: [ExactString: String?] = [:]
     /// Tasks with an in-flight `cancel(id:)` persistence, ref-counted so new
-    /// work is not spawned while cancellation is pending.
+    /// work is deferred while cancellation is pending.
     private var cancelling: [ExactString: Int] = [:]
+    /// Work submitted via `start(_:_:context:)` while a `cancel(id:)` persist was
+    /// in flight; spawned if all in-flight cancellations fail without terminating the task.
+    private var deferredWork:
+        [ExactString: (body: @Sendable (TaskContext) async throws -> CallTool.Result, context: TaskContext)] = [:]
     private var creations = 0
+
+    /// Whether a `cancel(id:)` persist is currently in flight for `id`.
+    func isCancelling(_ id: String) -> Bool {
+        cancelling[ExactString(id)] != nil
+    }
 
     private func recordMutation(for key: ExactString) -> UInt64 {
         let next = (mutations[key] ?? 0) &+ 1
@@ -716,6 +725,9 @@ public actor TaskManager {
                 cancelling[key] = remaining - 1
             } else {
                 cancelling[key] = nil
+                if let pending = deferredWork.removeValue(forKey: key) {
+                    start(expected.id, pending.body, context: pending.context)
+                }
             }
         }
         return try await persist(
@@ -844,7 +856,11 @@ public actor TaskManager {
         context: TaskContext
     ) {
         let key = ExactString(id)
-        guard let record = active[key], !record.status.isTerminal, work[key] == nil, cancelling[key] == nil else {
+        guard let record = active[key], !record.status.isTerminal, work[key] == nil, deferredWork[key] == nil else {
+            return
+        }
+        if cancelling[key] != nil {
+            deferredWork[key] = (body: body, context: context)
             return
         }
         nextToken += 1
@@ -954,6 +970,7 @@ public actor TaskManager {
 
     private func tearDownTerminal(key: ExactString) {
         lifetimes.removeValue(forKey: key)?.finish()
+        deferredWork[key] = nil
         work.removeValue(forKey: key)?.task.cancel()
         let pending = exchanges.removeValue(forKey: key) ?? [:]
         for exchange in pending.values { exchange.slot.resolve(.failure(CancellationError())) }
@@ -964,6 +981,7 @@ public actor TaskManager {
     private func retire(_ id: String) {
         let key = ExactString(id)
         if active[key]?.status.isTerminal == true { active[key] = nil }
+        deferredWork[key] = nil
         mutations[key] = nil
         pendingObserverNotification.remove(key)
         lastPersistedStatusMessage[key] = nil
@@ -1545,6 +1563,7 @@ public actor TaskManager {
         let key = ExactString(record.id)
         let wasActive = active[key] != nil
         lifetimes.removeValue(forKey: key)?.finish()
+        deferredWork[key] = nil
         work.removeValue(forKey: key)?.task.cancel()
         let pending = exchanges.removeValue(forKey: key) ?? [:]
         for exchange in pending.values { exchange.slot.resolve(.failure(CancellationError())) }
@@ -1559,6 +1578,7 @@ public actor TaskManager {
     private func adoptMissing(_ id: String) {
         let key = ExactString(id)
         lifetimes.removeValue(forKey: key)?.finish()
+        deferredWork[key] = nil
         work.removeValue(forKey: key)?.task.cancel()
         let pending = exchanges.removeValue(forKey: key) ?? [:]
         for exchange in pending.values { exchange.slot.resolve(.failure(CancellationError())) }
@@ -1593,6 +1613,7 @@ public actor TaskManager {
         for id in ids {
             let key = ExactString(id)
             lifetimes.removeValue(forKey: key)?.finish()
+            deferredWork[key] = nil
             work.removeValue(forKey: key)?.task.cancel()
             let pending = exchanges.removeValue(forKey: key) ?? [:]
             for exchange in pending.values { exchange.slot.resolve(.failure(CancellationError())) }

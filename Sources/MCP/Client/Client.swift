@@ -1558,7 +1558,8 @@ public actor Client {
     ///   ``ResultDecodingError`` if the response cannot be decoded as
     ///   `M.Result`, or a transport error.
     public func perform<M: Method>(_ request: Request<M>) async throws -> M.Result {
-        try await send(request).value
+        let (first, _) = try dispatch(request, trackProgressStream: false)
+        return try await Self.result(of: withRoundTrips(request, first: first))
     }
 
     /// Runs the multi round-trip loop on the result of `first` when the
@@ -2836,18 +2837,19 @@ public actor Client {
     }
 
     /// Queries the server's supported protocol versions, capabilities, and
-    /// instructions (`server/discover`).
+    /// instructions (`server/discover`, 2026-07-28).
     ///
     /// ``connect(transport:)`` runs discovery automatically on stateless
     /// connections and stores the result in ``connectionInfo``. Call this method
-    /// when you need a fresh ``DiscoverServer/Result``, for example to compare
-    /// live server metadata against a ``ServerCard`` with
-    /// ``ServerCard/mismatches(with:)``.
+    /// when you need a fresh ``DiscoverServer/Result`` without updating
+    /// ``connectionInfo``, for example to compare live server metadata against a
+    /// ``ServerCard`` with ``ServerCard/mismatches(with:)``.
     ///
     /// - Parameter meta: Optional request metadata.
     /// - Returns: The server's live discovery result.
-    /// - Throws: ``MCPError/notConnected`` when the client is not connected, or
-    ///   any transport, cancellation, or server error.
+    /// - Throws: ``MCPError/notConnected`` when the client is not connected,
+    ///   ``MCPError/methodNotFound(_:)`` on handshake connections (`2025-11-25`
+    ///   and earlier), or any transport, cancellation, or server error.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/lifecycle
     public func discoverServer(meta: Metadata? = nil) async throws -> DiscoverServer.Result {
         try await perform(DiscoverServer.request(.init(), meta: meta))
