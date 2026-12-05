@@ -122,7 +122,7 @@ public actor Client {
             protocolMode: ProtocolMode = .automatic,
             logLevel: LogLevel? = nil,
             discoveryTimeout: Duration? = .seconds(10),
-            multiRoundTrip: MultiRoundTripOptions = .init(),
+            multiRoundTrip: MultiRoundTripOptions = .enabled,
             maximumConcurrentServerRequests: Int = 4,
             tasks: TaskOptions? = nil,
             maximumContextInclusion: Sampling.ContextInclusion = .none
@@ -508,7 +508,7 @@ public actor Client {
             ///   - form: Non-`nil` if the client supports form-based elicitation;
             ///     defaults to an empty ``Form``.
             ///   - url: Non-`nil` if the client supports URL-based elicitation.
-            public init(form: Form? = Form(), url: URLMode? = nil) {
+            public init(form: Form? = .enabled, url: URLMode? = nil) {
                 self.form = form
                 self.url = url
             }
@@ -805,6 +805,40 @@ public actor Client {
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
+    /// Creates a client with its name, version, capabilities, and configuration.
+    ///
+    /// Prefer passing array literals for `capabilities` and `configuration`:
+    /// ```swift
+    /// let client = Client(
+    ///     name: "my-client",
+    ///     version: "1.0.0",
+    ///     capabilities: [.elicitation],
+    ///     configuration: [.strict, .tasks]
+    /// )
+    /// ```
+    ///
+    /// For additional implementation metadata (`title`, `description`,
+    /// `websiteURL`, or `icons`), use ``init(info:capabilities:configuration:)``.
+    ///
+    /// - Parameters:
+    ///   - name: The client's implementation name.
+    ///   - version: The client's implementation version.
+    ///   - capabilities: The capabilities the client declares to servers.
+    ///   - configuration: Options controlling protocol negotiation, strictness,
+    ///     concurrency, and tasks.
+    public init(
+        name: String,
+        version: String,
+        capabilities: Capabilities = [],
+        configuration: Configuration = .default
+    ) {
+        self.init(
+            info: Implementation(name: name, version: version),
+            capabilities: capabilities,
+            configuration: configuration
+        )
+    }
+
     /// Creates a client with its implementation information, capabilities,
     /// and configuration.
     ///
@@ -815,7 +849,7 @@ public actor Client {
     ///     concurrency, and tasks.
     public init(
         info: Implementation,
-        capabilities: Capabilities = Capabilities(),
+        capabilities: Capabilities = [],
         configuration: Configuration = .default
     ) {
         self.info = info

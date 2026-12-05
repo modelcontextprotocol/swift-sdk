@@ -573,6 +573,51 @@ public actor Server {
     /// Seals and verifies `requestState` at 2026-07-28; `nil` when disabled.
     private nonisolated let requestStateBoundary: RequestStateBoundary?
 
+    /// Creates a server with its name and version.
+    ///
+    /// Prefer passing array literals for `capabilities` and `configuration`:
+    /// ```swift
+    /// let server = Server(
+    ///     name: "my-server",
+    ///     version: "1.0.0",
+    ///     capabilities: [.tools, .resources(subscribe: true)],
+    ///     configuration: [.strict]
+    /// )
+    /// ```
+    ///
+    /// For additional implementation metadata (`title`, `description`,
+    /// `websiteURL`, or `icons`), use
+    /// ``init(info:instructions:capabilities:configuration:requestStateProtection:admissionCheck:)``.
+    ///
+    /// - Parameters:
+    ///   - name: The server's implementation name.
+    ///   - version: The server's implementation version.
+    ///   - instructions: How to use the server, for the client's model.
+    ///   - capabilities: The features the server provides.
+    ///   - configuration: Protocol and validation settings.
+    ///   - requestStateProtection: How the `requestState` of input-required
+    ///     results is protected at 2026-07-28 (SEP-2322).
+    ///   - admissionCheck: An optional check that runs before requests not
+    ///     covered by an initialized session. See ``AdmissionCheck``.
+    public init(
+        name: String,
+        version: String,
+        instructions: String? = nil,
+        capabilities: Server.Capabilities = [],
+        configuration: Configuration = .default,
+        requestStateProtection: RequestStateProtection = .ephemeral(),
+        admissionCheck: AdmissionCheck? = nil
+    ) {
+        self.init(
+            info: Implementation(name: name, version: version),
+            instructions: instructions,
+            capabilities: capabilities,
+            configuration: configuration,
+            requestStateProtection: requestStateProtection,
+            admissionCheck: admissionCheck
+        )
+    }
+
     /// Creates a server.
     ///
     /// - Parameters:
@@ -591,7 +636,7 @@ public actor Server {
     public init(
         info: Implementation,
         instructions: String? = nil,
-        capabilities: Server.Capabilities = .init(),
+        capabilities: Server.Capabilities = [],
         configuration: Configuration = .default,
         requestStateProtection: RequestStateProtection = .ephemeral(),
         admissionCheck: AdmissionCheck? = nil
@@ -2604,7 +2649,7 @@ public actor Server {
     /// To continue, send a new request with the history, the assistant
     /// message with the tool uses, and a user message with one tool result
     /// for each tool use. Limit the number of rounds, and send
-    /// `toolChoice: .init(mode: .none)` on the last round to get a final
+    /// `toolChoice: .disabled` on the last round to get a final
     /// answer.
     ///
     /// Cancelling the task that awaits this method withdraws the request: the

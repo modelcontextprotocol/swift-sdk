@@ -403,7 +403,7 @@ public struct SkillPackage: Sendable {
 /// skill's root and subdirectories, and the prefixes of skill paths, such
 /// as `skill://acme` for `acme/billing/refunds`. After ``replaceSkills(with:)``
 /// changes the catalog, send a `ResourceListChangedNotification`, and declare
-/// `resources: .init(listChanged: true)` when you create the server:
+/// `[.resources(listChanged: true)]` when you create the server:
 /// ``Server/serveSkills(from:listsInResources:)`` declares `resources` without it.
 public actor InMemorySkillCatalog: SkillCatalog {
     /// Directory reads are answered.

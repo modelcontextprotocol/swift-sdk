@@ -261,7 +261,7 @@ public struct Tool: Hashable, Codable, Sendable {
         description: String?,
         inputSchema: Value,
         title: String? = nil,
-        annotations: Annotations = .init(),
+        annotations: Annotations = [],
         outputSchema: Value? = nil,
         icons: [Icon]? = nil,
         meta: Metadata? = nil,

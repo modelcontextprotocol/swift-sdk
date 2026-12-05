@@ -376,7 +376,7 @@ extension Client {
     ///   ``loadSkill(_:options:)``, including ``MCPError/methodNotFound(_:)``
     ///   when the server does not declare skills and
     ///   ``SkillVerificationError`` when verification fails.
-    public func loadSkill(uri: String, options: SkillLoadingOptions = .init()) async throws -> LoadedSkill {
+    public func loadSkill(uri: String, options: SkillLoadingOptions = .default) async throws -> LoadedSkill {
         try await loadSkill(try await getSkill(uri: uri), options: options)
     }
 
@@ -399,7 +399,7 @@ extension Client {
     /// - Throws: ``SkillVerificationError`` when the entry cannot be loaded or
     ///   `SKILL.md` fails size, digest, or frontmatter verification; or any
     ///   ``MCPError``, transport, or cancellation error from reading `SKILL.md`.
-    public func loadSkill(_ skill: Skill, options: SkillLoadingOptions = .init()) async throws -> LoadedSkill {
+    public func loadSkill(_ skill: Skill, options: SkillLoadingOptions = .default) async throws -> LoadedSkill {
         guard let rootURI = skill.rootURI, Self.isSkillRoot(rootURI) else {
             throw SkillVerificationError(
                 .invalidEntry, uri: skill.uri, message: "\(skill.uri) is not the URI of a \(Skill.manifestFileName)")

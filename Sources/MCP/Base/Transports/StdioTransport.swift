@@ -63,7 +63,7 @@ import Synchronization
     /// import MCP
     ///
     /// // Initialize the client
-    /// let client = Client(info: .init(name: "MyApp", version: "1.0.0"))
+    /// let client = Client(name: "MyApp", version: "1.0.0")
     ///
     /// // Create a transport and connect
     /// let transport = StdioTransport()

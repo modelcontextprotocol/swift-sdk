@@ -157,7 +157,7 @@ extension Server {
     /// only through the tools' ``Tool/ui``. A later view with the URI of an
     /// earlier one replaces it. A second call replaces the views; then send a
     /// `ResourceListChangedNotification`, and declare
-    /// `resources: .init(listChanged: true)` when you create the server: this
+    /// `[.resources(listChanged: true)]` when you create the server: this
     /// method declares `resources` without it, and listen streams carry the
     /// notification only when it is declared.
     ///

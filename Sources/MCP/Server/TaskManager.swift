@@ -527,7 +527,7 @@ public actor TaskManager {
     ///   - principal: Binds each task to the caller that created it.
     public init(
         store: any TaskStore = InMemoryTaskStore(),
-        configuration: Configuration = .init(),
+        configuration: Configuration = .default,
         principal: PrincipalResolver? = nil
     ) {
         self.store = store
