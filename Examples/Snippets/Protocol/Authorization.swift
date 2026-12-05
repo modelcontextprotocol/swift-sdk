@@ -72,7 +72,7 @@ func enterpriseConfiguration(signIn: @escaping @Sendable () async throws -> Stri
         authentication: .clientSecretBasic(clientID: "chat-app", clientSecret: "app-secret"),
         // Pinned: the MCP server cannot send the identity assertion elsewhere.
         authorizationServer: URL(string: "https://auth.example.com")!,
-        identityProvider: .init(
+        identityProvider: OAuthConfiguration.EnterpriseIdentityProvider(
             endpoint: .issuer(URL(string: "https://login.example.com")!),
             authentication: .clientSecretPost(clientID: "chat-app-idp", clientSecret: "idp-secret")),
         // The user's ID token, from the app's sign-in at the identity provider.
@@ -91,7 +91,8 @@ func workloadConfiguration(readToken: @escaping @Sendable () throws -> String) -
             try readToken()
         })
     // Pinned: the workload's JWT goes only to this authorization server.
-    configuration.endpointOverrides = .init(authorizationServer: URL(string: "https://auth.example.com")!)
+    configuration.endpointOverrides = OAuthConfiguration.EndpointOverrides(
+        authorizationServer: URL(string: "https://auth.example.com")!)
     // endsnippet
     return configuration
 }
@@ -199,7 +200,7 @@ func registerUserAwareTool(on server: Server) async {
             throw MCPError.invalidRequest("Unauthenticated")
         }
         // Use claims.subject to scope data access. Never forward the token itself.
-        return .init(content: [.text("Hello, \(claims.subject)")])
+        return .text("Hello, \(claims.subject)")
     }
     // endsnippet
 }
@@ -208,7 +209,8 @@ func registerUserAwareTool(on server: Server) async {
 func serverWithSharedRequestStateKey(key: Data) throws -> Server {
     // snippet: security-request-state
     let server = Server(
-        info: .init(name: "example", version: "1.0.0"),
+        name: "example",
+        version: "1.0.0",
         requestStateProtection: try RequestStateProtection(
             keys: [key],  // at least 32 random bytes, shared by every instance
             principal: PrincipalResolver { context in  // bind state to the authenticated user

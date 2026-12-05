@@ -46,7 +46,8 @@ opt-in: `BearerTokenValidator` and `ProtectedResourceMetadataResponder`.
 
 **Era confusion.** A request with a 2026-07-28 `_meta` version cannot bypass `admissionCheck`:
 the check runs in the dispatcher before `initialize` (including custom handlers), every 2026-07-28
-request, and every sessionless handshake request. The stateless transport answers a header that differs from
+request, every sessionless handshake request, and any handshake request received before the session
+is initialized. The stateless transport answers a header that differs from
 `_meta` with -32020. Methods removed at 2026-07-28 are -32601 there, so a stateless request cannot change
 per-connection state ([stateless.md](stateless.md)).
 

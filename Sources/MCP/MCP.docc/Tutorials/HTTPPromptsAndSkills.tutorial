@@ -1,0 +1,117 @@
+@Tutorial(time: 20) {
+    @Intro(title: "Serve tools, prompts, and skills over HTTP") {
+        Build a Streamable HTTP MCP server that exposes a tool, a parameterized prompt, and a cryptographically verified skill across both protocol eras, then build a companion HTTP client app that consumes all three.
+
+        The complete runnable targets live in `Examples/http-server` (`HTTPServerExample`) and `Examples/http-client` (`HTTPClientExample`).
+    }
+
+    @Section(title: "Configure tools, prompts, and skills on the server") {
+        @ContentAndMedia {
+            A single ``Server`` configuration works over any transport and serves both stateless (`2026-07-28`) and handshake (`2025-11-25`) clients. Here you combine ``Tool``, ``Prompt``, and ``SkillPackage`` on one server.
+
+            @Image(source: "chapter-http", alt: "HTTPClient connecting over Streamable HTTP to HTTPServer serving a tool, prompt, and verified skill.")
+        }
+
+        @Steps {
+            @Step {
+                Create `makeServer(skills:)` declaring `prompts`, `resources`, and `tools` capabilities, and register the `echo` tool handlers for ``ListTools`` and ``CallTool``.
+
+                @Code(name: "Server.swift", file: "http-server-01.swift")
+            }
+
+            @Step {
+                Add a `code_review` ``Prompt`` with a required `language` argument and an optional `focus` argument, then register ``ListPrompts`` and ``GetPrompt`` handlers. Validate required arguments inside the handler and throw ``MCPError/invalidParams(_:)`` when missing.
+
+                @Code(name: "Server.swift", file: "http-server-02.swift")
+            }
+
+            @Step {
+                Package a skill in memory once with ``SkillPackage`` (`SKILL.md` with YAML frontmatter plus a supporting `references/checklist.md` file) inside `makeSkillCatalog()` and wire the shared ``InMemorySkillCatalog`` into `makeServer(skills:)` with ``Server/serveSkills(from:listsInResources:)``. Always call `serveSkills` before `start(transport:)`.
+
+                @Code(name: "Server.swift", file: "http-server-03.swift")
+            }
+        }
+    }
+
+    @Section(title: "Serve both protocol eras over Streamable HTTP") {
+        @ContentAndMedia {
+            The SDK's HTTP server transports are framework-neutral: your HTTP server converts incoming requests into ``HTTPRequest``, calls ``HTTPServerTransport/handleRequest(_:)``, and writes the returned ``HTTPResponse`` (including SSE streams).
+
+            Routing on ``HTTPRequest/statelessProtocolVersion`` lets one endpoint serve stateless `2026-07-28` requests on a shared ``StatelessHTTPServerTransport`` while handshake clients get per-session ``StatefulHTTPServerTransport`` instances.
+
+            @Image(source: "section-http-router", alt: "Router at /mcp splitting traffic into 2026-07-28 Stateless and 2025-11-25 Session lanes, alongside GET /server-card.")
+        }
+
+        @Steps {
+            @Step {
+                Build a `Router` actor that initializes a ``ServerCardResponder`` for `GET /mcp/server-card`, configures a shared ``StatelessHTTPServerTransport`` with localhost origin and header validators, and starts the shared server.
+
+                @Code(name: "Router.swift", file: "http-router-01.swift")
+            }
+
+            @Step {
+                Route `2026-07-28` requests to the stateless transport and handshake requests by `Mcp-Session-Id`, creating a new ``StatefulHTTPServerTransport`` only for `POST initialize` and closing idle sessions automatically.
+
+                @Code(name: "Router.swift", file: "http-router-02.swift")
+            }
+
+            @Step {
+                Connect the router to a SwiftNIO `ServerBootstrap` bound to `127.0.0.1` so `POST /mcp` reaches `router.handle(_:)` and `GET /mcp/server-card` returns the Server Card.
+
+                @Code(name: "Main.swift", file: "http-server-main.swift")
+            }
+        }
+    }
+
+    @Section(title: "Build the HTTP client app") {
+        @ContentAndMedia {
+            ``HTTPClientTransport`` speaks Streamable HTTP on macOS, iOS, and Linux. The client automatically discovers `2026-07-28` and falls back to `initialize` when connecting to an older server.
+
+            @Image(source: "section-http-client", alt: "HTTPClient calling the echo tool, rendering the code_review prompt, and verifying a SHA-256 skill.")
+        }
+
+        @Steps {
+            @Step {
+                Parse the endpoint URL, connect a ``Client`` over ``HTTPClientTransport``, list the available tools, and call `echo`.
+
+                @Code(name: "HTTPClient.swift", file: "http-client-01.swift")
+            }
+
+            @Step {
+                List the server's prompts with ``Client/listPrompts(cursor:)`` and render `code_review` with ``Client/getPrompt(name:arguments:)``.
+
+                @Code(name: "HTTPClient.swift", file: "http-client-02.swift")
+            }
+
+            @Step {
+                Discover skills with ``Client/listSkills(cursor:)``, load and verify `SKILL.md` (length, SHA-256 digest, and YAML frontmatter) via ``Client/loadSkill(_:options:)``, read the verified reference file with ``LoadedSkill/read(path:)``, and disconnect cleanly.
+
+                @Code(name: "HTTPClient.swift", file: "http-client-03.swift")
+            }
+        }
+    }
+
+    @Section(title: "Run the server and client together") {
+        @ContentAndMedia {
+            Start the HTTP server in one terminal and run the client in another:
+
+            ```bash
+            # Terminal 1
+            swift run HTTPServerExample --port 3000
+
+            # Terminal 2
+            swift run HTTPClientExample http://127.0.0.1:3000/mcp
+            ```
+
+            @Image(source: "section-http-run", alt: "Two terminals running the HTTP server on port 3000 and the HTTP client connected at protocol version 2026-07-28.")
+        }
+
+        @Steps {
+            @Step {
+                Verify that the client connects at `2026-07-28`, calls `echo`, renders `code_review`, and loads the verified `code-review` skill and its checklist reference.
+
+                @Code(name: "Output.txt", file: "http-output.txt")
+            }
+        }
+    }
+}

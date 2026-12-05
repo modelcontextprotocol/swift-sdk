@@ -17,7 +17,7 @@ The SDK serves two protocol eras at once:
 
 A `Server` serves both by default. A `Client` sends `server/discover` and
 connects at 2026-07-28, and falls back to `initialize` for older servers;
-`Client.Configuration(protocolMode: .handshake)` keeps the handshake. See
+`Client.Configuration.handshake` keeps the handshake. See
 [docs/protocol_versions.md](docs/protocol_versions.md).
 
 At 2026-07-28 the SDK supports server discovery, SEP-2243 request headers,
@@ -63,12 +63,10 @@ This server has one tool and runs over stdio
 import Foundation
 import MCP
 
-let server = Server(
-    info: .init(name: "hello-server", version: "1.0.0"),
-    capabilities: .init(tools: .init()))
+let server = Server(name: "hello-server", version: "1.0.0", capabilities: [.tools])
 
 await server.setHandler(for: ListTools.self) { _, _ in
-    ListTools.Result(tools: [
+    [
         Tool(
             name: "greet",
             description: "Greets someone by name",
@@ -77,7 +75,7 @@ await server.setHandler(for: ListTools.self) { _, _ in
                 "properties": ["name": ["type": "string", "description": "Who to greet"]],
                 "required": ["name"],
             ])
-    ])
+    ]
 }
 
 await server.setHandler(for: CallTool.self) { params, _ in
@@ -85,7 +83,7 @@ await server.setHandler(for: CallTool.self) { params, _ in
         throw MCPError.invalidParams("Unknown tool: \(params.name)")
     }
     let name = params.arguments?["name"]?.stringValue ?? "world"
-    return CallTool.Result(content: [.text("Hello, \(name)!")])
+    return .text("Hello, \(name)!")
 }
 
 try await server.start(transport: StdioTransport())
@@ -104,17 +102,18 @@ A client calls it the same way in either era:
 /// Connects a client to a server in the same process and calls `greet`.
 func greetInProcess() async throws -> String {
     let server = await makeGreetServer()
+    // InMemoryTransport links both sides in one process for quick demos and tests.
+    // A real app swaps in StdioTransport or an HTTP transport instead.
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
 
-    let client = Client(info: .init(name: "hello-client", version: "1.0.0"))
+    let client = Client(name: "hello-client", version: "1.0.0")
     try await client.connect(transport: clientTransport)
     let content = try await client.callTool(name: "greet", arguments: ["name": "Swift"]).content
 
     await client.disconnect()
     await server.stop()
-    guard case .text(let text, _, _)? = content.first else { return "" }
-    return text
+    return content.first?.textValue ?? ""
 }
 ```
 
@@ -150,8 +149,11 @@ code block in the docs:
 | Target | What it shows |
 |---|---|
 | `HelloServer`, `HelloClient` | A stdio server with one tool, and a client that starts it as a subprocess |
-| `HTTPServerExample` | One HTTP endpoint for both eras: stateful sessions and stateless requests |
+| `HTTPServerExample`, `HTTPClientExample` | One HTTP endpoint for both eras serving a tool, a prompt, and a verified skill, plus its Streamable HTTP client |
 | `FoundationModelsExample` | Shared `FoundationModels.Tool` actions run locally in a `LanguageModelSession` and exported over stdio to MCP clients such as OpenCode |
+| `MCPAppsExample` | MCP Apps (SEP-1865) server serving an HTML view with CSP metadata, model-visible and app-only tools, and a host client walkthrough |
+| `TasksExample` | Long-running MCP tasks with `TaskManager`, progress updates, mid-task elicitation, and `TaskHandle` tracking across both eras |
+| `ResourcesExample` | Live resources, URI templates, and `ResourceUpdatedNotification` subscriptions across both protocol eras |
 | `*Snippets`, `SnippetTests` | The doc snippets, compiled and tested with the package |
 
 ## Repository layout

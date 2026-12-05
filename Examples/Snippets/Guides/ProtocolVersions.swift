@@ -25,14 +25,15 @@ func canSendServerRequests(_ context: Server.HandlerContext) -> Bool {
 
 // snippet: versions-server-config
 /// Both eras: the default.
-let bothEras = Server.Configuration()
+let bothEras = Server.Configuration.default
 
 /// Only `initialize` clients. Stateless requests get -32022.
-let handshakeOnly = Server.Configuration(protocolVersions: Version.handshake)
+let handshakeOnly = Server.Configuration.handshake
 
 /// 2026-07-28, and `initialize` at 2025-11-25 or 2025-06-18.
-let recentOnly = Server.Configuration(
-    protocolVersions: [Version.v2026_07_28, Version.v2025_11_25, Version.v2025_06_18])
+let recentOnly: Server.Configuration = [
+    .protocolVersions([Version.v2026_07_28, Version.v2025_11_25, Version.v2025_06_18])
+]
 // endsnippet
 
 // snippet: versions-handler-era
@@ -41,7 +42,7 @@ func registerEraTool(on server: Server) async {
     await server.setHandler(for: CallTool.self) { _, context in
         let era = context.isStateless ? "stateless" : "handshake"
         let text = "\(context.protocolVersion ?? "unknown") (\(era))"
-        return CallTool.Result(content: [.text(text)])
+        return .text(text)
     }
 }
 // endsnippet
@@ -49,25 +50,24 @@ func registerEraTool(on server: Server) async {
 // snippet: versions-stateless-only
 /// Only 2026-07-28 clients. `initialize`, and every request without a
 /// stateless `_meta`, gets -32022.
-let statelessOnly = Server.Configuration(protocolVersions: Version.stateless)
+let statelessOnly: Server.Configuration = [.protocolVersions(Version.stateless)]
 // endsnippet
 
 // snippet: versions-client-modes
 /// `server/discover` at 2026-07-28, with a fallback to `initialize`: the default.
-let automaticMode = Client.Configuration(protocolMode: .automatic)
+let automaticMode: Client.Configuration = [.automatic]
 
 /// `initialize` only.
-let handshakeMode = Client.Configuration(protocolMode: .handshake)
+let handshakeMode = Client.Configuration.handshake
 
 /// `server/discover` only, starting at 2026-07-28: no fallback.
-let pinnedMode = Client.Configuration(protocolMode: .stateless(version: Version.v2026_07_28))
+let pinnedMode: Client.Configuration = [.stateless(version: Version.v2026_07_28)]
 // endsnippet
 
 // snippet: versions-client-connect
 /// Connects in automatic mode and reports the outcome.
 func connectAutomatically(over transport: any Transport) async throws -> (Client, String, Bool) {
-    let client = Client(
-        info: .init(name: "app", version: "1.0.0"), configuration: .init(protocolMode: .automatic))
+    let client = Client(name: "app", version: "1.0.0", configuration: [.automatic])
     let result = try await client.connect(transport: transport)
     // The same value as `client.connectionInfo?.protocolVersion`.
     let version = result.protocolVersion

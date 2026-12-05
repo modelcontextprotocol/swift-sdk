@@ -4,7 +4,7 @@ import MCP
 
 /// Starts a slow tool call, cancels it, and reports what each side saw.
 func cancelSlowCall(protocolMode: Client.ProtocolMode = .handshake) async throws -> (client: String, server: String) {
-    let server = Server(info: .init(name: "example", version: "1.0.0"), capabilities: .init(tools: .init()))
+    let server = Server(name: "example", version: "1.0.0", capabilities: [.tools])
     let (started, didStart) = AsyncStream<Void>.makeStream()
     let (outcomes, outcome) = AsyncStream<String>.makeStream()
     // snippet: cancellation-server
@@ -16,11 +16,11 @@ func cancelSlowCall(protocolMode: Client.ProtocolMode = .handshake) async throws
             outcome.yield("tool cancelled")
             throw CancellationError()  // the server sends no response
         }
-        return .init(content: [])
+        return []
     }
     // endsnippet
     let client = Client(
-        info: .init(name: "example-client", version: "1.0.0"), configuration: .init(protocolMode: protocolMode))
+        name: "example-client", version: "1.0.0", configuration: Client.Configuration(protocolMode: protocolMode))
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     try await client.connect(transport: clientTransport)
@@ -57,16 +57,16 @@ func pingServer(_ client: Client) async throws {
 
 /// A tool that reports progress, and a client that prints it. Returns the reports.
 func reportProgress() async throws -> [String] {
-    let server = Server(info: .init(name: "example", version: "1.0.0"), capabilities: .init(tools: .init()))
+    let server = Server(name: "example", version: "1.0.0", capabilities: [.tools])
     // snippet: progress-server
     await server.setHandler(for: CallTool.self) { _, context in
         for step in 1...3 {
             try await context.reportProgress(Double(step), total: 3, message: "step \(step)")
         }
-        return .init(content: [])
+        return []
     }
     // endsnippet
-    let client = Client(info: .init(name: "example-client", version: "1.0.0"))
+    let client = Client(name: "example-client", version: "1.0.0")
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     try await client.connect(transport: clientTransport)
@@ -95,7 +95,7 @@ func registerResourceNotFound(on server: Server) async {
         guard params.uri == "file:///README.md" else {
             throw MCPError.resourceNotFound(uri: params.uri)  // -32602, data.uri
         }
-        return .init(contents: [.text("Hello", uri: params.uri)])
+        return [.text("Hello", uri: params.uri)]
     }
     // endsnippet
 }

@@ -1,6 +1,11 @@
-// An MCP server over HTTP that serves one tool to clients of both protocol eras.
+// An MCP server over HTTP that serves a tool (`echo`), a prompt (`code_review`),
+// and a verified skill (`swift/code-review`) to clients of both protocol eras.
 //
 //   swift run HTTPServerExample --port 3000
+//
+// Run the companion client in another terminal:
+//
+//   swift run HTTPClientExample http://127.0.0.1:3000/mcp
 //
 // The endpoint is http://127.0.0.1:<port>/mcp. Requests are routed as the SDK
 // expects (see docs/protocol.md, "Routing both eras on one endpoint"):
@@ -48,19 +53,93 @@ import MCP
 let serverName = "com.example/http-example"
 let serverVersion = "1.0.0"
 
-/// A server with one tool, `echo`. The same code serves both eras.
-func makeServer() async -> Server {
-    let server = Server(info: .init(name: serverName, version: serverVersion), capabilities: .init(tools: .init()))
+/// Builds the verified skill catalog once so it can be shared across sessions.
+func makeSkillCatalog() throws -> InMemorySkillCatalog {
+    let reviewSkill = try SkillPackage(
+        path: "swift/code-review",
+        files: [
+            "SKILL.md": Data(
+                """
+                ---
+                name: code-review
+                description: Checklist and conventions for reviewing Swift changes
+                ---
+
+                # Swift Code Review
+
+                Before approving a change, read `references/checklist.md` and check every item.
+                """.utf8),
+            "references/checklist.md": Data(
+                """
+                # Review Checklist
+
+                - Public API changes preserve source compatibility and include DocC comments.
+                - Actors avoid retain cycles by capturing `self` weakly in stored callbacks.
+                - New behavior and bug fixes include Swift Testing coverage.
+                """.utf8),
+        ])
+    return InMemorySkillCatalog([reviewSkill])
+}
+
+/// A server with a tool (`echo`), a prompt (`code_review`), and a verified skill
+/// (`swift/code-review`). The same code serves both protocol eras.
+func makeServer(skills: InMemorySkillCatalog) async -> Server {
+    let server = Server(
+        name: serverName,
+        version: serverVersion,
+        capabilities: [.tools, .prompts, .resources])
+
+    // MARK: Tools
+
     let echo = Tool(
-        name: "echo", description: "Returns its input",
-        inputSchema: ["type": "object", "properties": ["text": ["type": "string"]], "required": ["text"]])
-    await server.setHandler(for: ListTools.self) { _, _ in .init(tools: [echo]) }
+        name: "echo",
+        description: "Returns its input",
+        inputSchema: [
+            "type": "object",
+            "properties": ["text": ["type": "string", "description": "Text to echo back"]],
+            "required": ["text"],
+        ])
+    await server.setHandler(for: ListTools.self) { _, _ in [echo] }
     await server.setHandler(for: CallTool.self) { params, _ in
         guard params.name == echo.name, let text = params.arguments?["text"]?.stringValue else {
             throw MCPError.invalidParams("echo needs a string argument \"text\"")
         }
-        return .init(content: [.text(text)])
+        return .text(text)
     }
+
+    // MARK: Prompts
+
+    let codeReviewPrompt = Prompt(
+        name: "code_review",
+        title: "Code review",
+        description: "Builds a structured code review prompt for a language and focus area.",
+        arguments: [
+            Prompt.Argument(name: "language", description: "Programming language of the change", isRequired: true),
+            Prompt.Argument(name: "focus", description: "Review focus such as concurrency, security, or API design"),
+        ])
+    await server.setHandler(for: ListPrompts.self) { _, _ in
+        [codeReviewPrompt]
+    }
+    await server.setHandler(for: GetPrompt.self) { params, _ in
+        guard params.name == codeReviewPrompt.name else {
+            throw MCPError.invalidParams("Unknown prompt: \(params.name)")
+        }
+        guard let language = params.arguments?["language"], !language.isEmpty else {
+            throw MCPError.invalidParams("Missing required argument: language")
+        }
+        let focus = params.arguments?["focus"] ?? "correctness"
+        return GetPrompt.Result(
+            messages: [
+                .user("Review this \(language) change with a focus on \(focus)."),
+                .assistant("Share the diff and I will review it for \(focus)."),
+            ],
+            description: "\(language) code review focused on \(focus)")
+    }
+
+    // MARK: Skills
+
+    await server.serveSkills(from: skills)
+
     return server
 }
 
@@ -79,6 +158,7 @@ actor Router {
     static let idleTimeout: TimeInterval = 600
 
     private let port: Int
+    private let skills: InMemorySkillCatalog
     private let stateless: StatelessHTTPServerTransport
     private var sessions: [String: Session] = [:]
     /// `initialize` requests whose session is not stored yet: they count
@@ -89,12 +169,13 @@ actor Router {
 
     init(port: Int) throws {
         self.port = port
+        self.skills = try makeSkillCatalog()
         card = try ServerCardResponder(
             card: ServerCard(
-                info: .init(name: serverName, version: serverVersion),
+                info: Implementation(name: serverName, version: serverVersion),
                 endpoint: URL(string: "http://127.0.0.1:\(port)/mcp")!,
                 protocolVersions: Server.Configuration.default.protocolVersions,
-                description: "Echoes its input, for clients of both protocol eras."),
+                description: "Serves a tool, a prompt, and a verified skill across both protocol eras."),
             endpointPath: "/mcp")
         stateless = StatelessHTTPServerTransport(
             validators: [
@@ -107,7 +188,7 @@ actor Router {
 
     /// Starts the shared stateless server and the idle-session reaper.
     func start() async throws {
-        try await makeServer().start(transport: stateless)
+        try await makeServer(skills: skills).start(transport: stateless)
         Task { await reapIdleSessions() }
     }
 
@@ -147,7 +228,7 @@ actor Router {
                 ProtocolVersionValidator(),
                 SessionValidator(),
             ])
-        let server = await makeServer()
+        let server = await makeServer(skills: skills)
         do {
             try await server.start(transport: transport)
         } catch {
@@ -208,7 +289,11 @@ actor Router {
     /// Closes sessions with nothing in flight and no request for 10 minutes.
     private func reapIdleSessions() async {
         while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(60))
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch {
+                break
+            }
             for id in Array(sessions.keys) {
                 // Read the live entry: a request may have arrived during an await.
                 guard let session = sessions[id], session.inFlight == 0,
@@ -297,7 +382,7 @@ final class HTTPHandler: ChannelInboundHandler, @unchecked Sendable {
     private func write(_ response: HTTPResponse, version: HTTPVersion, context: ChannelHandlerContext) async {
         nonisolated(unsafe) let context = context
         let responseHead = HTTPResponseHead(
-            version: version, status: .init(statusCode: response.statusCode),
+            version: version, status: HTTPResponseStatus(statusCode: response.statusCode),
             headers: HTTPHeaders(response.headers.map { ($0.key, $0.value) }))
 
         // Each write completes before the next event is read, so a slow

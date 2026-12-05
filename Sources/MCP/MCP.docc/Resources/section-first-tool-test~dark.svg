@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 264" width="380" height="418" role="img" aria-label="A Swift Client connected to Server in one process via InMemoryTransport, calling greet and printing Hello, Swift!">
+  <defs>
+    <linearGradient id="sftd-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FF9F0A" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#30D158" stop-opacity="0.24"/>
+    </linearGradient>
+    <linearGradient id="sftd-card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2C2C30"/>
+      <stop offset="100%" stop-color="#1C1C20"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed Backdrop -->
+  <rect x="1" y="1" width="238" height="262" rx="34" fill="url(#sftd-bg)" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1.5"/>
+
+  <!-- Top Client Card -->
+  <rect x="16" y="16" width="208" height="72" rx="22" fill="url(#sftd-card)" stroke="#2997FF" stroke-opacity="0.46" stroke-width="1.5"/>
+  <rect x="28" y="30" width="44" height="44" rx="13" fill="#0A84FF" fill-opacity="0.22" stroke="#2997FF" stroke-opacity="0.52" stroke-width="1.4"/>
+  <g stroke="#5AC8FA" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M40 45 L49 52 L40 59"/>
+    <line x1="52" y1="59" x2="60" y2="59"/>
+  </g>
+  <text x="82" y="49" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="18.5" font-weight="700" fill="#F5F5F7">Client</text>
+  <text x="82" y="69" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="11.5" font-weight="600" fill="#64D2FF">callTool("greet")</text>
+
+  <!-- In-Memory Transport Bridge -->
+  <g fill="none" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="78" y1="95" x2="78" y2="150" stroke="#FFD60A"/>
+    <path d="M70 141 L78 150 L86 141" stroke="#FFD60A"/>
+    <line x1="162" y1="152" x2="162" y2="97" stroke="#30D158"/>
+    <path d="M154 106 L162 97 L170 106" stroke="#30D158"/>
+  </g>
+  <rect x="44" y="111" width="152" height="26" rx="13" fill="#1E1E22" stroke="#FF9F0A" stroke-opacity="0.56" stroke-width="1.3"/>
+  <text x="120" y="128" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="11" font-weight="600" fill="#FFD60A">InMemoryTransport</text>
+
+  <!-- Bottom Server + Output Card -->
+  <rect x="16" y="160" width="208" height="88" rx="22" fill="url(#sftd-card)" stroke="#30D158" stroke-opacity="0.46" stroke-width="1.5"/>
+  <circle cx="44" cy="190" r="15" fill="#30D158" fill-opacity="0.22" stroke="#30D158" stroke-opacity="0.54" stroke-width="1.4"/>
+  <path d="M37 190 L42 195 L51 185" fill="none" stroke="#30D158" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="68" y="196" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="19" font-weight="700" fill="#F5F5F7">Server</text>
+  <rect x="28" y="213" width="184" height="23" rx="11.5" fill="#30D158" fill-opacity="0.18" stroke="#30D158" stroke-opacity="0.42" stroke-width="1.1"/>
+  <text x="120" y="228.5" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="11.5" font-weight="600" fill="#30D158">"Hello, Swift!"</text>
+</svg>

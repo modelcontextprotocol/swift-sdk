@@ -102,14 +102,15 @@ eras.
 
 ```swift
 /// Both eras: the default.
-let bothEras = Server.Configuration()
+let bothEras = Server.Configuration.default
 
 /// Only `initialize` clients. Stateless requests get -32022.
-let handshakeOnly = Server.Configuration(protocolVersions: Version.handshake)
+let handshakeOnly = Server.Configuration.handshake
 
 /// 2026-07-28, and `initialize` at 2025-11-25 or 2025-06-18.
-let recentOnly = Server.Configuration(
-    protocolVersions: [Version.v2026_07_28, Version.v2025_11_25, Version.v2025_06_18])
+let recentOnly: Server.Configuration = [
+    .protocolVersions([Version.v2026_07_28, Version.v2025_11_25, Version.v2025_06_18])
+]
 ```
 
 - `initialize` returns the requested version when it is a configured handshake
@@ -171,7 +172,7 @@ func registerEraTool(on server: Server) async {
     await server.setHandler(for: CallTool.self) { _, context in
         let era = context.isStateless ? "stateless" : "handshake"
         let text = "\(context.protocolVersion ?? "unknown") (\(era))"
-        return CallTool.Result(content: [.text(text)])
+        return .text(text)
     }
 }
 ```
@@ -204,13 +205,13 @@ connection. The default is `.automatic`.
 
 ```swift
 /// `server/discover` at 2026-07-28, with a fallback to `initialize`: the default.
-let automaticMode = Client.Configuration(protocolMode: .automatic)
+let automaticMode: Client.Configuration = [.automatic]
 
 /// `initialize` only.
-let handshakeMode = Client.Configuration(protocolMode: .handshake)
+let handshakeMode = Client.Configuration.handshake
 
 /// `server/discover` only, starting at 2026-07-28: no fallback.
-let pinnedMode = Client.Configuration(protocolMode: .stateless(version: Version.v2026_07_28))
+let pinnedMode: Client.Configuration = [.stateless(version: Version.v2026_07_28)]
 ```
 
 | Mode | First request | Fallback |
@@ -251,8 +252,7 @@ the `_meta` envelope of the requested version, then:
 ```swift
 /// Connects in automatic mode and reports the outcome.
 func connectAutomatically(over transport: any Transport) async throws -> (Client, String, Bool) {
-    let client = Client(
-        info: .init(name: "app", version: "1.0.0"), configuration: .init(protocolMode: .automatic))
+    let client = Client(name: "app", version: "1.0.0", configuration: [.automatic])
     let result = try await client.connect(transport: transport)
     // The same value as `client.connectionInfo?.protocolVersion`.
     let version = result.protocolVersion
@@ -314,8 +314,8 @@ On a stateless connection the client:
 
 ### Handshake only
 
-Configure `protocolVersions: Version.handshake` (the `handshakeOnly`
-configuration above). Stateless requests, including `server/discover`, then
+Use `Server.Configuration.handshake` (or `[.handshake]`, which sets
+`protocolVersions` to `Version.handshake`). Stateless requests, including `server/discover`, then
 fail with -32022, and `.automatic` clients fall back to `initialize`. Over
 HTTP, a `StatefulHTTPServerTransport` alone also serves only this era: it
 answers requests whose `MCP-Protocol-Version` header names a stateless
@@ -323,12 +323,12 @@ revision with HTTP 400 and -32022, listing `Version.handshake`.
 
 ### Stateless only
 
-Configure `protocolVersions: Version.stateless`:
+Configure `[.protocolVersions(Version.stateless)]`:
 
 ```swift
 /// Only 2026-07-28 clients. `initialize`, and every request without a
 /// stateless `_meta`, gets -32022.
-let statelessOnly = Server.Configuration(protocolVersions: Version.stateless)
+let statelessOnly: Server.Configuration = [.protocolVersions(Version.stateless)]
 ```
 
 The server then answers `initialize`, and every request that names a

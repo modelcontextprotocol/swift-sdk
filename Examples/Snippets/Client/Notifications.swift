@@ -34,7 +34,7 @@ func listenForChanges(_ client: Client) async throws -> SubscriptionFilter {
         print("changed: \(message.params.uri)")
     }
     let subscription = try await client.listen(
-        for: .init(toolsListChanged: true, resourceSubscriptions: ["file:///notes.txt"]))
+        for: [.toolsListChanged, .resources(["file:///notes.txt"])])
 
     // What the server agreed to send; kinds it does not support are absent.
     let honored = subscription.notifications
@@ -64,7 +64,10 @@ func watchNotes(_ client: Client) async throws -> Set<String> {
 
 /// Builds the subscription requests by hand, as a proxy that forwards them does.
 func subscriptionRequests(uri: String) -> (Request<SubscribeToResource>, Request<UnsubscribeFromResource>) {
-    (SubscribeToResource.request(.init(uri: uri)), UnsubscribeFromResource.request(.init(uri: uri)))
+    (
+        SubscribeToResource.request(SubscribeToResource.Parameters(uri: uri)),
+        UnsubscribeFromResource.request(UnsubscribeFromResource.Parameters(uri: uri)),
+    )
 }
 
 // MARK: - Logging
@@ -145,7 +148,7 @@ func callInBatch(_ client: Client) async throws -> [CallTool.Result] {
         var handles: [RequestHandle<CallTool.Result>] = []
         for word in ["one", "two", "three"] {
             handles.append(try await batch.add(
-                CallTool.request(.init(name: "echo", arguments: ["text": .string(word)]))))
+                CallTool.request(CallTool.Parameters(name: "echo", arguments: ["text": .string(word)]))))
         }
         return handles
     }
@@ -164,12 +167,14 @@ func callInBatch(_ client: Client) async throws -> [CallTool.Result] {
 func connectWithCapabilities(transport: any Transport) async throws -> (Client, [String: Value]?) {
     // snippet: capabilities
     let client = Client(
-        info: .init(name: "my-client", version: "1.0.0"),
-        capabilities: .init(
-            sampling: .init(tools: .init()),
-            elicitation: .init(form: .init(), url: .init()),
-            roots: .init(listChanged: true),
-            extensions: ["com.example/audit": ["level": "full"]]))
+        name: "my-client",
+        version: "1.0.0",
+        capabilities: [
+            .sampling(tools: true),
+            .elicitation(form: true, url: true),
+            .roots(listChanged: true),
+            .extension("com.example/audit", settings: ["level": "full"]),
+        ])
     try await client.connect(transport: transport)
 
     let server = await client.connectionInfo?.capabilities

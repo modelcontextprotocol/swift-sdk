@@ -1,0 +1,75 @@
+@Tutorial(time: 15) {
+    @Intro(title: "Integrate MCP with Foundation Models") {
+        Share a single set of `FoundationModels.Tool` types between an on-device `LanguageModelSession` and an MCP ``Server``, then wrap remote MCP tools back into a client-side `LanguageModelSession` with host approval.
+
+        This tutorial walks through the runnable `FoundationModelsExample` target in `Examples/foundation-models`. It requires macOS 26, iOS 26, or visionOS 26 with the `FoundationModels` framework.
+    }
+
+    @Section(title: "Define shared Generable models and tools") {
+        @ContentAndMedia {
+            Because both `MCP` and `FoundationModels` declare types named `Tool` and `Prompt`, qualify them as `MCP.Tool` and `FoundationModels.Tool` whenever a file imports both modules.
+
+            `@Generable` models act as both on-device structured outputs and MCP JSON Schemas (`inputSchema` and `outputSchema`) without duplicating schema definitions.
+
+            @Image(source: "chapter-foundation-models", alt: "Shared FoundationModels tools powering both a local LanguageModelSession and an MCP server.")
+        }
+
+        @Steps {
+            @Step {
+                Gate the code with `#if canImport(FoundationModels)` and define the `@Generable` checklist domain types (`TaskPriority`, `ChecklistTask`, `ChecklistReport`) alongside a shared actor `ChecklistStore` that persists tasks to a JSON file.
+
+                @Code(name: "ChecklistModels.swift", file: "fm-models-01.swift")
+            }
+
+            @Step {
+                Implement `AddTaskTool`, `CompleteTaskTool`, and `ListTasksTool` conforming to `FoundationModels.Tool`, using `@Generable` `Arguments` and `@Guide` descriptions and constraints.
+
+                @Code(name: "ChecklistTools.swift", file: "fm-tools-01.swift")
+            }
+        }
+    }
+
+    @Section(title: "Run locally and export over an MCP server") {
+        @ContentAndMedia {
+            Group the tools in `ChecklistToolset` so the exact same instances power both a local `LanguageModelSession` and an MCP ``Server`` backed by the same JSON file.
+
+            @Image(source: "section-fm-export", alt: "An on-device LanguageModelSession and an MCP Server both backed by a shared ChecklistStore JSON file.")
+        }
+
+        @Steps {
+            @Step {
+                Pass the tools directly to `LanguageModelSession(tools:instructions:)` for on-device execution, and publish the same tools on an MCP ``Server`` by constructing each definition with `try MCP.Tool(tool, annotations: ...)` and dispatching `CallTool` with `try await tool.call(params)`.
+
+                @Code(name: "ChecklistToolset.swift", file: "fm-server-01.swift")
+            }
+
+            @Step {
+                Start the server on ``StdioTransport`` when launched with `--mcp` so external MCP hosts such as Claude Code or OpenCode can add, complete, and list tasks in the same shared JSON store.
+
+                @Code(name: "StdioServer.swift", file: "fm-server-02.swift")
+            }
+        }
+    }
+
+    @Section(title: "Bridge remote MCP tools into a client session") {
+        @ContentAndMedia {
+            In the reverse direction, an MCP ``Client`` can expose any remote MCP server's tools to a local `LanguageModelSession` through `client.languageModelTools(approval:)`, enforcing host approval before mutating tools execute.
+
+            @Image(source: "section-fm-bridge", alt: "Remote MCP tools passing through a Host Approval shield gate into an on-device LanguageModelSession.")
+        }
+
+        @Steps {
+            @Step {
+                Connect a ``Client`` to the checklist server, call `complete_task` and `list_tasks` directly to inspect `structuredContent`, and wrap the remote tools as `FoundationModels.Tool` values with `client.languageModelTools` so a local model session can invoke them safely.
+
+                @Code(name: "Walkthrough.swift", file: "fm-client-01.swift")
+            }
+
+            @Step {
+                Run the end-to-end walkthrough, a local prompt, or the stdio MCP server mode from the command line.
+
+                @Code(name: "Commands.sh", file: "fm-commands.sh")
+            }
+        }
+    }
+}

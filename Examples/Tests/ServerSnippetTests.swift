@@ -13,7 +13,7 @@ private func connect(
     _ server: Server,
     mode: Client.ProtocolMode,
     name: String = "probe",
-    capabilities: Client.Capabilities = .init(),
+    capabilities: Client.Capabilities = [],
     configuration: Client.Configuration? = nil,
     configure: (Client) async -> Void = { _ in }
 ) async throws -> Client {
@@ -21,15 +21,14 @@ private func connect(
     try await server.start(transport: serverTransport)
     var config = configuration ?? Client.Configuration()
     config.protocolMode = mode
-    let client = Client(info: .init(name: name, version: "1.0"), capabilities: capabilities, configuration: config)
+    let client = Client(name: name, version: "1.0", capabilities: capabilities, configuration: config)
     await configure(client)
     try await client.connect(transport: clientTransport)
     return client
 }
 
 private func text(_ content: [ContentBlock]) -> String? {
-    if case .text(let text, _, _)? = content.first { return text }
-    return nil
+    content.first?.textValue
 }
 
 private func code(of body: () async throws -> Void) async -> MCPError.Code? {
@@ -79,9 +78,9 @@ struct ServerSnippetTests {
 
         #expect(await code { _ = try await client.callTool(name: "nope") } == -32602)
 
-        let forecast = try await client.send(
-            CallTool.request(.init(name: "get_forecast", arguments: ["city": "Lyon"]))
-        ).value
+        let forecast = try await client.perform(
+            CallTool.request(CallTool.Parameters(name: "get_forecast", arguments: ["city": "Lyon"]))
+        )
         #expect(forecast.structuredContent?.objectValue?["city"] == "Lyon")
         #expect(text(forecast.content)?.contains("\"celsius\"") == true)
     }
@@ -99,8 +98,8 @@ struct ServerSnippetTests {
 
         // Stateless tools/list leaves the invalid tool out; handshake lists it.
         for (mode, count) in [(Client.ProtocolMode.handshake, 2), (.automatic, 1)] {
-            let server = Server(info: .init(name: "headers", version: "1.0"), capabilities: .init(tools: .init()))
-            await server.setHandler(for: ListTools.self) { _, _ in .init(tools: [queryTool, invalid]) }
+            let server = Server(name: "headers", version: "1.0", capabilities: [.tools])
+            await server.setHandler(for: ListTools.self) { _, _ in [queryTool, invalid] }
             let client = try await connect(server, mode: mode)
             #expect(try await client.listTools().tools.count == count)
             await client.disconnect()
@@ -183,7 +182,7 @@ struct ServerSnippetTests {
             let client = try await connect(server, mode: mode)
             await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in await inbox.add("tools") }
             if await client.connectionInfo?.isStateless == true {
-                let subscription = try await client.listen(for: .init(toolsListChanged: true))
+                let subscription = try await client.listen(for: [.toolsListChanged])
                 #expect(subscription.notifications.toolsListChanged)
             }
             try await catalog.add(weatherTool)
@@ -196,10 +195,10 @@ struct ServerSnippetTests {
 
     @Test("Multi round-trip: one handler serves both eras", arguments: eras)
     func multiRoundTrip(mode: Client.ProtocolMode) async throws {
-        let server = Server(info: .init(name: "deployer", version: "1.0"), capabilities: .init(tools: .init()))
+        let server = Server(name: "deployer", version: "1.0", capabilities: [.tools])
         await registerDeployTool(on: server)
-        let client = try await connect(server, mode: mode, capabilities: .init(elicitation: .init())) { client in
-            await client.setElicitationHandler { _, _ in .init(action: .accept, content: ["confirm": true]) }
+        let client = try await connect(server, mode: mode, capabilities: [.elicitation]) { client in
+            await client.setElicitationHandler { _, _ in .accept(["confirm": true]) }
         }
         defer { Task { await client.disconnect(); await server.stop() } }
 
@@ -210,13 +209,15 @@ struct ServerSnippetTests {
     @Test("Multi round-trip: several requests in one round", arguments: eras)
     @available(*, deprecated, message: "Tests the deprecated roots and sampling APIs (SEP-2577)")
     func multiRoundTripSeveral(mode: Client.ProtocolMode) async throws {
-        let server = Server(info: .init(name: "workspace", version: "1.0"), capabilities: .init(tools: .init()))
+        let server = Server(name: "workspace", version: "1.0", capabilities: [.tools])
         await server.setHandler(for: CallTool.self) { params, _ in summarizeWorkspace(params) }
         let client = try await connect(
-            server, mode: mode, capabilities: .init(sampling: .init(), roots: .init())
+            server, mode: mode, capabilities: [.sampling, .roots]
         ) { client in
             await client.withRootsHandler { [Root(uri: "file:///work", name: "work")] }
-            await client.withSamplingHandler { _ in .init(model: "test-model", role: .assistant, content: .text("ok")) }
+            await client.withSamplingHandler { _ in
+                CreateSamplingMessage.Result(model: "test-model", role: .assistant, content: .text("ok"))
+            }
         }
         defer { Task { await client.disconnect(); await server.stop() } }
         #expect(text(try await client.callTool(name: "summarize").content) == "1 roots. Model: test-model")
@@ -226,26 +227,29 @@ struct ServerSnippetTests {
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func multiRoundTripSamplingTools(mode: Client.ProtocolMode) async throws {
         for maxRounds in [4, 1] {
-            let server = Server(info: .init(name: "travel", version: "1.0"), capabilities: .init(tools: .init()))
+            let server = Server(name: "travel", version: "1.0", capabilities: [.tools])
             await server.setHandler(for: CallTool.self) { params, _ in try adviseTravel(params, maxRounds: maxRounds) }
             let choices = Inbox<String>()
             let client = try await connect(
-                server, mode: mode, capabilities: .init(sampling: .init(tools: .init()))
+                server, mode: mode, capabilities: [.sampling(tools: true)]
             ) { client in
                 await client.withSamplingHandler { params in
                     await choices.add(params.toolChoice?.mode?.rawValue ?? "-")
                     // Call the tool first; answer once the result is there.
                     if case .toolResult(let result)? = params.messages.last?.content.blocks.first,
-                        case .text(let weather, _, _)? = result.content.first
+                        let weather = result.content.first?.textValue
                     {
-                        return .init(model: "m", stopReason: .endTurn, role: .assistant, content: .text("Go to \(weather)"))
+                        return CreateSamplingMessage.Result(
+                            model: "m", stopReason: .endTurn, role: .assistant, content: .text("Go to \(weather)"))
                     }
                     if params.toolChoice?.mode == CreateSamplingMessage.ToolChoice.Mode.none {
-                        return .init(model: "m", stopReason: .endTurn, role: .assistant, content: .text("Either"))
+                        return CreateSamplingMessage.Result(
+                            model: "m", stopReason: .endTurn, role: .assistant, content: .text("Either"))
                     }
-                    return .init(
+                    return CreateSamplingMessage.Result(
                         model: "m", stopReason: .toolUse, role: .assistant,
-                        content: .single(.toolUse(.init(id: "1", name: "get_weather", input: ["city": "Paris"]))))
+                        content: .single(
+                            .toolUse(Sampling.ToolUseContent(id: "1", name: "get_weather", input: ["city": "Paris"]))))
                 }
             }
             let answer = text(try await client.callTool(name: "advise").content)
@@ -263,13 +267,13 @@ struct ServerSnippetTests {
 
     @Test("Multi round-trip: capability checks")
     func multiRoundTripCapabilities() async throws {
-        let server = Server(info: .init(name: "deployer", version: "1.0"), capabilities: .init(tools: .init()))
+        let server = Server(name: "deployer", version: "1.0", capabilities: [.tools])
         await registerDeployTool(on: server)
         let client = try await connect(server, mode: .automatic)
         defer { Task { await client.disconnect(); await server.stop() } }
         #expect(await code { _ = try await client.callTool(name: "deploy") } == -32021)
 
-        let checked = Server(info: .init(name: "checked", version: "1.0"), capabilities: .init(tools: .init()))
+        let checked = Server(name: "checked", version: "1.0", capabilities: [.tools])
         await checked.setHandler(for: CallTool.self) { _, context in confirmation("Proceed?", context: context) }
         let other = try await connect(checked, mode: .automatic)
         defer { Task { await other.disconnect(); await checked.stop() } }
@@ -287,9 +291,9 @@ struct ServerSnippetTests {
         for (server, expectedToken) in servers {
             await registerDeployTool(on: server)
             let client = try await connect(
-                server, mode: .automatic, capabilities: .init(elicitation: .init()),
-                configuration: .init(multiRoundTrip: .init(isEnabled: false)))
-            let first = try await client.send(CallTool.request(.init(name: "deploy"))).value
+                server, mode: .automatic, capabilities: [.elicitation],
+                configuration: [.multiRoundTrip(.disabled)])
+            let first = try await client.perform(CallTool.request(CallTool.Parameters(name: "deploy")))
             guard case .requests(_, let state) = first.inputRequirement else {
                 Issue.record("Expected input-required requests, got \(String(describing: first.inputRequirement))")
                 await client.disconnect()
@@ -298,13 +302,12 @@ struct ServerSnippetTests {
             }
             let token = try #require(state)
             #expect(expectedToken(token))
-            let second = try await client.send(
+            let second = try await client.perform(
                 CallTool.request(
-                    .init(
+                    CallTool.Parameters(
                         name: "deploy",
-                        inputResponses: ["confirm": .elicitation(.init(action: .accept, content: ["confirm": true]))],
-                        requestState: token))
-            ).value
+                        inputResponses: ["confirm": .elicitation(.accept(["confirm": true]))],
+                        requestState: token)))
             #expect(text(second.content) == "Deployed build-1234 to staging")
             await client.disconnect()
             await server.stop()
@@ -313,10 +316,10 @@ struct ServerSnippetTests {
 
     @Test("Requests to the client work at handshake only", arguments: eras)
     func serverRequests(mode: Client.ProtocolMode) async throws {
-        let server = Server(info: .init(name: "cleaner", version: "1.0"), capabilities: .init(tools: .init()))
+        let server = Server(name: "cleaner", version: "1.0", capabilities: [.tools])
         await registerCleanTool(on: server)
-        let client = try await connect(server, mode: mode, capabilities: .init(elicitation: .init())) { client in
-            await client.setElicitationHandler { _, _ in .init(action: .accept, content: ["confirm": true]) }
+        let client = try await connect(server, mode: mode, capabilities: [.elicitation]) { client in
+            await client.setElicitationHandler { _, _ in .accept(["confirm": true]) }
         }
         defer { Task { await client.disconnect(); await server.stop() } }
         if await client.connectionInfo?.isStateless == true {
@@ -329,13 +332,13 @@ struct ServerSnippetTests {
     @Test("Roots are fetched once in a handler, and again after they changed")
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func rootsInHandler() async throws {
-        let server = Server(info: .init(name: "cleaner", version: "1.0"), capabilities: .init(tools: .init()))
+        let server = Server(name: "cleaner", version: "1.0", capabilities: [.tools])
         let cache = RootsCache()
         await watchRoots(on: server, cache: cache)
         await registerRootsTool(on: server, roots: cache)
         let fetches = Inbox<Bool>()
         let client = try await connect(
-            server, mode: .handshake, capabilities: .init(roots: .init(listChanged: true))
+            server, mode: .handshake, capabilities: [.roots(listChanged: true)]
         ) { client in
             await client.withRootsHandler {
                 await fetches.add(true)
@@ -357,11 +360,11 @@ struct ServerSnippetTests {
     @Test("RootsCache keeps no roots fetched before an invalidation")
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func rootsCacheInvalidation() async throws {
-        let server = Server(info: .init(name: "cleaner", version: "1.0"), capabilities: .init(tools: .init()))
+        let server = Server(name: "cleaner", version: "1.0", capabilities: [.tools])
         let cache = RootsCache()
         let fetches = Inbox<Bool>()
         let release = Inbox<Bool>()
-        let client = try await connect(server, mode: .handshake, capabilities: .init(roots: .init())) { client in
+        let client = try await connect(server, mode: .handshake, capabilities: [.roots]) { client in
             await client.withRootsHandler {
                 await fetches.add(true)
                 // The first fetch waits until the cache was invalidated.
@@ -388,8 +391,8 @@ struct ServerSnippetTests {
             await registerToolList(on: server)
             await registerCachedRead(on: server)
             let client = try await connect(server, mode: mode)
-            let tools = try await client.send(ListTools.request(.init())).value
-            let read = try await client.send(ReadResource.request(.init(uri: "test://a"))).value
+            let tools = try await client.perform(ListTools.request())
+            let read = try await client.perform(ReadResource.request(ReadResource.Parameters(uri: "test://a")))
             if await client.connectionInfo?.isStateless == true {
                 #expect(tools.timeToLive == .seconds(60) && tools.cacheScope == .public)
             } else {
@@ -434,7 +437,7 @@ struct ServerSnippetTests {
     func handlerContext(mode: Client.ProtocolMode) async throws {
         let server = makeServer()
         await server.setHandler(for: CallTool.self) { _, context in
-            .init(content: [.text(describeCaller(context))])
+            .text(describeCaller(context))
         }
         let client = try await connect(server, mode: mode)
         defer { Task { await client.disconnect(); await server.stop() } }
@@ -471,8 +474,7 @@ struct ServerSnippetTests {
         let (blockedClientTransport, blockedServerTransport) = InMemoryTransport.makePair()
         let running = Task { try await serve(blockedServer, on: blockedServerTransport) }
         #expect(await eventually { await blockedServer.completionWaiterCount == 1 })
-        let blocked = Client(
-            info: .init(name: "blocked-client", version: "1.0"), configuration: .init(protocolMode: .handshake))
+        let blocked = Client(name: "blocked-client", version: "1.0", configuration: .handshake)
         #expect(await code { _ = try await blocked.connect(transport: blockedClientTransport) } == -32600)
         running.cancel()
         _ = await running.result
@@ -483,7 +485,7 @@ struct ServerSnippetTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let serving = Task { try await serve(server, on: serverTransport) }
         #expect(await eventually { await server.completionWaiterCount == 1 })
-        let connected = Client(info: .init(name: "client", version: "1.0"), configuration: .init(protocolMode: .handshake))
+        let connected = Client(name: "client", version: "1.0", configuration: .handshake)
         try await connected.connect(transport: clientTransport)
         serving.cancel()
         if case .failure(let error) = await serving.result {
@@ -508,20 +510,22 @@ struct ServerSnippetTests {
     @Test("Tasks: the report tool runs as a task, and inline for a client without tasks", arguments: eras)
     func tasks(mode: Client.ProtocolMode) async throws {
         for configured in [true, false] {
-            let server = await makeReportServer(tasks: TaskManager(configuration: .init(pollInterval: .milliseconds(10))))
+            let server = await makeReportServer(tasks: TaskManager(configuration: [.pollInterval(.milliseconds(10))]))
             let client = try await connect(
-                server, mode: mode, capabilities: .init(elicitation: .init()),
-                configuration: .init(tasks: configured ? .init(minimumPollInterval: .milliseconds(5), augmentation: .whenSupported) : nil)
+                server, mode: mode, capabilities: [.elicitation],
+                configuration: configured
+                    ? [.tasks(minimumPollInterval: .milliseconds(5), augmentation: .whenSupported)] : .default
             ) { client in
-                await client.setElicitationHandler { _, _ in .init(action: .accept, content: ["drafts": true]) }
+                await client.setElicitationHandler { _, _ in .accept(["drafts": true]) }
             }
             _ = try await client.listTools()
             if !configured, mode != .handshake {
                 // Inline at 2026-07-28 the work cannot ask for input.
                 #expect(await code { _ = try await client.callTool(name: "report") } == -32021)
             } else {
-                let created = try await client.startToolCall(name: "report").value
-                #expect((created.task != nil) == configured, "configured: \(configured)")
+                let submission = try await client.submitToolCall(name: "report")
+                let isTask: Bool = if case .task = submission { true } else { false }
+                #expect(isTask == configured, "configured: \(configured)")
                 #expect(text(try await client.callTool(name: "report").content) == "Report with drafts")
             }
             await client.disconnect()
@@ -539,10 +543,10 @@ struct ServerSnippetTests {
         #expect(await manager.owner(of: context) == "alice")
 
         let jobs = TaskManager()
-        let server = Server(info: .init(name: "jobs", version: "1"), capabilities: .init(tools: .init()))
+        let server = Server(name: "jobs", version: "1", capabilities: [.tools])
         await server.serveTasks(with: jobs)
         await server.setHandler(for: ListTools.self) { _, _ in
-            .init(tools: [Tool(name: "export", description: nil, inputSchema: [:], execution: .init(taskSupport: .required))])
+            [Tool(name: "export", description: nil, inputSchema: [:], execution: .taskRequired)]
         }
         await server.setHandler(for: CallTool.self) { params, context in
             try await startExternalJob(params.name, context: context, manager: jobs) { name, done in
@@ -551,7 +555,7 @@ struct ServerSnippetTests {
         }
         let client = try await connect(
             server, mode: .automatic,
-            configuration: .init(tasks: .init(minimumPollInterval: .milliseconds(5))))
+            configuration: [.tasks(minimumPollInterval: .milliseconds(5))])
         #expect(text(try await client.callTool(name: "export").content) == "export exported")
         await client.disconnect()
         await server.stop()
@@ -631,14 +635,14 @@ struct SkillSnippetTests {
         let refunds = try makeRefundsSkill()
         #expect(refunds.skill.uri == "skill://acme/billing/refunds/SKILL.md")
 
-        let server = Server(info: .init(name: "reports", version: "1"), capabilities: .init(resources: .init()))
+        let server = Server(name: "reports", version: "1", capabilities: [.resources])
         await server.serveSkills(from: DailyReportSkill())
         let client = try await connect(server, mode: mode)
         #expect(try await client.listSkills().skills.isEmpty)
         let entry = try await client.getSkill(uri: DailyReportSkill.uri)
         #expect(entry.resources == .dynamic)
         await #expect(throws: SkillVerificationError.self) { try await client.loadSkill(entry) }
-        let loaded = try await client.loadSkill(entry, options: .init(allowsDynamic: true))
+        let loaded = try await client.loadSkill(entry, options: Client.SkillLoadingOptions(allowsDynamic: true))
         #expect(loaded.content.contains("Sales:"))
         await client.disconnect()
         await server.stop()

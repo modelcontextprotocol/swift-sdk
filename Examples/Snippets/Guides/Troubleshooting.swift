@@ -114,7 +114,7 @@ func registerConfirmTool(on server: Server) async {
             return .inputRequired(.requests(["confirm": .elicitation(message: "Delete the file?")]))
         }
         let text = answer.action == .accept ? "Deleted" : "Kept"
-        return CallTool.Result(content: [.text(text)])
+        return .text(text)
     }
 }
 // endsnippet

@@ -37,12 +37,14 @@ let auditExtension = "com.example/audit"
 
 func makeServerWithExtension() -> Server {
     Server(
-        info: .init(name: "audited", version: "1.0.0"),
-        capabilities: .init(
-            completions: .init(),
-            tools: .init(listChanged: true),
-            experimental: ["com.example/beta": true],
-            extensions: [auditExtension: ["retentionDays": 30]]))
+        name: "audited",
+        version: "1.0.0",
+        capabilities: [
+            .completions,
+            .tools(listChanged: true),
+            .experimental("com.example/beta", value: true),
+            .extension(auditExtension, settings: ["retentionDays": 30]),
+        ])
 }
 
 /// Whether the client declared the audit extension, for this request.

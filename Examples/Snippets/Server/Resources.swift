@@ -6,31 +6,27 @@ import MCP
 // snippet: resources-register
 func registerResources(on server: Server) async {
     await server.setHandler(for: ListResources.self) { _, _ in
-        ListResources.Result(resources: [
+        [
             Resource(name: "readme", uri: "file:///project/README.md", title: "README", mimeType: "text/markdown"),
             Resource(name: "logo", uri: "file:///project/logo.png", mimeType: "image/png", size: 4),
-        ])
+        ]
     }
     await server.setHandler(for: ListResourceTemplates.self) { _, _ in
-        ListResourceTemplates.Result(templates: [
+        [
             Resource.Template(uriTemplate: "file:///project/{path}", name: "project-file", mimeType: "text/plain")
-        ])
+        ]
     }
     await server.setHandler(for: ReadResource.self) { params, _ in
         switch params.uri {
         case "file:///project/README.md":
-            return ReadResource.Result(contents: [
-                .text("# Project\n", uri: params.uri, mimeType: "text/markdown")
-            ])
+            return [.text("# Project\n", uri: params.uri, mimeType: "text/markdown")]
         case "file:///project/logo.png":
             // Binary contents travel base64-encoded in `blob`.
-            return ReadResource.Result(contents: [
-                .binary(Data([0x89, 0x50, 0x4E, 0x47]), uri: params.uri, mimeType: "image/png")
-            ])
+            return [.binary(Data([0x89, 0x50, 0x4E, 0x47]), uri: params.uri, mimeType: "image/png")]
         case let uri where uri.hasPrefix("file:///project/"):
             // URIs that match the template: the handler does the matching.
             let path = uri.dropFirst("file:///project/".count)
-            return ReadResource.Result(contents: [.text("Contents of \(path)", uri: uri)])
+            return [.text("Contents of \(path)", uri: uri)]
         default:
             // -32602 with data.uri (SEP-2164).
             throw MCPError.resourceNotFound(uri: params.uri)
@@ -64,6 +60,6 @@ func registerSubscriptions(on server: Server, watched: WatchedResources) async {
 // snippet: resources-updated
 /// Announces a change to every client that may care, in both eras.
 func resourceDidChange(_ uri: String, on server: Server) async throws {
-    try await server.notify(ResourceUpdatedNotification.message(.init(uri: uri)))
+    try await server.notify(ResourceUpdatedNotification.message(uri: uri))
 }
 // endsnippet

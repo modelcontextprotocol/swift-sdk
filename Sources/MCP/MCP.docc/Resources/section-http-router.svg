@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 264" width="380" height="418" role="img" aria-label="Streamable HTTP Router at /mcp splitting traffic into 2026-07-28 Stateless and 2025-11-25 Session lanes, with /server-card discovery">
+  <defs>
+    <linearGradient id="shr-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#BF5AF2" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#0A84FF" stop-opacity="0.16"/>
+    </linearGradient>
+    <linearGradient id="shr-card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#303034"/>
+      <stop offset="100%" stop-color="#202024"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed Backdrop -->
+  <rect x="1" y="1" width="238" height="262" rx="34" fill="url(#shr-bg)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
+
+  <!-- Top /mcp Router Card -->
+  <rect x="16" y="16" width="208" height="72" rx="22" fill="url(#shr-card)" stroke="#2997FF" stroke-opacity="0.40" stroke-width="1.5"/>
+  <rect x="28" y="28" width="48" height="48" rx="14" fill="#0A84FF" fill-opacity="0.18" stroke="#2997FF" stroke-opacity="0.48" stroke-width="1.4"/>
+  <g stroke="#2997FF" stroke-width="2.8" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M52 38 V49"/>
+    <path d="M52 49 C52 54, 42 54, 42 63"/>
+    <path d="M52 49 C52 54, 62 54, 62 63"/>
+    <path d="M38.5 60 L42 64 L45.5 60"/>
+    <path d="M58.5 60 L62 64 L65.5 60"/>
+  </g>
+  <text x="88" y="49" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="21" font-weight="700" fill="#F5F5F7">Router</text>
+  <rect x="88" y="57" width="54" height="19" rx="9.5" fill="#2997FF" fill-opacity="0.20"/>
+  <text x="115" y="70" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="11" font-weight="600" fill="#64D2FF">/mcp</text>
+  <rect x="148" y="57" width="44" height="19" rx="9.5" fill="#FFFFFF" fill-opacity="0.09"/>
+  <text x="170" y="70" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="10" font-weight="600" fill="#AEAEB2">POST</text>
+
+  <!-- Routing Branches -->
+  <g fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M106 88 C106 104, 65.5 98, 65.5 116" stroke="#2997FF"/>
+    <path d="M60.5 111 L65.5 116.5 L70.5 111" stroke="#2997FF"/>
+    <path d="M134 88 C134 104, 174.5 98, 174.5 116" stroke="#BF5AF2"/>
+    <path d="M169.5 111 L174.5 116.5 L179.5 111" stroke="#BF5AF2"/>
+  </g>
+
+  <!-- Left Lane: 2026-07-28 Stateless -->
+  <rect x="16" y="120" width="99" height="86" rx="18" fill="url(#shr-card)" stroke="#2997FF" stroke-opacity="0.45" stroke-width="1.5"/>
+  <rect x="52.5" y="130" width="26" height="26" rx="8" fill="#2997FF" fill-opacity="0.22"/>
+  <path d="M67.5 135 L60.5 144.5 L65.5 144.5 L63.5 151 L70.5 141.5 L65.5 141.5 Z" fill="#2997FF"/>
+  <text x="65.5" y="175" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="14" font-weight="700" fill="#F5F5F7">Stateless</text>
+  <rect x="24" y="182" width="83" height="17" rx="8.5" fill="#0A84FF" fill-opacity="0.20"/>
+  <text x="65.5" y="194" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="10" font-weight="600" fill="#64D2FF">2026-07-28</text>
+
+  <!-- Right Lane: 2025-11-25 Session -->
+  <rect x="125" y="120" width="99" height="86" rx="18" fill="url(#shr-card)" stroke="#BF5AF2" stroke-opacity="0.45" stroke-width="1.5"/>
+  <rect x="161.5" y="130" width="26" height="26" rx="8" fill="#BF5AF2" fill-opacity="0.22"/>
+  <g stroke="#BF5AF2" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M172 143 H177"/>
+    <path d="M171.5 138.8 H169.2 C166.9 138.8 165.2 140.7 165.2 143 C165.2 145.3 166.9 147.2 169.2 147.2 H171.5"/>
+    <path d="M177.5 138.8 H179.8 C182.1 138.8 183.8 140.7 183.8 143 C183.8 145.3 182.1 147.2 179.8 147.2 H177.5"/>
+  </g>
+  <text x="174.5" y="175" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="14" font-weight="700" fill="#F5F5F7">Session</text>
+  <rect x="133" y="182" width="83" height="17" rx="8.5" fill="#BF5AF2" fill-opacity="0.20"/>
+  <text x="174.5" y="194" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="10" font-weight="600" fill="#DA8FFF">2025-11-25</text>
+
+  <!-- Subtle /server-card Discovery Pill -->
+  <rect x="16" y="216" width="208" height="32" rx="14" fill="url(#shr-card)" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1.3"/>
+  <rect x="25" y="223" width="34" height="18" rx="9" fill="#30D158" fill-opacity="0.20"/>
+  <text x="42" y="235.5" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="9.5" font-weight="700" fill="#30D158">GET</text>
+  <text x="68" y="236" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="11.5" font-weight="600" fill="#E5E5EA">/server-card</text>
+  <circle cx="208" cy="232" r="3.5" fill="#64D2FF" fill-opacity="0.80"/>
+</svg>

@@ -33,7 +33,7 @@ import MCP
             output: DailyForecast.self)
 
         await server.setHandler(for: ListTools.self) { _, _ in
-            ListTools.Result(tools: [forecast])
+            [forecast]
         }
         await server.setHandler(for: CallTool.self) { params, _ in
             switch params.name {
@@ -42,9 +42,7 @@ import MCP
                 // bounds in the handler: decoding checks types, not guides.
                 let query = try params.arguments(as: ForecastQuery.self)
                 guard (1...7).contains(query.days) else {
-                    return CallTool.Result(
-                        content: [.text("days must be between 1 and 7")],
-                        isError: true)
+                    return .error("days must be between 1 and 7")
                 }
                 let highs = (1...query.days).map { 18 + Double($0) }
                 // structuredContent, and its JSON as text.
@@ -77,10 +75,10 @@ import MCP
     func registerUVIndexTool(on server: Server) async throws {
         let uvIndex = UVIndexTool()
         // The same tool serves a local LanguageModelSession and MCP clients.
-        let definition = try MCP.Tool(uvIndex, annotations: .init(readOnlyHint: true))
+        let definition = try MCP.Tool(uvIndex, annotations: [.readOnly])
 
         await server.setHandler(for: ListTools.self) { _, _ in
-            ListTools.Result(tools: [definition])
+            [definition]
         }
         await server.setHandler(for: CallTool.self) { params, _ in
             guard params.name == uvIndex.name else {

@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 264" width="380" height="418" role="img" aria-label="Apple Foundation Models bridging on-device LanguageModelSession with an MCP server">
+  <defs>
+    <linearGradient id="fm-bg-d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5E5CE6" stop-opacity="0.32"/>
+      <stop offset="50%" stop-color="#BF5AF2" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#FF375F" stop-opacity="0.18"/>
+    </linearGradient>
+    <linearGradient id="fm-spark-d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6E6CFF"/>
+      <stop offset="50%" stop-color="#BF5AF2"/>
+      <stop offset="100%" stop-color="#FF6482"/>
+    </linearGradient>
+    <radialGradient id="fm-glow-d" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#BF5AF2" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#BF5AF2" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="fm-card-d" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#303034"/>
+      <stop offset="100%" stop-color="#202024"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed Backdrop -->
+  <rect x="1" y="1" width="238" height="262" rx="34" fill="url(#fm-bg-d)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
+
+  <!-- Luminous Glow Behind Hero Medallion -->
+  <circle cx="120" cy="88" r="78" fill="url(#fm-glow-d)"/>
+
+  <!-- Bridge Connectors from Medallion to Bottom Cards -->
+  <g fill="none" stroke="url(#fm-spark-d)" stroke-width="3.4" stroke-linecap="round" stroke-opacity="0.82">
+    <path d="M84 136 C72 148, 64 156, 64 172"/>
+    <path d="M156 136 C168 148, 176 156, 176 172"/>
+    <line x1="112" y1="210" x2="128" y2="210"/>
+  </g>
+
+  <!-- Hero Apple Intelligence Medallion -->
+  <circle cx="120" cy="88" r="62" fill="#232328" stroke="url(#fm-spark-d)" stroke-width="4.5"/>
+  <path d="M120 44 C123 70, 138 85, 164 88 C138 91, 123 106, 120 132 C117 106, 102 91, 76 88 C102 85, 117 70, 120 44 Z" fill="url(#fm-spark-d)"/>
+  <path d="M148 52 C149 59, 153 63, 160 64 C153 65, 149 69, 148 76 C147 69, 143 65, 136 64 C143 63, 147 59, 148 52 Z" fill="#FF6482" fill-opacity="0.92"/>
+
+  <!-- Bottom-Left On-Device Chip Card -->
+  <rect x="16" y="172" width="96" height="76" rx="20" fill="url(#fm-card-d)" stroke="#8E8CFF" stroke-opacity="0.45" stroke-width="1.5"/>
+  <g stroke="#8E8CFF" stroke-width="2.8" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="51" y="187" width="26" height="26" rx="6.5"/>
+    <line x1="58" y1="181" x2="58" y2="187"/>
+    <line x1="70" y1="181" x2="70" y2="187"/>
+    <line x1="58" y1="213" x2="58" y2="219"/>
+    <line x1="70" y1="213" x2="70" y2="219"/>
+    <line x1="45" y1="194" x2="51" y2="194"/>
+    <line x1="45" y1="206" x2="51" y2="206"/>
+    <line x1="77" y1="194" x2="83" y2="194"/>
+    <line x1="77" y1="206" x2="83" y2="206"/>
+  </g>
+  <rect x="58" y="194" width="12" height="12" rx="3" fill="#8E8CFF" fill-opacity="0.34"/>
+  <text x="64" y="238" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="13.5" font-weight="600" fill="#D5D4FF">Local</text>
+
+  <!-- Bottom-Right MCP Tools Card -->
+  <rect x="128" y="172" width="96" height="76" rx="20" fill="url(#fm-card-d)" stroke="#2997FF" stroke-opacity="0.45" stroke-width="1.5"/>
+  <g stroke="#2997FF" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="156" y="184" width="40" height="13.5" rx="4"/>
+    <rect x="156" y="203.5" width="40" height="13.5" rx="4"/>
+    <circle cx="164" cy="190.75" r="2.2" fill="#2997FF" stroke="none"/>
+    <circle cx="164" cy="210.25" r="2.2" fill="#2997FF" stroke="none"/>
+  </g>
+  <text x="176" y="238" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="13.5" font-weight="700" fill="#64D2FF">MCP</text>
+</svg>

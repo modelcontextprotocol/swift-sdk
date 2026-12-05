@@ -5,17 +5,17 @@ import MCP
 
 /// The HelloServer example's server, without a transport.
 func makeGreetServer() async -> Server {
-    let server = Server(info: .init(name: "hello-server", version: "1.0.0"), capabilities: .init(tools: .init()))
+    let server = Server(name: "hello-server", version: "1.0.0", capabilities: [.tools])
     await server.setHandler(for: ListTools.self) { _, _ in
-        ListTools.Result(tools: [
+        [
             Tool(
                 name: "greet", description: "Greets someone by name",
                 inputSchema: ["type": "object", "properties": ["name": ["type": "string"]]])
-        ])
+        ]
     }
     await server.setHandler(for: CallTool.self) { params, _ in
         let name = params.arguments?["name"]?.stringValue ?? "world"
-        return CallTool.Result(content: [.text("Hello, \(name)!")])
+        return .text("Hello, \(name)!")
     }
     return server
 }
@@ -24,17 +24,18 @@ func makeGreetServer() async -> Server {
 /// Connects a client to a server in the same process and calls `greet`.
 func greetInProcess() async throws -> String {
     let server = await makeGreetServer()
+    // InMemoryTransport links both sides in one process for quick demos and tests.
+    // A real app swaps in StdioTransport or an HTTP transport instead.
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
 
-    let client = Client(info: .init(name: "hello-client", version: "1.0.0"))
+    let client = Client(name: "hello-client", version: "1.0.0")
     try await client.connect(transport: clientTransport)
     let content = try await client.callTool(name: "greet", arguments: ["name": "Swift"]).content
 
     await client.disconnect()
     await server.stop()
-    guard case .text(let text, _, _)? = content.first else { return "" }
-    return text
+    return content.first?.textValue ?? ""
 }
 // endsnippet
 
@@ -62,7 +63,7 @@ func respond(to request: HTTPRequest, using transport: some HTTPServerTransport)
 /// Connects to an MCP server over Streamable HTTP.
 func connectOverHTTP(to endpoint: URL) async throws -> Client {
     let transport = HTTPClientTransport(endpoint: endpoint)
-    let client = Client(info: .init(name: "hello-client", version: "1.0.0"))
+    let client = Client(name: "hello-client", version: "1.0.0")
     try await client.connect(transport: transport)
     return client
 }

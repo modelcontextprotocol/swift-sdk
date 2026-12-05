@@ -101,7 +101,7 @@ func renderGreeting(_ client: Client) async throws -> [String] {
     print(prompt.description ?? "")
     var lines: [String] = []
     for message in prompt.messages {
-        if case .text(let text, _, _) = message.content {
+        if let text = message.content.textValue {
             lines.append("\(message.role.rawValue): \(text)")
         }
     }

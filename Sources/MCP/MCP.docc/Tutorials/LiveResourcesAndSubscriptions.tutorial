@@ -1,0 +1,78 @@
+@Tutorial(time: 15) {
+    @Intro(title: "Stream live resources and subscriptions") {
+        Expose concrete resources and parameterized URI templates from a server, push real-time ``ResourceUpdatedNotification`` events when data changes, and subscribe from a client app across both protocol eras.
+
+        The complete runnable target lives in `Examples/resources` (`ResourcesExample`).
+    }
+
+    @Section(title: "Serve resources, URI templates, and live updates") {
+        @ContentAndMedia {
+            A server declares `capabilities: [.resources(subscribe: true, listChanged: true)]` and registers handlers for ``ListResources``, ``ListResourceTemplates``, and ``ReadResource``.
+
+            Sending a ``ResourceUpdatedNotification`` reaches both `2026-07-28` clients listening on `subscriptions/listen` (served automatically by the SDK) and `2025-11-25` handshake clients that called `resources/subscribe`.
+
+            @Image(source: "chapter-resources", alt: "A client subscribing to live MCP resources and receiving ResourceUpdatedNotification updates from the server.")
+        }
+
+        @Steps {
+            @Step {
+                Create an actor `ConfigStore` holding live configuration documents and register ``ListResources``, ``ListResourceTemplates``, and ``ReadResource`` handlers on a ``Server``, throwing ``MCPError/resourceNotFound(uri:message:)`` for unknown URIs.
+
+                @Code(name: "LiveConfigServer.swift", file: "resources-server-01.swift")
+            }
+
+            @Step {
+                Register ``SubscribeToResource`` and ``UnsubscribeFromResource`` handlers for `2025-11-25` handshake clients, and broadcast live document changes to both eras with `server.notify(ResourceUpdatedNotification.message(uri:))`.
+
+                @Code(name: "LiveConfigServer.swift", file: "resources-server-02.swift")
+            }
+        }
+    }
+
+    @Section(title: "Subscribe and react to updates from a client") {
+        @ContentAndMedia {
+            On the client, ``Client/subscribeToResource(uri:)`` adapts to the negotiated protocol version automatically: it opens a `subscriptions/listen` stream at `2026-07-28` and sends `resources/subscribe` at `2025-11-25`.
+
+            @Image(source: "section-resources-client", alt: "Client subscribed to config:// receiving an Updated push notification and refreshing to theme: dark.")
+        }
+
+        @Steps {
+            @Step {
+                Register a notification handler for ``ResourceUpdatedNotification`` that re-reads the updated URI automatically, then connect and discover both concrete resources and URI templates.
+
+                @Code(name: "LiveConfigClient.swift", file: "resources-client-01.swift")
+            }
+
+            @Step {
+                Subscribe to `config://app/settings.json` with ``Client/subscribeToResource(uri:)``, push a live update from the store, observe the refreshed value, and unsubscribe cleanly.
+
+                @Code(name: "LiveConfigClient.swift", file: "resources-client-02.swift")
+            }
+        }
+    }
+
+    @Section(title: "Run the walkthrough or stdio server") {
+        @ContentAndMedia {
+            Run the in-process walkthrough or launch the server over stdio:
+
+            ```bash
+            # Run the resource listing, template read, and live subscription walkthrough
+            swift run ResourcesExample
+
+            # Serve over stdio for an external MCP host
+            swift build --target ResourcesExample
+            "$(swift build --show-bin-path)/ResourcesExample" --mcp
+            ```
+
+            @Image(source: "section-resources-run", alt: "Terminal window listing config://app and config://env/{name} with a live emerald indicator dot.")
+        }
+
+        @Steps {
+            @Step {
+                Review the expected console output showing resource discovery, template reads, active subscriptions, and the live update callback.
+
+                @Code(name: "Output.txt", file: "resources-output.txt")
+            }
+        }
+    }
+}
