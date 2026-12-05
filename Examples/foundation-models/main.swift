@@ -260,18 +260,17 @@ import MCP
             ]
 
             let server = Server(
-                name: "checklist-foundation-models",
-                version: "1.0.0",
+                info: .init(name: "checklist-foundation-models", version: "1.0.0"),
                 capabilities: .init(tools: .init()))
 
-            await server.withMethodHandler(ListTools.self) { _ in
+            await server.setHandler(for: ListTools.self) { _, _ in
                 ListTools.Result(tools: definitions)
             }
 
             let addTask = self.addTask
             let completeTask = self.completeTask
             let listTasks = self.listTasks
-            await server.withMethodHandler(CallTool.self) { params in
+            await server.setHandler(for: CallTool.self) { params, _ in
                 switch params.name {
                 case addTask.name:
                     return try await addTask.call(params)
@@ -364,11 +363,11 @@ import MCP
         }
 
         print("\n2. Exported over MCP Server and called by an MCP Client (such as OpenCode):")
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let server = try await toolset.makeMCPServer()
         try await server.start(transport: serverTransport)
 
-        let client = Client(name: "opencode-example-client", version: "1.0.0")
+        let client = Client(info: .init(name: "opencode-example-client", version: "1.0.0"))
         _ = try await client.connect(transport: clientTransport)
 
         let exported = try await client.listTools().tools
@@ -444,7 +443,7 @@ import MCP
             #if os(macOS)
                 let server = try await toolset.makeMCPServer()
                 try await server.start(transport: StdioTransport())
-                try await server.waitUntilCompleted()
+                try await server.waitUntilFinished()
             #else
                 FileHandle.standardError.write(
                     Data("Stdio MCP server mode requires macOS.\n".utf8))

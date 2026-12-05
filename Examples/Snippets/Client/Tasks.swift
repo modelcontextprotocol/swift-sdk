@@ -4,17 +4,17 @@ import MCP
 // Snippets for docs/client.md: tasks (SEP-1686 at 2025-11-25, SEP-2663 at 2026-07-28).
 
 /// Calls a tool the server may run as a task.
-func buildReport(transport: any Transport, mode: Client.ProtocolMode) async throws -> (Client, [Tool.Content]) {
+func buildReport(transport: any Transport, mode: Client.ProtocolMode) async throws -> (Client, [ContentBlock]) {
     // snippet: client-tasks
     let client = Client(
-        name: "my-client", version: "1.0.0",
+        info: .init(name: "my-client", version: "1.0.0"),
         capabilities: .init(elicitation: .init()),
         configuration: .init(
             protocolMode: mode,
-            tasks: .init(augmentation: .whenSupported, requestedTTL: .seconds(600))))
+            tasks: .init(augmentation: .whenSupported, requestedTimeToLive: .seconds(600))))
 
     // Answers the task's questions at both revisions.
-    await client.withElicitationHandler { _ in
+    await client.setElicitationHandler { _, _ in
         .init(action: .accept, content: ["drafts": true])
     }
     try await client.connect(transport: transport)
@@ -30,18 +30,18 @@ func buildReport(transport: any Transport, mode: Client.ProtocolMode) async thro
 /// Starts a tool call as a task and follows it.
 func followReport(client: Client) async throws -> (String?, CallTool.Result) {
     // snippet: client-task-handle
-    let created = try await client.startToolCall(name: "report").value
-    guard let snapshot = created.task else {
-        return (nil, created)  // The server ran the call inline.
-    }
-    // Keep the id to resume after a restart with client.task(id:).
-    let task = client.task(snapshot)
-    let status = try await task.snapshot().status
-    print("Task \(task.id) is \(status)")
-    do {
-        return (task.id, try await task.result())
-    } catch is TaskCancelledError {
-        return (task.id, CallTool.Result(content: [.text(text: "Cancelled")], isError: true))
+    switch try await client.submitToolCall(name: "report") {
+    case .completed(let result):
+        return (nil, result)  // The server ran the call inline.
+    case .task(let task):
+        // Keep task.id to resume after a restart with client.taskHandle(id:).
+        let status = try await task.snapshot().status
+        print("Task \(task.id) is \(status)")
+        do {
+            return (task.id, try await task.result())
+        } catch is TaskCancelledError {
+            return (task.id, .error("Cancelled"))
+        }
     }
     // endsnippet
 }

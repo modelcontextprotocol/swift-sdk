@@ -17,7 +17,7 @@ import MCP
 /// with a fallback to `initialize`.
 func connectWithDefaults(transport: any Transport) async throws -> (Client, Client.ConnectionInfo) {
     // snippet: connect
-    let client = Client(name: "my-client", version: "1.0.0")
+    let client = Client(info: .init(name: "my-client", version: "1.0.0"))
     let result = try await client.connect(transport: transport)
     print("Connected to \(result.serverInfo?.name ?? "a server") at \(result.protocolVersion)")
     if result.capabilities.tools != nil {
@@ -32,14 +32,15 @@ func connectWithDefaults(transport: any Transport) async throws -> (Client, Clie
 func connectAutomatically(transport: any Transport) async throws -> Client {
     // snippet: connect-automatic
     let client = Client(
-        name: "my-client", version: "1.0.0",
+        info: .init(name: "my-client", version: "1.0.0"),
         configuration: .init(protocolMode: .automatic, logLevel: .warning))
     try await client.connect(transport: transport)
 
-    let version = await client.negotiatedProtocolVersion  // "2026-07-28" or a handshake revision
-    let stateless = await client.isStateless  // true at 2026-07-28
-    let server = await client.serverInfo  // from initialize or server/discover
-    let capabilities = await client.serverCapabilities
+    let info = await client.connectionInfo
+    let version = info?.protocolVersion  // "2026-07-28" or a handshake revision
+    let stateless = info?.isStateless ?? false  // true at 2026-07-28
+    let server = info?.serverInfo  // from initialize or server/discover
+    let capabilities = info?.capabilities
     print(version ?? "-", stateless, server?.name ?? "-", capabilities?.tools != nil)
     // endsnippet
     return client
@@ -49,8 +50,8 @@ func connectAutomatically(transport: any Transport) async throws -> Client {
 func connectStatelessOnly(transport: any Transport) async throws -> Client {
     // snippet: connect-stateless
     let client = Client(
-        name: "my-client", version: "1.0.0",
-        configuration: .init(protocolMode: .stateless(Version.v2026_07_28)))
+        info: .init(name: "my-client", version: "1.0.0"),
+        configuration: .init(protocolMode: .stateless(version: Version.v2026_07_28)))
     do {
         try await client.connect(transport: transport)
     } catch let error as MCPError {
@@ -91,7 +92,7 @@ func connectStatelessOnly(transport: any Transport) async throws -> Client {
 func listPromptsStrictly(transport: any Transport) async throws -> Client {
     // snippet: strict
     let client = Client(
-        name: "my-client", version: "1.0.0",
+        info: .init(name: "my-client", version: "1.0.0"),
         configuration: .strict)
     try await client.connect(transport: transport)
     do {

@@ -24,15 +24,15 @@ actor HTTPApp {
         /// Session timeout in seconds.
         var sessionTimeout: TimeInterval
 
-        /// SSE retry interval in milliseconds for priming events.
-        var retryInterval: Int?
+        /// SSE retry interval for priming events.
+        var retryInterval: Duration?
 
         init(
             host: String = "127.0.0.1",
             port: Int = 3000,
             endpoint: String = "/mcp",
             sessionTimeout: TimeInterval = 3600,
-            retryInterval: Int? = nil
+            retryInterval: Duration? = nil
         ) {
             self.host = host
             self.port = port
@@ -44,7 +44,7 @@ actor HTTPApp {
 
     /// Factory function to create MCP Server instances: one per session, and
     /// one (with a `nil` session ID) for stateless 2026-07-28 requests.
-    typealias ServerFactory = @Sendable (String?, any Transport) async throws -> Server
+    typealias ServerFactory = @Sendable (String?, any HTTPServerTransport) async throws -> Server
 
     private let configuration: Configuration
     private let serverFactory: ServerFactory
@@ -161,7 +161,7 @@ actor HTTPApp {
     /// - POST requests with an `initialize` body create a new session.
     /// - All other requests without a session return an error.
     func handleHTTPRequest(_ request: HTTPRequest) async -> HTTPResponse {
-        let sessionID = request.header(HTTPHeaderName.sessionID)
+        let sessionID = request.value(forHeader: HTTPHeaderName.sessionID)
 
         // 2026-07-28 and later: no session; one shared server.
         if sessionID == nil, request.statelessProtocolVersion != nil {
@@ -213,7 +213,7 @@ actor HTTPApp {
     /// The one stateless server, created by the first request that needs
     /// it. Requests that arrive while it starts wait for the same task
     /// instead of starting servers of their own.
-    private func statelessTransport() async throws -> StatelessHTTPServerTransport {
+    private func statelessTransport() async throws -> some HTTPServerTransport {
         if let stateless { return stateless.transport }
         if let statelessStart { return try await statelessStart.value.transport }
         let start = Task { [serverFactory, statelessValidators, logger] in
@@ -238,7 +238,7 @@ actor HTTPApp {
 
     private struct FixedSessionIDGenerator: SessionIDGenerator {
         let sessionID: String
-        func generateSessionID() -> String { sessionID }
+        func makeSessionID() -> String { sessionID }
     }
 
     private func createSessionAndHandle(_ request: HTTPRequest) async -> HTTPResponse {
@@ -265,7 +265,7 @@ actor HTTPApp {
             let response = await transport.handleRequest(request)
 
             // If transport returned an error, clean up
-            if case .error = response {
+            if response.statusCode >= 400 {
                 sessions.removeValue(forKey: sessionID)
                 await transport.disconnect()
             }
@@ -418,8 +418,41 @@ private final class HTTPHandler: ChannelInboundHandler, @unchecked Sendable {
         let statusCode = response.statusCode
         let headers = response.headers
 
-        switch response {
-        case .stream(let stream, _):
+        switch response.body {
+        case .empty:
+            eventLoop.execute {
+                var head = HTTPResponseHead(
+                    version: version,
+                    status: HTTPResponseStatus(statusCode: statusCode)
+                )
+                for (name, value) in headers {
+                    head.headers.add(name: name, value: value)
+                }
+
+                ctx.write(self.wrapOutboundOut(.head(head)), promise: nil)
+                ctx.writeAndFlush(self.wrapOutboundOut(.end(nil)), promise: nil)
+            }
+
+        case .data(let body):
+            eventLoop.execute {
+                var head = HTTPResponseHead(
+                    version: version,
+                    status: HTTPResponseStatus(statusCode: statusCode)
+                )
+                for (name, value) in headers {
+                    head.headers.add(name: name, value: value)
+                }
+
+                ctx.write(self.wrapOutboundOut(.head(head)), promise: nil)
+
+                var buffer = ctx.channel.allocator.buffer(capacity: body.count)
+                buffer.writeBytes(body)
+                ctx.write(self.wrapOutboundOut(.body(.byteBuffer(buffer))), promise: nil)
+
+                ctx.writeAndFlush(self.wrapOutboundOut(.end(nil)), promise: nil)
+            }
+
+        case .stream(let stream):
             eventLoop.execute {
                 var head = HTTPResponseHead(
                     version: version,
@@ -447,28 +480,6 @@ private final class HTTPHandler: ChannelInboundHandler, @unchecked Sendable {
             }
 
             eventLoop.execute {
-                ctx.writeAndFlush(self.wrapOutboundOut(.end(nil)), promise: nil)
-            }
-
-        default:
-            let bodyData = response.bodyData
-            eventLoop.execute {
-                var head = HTTPResponseHead(
-                    version: version,
-                    status: HTTPResponseStatus(statusCode: statusCode)
-                )
-                for (name, value) in headers {
-                    head.headers.add(name: name, value: value)
-                }
-
-                ctx.write(self.wrapOutboundOut(.head(head)), promise: nil)
-
-                if let body = bodyData {
-                    var buffer = ctx.channel.allocator.buffer(capacity: body.count)
-                    buffer.writeBytes(body)
-                    ctx.write(self.wrapOutboundOut(.body(.byteBuffer(buffer))), promise: nil)
-                }
-
                 ctx.writeAndFlush(self.wrapOutboundOut(.end(nil)), promise: nil)
             }
         }

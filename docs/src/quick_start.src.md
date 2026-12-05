@@ -40,12 +40,12 @@ until standard input closes
 
 %include Examples/hello-server/main.swift hello-server
 
-- `withMethodHandler(_:handler:)` registers one handler per method type. The
-  handler receives the decoded parameters and returns the result.
+- `setHandler(for:_:)` registers one handler per method type. The
+  handler receives the decoded parameters and request context and returns the result.
 - Throwing an `MCPError` sends a JSON-RPC error. A tool failure that the model
   should see is a result with `isError: true` instead; see [server.md](server.md#errors-and-iserror).
 - `start(transport:)` connects the transport and returns. The server handles
-  messages in a background task; `waitUntilCompleted()` waits until that task
+  messages in a background task; `waitUntilFinished()` waits until that task
   ends, and throws when reading standard input failed, so the server exits
   with status 1.
 - The server serves both protocol eras: `initialize` clients and stateless
@@ -98,7 +98,7 @@ The client exits with status 0.
 
 ## In one process
 
-`InMemoryTransport.createConnectedPair()` connects a client and a server in the
+`InMemoryTransport.makePair()` connects a client and a server in the
 same process, without pipes. Tests use it; see [testing.md](testing.md).
 `makeGreetServer()` builds the server from above without starting it:
 

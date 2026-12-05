@@ -7,37 +7,45 @@ import Foundation
 import Crypto
 import Synchronization
 
-/// A P-256 key that signs DPoP proofs (ES256).
+/// A P-256 key that signs OAuth proofs and client assertions (ES256).
 ///
 /// `P256.Signing.PrivateKey` conforms, and on Apple platforms so does
 /// `SecureEnclave.P256.Signing.PrivateKey`. Conform another type to sign with
 /// a key held elsewhere, such as a hardware security module.
 ///
-/// The SDK signs once for every MCP request and every token request, and the
-/// request waits for the signature. A key behind a network call delays every
-/// request; prefer one that signs locally, such as one in the Secure Enclave.
-public protocol DPoPSigningKey: Sendable {
-    /// The public key, published in each proof's `jwk` header.
+/// Used by ``OAuthConfiguration/DPoP`` to sign DPoP proofs (RFC 9449 §4, §5, §8) and by
+/// ``OAuthConfiguration/TokenEndpointAuthentication/privateKeyJWT(clientID:privateKey:lifetime:)``
+/// to sign `private_key_jwt` client assertions (RFC 7523 §3).
+///
+/// With DPoP enabled, the SDK signs once for every MCP request and every token
+/// request, and the request waits for the signature. A key behind a network call
+/// delays every request; prefer one that signs locally, such as one in the Secure
+/// Enclave.
+///
+/// - SeeAlso: [RFC 9449 §4](https://www.rfc-editor.org/rfc/rfc9449.html#section-4)
+/// - SeeAlso: [RFC 7523 §3](https://www.rfc-editor.org/rfc/rfc7523.html#section-3)
+public protocol OAuthSigningKey: Sendable {
+    /// The public key, published in each DPoP proof's `jwk` header.
     var publicKey: P256.Signing.PublicKey { get }
 
     /// Returns an ECDSA signature of `data` with SHA-256.
     ///
-    /// - Parameter data: The JWS signing input of a proof.
+    /// - Parameter data: The JWS signing input of a proof or client assertion.
     /// - Returns: The signature.
     /// - Throws: An error of the key, which fails the request.
     func signature(for data: Data) async throws -> P256.Signing.ECDSASignature
 }
 
-extension P256.Signing.PrivateKey: DPoPSigningKey {}
+extension P256.Signing.PrivateKey: OAuthSigningKey {}
 
 #if canImport(CryptoKit)
     import CryptoKit
 
-    extension SecureEnclave.P256.Signing.PrivateKey: DPoPSigningKey {}
+    extension SecureEnclave.P256.Signing.PrivateKey: OAuthSigningKey {}
 #endif
 
 extension OAuthConfiguration {
-    /// Sender-constrained access tokens with DPoP (RFC 9449, SEP-1932).
+    /// Sender-constrained access tokens with DPoP (RFC 9449 §4, §5, §8; SEP-1932).
     ///
     /// With DPoP set, ``OAuthAuthorizer`` signs a proof with the key for
     /// every token request and every MCP request. The authorization server
@@ -48,23 +56,33 @@ extension OAuthConfiguration {
     /// Only ES256 is supported. Tokens are bound to the key: a token in
     /// ``OAuthTokenStorage`` bound to another key is discarded, so persist the key
     /// together with the tokens.
+    ///
+    /// - SeeAlso: [RFC 9449 §4](https://www.rfc-editor.org/rfc/rfc9449.html#section-4)
+    /// - SeeAlso: [RFC 9449 §5](https://www.rfc-editor.org/rfc/rfc9449.html#section-5)
+    /// - SeeAlso: [RFC 9449 §8](https://www.rfc-editor.org/rfc/rfc9449.html#section-8)
     public struct DPoP: Sendable {
-        let key: any DPoPSigningKey
+        let key: any OAuthSigningKey
 
         /// Creates a DPoP configuration that signs with `key`.
         ///
         /// - Parameter key: The signing key, for example a
         ///   `SecureEnclave.P256.Signing.PrivateKey`.
-        public init(key: some DPoPSigningKey) {
+        public init(key: some OAuthSigningKey) {
             self.key = key
         }
 
         /// Creates a DPoP configuration that signs with a software key.
         ///
-        /// - Parameter privateKey: The signing key. Defaults to a new key,
-        ///   which lives as long as the configuration.
-        public init(privateKey: P256.Signing.PrivateKey = P256.Signing.PrivateKey()) {
+        /// - Parameter privateKey: The signing key.
+        public init(privateKey: P256.Signing.PrivateKey) {
             self.key = privateKey
+        }
+
+        /// Returns a DPoP configuration with a new software key that lives as long as the configuration.
+        ///
+        /// - Returns: An ``OAuthConfiguration/DPoP`` configuration backed by a freshly generated P-256 private key.
+        public static func ephemeral() -> DPoP {
+            DPoP(privateKey: P256.Signing.PrivateKey())
         }
 
         /// The RFC 7638 JWK thumbprint of the public key (the `jkt` that
@@ -88,7 +106,7 @@ final class DPoPProofSigner: Sendable {
     static let algorithm = "ES256"
     static let proofType = "dpop+jwt"
 
-    private let key: any DPoPSigningKey
+    private let key: any OAuthSigningKey
     private let jwk: [String: String]
     let thumbprint: String
 
@@ -175,7 +193,7 @@ final class DPoPProofSigner: Sendable {
     /// (RFC 9449 §4.2).
     static func targetURI(_ url: URL) throws -> String {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            throw OAuthAuthorizationError.invalidResourceURI("no DPoP target URI")
+            throw OAuthAuthorizationError.makeInvalidResourceURI("no DPoP target URI")
         }
         components.user = nil
         components.password = nil
@@ -184,7 +202,7 @@ final class DPoPProofSigner: Sendable {
         components.scheme = components.scheme?.lowercased()
         components.host = components.host?.lowercased()
         guard let target = components.url?.absoluteString else {
-            throw OAuthAuthorizationError.invalidResourceURI("no DPoP target URI")
+            throw OAuthAuthorizationError.makeInvalidResourceURI("no DPoP target URI")
         }
         return target
     }

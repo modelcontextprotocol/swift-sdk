@@ -4,7 +4,8 @@ import Foundation
 /// through the client, enabling sophisticated agentic behaviors while maintaining
 /// security and privacy.
 ///
-/// - SeeAlso: https://modelcontextprotocol.io/docs/concepts/sampling#how-sampling-works
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/sampling
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/deprecated
 ///
 /// > Important: Sampling is deprecated by the specification (SEP-2577) and can be removed in the
 ///   first revision released on or after 2027-07-28. It works on every revision that has it. To
@@ -12,48 +13,63 @@ import Foundation
 public enum Sampling {
     /// A message in the conversation history.
     public struct Message: Hashable, Sendable {
+        /// The message role.
+        public typealias Role = MCP.Role
+
         /// The message role
-        ///
-        /// Frozen: no case is added in 1.x (every revision has `user` and `assistant` only).
-        public enum Role: String, Hashable, Codable, Sendable {
-            /// A user message
-            case user
-            /// An assistant message
-            case assistant
+        public var role: Role
+        /// The message content
+        public var content: Content
+        /// Optional metadata
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
         }
 
-        /// The message role
-        public let role: Role
-        /// The message content
-        public let content: Content
-        /// Optional metadata
-        public var _meta: Metadata?
-
-        /// Creates a message with the specified role and content
+        /// Creates a message with the specified role and content.
+        ///
+        /// - Parameters:
+        ///   - role: The message role.
+        ///   - content: The message content.
+        ///   - meta: Optional metadata for the message.
         @available(
             *, deprecated, message: "Use static factory methods .user(_:) or .assistant(_:) instead"
         )
-        public init(role: Role, content: Content, _meta: Metadata? = nil) {
+        public init(role: Role, content: Content, meta: Metadata? = nil) {
             self.role = role
             self.content = content
-            self._meta = _meta
+            self.meta = meta
         }
 
         /// Private initializer for convenience methods to avoid deprecation warnings
-        private init(_role role: Role, _content content: Content, _meta: Metadata? = nil) {
+        private init(_role role: Role, _content content: Content, meta: Metadata? = nil) {
             self.role = role
             self.content = content
-            self._meta = _meta
+            self.meta = meta
         }
 
-        /// Creates a user message with the specified content
-        public static func user(_ content: Content, _meta: Metadata? = nil) -> Message {
-            return Message(_role: .user, _content: content, _meta: _meta)
+        /// Creates a user message with the specified content.
+        ///
+        /// - Parameters:
+        ///   - content: The message content.
+        ///   - meta: Optional metadata for the message.
+        /// - Returns: A message with ``MCP/Role/user`` role.
+        public static func user(_ content: Content, meta: Metadata? = nil) -> Message {
+            return Message(_role: .user, _content: content, meta: meta)
         }
 
-        /// Creates an assistant message with the specified content
-        public static func assistant(_ content: Content, _meta: Metadata? = nil) -> Message {
-            return Message(_role: .assistant, _content: content, _meta: _meta)
+        /// Creates an assistant message with the specified content.
+        ///
+        /// - Parameters:
+        ///   - content: The message content.
+        ///   - meta: Optional metadata for the message.
+        /// - Returns: A message with ``MCP/Role/assistant`` role.
+        public static func assistant(_ content: Content, meta: Metadata? = nil) -> Message {
+            return Message(_role: .assistant, _content: content, meta: meta)
         }
 
         /// Content types for sampling messages
@@ -107,14 +123,14 @@ public enum Sampling {
                 }
             }
 
-            /// Returns true if this is a single content block
+            /// Whether this value holds a single content block.
             public var isSingle: Bool {
                 if case .single = self { return true }
                 return false
             }
 
-            /// Returns content as an array of blocks
-            public var asArray: [ContentBlock] {
+            /// The content blocks as an array.
+            public var blocks: [ContentBlock] {
                 switch self {
                 case .single(let block):
                     return [block]
@@ -123,12 +139,24 @@ public enum Sampling {
                 }
             }
 
-            /// Creates content from a text string (convenience)
+            /// Renamed to ``blocks``.
+            @available(*, unavailable, renamed: "blocks")
+            public var asArray: [ContentBlock] { fatalError() }
+
+            /// Creates content from a text string.
+            ///
+            /// - Parameter text: The text content.
+            /// - Returns: A single-block text ``Sampling/Message/Content``.
             public static func text(_ text: String) -> Content {
                 .single(.text(text))
             }
 
             /// Creates content from an image's bytes, sent base64-encoded.
+            ///
+            /// - Parameters:
+            ///   - data: The raw image bytes.
+            ///   - mimeType: The image's MIME type (for example `image/png`).
+            /// - Returns: A single-block image ``Sampling/Message/Content``.
             public static func image(_ data: Data, mimeType: String) -> Content {
                 .single(.image(data, mimeType: mimeType))
             }
@@ -140,6 +168,11 @@ public enum Sampling {
             }
 
             /// Creates content from audio bytes, sent base64-encoded.
+            ///
+            /// - Parameters:
+            ///   - data: The raw audio bytes.
+            ///   - mimeType: The audio's MIME type (for example `audio/wav`).
+            /// - Returns: A single-block audio ``Sampling/Message/Content``.
             public static func audio(_ data: Data, mimeType: String) -> Content {
                 .single(.audio(data, mimeType: mimeType))
             }
@@ -157,24 +190,32 @@ public enum Sampling {
         /// Model hints for selection
         public struct Hint: Hashable, Codable, Sendable {
             /// Suggested model name/family
-            public let name: String?
+            public var name: String?
 
             /// Creates a model hint.
+            ///
+            /// - Parameter name: The suggested model name or family.
             public init(name: String? = nil) {
                 self.name = name
             }
         }
 
         /// Array of model name suggestions that clients can use to select an appropriate model
-        public let hints: [Hint]?
+        public var hints: [Hint]?
         /// Importance of minimizing costs (0-1 normalized)
-        public let costPriority: UnitInterval?
+        public var costPriority: UnitInterval?
         /// Importance of low latency response (0-1 normalized)
-        public let speedPriority: UnitInterval?
+        public var speedPriority: UnitInterval?
         /// Importance of advanced model capabilities (0-1 normalized)
-        public let intelligencePriority: UnitInterval?
+        public var intelligencePriority: UnitInterval?
 
         /// Creates model preferences.
+        ///
+        /// - Parameters:
+        ///   - hints: Model name suggestions the client can use to choose a model.
+        ///   - costPriority: The importance of minimizing cost, normalized to `0...1`.
+        ///   - speedPriority: The importance of low latency, normalized to `0...1`.
+        ///   - intelligencePriority: The importance of model capability, normalized to `0...1`.
         public init(
             hints: [Hint]? = nil,
             costPriority: UnitInterval? = nil,
@@ -198,10 +239,10 @@ public enum Sampling {
     public enum ContextInclusion: String, Hashable, Codable, Sendable, Comparable {
         /// No additional context
         case none
-        /// Include context from the requesting server
+        /// Context from the requesting server.
         @available(*, deprecated, message: "Deprecated by the specification (SEP-2596): omit includeContext, or use .none")
         case thisServer
-        /// Include context from all connected MCP servers
+        /// Context from all connected MCP servers.
         @available(*, deprecated, message: "Deprecated by the specification (SEP-2596): omit includeContext, or use .none")
         case allServers
 
@@ -228,97 +269,113 @@ public enum Sampling {
     /// The spec defines this as an open string — any provider-specific value is valid.
     /// The well-known values are exposed as static constants.
     public struct StopReason: RawRepresentable, Hashable, Codable, Sendable,
-        ExpressibleByStringLiteral
+        CustomStringConvertible, ExpressibleByStringLiteral
     {
         public let rawValue: String
         public init(rawValue: String) { self.rawValue = rawValue }
         public init(stringLiteral value: String) { self.rawValue = value }
+        public var description: String { rawValue }
 
         /// Natural end of turn
-        public static let endTurn = StopReason(rawValue: "endTurn")
+        public static let endTurn: StopReason = "endTurn"
         /// Hit a stop sequence
-        public static let stopSequence = StopReason(rawValue: "stopSequence")
+        public static let stopSequence: StopReason = "stopSequence"
         /// Reached maximum tokens
-        public static let maxTokens = StopReason(rawValue: "maxTokens")
+        public static let maxTokens: StopReason = "maxTokens"
         /// Model wants to use a tool
-        public static let toolUse = StopReason(rawValue: "toolUse")
+        public static let toolUse: StopReason = "toolUse"
     }
 
     /// Content representing a tool use request from the model
     public struct ToolUseContent: Hashable, Codable, Sendable {
         /// Unique identifier for this tool use
-        public let id: String
+        public var id: String
         /// Name of the tool being invoked
-        public let name: String
+        public var name: String
         /// Input parameters for the tool
-        public let input: [String: Value]
+        public var input: [String: Value]
         /// Optional metadata
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
 
         /// Creates tool use content.
-        public init(id: String, name: String, input: [String: Value], _meta: Metadata? = nil) {
+        ///
+        /// - Parameters:
+        ///   - id: The unique identifier for this tool use.
+        ///   - name: The name of the tool being invoked.
+        ///   - input: The input arguments for the tool.
+        ///   - meta: Optional metadata for this content block.
+        public init(id: String, name: String, input: [String: Value], meta: Metadata? = nil) {
             self.id = id
             self.name = name
             self.input = input
-            self._meta = _meta
+            self.meta = meta
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case id, name, input
+            case meta = "_meta"
         }
     }
 
     /// Content representing the result of a tool execution
     public struct ToolResultContent: Hashable, Codable, Sendable {
         /// ID of the tool use this result corresponds to
-        public let toolUseId: String
+        public var toolUseID: String
+
+        /// Renamed to ``toolUseID``.
+        @available(*, unavailable, renamed: "toolUseID")
+        public var toolUseId: String { fatalError() }
+
         /// Content blocks from tool execution
-        public let content: [ContentBlock]
+        public var content: [ContentBlock]
         /// Structured data from tool execution
-        public let structuredContent: [String: Value]?
+        public var structuredContent: [String: Value]?
         /// Whether the tool execution resulted in an error
-        public let isError: Bool?
+        public var isError: Bool
         /// Optional metadata
-        public var _meta: Metadata?
+        public var meta: Metadata?
 
-        /// Individual content blocks in tool results.
-        ///
-        /// No other case is added in 1.x: a kind from a later revision is ``unknown(type:_:)``.
-        ///
-        /// Binary `image` and `audio` blocks decode `data` as standard RFC 4648 §4 base64
-        /// (accepting ASCII whitespace and omitted trailing `=` padding). Per the MCP
-        /// specification, non-standard URL-safe base64 (`-`, `_`), invalid base64, or an embedded
-        /// ``Resource/Content`` with both or neither of `text` and `blob` throws
-        /// `DecodingError.dataCorrupted` and fails decoding of the containing result.
-        public enum ContentBlock: Hashable, Sendable {
-            /// Text content
-            case text(String)
-            /// Image content: the image's bytes, sent base64-encoded in `data`, and its MIME type.
-            case image(_ data: Data, mimeType: String)
-            /// Audio content: the audio's bytes, sent base64-encoded in `data`, and its MIME type.
-            case audio(_ data: Data, mimeType: String)
-            /// Embedded resource content
-            case resource(resource: Resource.Content, annotations: Resource.Annotations?, _meta: Metadata?)
-            /// Resource link
-            case resourceLink(uri: String, name: String, title: String?, description: String?, mimeType: String?, annotations: Resource.Annotations?)
-            /// A block of a type the SDK does not know, from a later revision: its
-            /// `type` and the whole block as received.
-            /// It encodes back to the same JSON value, except that a number is read
-            /// as an `Int` or a `Double`, so one outside their range or precision is
-            /// rounded. The bytes can differ: key order, whitespace, string escapes
-            /// and number formatting may change.
-            case unknown(type: String, Value)
-
-            /// Replaced by ``image(_:mimeType:)``.
-            @available(*, unavailable, message: "Pass Data directly with .image(_:mimeType:) instead")
-            public static func image(data: String, mimeType: String) -> Self {
-                fatalError()
-            }
-
-            /// Replaced by ``audio(_:mimeType:)``.
-            @available(*, unavailable, message: "Pass Data directly with .audio(_:mimeType:) instead")
-            public static func audio(data: String, mimeType: String) -> Self {
-                fatalError()
-            }
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
         }
 
+        /// Individual content blocks in tool results.
+        public typealias ContentBlock = MCP.ContentBlock
+
         /// Creates tool result content.
+        ///
+        /// - Parameters:
+        ///   - toolUseID: The identifier of the tool use this result corresponds to.
+        ///   - content: The content blocks produced by executing the tool.
+        ///   - structuredContent: Optional structured data produced by executing the tool.
+        ///   - isError: Whether the tool execution resulted in an error; defaults to `false`.
+        ///   - meta: Optional metadata for this content block.
+        public init(
+            toolUseID: String,
+            content: [ContentBlock],
+            structuredContent: [String: Value]? = nil,
+            isError: Bool = false,
+            meta: Metadata? = nil
+        ) {
+            self.toolUseID = toolUseID
+            self.content = content
+            self.structuredContent = structuredContent
+            self.isError = isError
+            self.meta = meta
+        }
+
+        /// Replaced by ``init(toolUseID:content:structuredContent:isError:meta:)``.
+        @available(*, unavailable, message: "Use init(toolUseID:content:structuredContent:isError:meta:); isError is now Bool")
         public init(
             toolUseId: String,
             content: [ContentBlock],
@@ -326,11 +383,31 @@ public enum Sampling {
             isError: Bool? = nil,
             _meta: Metadata? = nil
         ) {
-            self.toolUseId = toolUseId
-            self.content = content
-            self.structuredContent = structuredContent
-            self.isError = isError
-            self._meta = _meta
+            fatalError()
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case toolUseID = "toolUseId"
+            case content, structuredContent, isError
+            case meta = "_meta"
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            toolUseID = try container.decode(String.self, forKey: .toolUseID)
+            content = try container.decode([ContentBlock].self, forKey: .content)
+            structuredContent = try container.decodeIfPresent([String: Value].self, forKey: .structuredContent)
+            isError = try container.decodeFlag(forKey: .isError)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(toolUseID, forKey: .toolUseID)
+            try container.encode(content, forKey: .content)
+            try container.encodeIfPresent(structuredContent, forKey: .structuredContent)
+            try container.encodeFlag(isError, forKey: .isError)
+            try container.encodeIfPresent(meta, forKey: .meta)
         }
     }
 }
@@ -339,29 +416,32 @@ public enum Sampling {
 
 extension Sampling.Message: Codable {
     private enum CodingKeys: String, CodingKey {
-        case role, content, _meta
+        case role, content
+        case meta = "_meta"
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         role = try container.decode(Role.self, forKey: .role)
         content = try container.decode(Content.self, forKey: .content)
-        _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+        meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(role, forKey: .role)
         try container.encode(content, forKey: .content)
-        try container.encodeIfPresent(_meta, forKey: ._meta)
+        try container.encodeIfPresent(meta, forKey: .meta)
     }
 }
 
 extension Sampling.Message.Content.ContentBlock: Codable {
     private enum CodingKeys: String, CodingKey {
         case type, text, data, mimeType
-        case id, name, input, _meta
-        case toolUseId, content, structuredContent, isError
+        case id, name, input
+        case toolUseID = "toolUseId"
+        case content, structuredContent, isError
+        case meta = "_meta"
     }
 
     public init(from decoder: Decoder) throws {
@@ -384,20 +464,20 @@ extension Sampling.Message.Content.ContentBlock: Codable {
             let id = try container.decode(String.self, forKey: .id)
             let name = try container.decode(String.self, forKey: .name)
             let input = try container.decode([String: Value].self, forKey: .input)
-            let _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-            self = .toolUse(Sampling.ToolUseContent(id: id, name: name, input: input, _meta: _meta))
+            let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
+            self = .toolUse(Sampling.ToolUseContent(id: id, name: name, input: input, meta: meta))
         case "tool_result":
-            let toolUseId = try container.decode(String.self, forKey: .toolUseId)
+            let toolUseID = try container.decode(String.self, forKey: .toolUseID)
             let content = try container.decode([Sampling.ToolResultContent.ContentBlock].self, forKey: .content)
             let structuredContent = try container.decodeIfPresent([String: Value].self, forKey: .structuredContent)
-            let isError = try container.decodeIfPresent(Bool.self, forKey: .isError)
-            let _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            let isError = try container.decodeFlag(forKey: .isError)
+            let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             self = .toolResult(Sampling.ToolResultContent(
-                toolUseId: toolUseId,
+                toolUseID: toolUseID,
                 content: content,
                 structuredContent: structuredContent,
                 isError: isError,
-                _meta: _meta))
+                meta: meta))
         default:
             self = .unknown(type: type, try UnknownBlock.decode(from: decoder))
         }
@@ -427,14 +507,14 @@ extension Sampling.Message.Content.ContentBlock: Codable {
             try container.encode(toolUse.id, forKey: .id)
             try container.encode(toolUse.name, forKey: .name)
             try container.encode(toolUse.input, forKey: .input)
-            try container.encodeIfPresent(toolUse._meta, forKey: ._meta)
+            try container.encodeIfPresent(toolUse.meta, forKey: .meta)
         case .toolResult(let toolResult):
             try container.encode("tool_result", forKey: .type)
-            try container.encode(toolResult.toolUseId, forKey: .toolUseId)
+            try container.encode(toolResult.toolUseID, forKey: .toolUseID)
             try container.encode(toolResult.content, forKey: .content)
             try container.encodeIfPresent(toolResult.structuredContent, forKey: .structuredContent)
-            try container.encodeIfPresent(toolResult.isError, forKey: .isError)
-            try container.encodeIfPresent(toolResult._meta, forKey: ._meta)
+            try container.encodeFlag(toolResult.isError, forKey: .isError)
+            try container.encodeIfPresent(toolResult.meta, forKey: .meta)
         case .unknown:
             return
         }
@@ -486,90 +566,11 @@ extension Sampling.Message.Content: ExpressibleByStringInterpolation {
     }
 }
 
-extension Sampling.ToolResultContent.ContentBlock: Codable {
-    private enum CodingKeys: String, CodingKey {
-        case type, text, data, mimeType, resource, annotations, _meta
-        case uri, name, title, description
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        let type = try container.decode(String.self, forKey: .type)
-
-        switch type {
-        case "text":
-            let text = try container.decode(String.self, forKey: .text)
-            self = .text(text)
-        case "image":
-            let data = try container.decodeBase64(forKey: .data)
-            let mimeType = try container.decode(String.self, forKey: .mimeType)
-            self = .image(data, mimeType: mimeType)
-        case "audio":
-            let data = try container.decodeBase64(forKey: .data)
-            let mimeType = try container.decode(String.self, forKey: .mimeType)
-            self = .audio(data, mimeType: mimeType)
-        case "resource":
-            let resourceContent = try container.decode(Resource.Content.self, forKey: .resource)
-            let annotations = try container.decodeIfPresent(Resource.Annotations.self, forKey: .annotations)
-            let _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-            self = .resource(resource: resourceContent, annotations: annotations, _meta: _meta)
-        case "resource_link":
-            let uri = try container.decode(String.self, forKey: .uri)
-            let name = try container.decode(String.self, forKey: .name)
-            let title = try container.decodeIfPresent(String.self, forKey: .title)
-            let description = try container.decodeIfPresent(String.self, forKey: .description)
-            let mimeType = try container.decodeIfPresent(String.self, forKey: .mimeType)
-            let annotations = try container.decodeIfPresent(Resource.Annotations.self, forKey: .annotations)
-            self = .resourceLink(
-                uri: uri, name: name, title: title, description: description,
-                mimeType: mimeType, annotations: annotations)
-        default:
-            self = .unknown(type: type, try UnknownBlock.decode(from: decoder))
-        }
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        if case .unknown(let type, let block) = self {
-            try UnknownBlock.encode(block, kind: type, to: encoder)
-            return
-        }
-        var container = encoder.container(keyedBy: CodingKeys.self)
-
-        switch self {
-        case .text(let text):
-            try container.encode("text", forKey: .type)
-            try container.encode(text, forKey: .text)
-        case .image(let data, let mimeType):
-            try container.encode("image", forKey: .type)
-            try container.encodeBase64(data, forKey: .data)
-            try container.encode(mimeType, forKey: .mimeType)
-        case .audio(let data, let mimeType):
-            try container.encode("audio", forKey: .type)
-            try container.encodeBase64(data, forKey: .data)
-            try container.encode(mimeType, forKey: .mimeType)
-        case .resource(let resourceContent, let annotations, let _meta):
-            try container.encode("resource", forKey: .type)
-            try container.encode(resourceContent, forKey: .resource)
-            try container.encodeIfPresent(annotations, forKey: .annotations)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
-        case .resourceLink(let uri, let name, let title, let description, let mimeType, let annotations):
-            try container.encode("resource_link", forKey: .type)
-            try container.encode(uri, forKey: .uri)
-            try container.encode(name, forKey: .name)
-            try container.encodeIfPresent(title, forKey: .title)
-            try container.encodeIfPresent(description, forKey: .description)
-            try container.encodeIfPresent(mimeType, forKey: .mimeType)
-            try container.encodeIfPresent(annotations, forKey: .annotations)
-        case .unknown:
-            return
-        }
-    }
-}
-
 // MARK: -
 
 /// To request sampling from a client, servers send a `sampling/createMessage` request.
-/// - SeeAlso: https://modelcontextprotocol.io/docs/concepts/sampling#how-sampling-works
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/sampling
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/deprecated
 ///
 /// > Important: Sampling is deprecated by the specification (SEP-2577) and can be removed in the
 ///   first revision released on or after 2027-07-28. It works on every revision that has it. To
@@ -583,46 +584,62 @@ public enum CreateSamplingMessage: Method {
         ///
         /// New modes can appear in a later revision, so a `switch` needs a `default`. A mode
         /// the SDK does not know decodes as itself.
-        public struct Mode: RawRepresentable, Hashable, Codable, Sendable, CustomStringConvertible {
+        public struct Mode: RawRepresentable, Hashable, Codable, Sendable,
+            CustomStringConvertible, ExpressibleByStringLiteral
+        {
             public let rawValue: String
 
             public init(rawValue: String) {
                 self.rawValue = rawValue
             }
 
+            /// Creates a tool choice mode from a string literal.
+            public init(stringLiteral value: String) {
+                self.rawValue = value
+            }
+
             public var description: String { rawValue }
 
-            /// Automatically decide whether to use tools
-            public static let auto = Mode(rawValue: "auto")
-            /// Require using at least one tool
-            public static let required = Mode(rawValue: "required")
-            /// Do not use any tools
-            public static let none = Mode(rawValue: "none")
+            /// Lets the model decide whether to use tools.
+            public static let auto: Mode = "auto"
+            /// Requires the model to use at least one tool.
+            public static let required: Mode = "required"
+            /// Prevents the model from using tools.
+            public static let none: Mode = "none"
         }
 
         /// The tool choice mode. If omitted, defaults to `.auto`.
         ///
-        /// The initializers and decoding store `.auto` for an omitted mode,
-        /// so this is never `nil`.
-        public let mode: Mode?
+        /// The initializers and decoding store `.auto` for an omitted mode;
+        /// assigning `nil` omits the field on the wire, which has the same meaning.
+        public var mode: Mode?
 
         /// Creates a tool choice.
         ///
         /// A mode of `.auto` is omitted from the wire, where it is the default.
+        ///
+        /// - Parameter mode: The tool choice mode; defaults to ``Mode/auto``.
         public init(mode: Mode = .auto) {
             self.mode = mode
         }
 
-        /// Creates a tool choice with an optional mode. `nil` is the default
-        /// mode, `auto`.
+        /// Lets the model decide whether to use tools (`mode = .auto`).
+        public static let auto = ToolChoice(mode: .auto)
+
+        /// Requires the model to use at least one tool (`mode = .required`).
+        public static let required = ToolChoice(mode: .required)
+
+        /// Prevents the model from using tools (`mode = .none`).
         ///
-        /// With an optional parameter, `.none` is `nil` and not ``Mode/none``,
-        /// so this initializer is deprecated.
+        /// Named `disabled` rather than `none` so optional `ToolChoice?`
+        /// parameters do not resolve `.none` to `nil`.
+        public static let disabled = ToolChoice(mode: .none)
+
+        /// Removed in 1.0: pass a ``Mode``. With an optional parameter, `.none`
+        /// was `nil` and so `auto`, not ``Mode/none``.
         @_disfavoredOverload
-        @available(*, deprecated, message: "Pass a Mode; nil is .auto")
-        public init(mode: Mode?) {
-            self.mode = mode ?? .auto
-        }
+        @available(*, unavailable, message: "Pass a Mode (.auto, .required or .none); nil was .auto")
+        public init(mode: Mode?) { fatalError() }
 
         private enum CodingKeys: String, CodingKey {
             case mode
@@ -644,29 +661,50 @@ public enum CreateSamplingMessage: Method {
     /// The parameters of `sampling/createMessage`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The conversation history to send to the LLM
-        public let messages: [Sampling.Message]
+        public var messages: [Sampling.Message]
         /// Model selection preferences
-        public let modelPreferences: Sampling.ModelPreferences?
+        public var modelPreferences: Sampling.ModelPreferences?
         /// Optional system prompt
-        public let systemPrompt: String?
+        public var systemPrompt: String?
         /// What MCP context to include
-        public let includeContext: Sampling.ContextInclusion?
+        public var includeContext: Sampling.ContextInclusion?
         /// Controls randomness (0.0 to 1.0)
-        public let temperature: Double?
+        public var temperature: Double?
         /// Maximum tokens to generate
-        public let maxTokens: Int
+        public var maxTokens: Int
         /// Array of sequences that stop generation
-        public let stopSequences: [String]?
+        public var stopSequences: [String]?
         /// Optional request metadata
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
+
         /// Tools available for the model to use
-        public let tools: [Tool]?
+        public var tools: [Tool]?
         /// Tool choice configuration
-        public let toolChoice: ToolChoice?
+        public var toolChoice: ToolChoice?
         /// Provider-specific metadata to pass to the LLM
-        public let metadata: [String: Value]?
+        public var metadata: [String: Value]?
 
         /// Creates `sampling/createMessage` parameters.
+        ///
+        /// - Parameters:
+        ///   - messages: The conversation history to send to the model.
+        ///   - modelPreferences: Optional model selection preferences.
+        ///   - systemPrompt: An optional system prompt.
+        ///   - includeContext: What MCP server context to include, if any.
+        ///   - temperature: Sampling temperature controlling randomness.
+        ///   - maxTokens: The maximum number of tokens to generate.
+        ///   - stopSequences: Sequences that stop generation when encountered.
+        ///   - meta: Optional request metadata.
+        ///   - tools: Tools made available for the model to call.
+        ///   - toolChoice: Controls how the model chooses among `tools`.
+        ///   - metadata: Provider-specific metadata to pass to the model.
         public init(
             messages: [Sampling.Message],
             modelPreferences: Sampling.ModelPreferences? = nil,
@@ -675,7 +713,7 @@ public enum CreateSamplingMessage: Method {
             temperature: Double? = nil,
             maxTokens: Int,
             stopSequences: [String]? = nil,
-            _meta: Metadata? = nil,
+            meta: Metadata? = nil,
             tools: [Tool]? = nil,
             toolChoice: ToolChoice? = nil,
             metadata: [String: Value]? = nil
@@ -687,10 +725,16 @@ public enum CreateSamplingMessage: Method {
             self.temperature = temperature
             self.maxTokens = maxTokens
             self.stopSequences = stopSequences
-            self._meta = _meta
+            self.meta = meta
             self.tools = tools
             self.toolChoice = toolChoice
             self.metadata = metadata
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case messages, modelPreferences, systemPrompt, includeContext, temperature
+            case maxTokens, stopSequences, tools, toolChoice, metadata
+            case meta = "_meta"
         }
     }
 
@@ -701,33 +745,48 @@ public enum CreateSamplingMessage: Method {
     /// the model calls, with ``Sampling/StopReason/toolUse``.
     public struct Result: Hashable, Codable, Sendable {
         /// Name of the model used
-        public let model: String
+        public var model: String
         /// Why sampling stopped
-        public let stopReason: Sampling.StopReason?
+        public var stopReason: Sampling.StopReason?
         /// The role of the completion
-        public let role: Sampling.Message.Role
+        public var role: Sampling.Message.Role
         /// The completion content
-        public let content: Sampling.Message.Content
+        public var content: Sampling.Message.Content
         /// Optional metadata about this result
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
 
         /// Creates a `sampling/createMessage` result.
+        ///
+        /// - Parameters:
+        ///   - model: The name of the model that produced the completion.
+        ///   - stopReason: Why generation stopped, if reported.
+        ///   - role: The role of the completion message.
+        ///   - content: The completion content.
+        ///   - meta: Optional metadata about this result.
         public init(
             model: String,
             stopReason: Sampling.StopReason? = nil,
             role: Sampling.Message.Role,
             content: Sampling.Message.Content,
-            _meta: Metadata? = nil
+            meta: Metadata? = nil
         ) {
             self.model = model
             self.stopReason = stopReason
             self.role = role
             self.content = content
-            self._meta = _meta
+            self.meta = meta
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
-            case model, stopReason, role, content, _meta
+            case model, stopReason, role, content
+            case meta = "_meta"
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -736,7 +795,7 @@ public enum CreateSamplingMessage: Method {
             try container.encodeIfPresent(stopReason, forKey: .stopReason)
             try container.encode(role, forKey: .role)
             try container.encode(content, forKey: .content)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
+            try container.encodeIfPresent(meta, forKey: .meta)
         }
 
         public init(from decoder: Decoder) throws {
@@ -746,7 +805,7 @@ public enum CreateSamplingMessage: Method {
                 Sampling.StopReason.self, forKey: .stopReason)
             role = try container.decode(Sampling.Message.Role.self, forKey: .role)
             content = try container.decode(Sampling.Message.Content.self, forKey: .content)
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
         }
     }
 }
@@ -778,7 +837,7 @@ extension CreateSamplingMessage.Parameters {
             temperature: temperature,
             maxTokens: maxTokens,
             stopSequences: stopSequences,
-            _meta: _meta,
+            meta: meta,
             tools: tools,
             toolChoice: toolChoice,
             metadata: metadata
@@ -801,14 +860,14 @@ extension CreateSamplingMessage.Parameters {
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/sampling#message-roles
     func toolMessageProblem() -> String? {
         for (index, message) in messages.enumerated() {
-            let blocks = message.content.asArray
+            let blocks = message.content.blocks
             var uses: [String] = []
             var results: [String] = []
             var others = 0
             for block in blocks {
                 switch block {
                 case .toolUse(let use): uses.append(use.id)
-                case .toolResult(let result): results.append(result.toolUseId)
+                case .toolResult(let result): results.append(result.toolUseID)
                 case .unknown: break
                 default: others += 1
                 }
@@ -833,8 +892,8 @@ extension CreateSamplingMessage.Parameters {
                 return "messages[\(index)] has tool uses, and no message with their results follows it"
             }
             let next = messages[index + 1]
-            let answers = Set(next.content.asArray.compactMap { block -> String? in
-                if case .toolResult(let result) = block { return result.toolUseId }
+            let answers = Set(next.content.blocks.compactMap { block -> String? in
+                if case .toolResult(let result) = block { return result.toolUseID }
                 return nil
             })
             if next.role != .user || answers.isEmpty {
@@ -848,7 +907,7 @@ extension CreateSamplingMessage.Parameters {
     }
 
     private static func toolUseIDs(in message: Sampling.Message) -> Set<String> {
-        Set(message.content.asArray.compactMap { block -> String? in
+        Set(message.content.blocks.compactMap { block -> String? in
             if case .toolUse(let use) = block { return use.id }
             return nil
         })

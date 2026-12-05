@@ -3,14 +3,14 @@ import Foundation
 import Crypto
 
 /// Pure PKCE (RFC 7636) helpers required by the authorization_code flow.
-public enum PKCE {
+enum OAuthPKCE {
 
     /// Generates a cryptographically random PKCE code verifier.
     ///
     /// - Parameter length: Number of characters in the verifier. Defaults to 64.
     ///   RFC 7636 requires 43–128 characters.
     /// - Returns: A URL-safe random string suitable for use as a PKCE code verifier.
-    public static func makeVerifier(length: Int = 64) -> String {
+    static func makeVerifier(length: Int = 64) -> String {
         let charset = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
         // 66 characters; 256 % 66 == 58, so the largest usable byte is 66*3 - 1 = 197.
         // Bytes 0...197 map uniformly to 0..<66; bytes >= 198 are rejected.
@@ -33,7 +33,7 @@ public enum PKCE {
     /// - Returns: The base64url-encoded SHA-256 hash of the verifier.
     /// - Throws: Nothing. SHA-256 comes from swift-crypto on every platform;
     ///   the function keeps `throws` for source compatibility.
-    public static func makeChallenge(from verifier: String) throws -> String {
+    static func makeChallenge(from verifier: String) throws -> String {
         let hash = SHA256.hash(data: Data(verifier.utf8))
         return Data(hash).base64URLEncodedString()
     }
@@ -43,7 +43,7 @@ public enum PKCE {
     /// - Parameter metadata: Authorization server metadata to inspect.
     /// - Throws: ``OAuthAuthorizationError/pkceCodeChallengeMethodsMissing`` if
     ///   `code_challenge_methods_supported` is absent or empty, or
-    ///   ``OAuthAuthorizationError/pkceS256NotSupported(advertisedMethods:)`` if S256 is not listed.
+    ///   ``OAuthAuthorizationError/pkceS256NotSupported`` if S256 is not listed.
     static func checkSupport(in metadata: OAuthAuthorizationServerMetadata) throws {
         guard let methods = metadata.codeChallengeMethodsSupported, !methods.isEmpty else {
             throw OAuthAuthorizationError.pkceCodeChallengeMethodsMissing
@@ -52,7 +52,11 @@ public enum PKCE {
             $0.caseInsensitiveCompare(OAuthCodeChallengeMethod.s256) == .orderedSame
         }
         guard supportsS256 else {
-            throw OAuthAuthorizationError.pkceS256NotSupported(advertisedMethods: methods)
+            throw OAuthAuthorizationError.makePKCES256NotSupported(advertisedMethods: methods)
         }
     }
 }
+
+/// Removed in 1.0: OAuthAuthorizer generates PKCE values itself.
+@available(*, unavailable, message: "OAuthAuthorizer generates PKCE values itself; PKCE is no longer public")
+public enum PKCE {}

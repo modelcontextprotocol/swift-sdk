@@ -4,11 +4,11 @@ import MCP
 
 /// Starts a slow tool call, cancels it, and reports what each side saw.
 func cancelSlowCall(protocolMode: Client.ProtocolMode = .handshake) async throws -> (client: String, server: String) {
-    let server = Server(name: "example", version: "1.0.0", capabilities: .init(tools: .init()))
+    let server = Server(info: .init(name: "example", version: "1.0.0"), capabilities: .init(tools: .init()))
     let (started, didStart) = AsyncStream<Void>.makeStream()
     let (outcomes, outcome) = AsyncStream<String>.makeStream()
     // snippet: cancellation-server
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, _ in
         didStart.yield()
         do {
             try await Task.sleep(for: .seconds(30))  // throws when the request is cancelled
@@ -20,8 +20,8 @@ func cancelSlowCall(protocolMode: Client.ProtocolMode = .handshake) async throws
     }
     // endsnippet
     let client = Client(
-        name: "example-client", version: "1.0.0", configuration: .init(protocolMode: protocolMode))
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        info: .init(name: "example-client", version: "1.0.0"), configuration: .init(protocolMode: protocolMode))
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     try await client.connect(transport: clientTransport)
 
@@ -31,7 +31,7 @@ func cancelSlowCall(protocolMode: Client.ProtocolMode = .handshake) async throws
     for await _ in started { break }
     var clientResult = "completed"
     // snippet: cancellation-cancel
-    try await client.cancelRequest(call.requestID, reason: "User cancelled")
+    try await client.cancelRequest(call.id, reason: "User cancelled")
     do {
         _ = try await call.value
     } catch is CancellationError {
@@ -57,32 +57,28 @@ func pingServer(_ client: Client) async throws {
 
 /// A tool that reports progress, and a client that prints it. Returns the reports.
 func reportProgress() async throws -> [String] {
-    let server = Server(name: "example", version: "1.0.0", capabilities: .init(tools: .init()))
+    let server = Server(info: .init(name: "example", version: "1.0.0"), capabilities: .init(tools: .init()))
     // snippet: progress-server
-    await server.withMethodHandler(CallTool.self) { params in
-        if let token = params._meta?.progressToken {
-            for step in 1...3 {
-                try await server.notify(
-                    ProgressNotification.message(
-                        .init(progressToken: token, progress: Double(step), total: 3, message: "step \(step)")))
-            }
+    await server.setHandler(for: CallTool.self) { _, context in
+        for step in 1...3 {
+            try await context.reportProgress(Double(step), total: 3, message: "step \(step)")
         }
         return .init(content: [])
     }
     // endsnippet
-    let client = Client(name: "example-client", version: "1.0.0")
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let client = Client(info: .init(name: "example-client", version: "1.0.0"))
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     try await client.connect(transport: clientTransport)
 
     let (reports, report) = AsyncStream<String>.makeStream()
     // snippet: progress-client
-    await client.onNotification(ProgressNotification.self) { message in
+    await client.addNotificationHandler(for: ProgressNotification.self) { message in
         let params = message.params
         report.yield("\(params.message ?? "") \(Int(params.progress))/\(Int(params.total ?? 0))")
     }
     _ = try await client.callTool(
-        name: "build", meta: Metadata(progressToken: .unique()))
+        name: "build", meta: Metadata(progressToken: .random))
     // endsnippet
     report.finish()
     var lines: [String] = []
@@ -95,7 +91,7 @@ func reportProgress() async throws -> [String] {
 /// A resource handler that reports a missing URI.
 func registerResourceNotFound(on server: Server) async {
     // snippet: errors-server
-    await server.withMethodHandler(ReadResource.self) { params in
+    await server.setHandler(for: ReadResource.self) { params, _ in
         guard params.uri == "file:///README.md" else {
             throw MCPError.resourceNotFound(uri: params.uri)  // -32602, data.uri
         }
@@ -105,7 +101,7 @@ func registerResourceNotFound(on server: Server) async {
 }
 
 /// Reads a missing resource and classifies the error. Returns the error code, or nil on success.
-func classifyError(_ client: Client) async -> Int? {
+func classifyError(_ client: Client) async -> MCPError.Code? {
     // snippet: errors-client
     do {
         _ = try await client.readResource(uri: "file:///missing")

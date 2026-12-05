@@ -48,13 +48,13 @@ private struct Connection {
         restarting previous: Connection? = nil, configuration: Client.Configuration = .handshake
     ) async throws -> Connection {
         let log = previous?.log ?? CapturingLogHandler()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair(
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair(
             logger: Logger(label: "test") { _ in log })
-        let server = previous?.server ?? Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = previous?.server ?? Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         let connection = Connection(
             server: server,
             client: Client(
-                name: "c", version: "1",
+                info: .init(name: "c", version: "1"),
                 capabilities: .init(sampling: .init(), elicitation: .init(), roots: .init()),
                 configuration: configuration),
             log: log)
@@ -67,20 +67,19 @@ private struct Connection {
     @available(*, deprecated, message: "Uses the deprecated roots and sampling APIs (SEP-2577)")
     private func register() async {
         let gate = gate, late = late
-        await server.withMethodHandler(CallTool.self) { [weak server] params in
+        await server.setHandler(for: CallTool.self) { [weak server] params, context in
             guard let server else { throw MCPError.internalError("gone") }
             switch params.name {
             case "sample":
-                _ = try await server.requestSampling(messages: [.user("Hi")], maxTokens: 10)
+                _ = try await context.requestSampling(messages: [.user("Hi")], maxTokens: 10)
             case "elicit":
-                _ = try await server.requestElicitation(message: "Name?", requestedSchema: .init())
+                _ = try await context.requestElicitation(message: "Name?", requestedSchema: .init())
             case "bridge":
                 guard params.inputResponses?["model"] != nil else {
-                    return .inputRequired(["model": .sampling(.init(messages: [.user("Hi")], maxTokens: 10))])
+                    return .inputRequired(.requests(["model": .sampling(.init(messages: [.user("Hi")], maxTokens: 10))]))
                 }
             case "later":
-                // The task inherits the handler context, but runs after the
-                // handler returned.
+                // Runs after the handler returned, calling server directly with no client request.
                 Task {
                     await gate.wait()
                     let result = try? await server.requestSampling(messages: [.user("Hi")], maxTokens: 10)
@@ -89,10 +88,10 @@ private struct Connection {
             default:
                 break
             }
-            return .init(content: [.text(text: "done")])
+            return .init(content: [.text("done")])
         }
         await client.withSamplingHandler { _ in .init(model: "m", role: .assistant, content: .text("ok")) }
-        await client.withElicitationHandler { _ in .init(action: .decline) }
+        await client.setElicitationHandler { _, _ in .init(action: .decline) }
         await client.withRootsHandler { [] }
     }
 
@@ -172,7 +171,10 @@ struct RequestAssociationTests {
     func statelessInHandler() async throws {
         let connection = try await Connection.make(configuration: .init())
         defer { Task { await connection.close() } }
-        await #expect(throws: MCPError.invalidRequest("sampling/createMessage cannot be sent at protocol version 2026-07-28")) {
+        await #expect(
+            throws: MCPError.invalidRequest(
+                "sampling/createMessage cannot be sent at protocol version 2026-07-28: return an input-required result")
+        ) {
             _ = try await connection.client.callTool(name: "sample")
         }
         #expect(connection.warnings.isEmpty)
@@ -201,9 +203,9 @@ struct RequestAssociationTests {
     @Test("A server that serves no handshake revision throws before any request")
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func statelessOnlyServer() async throws {
-        let (_, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (_, serverEnd) = InMemoryTransport.makePair()
         let server = Server(
-            name: "s", version: "1", capabilities: .init(),
+            info: .init(name: "s", version: "1"), capabilities: .init(),
             configuration: .init(protocolVersions: Version.stateless))
         try await server.start(transport: serverEnd)
         defer { Task { await server.stop() } }
@@ -215,7 +217,7 @@ struct RequestAssociationTests {
     @Test("Behind a sessionless transport a request outside a handler throws")
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func sessionlessOutsideHandler() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init())
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init())
         try await server.start(transport: StatelessHTTPServerTransport())
         defer { Task { await server.stop() } }
         #expect(

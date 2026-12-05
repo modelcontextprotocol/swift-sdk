@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 #if canImport(FoundationNetworking)
     import FoundationNetworking
@@ -10,33 +11,61 @@ import Foundation
 /// identity provider: the client exchanges the user's ID token for an
 /// identity assertion (ID-JAG), then presents the ID-JAG to the MCP
 /// authorization server with the ``OAuthConfiguration/GrantType/jwtBearer``
-/// grant. ``OAuthConfiguration/enterpriseManaged(authentication:authorizationServer:identityProvider:idToken:retryPolicy:additionalTokenRequestParameters:allowsDiscoveredAuthorizationServer:)``
+/// grant. ``OAuthConfiguration/enterpriseManaged(authentication:authorizationServer:identityProvider:idTokenProvider:retryPolicy:additionalTokenRequestParameters:allowsDiscoveredAuthorizationServer:)``
 /// combines both steps.
+///
+/// - SeeAlso: https://modelcontextprotocol.io/extensions/auth/enterprise-managed-authorization
+/// - SeeAlso: [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693.html)
+/// - SeeAlso: [RFC 7523](https://www.rfc-editor.org/rfc/rfc7523.html)
 public enum OAuthTokenExchange {
-    /// Token type identifiers (RFC 8693 section 3, SEP-990).
-    public enum TokenType {
+    /// Token type identifiers (RFC 8693 §3, SEP-990).
+    ///
+    /// Open to values added in a later revision.
+    public struct TokenType: RawRepresentable, Hashable, Codable, Sendable,
+        CustomStringConvertible, ExpressibleByStringLiteral
+    {
+        /// The token type URI.
+        public let rawValue: String
+
+        /// Creates a token type from its URI.
+        ///
+        /// - Parameter rawValue: The token type URI.
+        public init(rawValue: String) {
+            self.rawValue = rawValue
+        }
+
+        /// Creates a token type from a string literal.
+        ///
+        /// - Parameter value: The token type URI.
+        public init(stringLiteral value: String) {
+            self.rawValue = value
+        }
+
+        /// The token type URI.
+        public var description: String { rawValue }
+
         /// An OAuth 2.0 access token.
-        public static let accessToken = "urn:ietf:params:oauth:token-type:access_token"
+        public static let accessToken: TokenType = "urn:ietf:params:oauth:token-type:access_token"
         /// An OAuth 2.0 refresh token.
-        public static let refreshToken = "urn:ietf:params:oauth:token-type:refresh_token"
+        public static let refreshToken: TokenType = "urn:ietf:params:oauth:token-type:refresh_token"
         /// An OpenID Connect ID token.
-        public static let idToken = "urn:ietf:params:oauth:token-type:id_token"
-        /// A JWT (RFC 7519 section 9).
-        public static let jwt = "urn:ietf:params:oauth:token-type:jwt"
+        public static let idToken: TokenType = "urn:ietf:params:oauth:token-type:id_token"
+        /// A JWT (RFC 7519 §9).
+        public static let jwt: TokenType = "urn:ietf:params:oauth:token-type:jwt"
         /// A base64url-encoded SAML 2.0 assertion.
-        public static let saml2 = "urn:ietf:params:oauth:token-type:saml2"
+        public static let saml2: TokenType = "urn:ietf:params:oauth:token-type:saml2"
         /// An Identity Assertion JWT Authorization Grant (SEP-990).
-        public static let idJAG = "urn:ietf:params:oauth:token-type:id-jag"
+        public static let idJAG: TokenType = "urn:ietf:params:oauth:token-type:id-jag"
     }
 
     /// The parameters of a token exchange request.
     public struct Request: Sendable, Hashable {
         /// The token to exchange, such as an ID token.
         public var subjectToken: String
-        /// The type of ``subjectToken``, one of ``TokenType``.
-        public var subjectTokenType: String
-        /// The type of the token to issue, one of ``TokenType``.
-        public var requestedTokenType: String
+        /// The type of ``subjectToken``.
+        public var subjectTokenType: TokenType
+        /// The type of the token to issue.
+        public var requestedTokenType: TokenType
         /// Where the issued token will be used: for an ID-JAG, the issuer of
         /// the MCP authorization server.
         public var audience: String?
@@ -46,10 +75,18 @@ public enum OAuthTokenExchange {
         public var scopes: Set<String>?
 
         /// Creates a token exchange request.
+        ///
+        /// - Parameters:
+        ///   - subjectToken: The security token to exchange, such as an ID token.
+        ///   - subjectTokenType: The ``OAuthTokenExchange/TokenType`` of `subjectToken`.
+        ///   - requestedTokenType: The ``OAuthTokenExchange/TokenType`` of the token to issue.
+        ///   - audience: The target audience for the issued token (for an ID-JAG, the MCP authorization server's issuer), if any.
+        ///   - resource: The RFC 8707 target resource URL for the issued token, if any.
+        ///   - scopes: The scopes to request for the issued token, if any.
         public init(
             subjectToken: String,
-            subjectTokenType: String,
-            requestedTokenType: String,
+            subjectTokenType: TokenType,
+            requestedTokenType: TokenType,
             audience: String? = nil,
             resource: URL? = nil,
             scopes: Set<String>? = nil
@@ -63,20 +100,20 @@ public enum OAuthTokenExchange {
         }
     }
 
-    /// A successful token exchange response (RFC 8693 section 2.2.1).
+    /// A successful token exchange response (RFC 8693 §2.2.1).
     public struct Response: Sendable, Hashable, Decodable {
         /// The issued token. For an ID-JAG, the JWT to present to the MCP
         /// authorization server.
         public let accessToken: String
-        /// The type of ``accessToken``, one of ``TokenType``.
-        public let issuedTokenType: String
+        /// The type of ``accessToken``.
+        public let issuedTokenType: TokenType
         /// How the token is used; `N_A` for tokens that are not access tokens.
         /// Empty when the response has none; the SDK does not check it.
-        public let tokenType: String
+        public let tokenType: OAuthAccessToken.TokenType
         /// Lifetime of the issued token, in seconds.
         public let expiresIn: Int?
-        /// The granted scopes, space-separated.
-        public let scope: String?
+        /// The granted scopes, decoded from the space-separated `scope` field (RFC 6749 §3.3).
+        public let scopes: Set<String>?
         /// A refresh token, if the server issued one.
         public let refreshToken: String?
 
@@ -89,51 +126,79 @@ public enum OAuthTokenExchange {
             case refreshToken = "refresh_token"
         }
 
+        /// Decodes a token exchange response.
+        ///
+        /// - Parameter decoder: The decoder to read data from.
+        /// - Throws: `DecodingError` if `access_token` is missing or any field has an invalid type.
         public init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             accessToken = try container.decode(String.self, forKey: .accessToken)
-            issuedTokenType = try container.decodeIfPresent(String.self, forKey: .issuedTokenType) ?? ""
-            tokenType = try container.decodeIfPresent(String.self, forKey: .tokenType) ?? ""
+            issuedTokenType = TokenType(
+                rawValue: try container.decodeIfPresent(String.self, forKey: .issuedTokenType) ?? "")
+            tokenType = OAuthAccessToken.TokenType(
+                rawValue: try container.decodeIfPresent(String.self, forKey: .tokenType) ?? "")
             expiresIn = try container.decodeIfPresent(Int.self, forKey: .expiresIn)
-            scope = try container.decodeIfPresent(String.self, forKey: .scope)
+            if let scopeString = try container.decodeIfPresent(String.self, forKey: .scope) {
+                let parsed = Set(scopeString.split(whereSeparator: { $0.isWhitespace }).map(String.init))
+                scopes = parsed.isEmpty ? nil : parsed
+            } else {
+                scopes = nil
+            }
             refreshToken = try container.decodeIfPresent(String.self, forKey: .refreshToken)
         }
     }
 
     /// Exchanges a token at `tokenEndpoint`.
     ///
-    /// The request follows no redirects. The endpoint must be `https` (or
-    /// loopback `http` when `urlValidator` allows it) and not a private IP
-    /// literal.
+    /// The request follows no redirects. The endpoint must be `https` and not a
+    /// private IP literal.
     ///
     /// - Parameters:
     ///   - request: The tokens and their types, the audience, resource and scopes.
     ///   - tokenEndpoint: The token endpoint of the server that issues the token.
     ///   - authentication: How the client authenticates to that server.
+    ///   - issuer: The authorization server's issuer identifier, passed to
+    ///     `private_key_jwt` authentication (RFC 7523 §3). `nil` when not known.
     ///   - session: The URL session for the request.
-    ///   - urlValidator: The URL checks to apply.
     /// - Returns: The issued token.
-    /// - Throws: ``OAuthAuthorizationError/tokenRequestFailed(statusCode:oauthError:)``
+    /// - Throws: ``OAuthAuthorizationError/tokenRequestFailed``
     ///   for an error response, ``OAuthAuthorizationError/tokenResponseInvalid`` for a
     ///   response without a token, and
-    ///   ``OAuthAuthorizationError/issuedTokenTypeMismatch(expected:actual:)`` when the
+    ///   ``OAuthAuthorizationError/issuedTokenTypeMismatch`` when the
     ///   server issued another token type than requested.
     public static func exchange(
         _ request: Request,
         tokenEndpoint: URL,
         authentication: OAuthConfiguration.TokenEndpointAuthentication,
+        issuer: String? = nil,
+        session: URLSession = .shared
+    ) async throws -> Response {
+        try await exchange(
+            request,
+            tokenEndpoint: tokenEndpoint,
+            authentication: authentication,
+            issuer: issuer,
+            session: session,
+            urlPolicy: OAuthURLPolicy())
+    }
+
+    static func exchange(
+        _ request: Request,
+        tokenEndpoint: URL,
+        authentication: OAuthConfiguration.TokenEndpointAuthentication,
+        issuer: String? = nil,
         session: URLSession = .shared,
-        urlValidator: OAuthURLValidator = OAuthURLValidator()
+        urlPolicy: OAuthURLPolicy
     ) async throws -> Response {
         // The application names this endpoint, so it may be on loopback.
-        try urlValidator.validateAuthorizationServerAndHost(
+        try urlPolicy.validateAuthorizationServerAndHost(
             tokenEndpoint, context: "Token exchange endpoint", allowingLoopback: true)
 
         var parameters: [String: String] = [
             OAuthParameterName.grantType: OAuthGrantTypeValue.tokenExchange,
             OAuthParameterName.subjectToken: request.subjectToken,
-            OAuthParameterName.subjectTokenType: request.subjectTokenType,
-            OAuthParameterName.requestedTokenType: request.requestedTokenType,
+            OAuthParameterName.subjectTokenType: request.subjectTokenType.rawValue,
+            OAuthParameterName.requestedTokenType: request.requestedTokenType.rawValue,
         ]
         if let audience = request.audience {
             parameters[OAuthParameterName.audience] = audience
@@ -150,17 +215,17 @@ public enum OAuthTokenExchange {
         urlRequest.setValue(ContentType.formURLEncoded, forHTTPHeaderField: HTTPHeaderName.contentType)
         urlRequest.setValue(ContentType.json, forHTTPHeaderField: HTTPHeaderName.accept)
         try await authentication.apply(
-            to: &urlRequest, bodyParameters: &parameters, tokenEndpoint: tokenEndpoint)
+            to: &urlRequest, bodyParameters: &parameters, tokenEndpoint: tokenEndpoint, issuer: issuer)
         urlRequest.httpBody = OAuthFormEncoding.encode(parameters)
 
         let (data, response) = try await session.oauthData(
-            for: urlRequest, redirects: .none, validator: urlValidator)
+            for: urlRequest, redirects: .none, validator: urlPolicy)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw OAuthAuthorizationError(code: .tokenRequestFailed)
         }
         guard (200..<300).contains(httpResponse.statusCode) else {
             let oauthError = (try? JSONDecoder().decode(OAuthTokenErrorResponse.self, from: data))?.error
-            throw OAuthAuthorizationError.tokenRequestFailed(
+            throw OAuthAuthorizationError.makeTokenRequestFailed(
                 statusCode: httpResponse.statusCode, oauthError: oauthError)
         }
         guard let decoded = try? JSONDecoder().decode(Response.self, from: data),
@@ -169,26 +234,30 @@ public enum OAuthTokenExchange {
             throw OAuthAuthorizationError.tokenResponseInvalid
         }
         guard decoded.issuedTokenType == request.requestedTokenType else {
-            throw OAuthAuthorizationError.issuedTokenTypeMismatch(
-                expected: request.requestedTokenType,
-                actual: decoded.issuedTokenType.isEmpty ? nil : decoded.issuedTokenType)
+            throw OAuthAuthorizationError.makeIssuedTokenTypeMismatch(
+                expected: request.requestedTokenType.rawValue,
+                actual: decoded.issuedTokenType.rawValue.isEmpty ? nil : decoded.issuedTokenType.rawValue)
         }
         return decoded
     }
 
     /// Discovers the token endpoint of `issuer` from its authorization server
-    /// metadata (RFC 8414) or OpenID configuration. The metadata's `issuer`
-    /// must match. The endpoint it names must be `https` (or loopback `http`
-    /// when `urlValidator` allows it), may be on a loopback host only when
-    /// `issuer` is, and never on a private IP literal (host names are not
-    /// resolved).
+    /// metadata (RFC 8414) or OpenID configuration.
     ///
-    /// - Throws: ``OAuthAuthorizationError/invalidResourceURI(_:)`` when `issuer` is not an
+    /// The metadata's `issuer` must match. The endpoint it names must be `https`,
+    /// may be on a loopback host only when `issuer` is, and never on a private IP
+    /// literal (host names are not resolved).
+    ///
+    /// - Parameters:
+    ///   - issuer: The authorization server or identity provider issuer URL.
+    ///   - session: The `URLSession` used for metadata discovery requests. Defaults to `.shared`.
+    /// - Returns: The validated token endpoint URL from the server's metadata.
+    /// - Throws: ``OAuthAuthorizationError/invalidResourceURI`` when `issuer` is not an
     ///   absolute URL with a host, or has a fragment, and
-    ///   ``OAuthAuthorizationError/insecureAuthorizationServerEndpoint(context:url:)``
-    ///   or ``OAuthAuthorizationError/privateIPAddressBlocked(context:url:)`` when `issuer` is
+    ///   ``OAuthAuthorizationError/insecureAuthorizationServerEndpoint``
+    ///   or ``OAuthAuthorizationError/privateIPAddressBlocked`` when `issuer` is
     ///   refused, before any request;
-    ///   ``OAuthAuthorizationError/authorizationServerIssuerMismatch(expected:actual:)``
+    ///   ``OAuthAuthorizationError/authorizationServerIssuerMismatch``
     ///   when its metadata names another issuer;
     ///   ``OAuthAuthorizationError/authorizationServerMetadataDiscoveryFailed`` when every
     ///   metadata URL answers 404 or 410; an error naming the URL and the reason when a
@@ -196,15 +265,22 @@ public enum OAuthTokenExchange {
     ///   not metadata); `CancellationError` when cancelled;
     ///   ``OAuthAuthorizationError/tokenEndpointMissing`` when the metadata has no token
     ///   endpoint; and, for the token endpoint, the errors `issuer` is refused with, or
-    ///   ``OAuthAuthorizationError/privateIPAddressBlocked(context:url:)`` when its host is a
+    ///   ``OAuthAuthorizationError/privateIPAddressBlocked`` when its host is a
     ///   loopback host while `issuer` is not.
-    public static func tokenEndpoint(
-        issuer: URL,
+    public static func discoverTokenEndpoint(
+        forIssuer issuer: URL,
+        session: URLSession = .shared
+    ) async throws -> URL {
+        try await discoverTokenEndpoint(forIssuer: issuer, session: session, urlPolicy: OAuthURLPolicy())
+    }
+
+    static func discoverTokenEndpoint(
+        forIssuer issuer: URL,
         session: URLSession = .shared,
-        urlValidator: OAuthURLValidator = OAuthURLValidator()
+        urlPolicy: OAuthURLPolicy
     ) async throws -> URL {
         let discovery = OAuthDiscoveryClient(
-            metadataDiscovery: DefaultOAuthMetadataDiscovery(), urlValidator: urlValidator)
+            metadataDiscovery: DefaultOAuthMetadataDiscovery(), urlValidator: urlPolicy)
         // The application names the issuer, so it may be on loopback.
         let (_, metadata) = try await discovery.fetchAuthorizationServerMetadata(
             candidates: [issuer], trustedIssuer: nil, reportRefused: true, allowingLoopback: true, session: session)
@@ -213,9 +289,9 @@ public enum OAuthTokenExchange {
         }
         // The provider's metadata names this endpoint: it gets the checks
         // `exchange` applies, and is on loopback only when the provider is.
-        try urlValidator.validateAuthorizationServerAndHost(
+        try urlPolicy.validateAuthorizationServerAndHost(
             tokenEndpoint, context: "Token exchange endpoint",
-            allowingLoopback: OAuthURLValidator.isLoopback(issuer))
+            allowingLoopback: OAuthURLPolicy.isLoopback(issuer))
         return tokenEndpoint
     }
 }
@@ -244,7 +320,11 @@ extension OAuthConfiguration {
         /// Accepts loopback `http` endpoints (local tests).
         package var allowsLoopbackHTTP = false
 
-        /// Creates an identity provider description.
+        /// Creates an enterprise identity provider description.
+        ///
+        /// - Parameters:
+        ///   - endpoint: The identity provider's token endpoint or issuer URL for discovery.
+        ///   - authentication: How the client authenticates to the identity provider's token endpoint.
         public init(endpoint: Endpoint, authentication: TokenEndpointAuthentication) {
             self.endpoint = endpoint
             self.authentication = authentication
@@ -255,10 +335,10 @@ extension OAuthConfiguration {
     /// application obtains it by signing the user in at the identity provider.
     public typealias IDTokenProvider = @Sendable (_ session: URLSession) async throws -> String
 
-    /// A configuration for enterprise-managed authorization (SEP-990).
+    /// Creates a configuration for enterprise-managed authorization (SEP-990).
     ///
     /// For each token request the authorizer:
-    /// 1. asks `idToken` for the user's ID token;
+    /// 1. asks `idTokenProvider` for the user's ID token;
     /// 2. exchanges it at the identity provider for an ID-JAG (RFC 8693), with
     ///    the authorization server's issuer as `audience`, the MCP server as
     ///    `resource` and the requested scopes;
@@ -276,21 +356,26 @@ extension OAuthConfiguration {
     ///     server named in the protected resource metadata, and needs
     ///     `allowsDiscoveredAuthorizationServer`.
     ///   - identityProvider: The identity provider and the client's credentials there.
-    ///   - idToken: Returns the user's ID token.
+    ///   - idTokenProvider: Returns the user's ID token.
     ///   - retryPolicy: Controls retries for authorization challenges.
     ///   - additionalTokenRequestParameters: Extra form fields for the jwt-bearer request.
     ///   - allowsDiscoveredAuthorizationServer: With `authorizationServer: nil`, lets the
     ///     MCP server's metadata choose the authorization server. Off by default.
+    /// - Returns: An ``OAuthConfiguration`` using the ``OAuthConfiguration/GrantType/jwtBearer``
+    ///   grant backed by RFC 8693 token exchange at `identityProvider`.
+    /// - SeeAlso: https://modelcontextprotocol.io/extensions/auth/enterprise-managed-authorization
+    /// - SeeAlso: [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693.html)
+    /// - SeeAlso: [RFC 7523](https://www.rfc-editor.org/rfc/rfc7523.html)
     public static func enterpriseManaged(
         authentication: TokenEndpointAuthentication,
         authorizationServer: URL?,
         identityProvider: EnterpriseIdentityProvider,
-        idToken: @escaping IDTokenProvider,
+        idTokenProvider: @escaping IDTokenProvider,
         retryPolicy: RetryPolicy = .default,
         additionalTokenRequestParameters: [String: String] = [:],
         allowsDiscoveredAuthorizationServer: Bool = false
     ) -> OAuthConfiguration {
-        let validator = OAuthURLValidator(
+        let urlPolicy = OAuthURLPolicy(
             allowLoopbackHTTPForAuthorizationServer: identityProvider.allowsLoopbackHTTP)
         // The identity provider's token endpoint, found once.
         let resolved = ResolvedEndpoint()
@@ -298,20 +383,23 @@ extension OAuthConfiguration {
             grantType: .jwtBearer,
             authentication: authentication,
             retryPolicy: retryPolicy,
-            endpointOverrides: EndpointOverrides(authorizationServerURL: authorizationServer),
+            endpointOverrides: EndpointOverrides(authorizationServer: authorizationServer),
             additionalTokenRequestParameters: additionalTokenRequestParameters,
             assertionProvider: { context, session in
-                let subject = try await idToken(session)
+                let subject = try await idTokenProvider(session)
                 let tokenEndpoint: URL
+                let idpIssuer: String?
                 switch identityProvider.endpoint {
                 case .tokenEndpoint(let url):
                     tokenEndpoint = url
+                    idpIssuer = nil
                 case .issuer(let issuer):
+                    idpIssuer = issuer.absoluteString
                     if let cached = resolved.url {
                         tokenEndpoint = cached
                     } else {
-                        tokenEndpoint = try await OAuthTokenExchange.tokenEndpoint(
-                            issuer: issuer, session: session, urlValidator: validator)
+                        tokenEndpoint = try await OAuthTokenExchange.discoverTokenEndpoint(
+                            forIssuer: issuer, session: session, urlPolicy: urlPolicy)
                         resolved.url = tokenEndpoint
                     }
                 }
@@ -319,15 +407,16 @@ extension OAuthConfiguration {
                     let response = try await OAuthTokenExchange.exchange(
                         OAuthTokenExchange.Request(
                             subjectToken: subject,
-                            subjectTokenType: OAuthTokenExchange.TokenType.idToken,
-                            requestedTokenType: OAuthTokenExchange.TokenType.idJAG,
-                            audience: context.audience.absoluteString,
+                            subjectTokenType: .idToken,
+                            requestedTokenType: .idJAG,
+                            audience: context.audience,
                             resource: context.resource,
                             scopes: context.requestedScopes),
                         tokenEndpoint: tokenEndpoint,
                         authentication: identityProvider.authentication,
+                        issuer: idpIssuer,
                         session: session,
-                        urlValidator: validator)
+                        urlPolicy: urlPolicy)
                     return response.accessToken
                 } catch {
                     // The metadata may have changed: discover it again next
@@ -340,13 +429,12 @@ extension OAuthConfiguration {
     }
 
     /// A URL shared by the calls of one assertion provider.
-    private final class ResolvedEndpoint: @unchecked Sendable {
-        private let lock = NSLock()
-        private var stored: URL?
+    private final class ResolvedEndpoint: Sendable {
+        private let stored = Mutex<URL?>(nil)
 
         var url: URL? {
-            get { lock.withLock { stored } }
-            set { lock.withLock { stored = newValue } }
+            get { stored.withLock { $0 } }
+            set { stored.withLock { $0 = newValue } }
         }
     }
 }

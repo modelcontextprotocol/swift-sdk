@@ -3,7 +3,7 @@ import Foundation
 /// The Model Context Protocol (MCP) provides a standardized way for servers to offer
 /// autocompletion suggestions for the arguments of prompts and resource templates.
 ///
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/completion/
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/completion
 
 // MARK: - Reference Types
 
@@ -15,9 +15,11 @@ public typealias PromptReference = Prompt.Reference
 /// A reference to a resource by URI
 public struct ResourceReference: Hashable, Codable, Sendable {
     /// The resource URI
-    public let uri: String
+    public var uri: String
 
     /// Creates a reference to the resource or resource template at `uri`.
+    ///
+    /// - Parameter uri: See ``uri``.
     public init(uri: String) {
         self.uri = uri
     }
@@ -90,38 +92,66 @@ public enum CompletionReference: Hashable, Codable, Sendable {
 // MARK: - Completion Request
 
 /// To get completion suggestions, clients send a `completion/complete` request.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/completion/
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/completion
 public enum Complete: Method {
     public static let name = "completion/complete"
 
     /// The parameters of `completion/complete`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The reference to what is being completed
-        public let ref: CompletionReference
+        public var reference: CompletionReference
         /// The argument being completed
-        public let argument: Argument
+        public var argument: Argument
         /// Optional context with already-resolved arguments
-        public let context: Context?
+        public var context: Context?
+
+        /// Renamed to ``reference``.
+        @available(*, unavailable, renamed: "reference")
+        public var ref: CompletionReference { fatalError() }
 
         /// Creates the parameters of a `completion/complete` request.
+        ///
+        /// - Parameters:
+        ///   - reference: See ``reference``.
+        ///   - argument: See ``argument``.
+        ///   - context: See ``context``.
+        public init(
+            reference: CompletionReference,
+            argument: Argument,
+            context: Context? = nil
+        ) {
+            self.reference = reference
+            self.argument = argument
+            self.context = context
+        }
+
+        /// Renamed to ``init(reference:argument:context:)``.
+        @available(*, unavailable, renamed: "init(reference:argument:context:)")
         public init(
             ref: CompletionReference,
             argument: Argument,
             context: Context? = nil
         ) {
-            self.ref = ref
-            self.argument = argument
-            self.context = context
+            fatalError()
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case reference = "ref"
+            case argument, context
         }
 
         /// The argument being completed
         public struct Argument: Hashable, Codable, Sendable {
             /// The argument name
-            public let name: String
+            public var name: String
             /// The current value (partial or complete)
-            public let value: String
+            public var value: String
 
             /// Creates an argument with its name and current value.
+            ///
+            /// - Parameters:
+            ///   - name: See ``name``.
+            ///   - value: See ``value``.
             public init(name: String, value: String) {
                 self.name = name
                 self.value = value
@@ -131,9 +161,11 @@ public enum Complete: Method {
         /// Context containing already-resolved arguments
         public struct Context: Hashable, Codable, Sendable {
             /// A mapping of already-resolved argument names to their values
-            public let arguments: [String: String]
+            public var arguments: [String: String]
 
             /// Creates a context from the already-resolved arguments.
+            ///
+            /// - Parameter arguments: See ``arguments``.
             public init(arguments: [String: String]) {
                 self.arguments = arguments
             }
@@ -143,51 +175,113 @@ public enum Complete: Method {
     /// The result of `completion/complete`.
     public struct Result: Hashable, Codable, Sendable {
         /// The completion result
-        public let completion: Completion
+        public var completion: Completion
         /// Optional metadata about this result
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
 
         /// Creates the result of a `completion/complete` request.
-        public init(completion: Completion, _meta: Metadata? = nil) {
+        ///
+        /// - Parameters:
+        ///   - completion: See ``completion``.
+        ///   - meta: See ``meta``.
+        public init(completion: Completion, meta: Metadata? = nil) {
             self.completion = completion
-            self._meta = _meta
+            self.meta = meta
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
-            case completion, _meta
+            case completion
+            case meta = "_meta"
         }
 
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(completion, forKey: .completion)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
+            try container.encodeIfPresent(meta, forKey: .meta)
         }
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             completion = try container.decode(Completion.self, forKey: .completion)
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
         }
 
         /// Completion result containing suggested values
         public struct Completion: Hashable, Codable, Sendable {
             /// Array of completion values (max 100 items)
-            public let values: [String]
+            public var values: [String]
             /// Optional total number of available matches
-            public let total: Int?
+            public var total: Int?
             /// Whether additional results exist
-            public let hasMore: Bool?
+            public var hasMore: Bool
 
             /// Creates a completion with suggested values.
+            ///
+            /// - Parameters:
+            ///   - values: See ``values``.
+            ///   - total: See ``total``.
+            ///   - hasMore: See ``hasMore``.
             public init(
                 values: [String],
                 total: Int? = nil,
-                hasMore: Bool? = nil
+                hasMore: Bool = false
             ) {
                 self.values = values
                 self.total = total
                 self.hasMore = hasMore
             }
+
+            private enum CodingKeys: String, CodingKey {
+                case values, total, hasMore
+            }
+
+            public init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                values = try container.decode([String].self, forKey: .values)
+                total = try container.decodeIfPresent(Int.self, forKey: .total)
+                hasMore = try container.decodeFlag(forKey: .hasMore)
+            }
+
+            public func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encode(values, forKey: .values)
+                try container.encodeIfPresent(total, forKey: .total)
+                try container.encodeFlag(hasMore, forKey: .hasMore)
+            }
         }
+    }
+}
+
+// MARK: - Presets
+
+extension Complete.Result: ExpressibleByArrayLiteral {
+    /// Creates a `completion/complete` result directly from completion values.
+    ///
+    /// - Parameters:
+    ///   - values: Suggested completion values (max 100 items).
+    ///   - total: Optional total number of available matches.
+    ///   - hasMore: Whether additional results exist; defaults to `false`.
+    ///   - meta: Optional metadata about this result.
+    public init(
+        values: [String],
+        total: Int? = nil,
+        hasMore: Bool = false,
+        meta: Metadata? = nil
+    ) {
+        self.init(completion: Completion(values: values, total: total, hasMore: hasMore), meta: meta)
+    }
+
+    /// Creates a `completion/complete` result from an array literal of values.
+    ///
+    /// - Parameter elements: Suggested completion values.
+    public init(arrayLiteral elements: String...) {
+        self.init(values: elements)
     }
 }

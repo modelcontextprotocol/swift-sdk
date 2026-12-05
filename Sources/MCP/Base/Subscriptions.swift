@@ -2,32 +2,162 @@ import Foundation
 
 /// The notification types a client opts in to on a `subscriptions/listen`
 /// stream (2026-07-28, SEP-2575). Each type is opt-in.
-public struct SubscriptionFilter: Hashable, Codable, Sendable {
+public struct SubscriptionFilter: Hashable, Codable, Sendable, ExpressibleByArrayLiteral {
+    /// A single notification subscription descriptor used to construct a
+    /// ``SubscriptionFilter`` from an array or array literal.
+    ///
+    /// Open type: new static members can appear in minor releases.
+    public struct Entry: Hashable, Sendable {
+        fileprivate enum Storage: Hashable, Sendable {
+            case toolsListChanged
+            case promptsListChanged
+            case resourcesListChanged
+            case resources([String])
+            case tasks([String])
+        }
+
+        fileprivate let storage: Storage
+
+        private init(_ storage: Storage) {
+            self.storage = storage
+        }
+
+        /// Subscribe to `notifications/tools/list_changed`.
+        public static let toolsListChanged = Entry(.toolsListChanged)
+        /// Subscribe to `notifications/prompts/list_changed`.
+        public static let promptsListChanged = Entry(.promptsListChanged)
+        /// Subscribe to `notifications/resources/list_changed`.
+        public static let resourcesListChanged = Entry(.resourcesListChanged)
+
+        /// Subscribe to `notifications/resources/updated` for the given resource URIs.
+        ///
+        /// - Parameter uris: The resource URIs to watch for updates.
+        /// - Returns: A filter entry watching `uris`.
+        public static func resources(_ uris: [String]) -> Entry {
+            Entry(.resources(uris))
+        }
+
+        /// Subscribe to `notifications/tasks` for the given task identifiers
+        /// (the tasks extension, SEP-2663).
+        ///
+        /// - Parameter ids: The task identifiers to watch for updates.
+        /// - Returns: A filter entry watching `ids`.
+        public static func tasks(_ ids: [String]) -> Entry {
+            Entry(.tasks(ids))
+        }
+    }
+
+    /// A filter subscribed to all three list-change notifications: tools,
+    /// prompts, and resources.
+    public static let allListChanges = SubscriptionFilter(
+        toolsListChanged: true,
+        promptsListChanged: true,
+        resourcesListChanged: true
+    )
+
     /// Receive `notifications/tools/list_changed`.
-    public var toolsListChanged: Bool?
+    public var toolsListChanged: Bool
     /// Receive `notifications/prompts/list_changed`.
-    public var promptsListChanged: Bool?
+    public var promptsListChanged: Bool
     /// Receive `notifications/resources/list_changed`.
-    public var resourcesListChanged: Bool?
+    public var resourcesListChanged: Bool
     /// Receive `notifications/resources/updated` for these resource URIs.
     public var resourceSubscriptions: [String]?
     /// Receive `notifications/tasks` for these tasks (the tasks extension,
     /// SEP-2663).
-    public var taskIds: [String]?
+    public var taskIDs: [String]?
 
-    /// Creates a filter. A `nil` type is not requested.
+    /// Creates an empty filter with no notifications requested.
+    public init() {
+        self.toolsListChanged = false
+        self.promptsListChanged = false
+        self.resourcesListChanged = false
+        self.resourceSubscriptions = nil
+        self.taskIDs = nil
+    }
+
+    /// Creates a filter. Flags default to `false`, and a `nil` list is not requested.
+    ///
+    /// - Parameters:
+    ///   - toolsListChanged: See ``toolsListChanged``.
+    ///   - promptsListChanged: See ``promptsListChanged``.
+    ///   - resourcesListChanged: See ``resourcesListChanged``.
+    ///   - resourceSubscriptions: See ``resourceSubscriptions``.
+    ///   - taskIDs: See ``taskIDs``.
     public init(
-        toolsListChanged: Bool? = nil,
-        promptsListChanged: Bool? = nil,
-        resourcesListChanged: Bool? = nil,
+        toolsListChanged: Bool = false,
+        promptsListChanged: Bool = false,
+        resourcesListChanged: Bool = false,
         resourceSubscriptions: [String]? = nil,
-        taskIds: [String]? = nil
+        taskIDs: [String]? = nil
     ) {
         self.toolsListChanged = toolsListChanged
         self.promptsListChanged = promptsListChanged
         self.resourcesListChanged = resourcesListChanged
         self.resourceSubscriptions = resourceSubscriptions
-        self.taskIds = taskIds
+        self.taskIDs = taskIDs
+    }
+
+    /// Creates a filter from an array of subscription entries.
+    ///
+    /// Repeated list-change flags merge with logical OR; repeated resource or
+    /// task entries append in order.
+    ///
+    /// - Parameter entries: The subscription entries to include.
+    public init(_ entries: [Entry]) {
+        self.init()
+        for entry in entries {
+            switch entry.storage {
+            case .toolsListChanged:
+                toolsListChanged = true
+            case .promptsListChanged:
+                promptsListChanged = true
+            case .resourcesListChanged:
+                resourcesListChanged = true
+            case .resources(let uris):
+                if resourceSubscriptions == nil {
+                    resourceSubscriptions = uris
+                } else {
+                    resourceSubscriptions?.append(contentsOf: uris)
+                }
+            case .tasks(let ids):
+                if taskIDs == nil {
+                    taskIDs = ids
+                } else {
+                    taskIDs?.append(contentsOf: ids)
+                }
+            }
+        }
+    }
+
+    /// Creates a filter from an array literal of subscription entries.
+    ///
+    /// - Parameter elements: The subscription entries to include.
+    public init(arrayLiteral elements: Entry...) {
+        self.init(elements)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case toolsListChanged, promptsListChanged, resourcesListChanged, resourceSubscriptions
+        case taskIDs = "taskIds"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        toolsListChanged = try container.decodeFlag(forKey: .toolsListChanged)
+        promptsListChanged = try container.decodeFlag(forKey: .promptsListChanged)
+        resourcesListChanged = try container.decodeFlag(forKey: .resourcesListChanged)
+        resourceSubscriptions = try container.decodeIfPresent([String].self, forKey: .resourceSubscriptions)
+        taskIDs = try container.decodeIfPresent([String].self, forKey: .taskIDs)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeFlag(toolsListChanged, forKey: .toolsListChanged)
+        try container.encodeFlag(promptsListChanged, forKey: .promptsListChanged)
+        try container.encodeFlag(resourcesListChanged, forKey: .resourcesListChanged)
+        try container.encodeIfPresent(resourceSubscriptions, forKey: .resourceSubscriptions)
+        try container.encodeIfPresent(taskIDs, forKey: .taskIDs)
     }
 
     /// Whether the two filters ask for the same flags and the exact same URI
@@ -37,7 +167,7 @@ public struct SubscriptionFilter: Hashable, Codable, Sendable {
             && promptsListChanged == other.promptsListChanged
             && resourcesListChanged == other.resourcesListChanged
             && resourceSubscriptions?.map(ExactString.init) == other.resourceSubscriptions?.map(ExactString.init)
-            && taskIds?.map(ExactString.init) == other.taskIds?.map(ExactString.init)
+            && taskIDs?.map(ExactString.init) == other.taskIDs?.map(ExactString.init)
     }
 }
 
@@ -50,7 +180,7 @@ public struct SubscriptionFilter: Hashable, Codable, Sendable {
 /// carries `_meta["io.modelcontextprotocol/subscriptionId"]`, the JSON-RPC id
 /// of the listen request. The result is sent only when the server ends the
 /// stream gracefully.
-public enum SubscriptionsListen: Method {
+public enum OpenSubscriptionStream: Method {
     public static let name = "subscriptions/listen"
 
     /// The parameters of `subscriptions/listen`.
@@ -59,6 +189,8 @@ public enum SubscriptionsListen: Method {
         public var notifications: SubscriptionFilter
 
         /// Creates listen parameters for the given filter.
+        ///
+        /// - Parameter notifications: See ``notifications``.
         public init(notifications: SubscriptionFilter) {
             self.notifications = notifications
         }
@@ -67,18 +199,24 @@ public enum SubscriptionsListen: Method {
     /// The result of `subscriptions/listen`.
     public struct Result: Hashable, Codable, Sendable {
         /// Carries `io.modelcontextprotocol/subscriptionId`.
-        public var _meta: Metadata?
+        public var meta: Metadata?
 
         /// Creates a listen result.
-        public init(_meta: Metadata? = nil) {
-            self._meta = _meta
+        ///
+        /// - Parameter meta: See ``meta``.
+        public init(meta: Metadata? = nil) {
+            self.meta = meta
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case meta = "_meta"
         }
     }
 }
 
 /// The first message on a `subscriptions/listen` stream: the notification
 /// types the server will send. Types the server does not support are omitted.
-public struct SubscriptionsAcknowledgedNotification: Notification {
+public enum SubscriptionsAcknowledgedNotification: Notification {
     public static let name = "notifications/subscriptions/acknowledged"
 
     /// The parameters of `notifications/subscriptions/acknowledged`.
@@ -87,6 +225,8 @@ public struct SubscriptionsAcknowledgedNotification: Notification {
         public var notifications: SubscriptionFilter
 
         /// Creates acknowledgement parameters for the honored filter.
+        ///
+        /// - Parameter notifications: See ``notifications``.
         public init(notifications: SubscriptionFilter) {
             self.notifications = notifications
         }
@@ -133,7 +273,7 @@ enum SubscriptionEvent: Hashable, Sendable {
         case ResourceUpdatedNotification.name:
             let uri =
                 (notification.params as? ResourceUpdatedNotification.Parameters)?.uri
-                ?? (try? Value(notification.params))?.objectValue?["uri"]?.stringValue
+                ?? (try? Value(encoding: notification.params))?.objectValue?["uri"]?.stringValue
             guard let uri else { return nil }
             self = .resourceUpdated(uri: uri)
         default: return nil
@@ -157,11 +297,11 @@ enum SubscriptionEvent: Hashable, Sendable {
     /// task ids match by the same code points.
     func matches(_ filter: SubscriptionFilter) -> Bool {
         switch self {
-        case .toolsListChanged: return filter.toolsListChanged == true
-        case .promptsListChanged: return filter.promptsListChanged == true
-        case .resourcesListChanged: return filter.resourcesListChanged == true
+        case .toolsListChanged: return filter.toolsListChanged
+        case .promptsListChanged: return filter.promptsListChanged
+        case .resourcesListChanged: return filter.resourcesListChanged
         case .resourceUpdated(let uri): return filter.resourceSubscriptions?.contains { $0.isExactly(uri) } == true
-        case .task(let id, _): return filter.taskIds?.contains { $0.isExactly(id) } == true
+        case .task(let id, _): return filter.taskIDs?.contains { $0.isExactly(id) } == true
         }
     }
 
@@ -183,15 +323,15 @@ enum SubscriptionEvent: Hashable, Sendable {
         meta.subscriptionID = subscriptionID
         switch self {
         case .toolsListChanged:
-            return Message(method: ToolListChangedNotification.name, params: [:], _meta: meta)
+            return Message(method: ToolListChangedNotification.name, params: [:], meta: meta)
         case .promptsListChanged:
-            return Message(method: PromptListChangedNotification.name, params: [:], _meta: meta)
+            return Message(method: PromptListChangedNotification.name, params: [:], meta: meta)
         case .resourcesListChanged:
-            return Message(method: ResourceListChangedNotification.name, params: [:], _meta: meta)
+            return Message(method: ResourceListChangedNotification.name, params: [:], meta: meta)
         case .resourceUpdated(let uri):
-            return Message(method: ResourceUpdatedNotification.name, params: ["uri": .string(uri)], _meta: meta)
+            return Message(method: ResourceUpdatedNotification.name, params: ["uri": .string(uri)], meta: meta)
         case .task(_, let snapshot):
-            return Message(method: TaskUpdatedNotification.name, params: snapshot, _meta: meta)
+            return Message(method: TaskUpdatedNotification.name, params: snapshot, meta: meta)
         }
     }
 }

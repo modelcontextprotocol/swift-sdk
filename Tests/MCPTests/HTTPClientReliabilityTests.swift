@@ -190,7 +190,7 @@ struct HTTPClientConnectionLimitTests {
         }
         private let state = Mutex(State())
 
-        var maxAuthorizationAttempts: Int { 3 }
+        var maximumAuthorizationAttempts: Int { 3 }
         var handledChallenges: [Int] { state.withLock { $0.challenges } }
         /// The `Authorization` value of each challenged request.
         var sentAuthorizations: [String?] { state.withLock { $0.sent } }
@@ -221,7 +221,7 @@ struct HTTPClientConnectionLimitTests {
         let stage: Stage
         init(_ stage: Stage) { self.stage = stage }
 
-        var maxAuthorizationAttempts: Int { 3 }
+        var maximumAuthorizationAttempts: Int { 3 }
 
         func prepare(for endpoint: URL, session: URLSession) async throws {
             if stage == .prepare { throw CancellationError() }
@@ -298,7 +298,7 @@ struct HTTPClientConnectionLimitTests {
         }
 
         func makeTransport(
-            streaming: Bool = false, sseInitializationTimeout: TimeInterval = 0.05,
+            opensStandaloneStream: Bool = false, sessionIDWaitTimeout: Duration = .milliseconds(50),
             authorizer: (any HTTPClientAuthorizer)? = nil, logger: Logger? = nil
         ) -> (HTTPClientTransport, String) {
             let key = UUID().uuidString
@@ -307,8 +307,8 @@ struct HTTPClientConnectionLimitTests {
             configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
             configuration.httpMaximumConnectionsPerHost = HTTPClientTransport.defaultMaximumConnectionsPerHost
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: streaming,
-                sseInitializationTimeout: sseInitializationTimeout, authorizer: authorizer, logger: logger)
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: opensStandaloneStream,
+                sessionIDWaitTimeout: sessionIDWaitTimeout, authorizer: authorizer, logger: logger)
             return (transport, key)
         }
 
@@ -381,7 +381,7 @@ struct HTTPClientConnectionLimitTests {
 
         @Test("Repeated GET stream failures back off")
         func getStreamBacksOff() async throws {
-            let (transport, key) = makeTransport(streaming: true)
+            let (transport, key) = makeTransport(opensStandaloneStream: true)
             let requests = RecordedRequests()
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 await requests.append(request)
@@ -401,7 +401,7 @@ struct HTTPClientConnectionLimitTests {
 
         @Test("A GET resume refused with 400 is followed by a fresh GET", .timeLimit(.minutes(2)))
         func clearsLastEventIDAfter400() async throws {
-            let (transport, key) = makeTransport(streaming: true)
+            let (transport, key) = makeTransport(opensStandaloneStream: true)
             let requests = RecordedRequests()
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 await requests.append(request)
@@ -421,7 +421,7 @@ struct HTTPClientConnectionLimitTests {
             "A GET stream that fails on a line over the limit reconnects without its Last-Event-ID",
             .timeLimit(.minutes(2)))
         func getStreamDropsEventIDAfterOversizedLine() async throws {
-            let (transport, key) = makeTransport(streaming: true)
+            let (transport, key) = makeTransport(opensStandaloneStream: true)
             let requests = RecordedRequests()
             // A resumption after g1 would replay the same line.
             let body =
@@ -441,7 +441,7 @@ struct HTTPClientConnectionLimitTests {
         @Test("A 401 on the GET stream goes to the authorizer and the GET is retried", .timeLimit(.minutes(2)))
         func getStreamHandlesChallenge() async throws {
             let authorizer = ChallengeCountingAuthorizer()
-            let (transport, key) = makeTransport(streaming: true, authorizer: authorizer)
+            let (transport, key) = makeTransport(opensStandaloneStream: true, authorizer: authorizer)
             let requests = RecordedRequests()
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 await requests.append(request)
@@ -503,7 +503,7 @@ struct HTTPClientConnectionLimitTests {
 
         @Test("A 405 to a POST does not stop the GET stream of the session that follows", .timeLimit(.minutes(2)))
         func postMethodNotAllowedKeepsGetStream() async throws {
-            let (transport, key) = makeTransport(streaming: true, sseInitializationTimeout: 30)
+            let (transport, key) = makeTransport(opensStandaloneStream: true, sessionIDWaitTimeout: .seconds(30))
             let requests = RecordedRequests()
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 await requests.append(request)
@@ -539,7 +539,7 @@ struct HTTPClientConnectionLimitTests {
         func getNotFoundExpiresSession() async throws {
             let (messages, sink) = AsyncStream<String>.makeStream()
             let logger = Logger(label: "mcp.test.reliability") { _ in StreamingLogHandler(sink: sink) }
-            let (transport, key) = makeTransport(streaming: true, sseInitializationTimeout: 30, logger: logger)
+            let (transport, key) = makeTransport(opensStandaloneStream: true, sessionIDWaitTimeout: .seconds(30), logger: logger)
             let requests = RecordedRequests()
             await IsolatedMockURLProtocol.setHandler(key: key) { [response] request in
                 await requests.append(request)
@@ -588,7 +588,7 @@ struct HTTPClientConnectionLimitTests {
         func concurrentPostsOnExpiredSession(withErrorBody: Bool) async throws {
             let (messages, sink) = AsyncStream<String>.makeStream()
             let logger = Logger(label: "mcp.test.reliability") { _ in StreamingLogHandler(sink: sink) }
-            let (transport, key) = makeTransport(streaming: true, sseInitializationTimeout: 30, logger: logger)
+            let (transport, key) = makeTransport(opensStandaloneStream: true, sessionIDWaitTimeout: .seconds(30), logger: logger)
             let requests = RecordedRequests()
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 await requests.append(request)
@@ -649,7 +649,7 @@ struct HTTPClientConnectionLimitTests {
         func getNotFoundWithoutSessionHeader() async throws {
             // The GET stream stops waiting for a session ID and goes out
             // without one; initialize assigns s1 before the GET's 404 arrives.
-            let (transport, key) = makeTransport(streaming: true, sseInitializationTimeout: 0.05)
+            let (transport, key) = makeTransport(opensStandaloneStream: true, sessionIDWaitTimeout: .milliseconds(50))
             let requests = RecordedRequests()
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 await requests.append(request)
@@ -750,7 +750,7 @@ struct HTTPClientConnectionLimitTests {
             #expect(challenges.count == 1)
             #expect(challenges.first?.statusCode == 401)
             #expect(challenges.first?.endpoint == endpoint)
-            #expect(challenges.first?.operationKey == "tools/call")
+            #expect(challenges.first?.operationKey == "tools/call slow")
             #expect(challenges.first?.sentAuthorization == "Bearer old")
             #expect(challenges.first?.value(forHeader: "www-authenticate") == #"Bearer error="invalid_token""#)
             #expect(await authorizer.responses == 2)
@@ -786,7 +786,7 @@ struct HTTPClientConnectionLimitTests {
         /// endpoint itself, when the default `prepare(for:session:)` did.
         func isInsecureEndpointError(_ error: any Error) -> Bool {
             guard case .transportError(let underlying) = error as? MCPError else { return false }
-            return (underlying as? OAuthAuthorizationError)?.code == .insecureOAuthEndpoint
+            return (underlying as? OAuthAuthorizationError)?.code == .insecureEndpoint
         }
 
         // An authorizer can't skip the endpoint check, whether it keeps the
@@ -810,7 +810,8 @@ struct HTTPClientConnectionLimitTests {
             let (logs, sink) = AsyncStream<String>.makeStream()
             let transport = HTTPClientTransport(
                 endpoint: URL(string: "http://example.com/mcp")!, configuration: configuration,
-                streaming: path == "GET stream", sseInitializationTimeout: 0.05, authorizer: authorizer,
+                opensStandaloneStream: path == "GET stream", sessionIDWaitTimeout: .milliseconds(50),
+                authorizer: authorizer,
                 logger: Logger(label: "mcp.test.insecure") { _ in StreamingLogHandler(sink: sink) })
             try await transport.connect()
             if path == "POST" {
@@ -847,8 +848,8 @@ struct HTTPClientConnectionLimitTests {
             let authorizer = NoOpPrepareAuthorizer()
             let (logs, sink) = AsyncStream<String>.makeStream()
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: path == "GET stream",
-                sseInitializationTimeout: 0.05, authorizer: authorizer,
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: path == "GET stream",
+                sessionIDWaitTimeout: .milliseconds(50), authorizer: authorizer,
                 requestModifier: { request in request.url = URL(string: "http://example.com/mcp") },
                 logger: Logger(label: "mcp.test.insecure-modifier") { _ in StreamingLogHandler(sink: sink) })
             try await transport.connect()
@@ -890,13 +891,12 @@ struct HTTPClientConnectionLimitTests {
             let tokens = RecordingTokenClient()
             // MockDiscoveryClient's metadata names no resource.
             let authorizer = OAuthAuthorizer(
-                configuration: OAuthConfiguration(
-                    grantType: .clientCredentials,
+                configuration: .clientCredentials(
                     authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret")),
                 urlValidator: MockURLValidator(), discoveryClient: MockDiscoveryClient(), tokenEndpointClient: tokens,
                 clientRegistrar: MockClientRegistrar(), authCodeFlow: MockAuthCodeFlow())
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: false, authorizer: authorizer,
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false, authorizer: authorizer,
                 requestModifier: { request in request.url = URL(string: "http://127.0.0.1:9/v2/rpc") })
             try await transport.connect()
 
@@ -911,7 +911,7 @@ struct HTTPClientConnectionLimitTests {
         func insecureEndpointErrorIsRedacted() async throws {
             let transport = HTTPClientTransport(
                 endpoint: URL(string: "http://user:pw-secret@example.com/mcp?token=q-secret")!,
-                configuration: .ephemeral, streaming: false, authorizer: HeadersOnlyAuthorizer())
+                configuration: .ephemeral, opensStandaloneStream: false, authorizer: HeadersOnlyAuthorizer())
             try await transport.connect()
             let error = await #expect(throws: MCPError.self) { try await transport.send(request) }
             for text in [String(describing: error), error?.localizedDescription ?? "", error?.errorDescription ?? ""] {
@@ -925,7 +925,7 @@ struct HTTPClientConnectionLimitTests {
 
     /// An actor conformer: its token changes after each challenge it answers.
     private actor RenewingActorAuthorizer: HTTPClientAuthorizer {
-        nonisolated let maxAuthorizationAttempts = 2
+        nonisolated let maximumAuthorizationAttempts = 2
         private var token = "old"
         private(set) var challenges: [HTTPAuthorizationChallenge] = []
         private(set) var responses = 0
@@ -949,7 +949,7 @@ struct HTTPClientConnectionLimitTests {
     private final class FailingPrepareAuthorizer: HTTPClientAuthorizer, Sendable {
         struct Failure: Error {}
 
-        let maxAuthorizationAttempts = 1
+        let maximumAuthorizationAttempts = 1
         private let succeedingCalls: Int
         private let calls = Mutex(0)
         var prepareCalls: Int { calls.withLock { $0 } }
@@ -975,7 +975,7 @@ struct HTTPClientConnectionLimitTests {
 
     /// Implements only the requirements without a default.
     private struct HeadersOnlyAuthorizer: HTTPClientAuthorizer {
-        let maxAuthorizationAttempts = 1
+        let maximumAuthorizationAttempts = 1
 
         func authorizationHeaders(for url: URL, method: String) -> [String: String] {
             ["Authorization": "Bearer t"]
@@ -989,7 +989,7 @@ struct HTTPClientConnectionLimitTests {
     /// Implements `prepare(for:session:)` without checking the endpoint, and
     /// counts the calls to each of its methods.
     private final class NoOpPrepareAuthorizer: HTTPClientAuthorizer {
-        let maxAuthorizationAttempts = 1
+        let maximumAuthorizationAttempts = 1
         private let counts = Mutex<[String: Int]>([:])
         /// The calls to every method.
         var calls: Int { counts.withLock { $0.values.reduce(0, +) } }
@@ -1049,7 +1049,7 @@ struct HTTPClientConnectionLimitTests {
                     Data()
                 )
             }
-            let transport = HTTPClientTransport(endpoint: endpoint, configuration: configuration, streaming: false)
+            let transport = HTTPClientTransport(endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
             try await transport.connect()
             try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
             try await transport.send(

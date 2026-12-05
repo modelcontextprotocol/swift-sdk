@@ -18,21 +18,42 @@ public struct UIExtensionSettings: Hashable, Codable, Sendable {
     /// ``UIResource/mimeType``.
     public var mimeTypes: [String]
 
-    /// Creates the settings. The default is the HTML views of the
-    /// specification.
+    /// Creates the settings.
+    ///
+    /// The default is the HTML views of the specification.
+    ///
+    /// - Parameter mimeTypes: See ``mimeTypes``.
     public init(mimeTypes: [String] = [UIResource.mimeType]) {
         self.mimeTypes = mimeTypes
     }
 
-    /// The settings that `extensions` declares, or `nil` when it does not
-    /// declare the extension with an object. Entries of `mimeTypes` that are
-    /// not strings are ignored.
-    public init?(_ extensions: [String: Value]?) {
+    /// MCP Apps extension settings supporting the specification's HTML views
+    /// (``UIResource/mimeType``).
+    public static let enabled = UIExtensionSettings()
+
+    /// Creates MCP Apps extension settings for the given view MIME types.
+    ///
+    /// - Parameter mimeTypes: The content types of views the host renders.
+    /// - Returns: Settings declaring the MCP Apps extension with `mimeTypes`.
+    public static func enabled(mimeTypes: [String]) -> UIExtensionSettings {
+        UIExtensionSettings(mimeTypes: mimeTypes)
+    }
+
+    /// Creates settings from a capabilities `extensions` dictionary, or returns
+    /// `nil` when it does not declare the extension with an object.
+    ///
+    /// Entries of `mimeTypes` that are not strings are ignored.
+    ///
+    /// - Parameter extensions: The capabilities `extensions` dictionary to read from.
+    public init?(extensions: [String: Value]?) {
         guard let value = extensions?[ExtensionID.ui]?.objectValue else { return nil }
         mimeTypes = value["mimeTypes"]?.arrayValue?.compactMap(\.stringValue) ?? []
     }
 
-    /// Whether the host renders views of `mimeType`.
+    /// Returns whether the host renders views of `mimeType`.
+    ///
+    /// - Parameter mimeType: The view MIME type to check.
+    /// - Returns: `true` if ``mimeTypes`` contains `mimeType`; otherwise, `false`.
     public func supports(_ mimeType: String = UIResource.mimeType) -> Bool {
         mimeTypes.contains(mimeType)
     }
@@ -45,10 +66,15 @@ public struct UIExtensionSettings: Hashable, Codable, Sendable {
 
 extension Client.Capabilities {
     /// The MCP Apps extension settings in ``extensions``; `nil` when the
-    /// client does not declare the extension. Set it to declare the extension;
-    /// setting it replaces the extension's settings object.
+    /// client does not declare the extension.
+    ///
+    /// Set it to declare the extension; setting it replaces the extension's
+    /// settings object.
+    ///
+    /// - Complexity: O(*n*), where *n* is the number of entries in `mimeTypes`;
+    ///   reads and decodes ``extensions`` on each access.
     public var ui: UIExtensionSettings? {
-        get { UIExtensionSettings(extensions) }
+        get { UIExtensionSettings(extensions: extensions) }
         set {
             var updated = extensions ?? [:]
             updated[ExtensionID.ui] = newValue?.value
@@ -65,7 +91,7 @@ extension Client.Capabilities {
 /// It can be on the `resources/list` entry, on the `resources/read` content
 /// item, or on both. The content item's value takes precedence. Decoding is
 /// lenient: a field of the wrong type is read as absent.
-public struct UIResourceMeta: Hashable, Codable, Sendable {
+public struct UIResourceMetadata: Hashable, Codable, Sendable {
     /// The external origins that the view uses. `nil` means the restrictive
     /// default policy, ``CSP/restrictiveDefault``.
     public var csp: CSP?
@@ -78,6 +104,12 @@ public struct UIResourceMeta: Hashable, Codable, Sendable {
     public var prefersBorder: Bool?
 
     /// Creates resource metadata.
+    ///
+    /// - Parameters:
+    ///   - csp: See ``csp``.
+    ///   - permissions: See ``permissions``.
+    ///   - domain: See ``domain``.
+    ///   - prefersBorder: See ``prefersBorder``.
     public init(csp: CSP? = nil, permissions: Permissions? = nil, domain: String? = nil, prefersBorder: Bool? = nil) {
         self.csp = csp
         self.permissions = permissions
@@ -85,10 +117,13 @@ public struct UIResourceMeta: Hashable, Codable, Sendable {
         self.prefersBorder = prefersBorder
     }
 
-    /// The Content Security Policy for the view: ``CSP/policy()`` of
+    /// The Content Security Policy for the view: ``CSP/contentSecurityPolicy`` of
     /// ``csp``, or ``CSP/restrictiveDefault`` when ``csp`` is `nil`.
+    ///
+    /// - Complexity: O(*n*), where *n* is the number of declared domains in ``csp``
+    ///   (or O(1) when ``csp`` is `nil`); builds the policy string on each read.
     public var contentSecurityPolicy: String {
-        csp?.policy() ?? CSP.restrictiveDefault
+        csp?.contentSecurityPolicy ?? CSP.restrictiveDefault
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -129,17 +164,31 @@ public struct UIResourceMeta: Hashable, Codable, Sendable {
         /// The origins of nested frames: `frame-src`.
         public var frameDomains: [String]?
         /// The allowed base URIs of the document: `base-uri`.
-        public var baseUriDomains: [String]?
+        public var baseURIDomains: [String]?
+
+        /// Creates an empty origin configuration allowing no external origins.
+        public init() {
+            self.connectDomains = nil
+            self.resourceDomains = nil
+            self.frameDomains = nil
+            self.baseURIDomains = nil
+        }
 
         /// Creates the origins of a view.
+        ///
+        /// - Parameters:
+        ///   - connectDomains: See ``connectDomains``.
+        ///   - resourceDomains: See ``resourceDomains``.
+        ///   - frameDomains: See ``frameDomains``.
+        ///   - baseURIDomains: See ``baseURIDomains``.
         public init(
             connectDomains: [String]? = nil, resourceDomains: [String]? = nil, frameDomains: [String]? = nil,
-            baseUriDomains: [String]? = nil
+            baseURIDomains: [String]? = nil
         ) {
             self.connectDomains = connectDomains
             self.resourceDomains = resourceDomains
             self.frameDomains = frameDomains
-            self.baseUriDomains = baseUriDomains
+            self.baseURIDomains = baseURIDomains
         }
 
         /// The policy that a host must use for a view without `csp`.
@@ -163,7 +212,10 @@ public struct UIResourceMeta: Hashable, Codable, Sendable {
         /// host that does not trust the server's declarations filters
         /// ``connectDomains`` and the other lists first. A host can make the
         /// policy more restrictive, but must not allow more origins.
-        public func policy() -> String {
+        ///
+        /// - Complexity: O(*n*), where *n* is the number of declared domains;
+        ///   filters and joins the policy string on each read.
+        public var contentSecurityPolicy: String {
             func sources(_ domains: [String]?) -> String {
                 (domains ?? []).filter(Self.isSafeSource).joined(separator: " ")
             }
@@ -171,7 +223,7 @@ public struct UIResourceMeta: Hashable, Codable, Sendable {
                 [name, fixed, sources(domains)].filter { !$0.isEmpty }.joined(separator: " ")
             }
             let frames = sources(frameDomains)
-            let bases = sources(baseUriDomains)
+            let bases = sources(baseURIDomains)
             return [
                 "default-src 'none'",
                 directive("script-src", "'self' 'unsafe-inline'", resourceDomains),
@@ -195,7 +247,8 @@ public struct UIResourceMeta: Hashable, Codable, Sendable {
         }
 
         private enum CodingKeys: String, CodingKey {
-            case connectDomains, resourceDomains, frameDomains, baseUriDomains
+            case connectDomains, resourceDomains, frameDomains
+            case baseURIDomains = "baseUriDomains"
         }
 
         public init(from decoder: Decoder) throws {
@@ -207,7 +260,7 @@ public struct UIResourceMeta: Hashable, Codable, Sendable {
             connectDomains = strings(.connectDomains)
             resourceDomains = strings(.resourceDomains)
             frameDomains = strings(.frameDomains)
-            baseUriDomains = strings(.baseUriDomains)
+            baseURIDomains = strings(.baseURIDomains)
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -215,14 +268,42 @@ public struct UIResourceMeta: Hashable, Codable, Sendable {
             try container.encodeIfPresent(connectDomains, forKey: .connectDomains)
             try container.encodeIfPresent(resourceDomains, forKey: .resourceDomains)
             try container.encodeIfPresent(frameDomains, forKey: .frameDomains)
-            try container.encodeIfPresent(baseUriDomains, forKey: .baseUriDomains)
+            try container.encodeIfPresent(baseURIDomains, forKey: .baseURIDomains)
         }
     }
 
     /// The browser features that a view asks for. On the wire, each feature
     /// is a key with an empty object. Decoding also accepts `true`; other
     /// values do not ask.
-    public struct Permissions: Hashable, Codable, Sendable {
+    public struct Permissions: Hashable, Codable, Sendable, ExpressibleByArrayLiteral {
+        /// A single browser permission descriptor used to construct
+        /// ``UIResourceMetadata/Permissions`` from an array or array literal.
+        ///
+        /// Open type: new static members can appear in minor releases.
+        public struct Permission: Hashable, Sendable {
+            fileprivate enum Storage: Hashable, Sendable {
+                case camera
+                case microphone
+                case geolocation
+                case clipboardWrite
+            }
+
+            fileprivate let storage: Storage
+
+            private init(_ storage: Storage) {
+                self.storage = storage
+            }
+
+            /// Requests camera access (`camera`).
+            public static let camera = Permission(.camera)
+            /// Requests microphone access (`microphone`).
+            public static let microphone = Permission(.microphone)
+            /// Requests location access (`geolocation`).
+            public static let geolocation = Permission(.geolocation)
+            /// Requests clipboard write access (`clipboard-write`).
+            public static let clipboardWrite = Permission(.clipboardWrite)
+        }
+
         /// The camera: Permissions Policy `camera`.
         public var camera: Bool
         /// The microphone: Permissions Policy `microphone`.
@@ -232,13 +313,49 @@ public struct UIResourceMeta: Hashable, Codable, Sendable {
         /// Writing to the clipboard: Permissions Policy `clipboard-write`.
         public var clipboardWrite: Bool
 
+        /// Creates permissions with no browser features requested.
+        public init() {
+            self.camera = false
+            self.microphone = false
+            self.geolocation = false
+            self.clipboardWrite = false
+        }
+
         /// Creates the features of a view.
+        ///
+        /// - Parameters:
+        ///   - camera: See ``camera``.
+        ///   - microphone: See ``microphone``.
+        ///   - geolocation: See ``geolocation``.
+        ///   - clipboardWrite: See ``clipboardWrite``.
         public init(camera: Bool = false, microphone: Bool = false, geolocation: Bool = false, clipboardWrite: Bool = false)
         {
             self.camera = camera
             self.microphone = microphone
             self.geolocation = geolocation
             self.clipboardWrite = clipboardWrite
+        }
+
+        /// Creates permissions from an array of permission descriptors.
+        ///
+        /// - Parameter permissions: The browser features to request.
+        public init(_ permissions: [Permission]) {
+            self.init()
+            for permission in permissions {
+                switch permission.storage {
+                case .camera: camera = true
+                case .microphone: microphone = true
+                case .geolocation: geolocation = true
+                case .clipboardWrite: clipboardWrite = true
+                }
+            }
+        }
+
+        /// Creates permissions from an array literal of permission descriptors.
+        ///
+        /// - Parameter elements: The browser features to request.
+        public init(arrayLiteral elements: Permission...) {
+            self.init(elements)
         }
 
         /// The Permissions Policy features of the requested permissions, for
@@ -288,16 +405,20 @@ public struct UIResourceMeta: Hashable, Codable, Sendable {
 ///
 /// Decoding is lenient: a field of the wrong type is read as absent, and
 /// entries of `visibility` that are not strings are ignored.
-public struct ToolUIMeta: Hashable, Codable, Sendable {
+public struct UIToolMetadata: Hashable, Codable, Sendable {
     /// The `ui://` URI of the view that renders the tool's results.
-    public var resourceUri: String?
+    public var resourceURI: String?
     /// Who can call the tool. `nil` means both ``Visibility/model`` and
     /// ``Visibility/app``.
     public var visibility: [Visibility]?
 
     /// Creates tool metadata.
-    public init(resourceUri: String? = nil, visibility: [Visibility]? = nil) {
-        self.resourceUri = resourceUri
+    ///
+    /// - Parameters:
+    ///   - resourceURI: See ``resourceURI``.
+    ///   - visibility: See ``visibility``.
+    public init(resourceURI: String? = nil, visibility: [Visibility]? = nil) {
+        self.resourceURI = resourceURI
         self.visibility = visibility
     }
 
@@ -317,15 +438,6 @@ public struct ToolUIMeta: Hashable, Codable, Sendable {
             self.rawValue = value
         }
 
-        public init(from decoder: Decoder) throws {
-            rawValue = try decoder.singleValueContainer().decode(String.self)
-        }
-
-        public func encode(to encoder: Encoder) throws {
-            var container = encoder.singleValueContainer()
-            try container.encode(rawValue)
-        }
-
         public var description: String { rawValue }
 
         /// The agent (the model) sees the tool and can call it.
@@ -341,19 +453,20 @@ public struct ToolUIMeta: Hashable, Codable, Sendable {
     static let keys = ["resourceUri", "visibility"]
 
     private enum CodingKeys: String, CodingKey {
-        case resourceUri, visibility
+        case resourceURI = "resourceUri"
+        case visibility
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        resourceUri = (try? container.decodeIfPresent(String.self, forKey: .resourceUri)) ?? nil
+        resourceURI = (try? container.decodeIfPresent(String.self, forKey: .resourceURI)) ?? nil
         visibility = ((try? container.decodeIfPresent([Value].self, forKey: .visibility)) ?? nil)?
             .compactMap(\.stringValue).map(Visibility.init(rawValue:))
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encodeIfPresent(resourceUri, forKey: .resourceUri)
+        try container.encodeIfPresent(resourceURI, forKey: .resourceURI)
         try container.encodeIfPresent(visibility, forKey: .visibility)
     }
 }
@@ -367,33 +480,40 @@ extension Tool {
     /// when `_meta.ui` has no `resourceUri`. The setter writes the known
     /// fields of `_meta.ui`, keeps its other top-level keys, and removes the
     /// flat key. Setting `nil` removes `_meta.ui`.
-    public var ui: ToolUIMeta? {
+    ///
+    /// - Complexity: Decodes `_meta.ui` through JSON on each read, and encodes
+    ///   on each write.
+    public var ui: UIToolMetadata? {
         get {
-            var ui: ToolUIMeta? = UIMetaField.read(_meta)
-            if ui?.resourceUri == nil, let legacy = _meta?[ToolUIMeta.legacyResourceUriKey]?.stringValue {
-                ui = ToolUIMeta(resourceUri: legacy, visibility: ui?.visibility)
+            var ui: UIToolMetadata? = UIMetaField.read(meta)
+            if ui?.resourceURI == nil, let legacy = meta?[UIToolMetadata.legacyResourceUriKey]?.stringValue {
+                ui = UIToolMetadata(resourceURI: legacy, visibility: ui?.visibility)
             }
             return ui
         }
         set {
-            UIMetaField.write(newValue, keys: ToolUIMeta.keys, into: &_meta)
-            UIMetaField.remove(ToolUIMeta.legacyResourceUriKey, from: &_meta)
+            UIMetaField.write(newValue, keys: UIToolMetadata.keys, into: &meta)
+            UIMetaField.remove(UIToolMetadata.legacyResourceUriKey, from: &meta)
         }
     }
 
     /// Whether the agent sees the tool: its visibility includes
-    /// ``ToolUIMeta/Visibility/model``, or it has no visibility.
+    /// ``UIToolMetadata/Visibility/model``, or it has no visibility.
     ///
     /// A host must not give the agent a tool for which this is `false`.
+    ///
+    /// - Complexity: Reads ``ui``, decoding `_meta.ui` through JSON on each read.
     public var isVisibleToModel: Bool {
         ui?.visibility?.contains(.model) ?? true
     }
 
     /// Whether a view can call the tool: its visibility includes
-    /// ``ToolUIMeta/Visibility/app``, or it has no visibility.
+    /// ``UIToolMetadata/Visibility/app``, or it has no visibility.
     ///
     /// A host must refuse a view's `tools/call` of a tool for which this is
     /// `false`, and of any tool of another server.
+    ///
+    /// - Complexity: Reads ``ui``, decoding `_meta.ui` through JSON on each read.
     public var isCallableFromApp: Bool {
         ui?.visibility?.contains(.app) ?? true
     }
@@ -406,9 +526,12 @@ extension Resource {
     /// The setter writes the known fields of `_meta.ui` and keeps its other
     /// top-level keys; `csp` and `permissions` are written as the SDK models
     /// them. Setting `nil` removes `_meta.ui`.
-    public var ui: UIResourceMeta? {
-        get { UIMetaField.read(_meta) }
-        set { UIMetaField.write(newValue, keys: UIResourceMeta.keys, into: &_meta) }
+    ///
+    /// - Complexity: Decodes `_meta.ui` through JSON on each read, and encodes
+    ///   on each write.
+    public var ui: UIResourceMetadata? {
+        get { UIMetaField.read(meta) }
+        set { UIMetaField.write(newValue, keys: UIResourceMetadata.keys, into: &meta) }
     }
 }
 
@@ -420,9 +543,12 @@ extension Resource.Content {
     /// The setter writes the known fields of `_meta.ui` and keeps its other
     /// top-level keys; `csp` and `permissions` are written as the SDK models
     /// them. Setting `nil` removes `_meta.ui`.
-    public var ui: UIResourceMeta? {
-        get { UIMetaField.read(_meta) }
-        set { UIMetaField.write(newValue, keys: UIResourceMeta.keys, into: &_meta) }
+    ///
+    /// - Complexity: Decodes `_meta.ui` through JSON on each read, and encodes
+    ///   on each write.
+    public var ui: UIResourceMetadata? {
+        get { UIMetaField.read(meta) }
+        set { UIMetaField.write(newValue, keys: UIResourceMetadata.keys, into: &meta) }
     }
 }
 
@@ -439,7 +565,7 @@ private enum UIMetaField {
 
     static func write<T: Codable>(_ newValue: T?, keys: [String], into meta: inout Metadata?) {
         var fields = meta?.fields ?? [:]
-        if let newValue, let encoded = (try? Value(newValue))?.objectValue {
+        if let newValue, let encoded = (try? Value(encoding: newValue))?.objectValue {
             var ui = fields[key]?.objectValue ?? [:]
             for known in keys { ui[known] = nil }
             ui.merge(encoded) { _, new in new }
@@ -464,5 +590,104 @@ private enum UIMetaField {
         var updated = meta ?? Metadata()
         updated.fields = fields
         meta = updated
+    }
+}
+
+// MARK: - Presets
+
+extension UIResourceMetadata.CSP: ExpressibleByArrayLiteral {
+    /// A single Content Security Policy directive descriptor used to construct
+    /// ``UIResourceMetadata/CSP`` from an array or array literal.
+    ///
+    /// Open type: new static members can appear in minor releases.
+    public struct Directive: Hashable, Sendable {
+        fileprivate enum Storage: Hashable, Sendable {
+            case connect([String])
+            case resources([String])
+            case frames([String])
+            case baseURIs([String])
+        }
+
+        fileprivate let storage: Storage
+
+        private init(_ storage: Storage) {
+            self.storage = storage
+        }
+
+        /// Allows network requests (`connect-src`) to `domains`.
+        ///
+        /// - Parameter domains: Origins for fetch, XHR, and WebSocket requests.
+        /// - Returns: A directive adding `domains` to ``UIResourceMetadata/CSP/connectDomains``.
+        public static func connect(_ domains: [String]) -> Directive {
+            Directive(.connect(domains))
+        }
+
+        /// Allows scripts, styles, images, fonts, and media from `domains`.
+        ///
+        /// - Parameter domains: Origins for subresources.
+        /// - Returns: A directive adding `domains` to ``UIResourceMetadata/CSP/resourceDomains``.
+        public static func resources(_ domains: [String]) -> Directive {
+            Directive(.resources(domains))
+        }
+
+        /// Allows nested frames (`frame-src`) from `domains`.
+        ///
+        /// - Parameter domains: Origins for nested frames.
+        /// - Returns: A directive adding `domains` to ``UIResourceMetadata/CSP/frameDomains``.
+        public static func frames(_ domains: [String]) -> Directive {
+            Directive(.frames(domains))
+        }
+
+        /// Allows document base URIs (`base-uri`) from `domains`.
+        ///
+        /// - Parameter domains: Allowed base URI origins.
+        /// - Returns: A directive adding `domains` to ``UIResourceMetadata/CSP/baseURIDomains``.
+        public static func baseURIs(_ domains: [String]) -> Directive {
+            Directive(.baseURIs(domains))
+        }
+    }
+
+    /// Creates a Content Security Policy origin list from an array of directives.
+    ///
+    /// Repeated directives for the same category append their domains in order.
+    ///
+    /// - Parameter directives: The CSP directives to include.
+    public init(_ directives: [Directive]) {
+        self.init()
+        for directive in directives {
+            switch directive.storage {
+            case .connect(let domains):
+                if connectDomains == nil {
+                    connectDomains = domains
+                } else {
+                    connectDomains?.append(contentsOf: domains)
+                }
+            case .resources(let domains):
+                if resourceDomains == nil {
+                    resourceDomains = domains
+                } else {
+                    resourceDomains?.append(contentsOf: domains)
+                }
+            case .frames(let domains):
+                if frameDomains == nil {
+                    frameDomains = domains
+                } else {
+                    frameDomains?.append(contentsOf: domains)
+                }
+            case .baseURIs(let domains):
+                if baseURIDomains == nil {
+                    baseURIDomains = domains
+                } else {
+                    baseURIDomains?.append(contentsOf: domains)
+                }
+            }
+        }
+    }
+
+    /// Creates a Content Security Policy origin list from an array literal of directives.
+    ///
+    /// - Parameter elements: The CSP directives to include.
+    public init(arrayLiteral elements: Directive...) {
+        self.init(elements)
     }
 }

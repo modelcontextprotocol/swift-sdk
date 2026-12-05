@@ -1,4 +1,5 @@
 @preconcurrency import Foundation
+import Crypto
 import Synchronization
 import Testing
 
@@ -60,14 +61,14 @@ final class MockDiscoveryClient: OAuthDiscoveryFetching, @unchecked Sendable {
     var fetchAuthorizationServerMetadataCallCount = 0
     let metadataDiscovery: any OAuthMetadataDiscovering = DefaultOAuthMetadataDiscovery()
 
-    var protectedResourceMetadataResult: OAuthProtectedResourceMetadata
+    var protectedResourceMetadataResult: DiscoveredProtectedResourceMetadata
     var authorizationServerMetadataResult: (server: URL, metadata: OAuthAuthorizationServerMetadata)
 
     init(
         authorizationServer: URL = URL(string: "https://auth.example.com")!,
         tokenEndpoint: URL = URL(string: "https://auth.example.com/token")!
     ) {
-        self.protectedResourceMetadataResult = OAuthProtectedResourceMetadata(
+        self.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
             resource: nil,
             authorizationServers: [authorizationServer],
             scopesSupported: nil
@@ -104,7 +105,7 @@ final class MockDiscoveryClient: OAuthDiscoveryFetching, @unchecked Sendable {
     /// The `allowingLoopback` of the last authorization server metadata fetch.
     var lastAllowingLoopback: Bool?
 
-    func fetchProtectedResourceMetadata(candidates: [URL], fallbackIssuer: URL?, session: URLSession) async throws -> OAuthProtectedResourceMetadata {
+    func fetchProtectedResourceMetadata(candidates: [URL], fallbackIssuer: URL?, session: URLSession) async throws -> DiscoveredProtectedResourceMetadata {
         fetchProtectedResourceMetadataCallCount += 1
         lastProtectedResourceMetadataCandidates = candidates
         if let error = protectedResourceMetadataError {
@@ -133,6 +134,7 @@ final class MockTokenClient: OAuthTokenRequesting, @unchecked Sendable {
     var requestCallCount = 0
     var capturedParameters: [String: String]?
     var capturedEndpoint: URL?
+    var capturedIssuer: String?
     var capturedDPoP: DPoPProofSigner?
     var tokenResponse = OAuthTokenResponse(
         accessToken: "mock-access-token",
@@ -145,6 +147,7 @@ final class MockTokenClient: OAuthTokenRequesting, @unchecked Sendable {
     func request(
         parameters: inout [String: String],
         endpoint: URL,
+        issuer: String?,
         authentication: OAuthConfiguration.TokenEndpointAuthentication,
         dpop: DPoPProofSigner?,
         session: URLSession
@@ -153,6 +156,7 @@ final class MockTokenClient: OAuthTokenRequesting, @unchecked Sendable {
         capturedDPoP = dpop
         capturedParameters = parameters
         capturedEndpoint = endpoint
+        capturedIssuer = issuer
         return tokenResponse
     }
 }
@@ -188,7 +192,7 @@ final class MockAuthCodeFlow: OAuthAuthorizationCodeFlowing, @unchecked Sendable
     var buildURLCallCount = 0
     var performCallCount = 0
     var authorizationCode = "mock-auth-code"
-    var lastIssuer: OAuthAuthorizationCodeFlow.ExpectedIssuer?
+    var lastIssuer: AuthorizationCodeFlow.ExpectedIssuer?
 
     func buildURL(
         authorizationEndpoint: URL,
@@ -208,7 +212,7 @@ final class MockAuthCodeFlow: OAuthAuthorizationCodeFlowing, @unchecked Sendable
         authorizationURL: URL,
         redirectURI: URL,
         state: String,
-        issuer: OAuthAuthorizationCodeFlow.ExpectedIssuer?,
+        issuer: AuthorizationCodeFlow.ExpectedIssuer?,
         delegate: (any OAuthAuthorizationDelegate)?,
         session: URLSession
     ) async throws -> String {
@@ -258,13 +262,36 @@ struct OAuthAuthorizerTests {
         // Compiles only while both protocols refine Sendable: the child
         // tasks capture the existentials, as concurrent challenges do.
         let selector: any OAuthScopeSelecting = DefaultOAuthScopeSelector()
-        let parser: any OAuthWWWAuthenticateParsing = DefaultOAuthWWWAuthenticateParser()
+        let parser: any WWWAuthenticateParsing = WWWAuthenticateParser()
         let results = await withTaskGroup(of: String?.self) { group in
             group.addTask { selector.serialize(["write", "read"]) }
-            group.addTask { parser.parseBearer(from: ["WWW-Authenticate": #"Bearer scope="read write""#])?.scope }
+            group.addTask {
+                parser.parseBearer(from: ["WWW-Authenticate": #"Bearer scope="read write""#])?
+                    .scopes.flatMap(selector.serialize)
+            }
             return await group.reduce(into: [String?]()) { $0.append($1) }
         }
         #expect(results == ["read write", "read write"])
+    }
+
+    @Test("Public OAuthAuthorizer convenience initializer supports default arguments without ambiguity")
+    func publicConvenienceInitializers() {
+        let config = OAuthConfiguration.clientCredentials(
+            authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret")
+        )
+        let defaultAuthorizer = OAuthAuthorizer(configuration: config)
+        let storageAuthorizer = OAuthAuthorizer(
+            configuration: config,
+            tokenStorage: InMemoryOAuthTokenStorage()
+        )
+        let customAuthorizer = OAuthAuthorizer(
+            configuration: config,
+            scopeSelector: DefaultOAuthScopeSelector(),
+            metadataDiscovery: DefaultOAuthMetadataDiscovery()
+        )
+        #expect(defaultAuthorizer.maximumAuthorizationAttempts == config.retryPolicy.maximumAuthorizationAttempts)
+        #expect(storageAuthorizer.maximumAuthorizationAttempts == config.retryPolicy.maximumAuthorizationAttempts)
+        #expect(customAuthorizer.maximumAuthorizationAttempts == config.retryPolicy.maximumAuthorizationAttempts)
     }
 
     // MARK: - prepare(for:session:)
@@ -282,7 +309,7 @@ struct OAuthAuthorizerTests {
     @Test("prepare propagates a validation error")
     func testPreparePropagatesValidationError() async {
         let validator = MockURLValidator()
-        validator.shouldThrow = OAuthAuthorizationError.insecureOAuthEndpoint(
+        validator.shouldThrow = OAuthAuthorizationError.makeInsecureEndpoint(
             context: "test", url: "http://example.com")
         let authorizer = makeAuthorizer(urlValidator: validator)
 
@@ -358,7 +385,7 @@ struct OAuthAuthorizerTests {
 
         let config = OAuthConfiguration(
             grantType: .authorizationCode,
-            authentication: .none(clientID: "my-client"),
+            authentication: .publicClient(clientID: "my-client"),
             authorizationRedirectURI: URL(string: "https://app.example.com/callback")!
         )
         let authorizer = OAuthAuthorizer(
@@ -402,7 +429,7 @@ struct OAuthAuthorizerTests {
         let authorizer = OAuthAuthorizer(
             configuration: OAuthConfiguration(
                 grantType: .authorizationCode,
-                authentication: .none(clientID: "my-client"),
+                authentication: .publicClient(clientID: "my-client"),
                 authorizationRedirectURI: URL(string: "https://app.example.com/callback")!
             ),
             urlValidator: MockURLValidator(),
@@ -471,11 +498,11 @@ struct OAuthAuthorizerTests {
 
     // MARK: - Client registration
 
-    @Test("handleChallenge calls client registrar when authentication is .none")
+    @Test("handleChallenge calls client registrar when authentication is .publicClient")
     func testHandleChallengeCallsRegistrar() async throws {
         let registrar = MockClientRegistrar()
-        let config = OAuthConfiguration(
-            authentication: .none(clientID: "plain-client"))
+        let config = OAuthConfiguration.clientCredentials(
+            authentication: .publicClient(clientID: "plain-client"))
         let authorizer = OAuthAuthorizer(
             configuration: config,
             urlValidator: MockURLValidator(),
@@ -524,11 +551,11 @@ struct OAuthAuthorizerTests {
                 tokenEndpointAuthMethod: nil,
                 clientSecretExpiresAt: nil
             ),
-            updatedAuthentication: .none(clientID: assignedClientID)
+            updatedAuthentication: .publicClient(clientID: assignedClientID)
         )
 
-        let config = OAuthConfiguration(
-            authentication: .none(clientID: "")
+        let config = OAuthConfiguration.clientCredentials(
+            authentication: .dynamicRegistration
         )
         let authorizer = OAuthAuthorizer(
             configuration: config,
@@ -559,9 +586,9 @@ struct OAuthAuthorizerTests {
     func testRefusedFallbackOriginUsesDefaultEndpoints() async throws {
         let origin = URL(string: "https://mcp.example.com")!
         let discovery = MockDiscoveryClient()
-        discovery.protectedResourceMetadataResult = OAuthProtectedResourceMetadata(
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
             resource: nil, authorizationServers: [origin], scopesSupported: nil, isFallback: true)
-        discovery.candidateRefusal = OAuthAuthorizationError.privateIPAddressBlocked(
+        discovery.candidateRefusal = OAuthAuthorizationError.makePrivateIPAddressBlocked(
             context: "Authorization server issuer", url: origin.absoluteString)
         let tokenClient = MockTokenClient()
         let authorizer = makeAuthorizer(discoveryClient: discovery, tokenClient: tokenClient)
@@ -577,7 +604,7 @@ struct OAuthAuthorizerTests {
 
     @Test("Refused authorization servers named by the resource fail with the refusal")
     func testRefusedListedServerFails() async throws {
-        let refusal = OAuthAuthorizationError.privateIPAddressBlocked(
+        let refusal = OAuthAuthorizationError.makePrivateIPAddressBlocked(
             context: "Authorization server issuer", url: "https://10.0.0.1")
         let discovery = MockDiscoveryClient()
         discovery.candidateRefusal = refusal
@@ -601,7 +628,7 @@ struct OAuthAuthorizerTests {
         grantType: OAuthConfiguration.GrantType = .clientCredentials,
         authentication: OAuthConfiguration.TokenEndpointAuthentication = .clientSecretBasic(
             clientID: "client", clientSecret: "secret"),
-        endpointOverrides: OAuthConfiguration.EndpointOverrides = .none,
+        endpointOverrides: OAuthConfiguration.EndpointOverrides = .discovered,
         discoveryClient: MockDiscoveryClient,
         tokenClient: MockTokenClient = MockTokenClient(),
         registrar: MockClientRegistrar = MockClientRegistrar(),
@@ -614,7 +641,7 @@ struct OAuthAuthorizerTests {
                 endpointOverrides: endpointOverrides,
                 authorizationRedirectURI: URL(string: "https://app.example.com/callback")!
             ),
-            urlValidator: OAuthURLValidator(),
+            urlValidator: OAuthURLPolicy(),
             discoveryClient: discoveryClient,
             tokenEndpointClient: tokenClient,
             clientRegistrar: registrar,
@@ -624,7 +651,7 @@ struct OAuthAuthorizerTests {
 
     func isPrivateIPBlocked(_ error: any Error, _ context: String, _ url: String) -> Bool {
         (error as? OAuthAuthorizationError)?.errorDescription
-            == OAuthAuthorizationError.privateIPAddressBlocked(context: context, url: url).errorDescription
+            == OAuthAuthorizationError.makePrivateIPAddressBlocked(context: context, url: url).errorDescription
     }
 
     @Test("A challenge's resource_metadata URL on a private address is refused before discovery")
@@ -746,7 +773,7 @@ struct OAuthAuthorizerTests {
         let discovery = MockDiscoveryClient(authorizationServer: server, tokenEndpoint: tokenEndpoint)
         let tokenClient = MockTokenClient()
         let authorizer = makeValidatingAuthorizer(
-            endpointOverrides: .init(authorizationServerURL: server), discoveryClient: discovery,
+            endpointOverrides: .init(authorizationServer: server), discoveryClient: discovery,
             tokenClient: tokenClient)
 
         let handled = try await authorizer.handleChallenge(
@@ -807,8 +834,8 @@ struct OAuthAuthorizerTests {
         let serverURL = URL(string: server)!
         let registrar = MockClientRegistrar()
         let authorizer = makeValidatingAuthorizer(
-            authentication: .none(clientID: "plain-client"),
-            endpointOverrides: .init(authorizationServerURL: serverURL),
+            authentication: .publicClient(clientID: "plain-client"),
+            endpointOverrides: .init(authorizationServer: serverURL),
             discoveryClient: MockDiscoveryClient(
                 authorizationServer: serverURL, tokenEndpoint: serverURL.appendingPathComponent("token")),
             registrar: registrar)
@@ -818,6 +845,240 @@ struct OAuthAuthorizerTests {
 
         #expect(registrar.registerCallCount == 1)
         #expect(registrar.lastAllowingLoopback == allowsLoopback)
+    }
+
+    // MARK: - AccessTokenProvider
+
+    @Test("AccessTokenProvider token with expiresAt is proactively refreshed through the provider in prepare")
+    func testAccessTokenProviderProactiveRefresh() async throws {
+        actor ProviderState {
+            var contexts: [OAuthConfiguration.AccessTokenProviderContext] = []
+            func next(_ context: OAuthConfiguration.AccessTokenProviderContext) -> OAuthAccessToken {
+                contexts.append(context)
+                if contexts.count == 1 {
+                    // Within the 60 s default proactive refresh window, outside 30 s expiry skew.
+                    return OAuthAccessToken(
+                        value: "ext-token-1",
+                        expiresAt: Date().addingTimeInterval(45),
+                        scopes: ["read"]
+                    )
+                }
+                return OAuthAccessToken(
+                    value: "ext-token-2",
+                    expiresAt: Date().addingTimeInterval(3600),
+                    scopes: ["read"]
+                )
+            }
+        }
+        let providerState = ProviderState()
+        let storage = InMemoryOAuthTokenStorage()
+        let tokenClient = MockTokenClient()
+        var config = OAuthConfiguration.clientCredentials(authentication: .publicClient(clientID: "client"))
+        config.accessTokenProvider = { context, _ in
+            await providerState.next(context)
+        }
+        let authorizer = OAuthAuthorizer(
+            configuration: config,
+            tokenStorage: storage,
+            urlValidator: MockURLValidator(),
+            discoveryClient: MockDiscoveryClient(),
+            tokenEndpointClient: tokenClient,
+            clientRegistrar: MockClientRegistrar(),
+            authCodeFlow: MockAuthCodeFlow()
+        )
+
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared))
+        #expect(storage.load(for: endpoint)?.value == "ext-token-1")
+        #expect(tokenClient.requestCallCount == 0)
+
+        try await authorizer.prepare(for: endpoint, session: .shared)
+        #expect(storage.load(for: endpoint)?.value == "ext-token-2")
+        #expect(tokenClient.requestCallCount == 0)
+        let contexts = await providerState.contexts
+        #expect(contexts.count == 2)
+        #expect(contexts[0].statusCode == 401)
+        #expect(contexts[1].statusCode == 0)
+        #expect(contexts[1].requestedScopes == Set(["read"]))
+    }
+
+    @Test("AccessTokenProvider returning nil falls through to normal grant acquisition")
+    func testAccessTokenProviderNilFallsThrough() async throws {
+        let storage = InMemoryOAuthTokenStorage()
+        let tokenClient = MockTokenClient()
+        var config = OAuthConfiguration.clientCredentials(
+            authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"))
+        config.accessTokenProvider = { _, _ in nil }
+        let authorizer = OAuthAuthorizer(
+            configuration: config,
+            tokenStorage: storage,
+            urlValidator: MockURLValidator(),
+            discoveryClient: MockDiscoveryClient(),
+            tokenEndpointClient: tokenClient,
+            clientRegistrar: MockClientRegistrar(),
+            authCodeFlow: MockAuthCodeFlow()
+        )
+
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared))
+        #expect(tokenClient.requestCallCount == 1)
+        #expect(storage.load(for: endpoint)?.value == "mock-access-token")
+    }
+
+    @Test("AccessTokenProvider throwing during prepare does not fall through to OAuth grant")
+    func testAccessTokenProviderThrowingInPrepareDoesNotFallThrough() async throws {
+        struct ProviderFailure: Error {}
+        actor ProviderCalls {
+            var count = 0
+            func next() throws -> OAuthAccessToken? {
+                count += 1
+                if count == 1 {
+                    // Within the 60 s default proactive refresh window, outside 30 s expiry skew.
+                    return OAuthAccessToken(
+                        value: "ext-token-1",
+                        expiresAt: Date().addingTimeInterval(45),
+                        scopes: ["read"]
+                    )
+                }
+                throw ProviderFailure()
+            }
+        }
+        let calls = ProviderCalls()
+        let storage = InMemoryOAuthTokenStorage()
+        let tokenClient = MockTokenClient()
+        var config = OAuthConfiguration.clientCredentials(
+            authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"))
+        config.accessTokenProvider = { _, _ in
+            try await calls.next()
+        }
+        let authorizer = OAuthAuthorizer(
+            configuration: config,
+            tokenStorage: storage,
+            urlValidator: MockURLValidator(),
+            discoveryClient: MockDiscoveryClient(),
+            tokenEndpointClient: tokenClient,
+            clientRegistrar: MockClientRegistrar(),
+            authCodeFlow: MockAuthCodeFlow()
+        )
+
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared))
+        #expect(storage.load(for: endpoint)?.value == "ext-token-1")
+        #expect(tokenClient.requestCallCount == 0)
+
+        // Proactive renewal sees provider failure; it must NOT fall through to client_credentials.
+        try await authorizer.prepare(for: endpoint, session: .shared)
+        #expect(await calls.count == 2)
+        #expect(tokenClient.requestCallCount == 0)
+        #expect(storage.load(for: endpoint)?.value == "ext-token-1")
+    }
+
+    @Test("Large expires_in (Int.max) does not trap during proactive renewal in prepare")
+    func testLargeExpiresInDoesNotTrapInPrepare() async throws {
+        let storage = InMemoryOAuthTokenStorage()
+        let tokenClient = MockTokenClient()
+        tokenClient.tokenResponse = OAuthTokenResponse(
+            accessToken: "huge-lifetime-token",
+            tokenType: "Bearer",
+            expiresIn: Int.max,
+            scope: nil,
+            refreshToken: "refresh-token"
+        )
+        let config = OAuthConfiguration.clientCredentials(
+            authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"))
+        let authorizer = OAuthAuthorizer(
+            configuration: config,
+            tokenStorage: storage,
+            urlValidator: MockURLValidator(),
+            discoveryClient: MockDiscoveryClient(),
+            tokenEndpointClient: tokenClient,
+            clientRegistrar: MockClientRegistrar(),
+            authCodeFlow: MockAuthCodeFlow()
+        )
+
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared))
+        #expect(storage.load(for: endpoint)?.value == "huge-lifetime-token")
+
+        // Previously trapped in Duration.seconds(Double(Int.max)) due to 2^63 rounding.
+        try await authorizer.prepare(for: endpoint, session: .shared)
+        #expect(tokenClient.requestCallCount == 1)
+        #expect(storage.load(for: endpoint)?.value == "huge-lifetime-token")
+    }
+
+    @Test("AccessTokenProvider token is always presented as Bearer even when DPoP is configured")
+    func testAccessTokenProviderAlwaysPresentedAsBearer() async throws {
+        let dpop = OAuthConfiguration.DPoP.ephemeral()
+        let storage = InMemoryOAuthTokenStorage()
+        var config = OAuthConfiguration.clientCredentials(authentication: .publicClient(clientID: "client"))
+        config.dpop = dpop
+        config.accessTokenProvider = { _, _ in
+            // Even if the caller passes .dpop / keyThumbprint, the authorizer stores and presents it as Bearer.
+            OAuthAccessToken(
+                value: "external-token",
+                tokenType: .dpop,
+                expiresAt: Date().addingTimeInterval(3600),
+                keyThumbprint: dpop.keyThumbprint
+            )
+        }
+        let authorizer = OAuthAuthorizer(
+            configuration: config,
+            tokenStorage: storage,
+            urlValidator: MockURLValidator(),
+            discoveryClient: MockDiscoveryClient(),
+            tokenEndpointClient: MockTokenClient(),
+            clientRegistrar: MockClientRegistrar(),
+            authCodeFlow: MockAuthCodeFlow()
+        )
+
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared))
+        let stored = try #require(storage.load(for: endpoint))
+        #expect(stored.tokenType == .bearer)
+        #expect(stored.keyThumbprint == nil)
+        let headers = try await authorizer.authorizationHeaders(for: endpoint, method: "POST")
+        #expect(headers == [HTTPHeaderName.authorization: "Bearer external-token"])
+    }
+
+    @Test("OAuthConfiguration.authorizationCode invokes delegate with authorization URL and redirectURI")
+    func testAuthorizationCodeFactoryInvokesDelegateWithRedirectURI() async throws {
+        actor DelegateCapture: OAuthAuthorizationDelegate {
+            var capturedRedirectURI: URL?
+            func presentAuthorizationURL(_ url: URL, redirectURI: URL) async throws -> URL {
+                capturedRedirectURI = redirectURI
+                let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                let state = components?.queryItems?.first(where: { $0.name == "state" })?.value ?? ""
+                return URL(string: "\(redirectURI.absoluteString)?code=factory-code&state=\(state)")!
+            }
+        }
+        let redirectURI = URL(string: "https://app.example.com/callback")!
+        let delegate = DelegateCapture()
+        let tokenClient = MockTokenClient()
+        let config = OAuthConfiguration.authorizationCode(
+            authentication: .publicClient(clientID: "my-client"),
+            redirectURI: redirectURI,
+            delegate: delegate
+        )
+        let authorizer = OAuthAuthorizer(
+            configuration: config,
+            urlValidator: MockURLValidator(),
+            discoveryClient: MockDiscoveryClient(),
+            tokenEndpointClient: tokenClient,
+            clientRegistrar: MockClientRegistrar(),
+            authCodeFlow: AuthorizationCodeFlow()
+        )
+
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared))
+        #expect(await delegate.capturedRedirectURI == redirectURI)
+        #expect(tokenClient.capturedParameters?["code"] == "factory-code")
+        #expect(tokenClient.capturedIssuer == "https://auth.example.com")
     }
 }
 
@@ -883,8 +1144,7 @@ struct OAuthAuthorizerTests {
                 }
             }
             let authorizer = OAuthAuthorizer(
-                configuration: OAuthConfiguration(
-                    grantType: .clientCredentials,
+                configuration: .clientCredentials(
                     authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret")),
                 tokenStorage: storage, metadataDiscovery: metadataDiscovery)
 
@@ -947,6 +1207,65 @@ struct OAuthAuthorizerTests {
             #expect(parameters.contains("resource=https%3A%2F%2Fmcp.example.com%2Fmcp%2F"), "\(parameters)")
             #expect(storage.load(for: endpoint)?.value == "wire-token")
             #expect(storage.load(for: URL(string: "https://mcp.example.com/mcp")!) == nil)
+        }
+
+        @Test("privateKeyJWT(clientID:privateKey:) sends discovered issuer as aud on the wire")
+        func privateKeyJWTUsesDiscoveredIssuerAsAud() async throws {
+            let (session, key) = makeIsolatedSession()
+            let bodies = TokenRequestBodies()
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                let url = try #require(request.url)
+                func reply(_ json: String) -> (HTTPURLResponse, Data) {
+                    (
+                        HTTPURLResponse(
+                            url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                            headerFields: ["Content-Type": "application/json"])!, Data(json.utf8)
+                    )
+                }
+                switch (url.host, url.path) {
+                case ("mcp.example.com", let path) where path.hasPrefix("/.well-known/oauth-protected-resource"):
+                    return reply(#"{"resource":"https://mcp.example.com/mcp","authorization_servers":["https://auth.example.com"]}"#)
+                case ("auth.example.com", "/.well-known/oauth-authorization-server"):
+                    return reply(
+                        #"{"issuer":"https://auth.example.com","token_endpoint":"https://auth.example.com/oauth/token","code_challenge_methods_supported":["S256"]}"#
+                    )
+                case ("auth.example.com", "/oauth/token"):
+                    await bodies.append(Self.body(of: request))
+                    return reply(#"{"access_token":"jwt-auth-token","token_type":"Bearer","expires_in":3600}"#)
+                default:
+                    return (HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!, Data())
+                }
+            }
+            let signingKey = P256.Signing.PrivateKey()
+            let authorizer = OAuthAuthorizer(
+                configuration: .clientCredentials(
+                    authentication: .privateKeyJWT(clientID: "my-jwt-client", privateKey: signingKey)))
+            let endpoint = URL(string: "https://mcp.example.com/mcp")!
+            let result = try await authorizer.handleChallenge(
+                HTTPAuthorizationChallenge(statusCode: 401, headers: ["WWW-Authenticate": "Bearer"], endpoint: endpoint),
+                session: session)
+            #expect(result == .retry)
+
+            let bodyStr = try #require(await bodies.all.first)
+            let params = Dictionary(
+                uniqueKeysWithValues: bodyStr.split(separator: "&").map { pair -> (String, String) in
+                    let kv = pair.split(separator: "=", maxSplits: 1)
+                    let k = String(kv[0]).removingPercentEncoding ?? String(kv[0])
+                    let v = kv.count > 1 ? (String(kv[1]).removingPercentEncoding ?? String(kv[1])) : ""
+                    return (k, v)
+                })
+            #expect(params["client_id"] == "my-jwt-client")
+            #expect(params["client_assertion_type"] == "urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
+            let assertion = try #require(params["client_assertion"])
+            let parts = assertion.split(separator: ".")
+            #expect(parts.count == 3)
+            var base64Payload = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+            base64Payload += String(repeating: "=", count: (4 - base64Payload.count % 4) % 4)
+            let payloadData = try #require(Data(base64Encoded: base64Payload))
+            let payload = try #require(try JSONSerialization.jsonObject(with: payloadData) as? [String: Any])
+            #expect(payload["iss"] as? String == "my-jwt-client")
+            #expect(payload["sub"] as? String == "my-jwt-client")
+            #expect(payload["aud"] as? String == "https://auth.example.com")
         }
     }
 #endif

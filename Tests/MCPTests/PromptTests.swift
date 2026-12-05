@@ -11,7 +11,7 @@ struct PromptTests {
             name: "test_arg",
             title: "Test Argument Title",
             description: "A test argument",
-            required: true
+            isRequired: true
         )
 
         let prompt = Prompt(
@@ -28,7 +28,7 @@ struct PromptTests {
         #expect(prompt.arguments?[0].name == "test_arg")
         #expect(prompt.arguments?[0].title == "Test Argument Title")
         #expect(prompt.arguments?[0].description == "A test argument")
-        #expect(prompt.arguments?[0].required == true)
+        #expect(prompt.arguments?[0].isRequired == true)
     }
 
     @Test("Prompt Message encoding and decoding")
@@ -42,7 +42,7 @@ struct PromptTests {
         let decoded = try decoder.decode(Prompt.Message.self, from: data)
 
         #expect(decoded.role == .user)
-        if case .text(let text) = decoded.content {
+        if case .text(let text, _, _) = decoded.content {
             #expect(text == "Hello, world!")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -55,10 +55,10 @@ struct PromptTests {
         let decoder = JSONDecoder()
 
         // Test text content
-        let textContent = Prompt.Message.Content.text(text: "Test text")
+        let textContent = Prompt.Message.Content.text("Test text")
         let textData = try encoder.encode(textContent)
         let decodedText = try decoder.decode(Prompt.Message.Content.self, from: textData)
-        if case .text(let text) = decodedText {
+        if case .text(let text, _, _) = decodedText {
             #expect(text == "Test text")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -69,7 +69,7 @@ struct PromptTests {
             Data("audio bytes".utf8), mimeType: "audio/wav")
         let audioData = try encoder.encode(audioContent)
         let decodedAudio = try decoder.decode(Prompt.Message.Content.self, from: audioData)
-        if case .audio(let data, let mimeType) = decodedAudio {
+        if case .audio(let data, let mimeType, _, _) = decodedAudio {
             #expect(data == Data("audio bytes".utf8))
             #expect(mimeType == "audio/wav")
         } else {
@@ -80,7 +80,7 @@ struct PromptTests {
         let imageContent = Prompt.Message.Content.image(Data("image bytes".utf8), mimeType: "image/png")
         let imageData = try encoder.encode(imageContent)
         let decodedImage = try decoder.decode(Prompt.Message.Content.self, from: imageData)
-        if case .image(let data, let mimeType) = decodedImage {
+        if case .image(let data, let mimeType, _, _) = decodedImage {
             #expect(data == Data("image bytes".utf8))
             #expect(mimeType == "image/png")
         } else {
@@ -93,17 +93,56 @@ struct PromptTests {
             uri: "file://test.txt",
             mimeType: "text/plain"
         )
-        let resourceContent = Prompt.Message.Content.resource(resource: textResourceContent, annotations: nil, _meta: nil)
+        let resourceContent = Prompt.Message.Content.resource(textResourceContent, annotations: nil, meta: nil)
         let resourceData = try encoder.encode(resourceContent)
         let decodedResource = try decoder.decode(Prompt.Message.Content.self, from: resourceData)
-        if case .resource(let resourceData, let annotations, let _meta) = decodedResource {
+        if case .resource(let resourceData, let annotations, let meta) = decodedResource {
             #expect(resourceData.uri == "file://test.txt")
             #expect(resourceData.mimeType == "text/plain")
             #expect(resourceData.body == .text("Sample text"))
             #expect(annotations == nil)
-            #expect(_meta == nil)
+            #expect(meta == nil)
         } else {
             #expect(Bool(false), "Expected resource content")
+        }
+    }
+
+    @Test("Prompt content blocks round-trip annotations and meta on text, image, audio, and resourceLink")
+    func testPromptContentAnnotationsAndMetaRoundTrip() throws {
+        let annotations = Annotations(
+            audience: [.user, .assistant],
+            priority: 0.75,
+            lastModified: "2026-01-05T10:00:00Z"
+        )
+        let meta = Metadata(fields: ["vendor.example/source": .string("prompt")])
+
+        let blocks: [Prompt.Message.Content] = [
+            .text("Annotated prompt text", annotations: annotations, meta: meta),
+            .image(Data([0x89, 0x50, 0x4E, 0x47]), mimeType: "image/png", annotations: annotations, meta: meta),
+            .audio(Data("RIFF".utf8), mimeType: "audio/wav", annotations: annotations, meta: meta),
+            .resourceLink(
+                Resource(
+                    name: "guide",
+                    uri: "file:///guide.md",
+                    title: "Guide",
+                    description: "Usage guide",
+                    mimeType: "text/markdown",
+                    size: 128,
+                    annotations: annotations,
+                    icons: [Icon(src: "https://example.com/guide.png", mimeType: "image/png")],
+                    meta: meta
+                )
+            ),
+        ]
+
+        for block in blocks {
+            let wire = try wireString(block)
+            let wireObject = try JSONDecoder().decode(Value.self, from: Data(wire.utf8)).objectValue
+            #expect(wireObject?["annotations"] != nil)
+            #expect(wireObject?["_meta"] == ["vendor.example/source": "prompt"])
+
+            let decoded = try JSONDecoder().decode(Prompt.Message.Content.self, from: Data(wire.utf8))
+            #expect(decoded == block)
         }
     }
 
@@ -147,7 +186,7 @@ struct PromptTests {
             .assistant("Assistant response"),
         ]
 
-        let result = GetPrompt.Result(description: "Test description", messages: messages)
+        let result = GetPrompt.Result(messages: messages, description: "Test description")
         let data = try encoder.encode(result)
         let decoded = try decoder.decode(GetPrompt.Result.self, from: data)
 
@@ -229,7 +268,7 @@ struct PromptTests {
         // Test user message factory method
         let userMessage: Prompt.Message = .user("Hello, world!")
         #expect(userMessage.role == .user)
-        if case .text(let text) = userMessage.content {
+        if case .text(let text, _, _) = userMessage.content {
             #expect(text == "Hello, world!")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -238,7 +277,7 @@ struct PromptTests {
         // Test assistant message factory method
         let assistantMessage: Prompt.Message = .assistant("Hi there!")
         #expect(assistantMessage.role == .assistant)
-        if case .text(let text) = assistantMessage.content {
+        if case .text(let text, _, _) = assistantMessage.content {
             #expect(text == "Hi there!")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -247,7 +286,7 @@ struct PromptTests {
         // Test with image content
         let imageMessage: Prompt.Message = .user(.image(Data("image bytes".utf8), mimeType: "image/png"))
         #expect(imageMessage.role == .user)
-        if case .image(let data, let mimeType) = imageMessage.content {
+        if case .image(let data, let mimeType, _, _) = imageMessage.content {
             #expect(data == Data("image bytes".utf8))
             #expect(mimeType == "image/png")
         } else {
@@ -258,7 +297,7 @@ struct PromptTests {
         let audioMessage: Prompt.Message = .assistant(
             .audio(Data("audio bytes".utf8), mimeType: "audio/wav"))
         #expect(audioMessage.role == .assistant)
-        if case .audio(let data, let mimeType) = audioMessage.content {
+        if case .audio(let data, let mimeType, _, _) = audioMessage.content {
             #expect(data == Data("audio bytes".utf8))
             #expect(mimeType == "audio/wav")
         } else {
@@ -271,14 +310,14 @@ struct PromptTests {
             uri: "file://test.txt",
             mimeType: "text/plain"
         )
-        let resourceMessage: Prompt.Message = .user(.resource(resource: resourceContent, annotations: nil, _meta: nil))
+        let resourceMessage: Prompt.Message = .user(.resource(resourceContent, annotations: nil, meta: nil))
         #expect(resourceMessage.role == .user)
-        if case .resource(let resource, let annotations, let _meta) = resourceMessage.content {
+        if case .resource(let resource, let annotations, let meta) = resourceMessage.content {
             #expect(resource.uri == "file://test.txt")
             #expect(resource.mimeType == "text/plain")
             #expect(resource.body == .text("Sample text"))
             #expect(annotations == nil)
-            #expect(_meta == nil)
+            #expect(meta == nil)
         } else {
             #expect(Bool(false), "Expected resource content")
         }
@@ -289,7 +328,7 @@ struct PromptTests {
         // Test string literal assignment
         let content: Prompt.Message.Content = "Hello from string literal"
 
-        if case .text(let text) = content {
+        if case .text(let text, _, _) = content {
             #expect(text == "Hello from string literal")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -297,7 +336,7 @@ struct PromptTests {
 
         // Test in message creation
         let message: Prompt.Message = .user("Direct string literal")
-        if case .text(let text) = message.content {
+        if case .text(let text, _, _) = message.content {
             #expect(text == "Direct string literal")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -326,7 +365,7 @@ struct PromptTests {
         let content: Prompt.Message.Content =
             "Hello \(userName), welcome to your \(position) interview at \(company)"
 
-        if case .text(let text) = content {
+        if case .text(let text, _, _) = content {
             #expect(text == "Hello Alice, welcome to your Software Engineer interview at TechCorp")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -335,7 +374,7 @@ struct PromptTests {
         // Test in message creation with interpolation
         let message: Prompt.Message = .user(
             "Hi \(userName), I'm excited about the \(position) role at \(company)")
-        if case .text(let text) = message.content {
+        if case .text(let text, _, _) = message.content {
             #expect(text == "Hi Alice, I'm excited about the Software Engineer role at TechCorp")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -348,7 +387,7 @@ struct PromptTests {
             "I see you have \(experience) years of experience with \(skills.joined(separator: ", ")). That's impressive!"
         )
 
-        if case .text(let text) = interviewMessage.content {
+        if case .text(let text, _, _) = interviewMessage.content {
             #expect(
                 text
                     == "I see you have 5 years of experience with Swift, Python, JavaScript. That's impressive!"
@@ -369,7 +408,7 @@ struct PromptTests {
         let userMessage: Prompt.Message = .user(
             "Hello, I'm \(candidateName) and I'm interviewing for the \(position) position")
         #expect(userMessage.role == .user)
-        if case .text(let text) = userMessage.content {
+        if case .text(let text, _, _) = userMessage.content {
             #expect(text == "Hello, I'm Bob and I'm interviewing for the Data Scientist position")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -380,7 +419,7 @@ struct PromptTests {
             "Welcome \(candidateName)! Tell me about your \(experience) years of experience in data science"
         )
         #expect(assistantMessage.role == .assistant)
-        if case .text(let text) = assistantMessage.content {
+        if case .text(let text, _, _) = assistantMessage.content {
             #expect(text == "Welcome Bob! Tell me about your 3 years of experience in data science")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -399,7 +438,7 @@ struct PromptTests {
         #expect(conversation.count == 4)
 
         // Verify interpolated content
-        if case .text(let text) = conversation[2].content {
+        if case .text(let text, _, _) = conversation[2].content {
             #expect(text == "I have 3 years of experience in the field")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -537,22 +576,20 @@ struct PromptIntegrationTests {
 
     @Test("List prompts with empty results")
     func testListPromptsEmpty() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "PromptTestServer",
-            version: "1.0",
+            info: .init(name: "PromptTestServer", version: "1.0"),
             capabilities: .init(prompts: .init())
         )
 
         // Register list prompts handler
-        await server.withMethodHandler(ListPrompts.self) { _ in
+        await server.setHandler(for: ListPrompts.self) { _, _ in
             ListPrompts.Result(prompts: [])
         }
 
         let client = Client(
-            name: "PromptTestClient",
-            version: "1.0",
+            info: .init(name: "PromptTestClient", version: "1.0"),
             configuration: .handshake
         )
 
@@ -571,11 +608,10 @@ struct PromptIntegrationTests {
 
     @Test("List prompts with multiple results")
     func testListPromptsWithResults() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "PromptTestServer",
-            version: "1.0",
+            info: .init(name: "PromptTestServer", version: "1.0"),
             capabilities: .init(prompts: .init())
         )
 
@@ -594,20 +630,19 @@ struct PromptIntegrationTests {
                         name: "position",
                         title: "Job Position",
                         description: "The job position to interview for",
-                        required: true
+                        isRequired: true
                     )
                 ]
             ),
         ]
 
         // Register list prompts handler
-        await server.withMethodHandler(ListPrompts.self) { _ in
+        await server.setHandler(for: ListPrompts.self) { _, _ in
             ListPrompts.Result(prompts: expectedPrompts, nextCursor: "page2")
         }
 
         let client = Client(
-            name: "PromptTestClient",
-            version: "1.0",
+            info: .init(name: "PromptTestClient", version: "1.0"),
             configuration: .handshake
         )
 
@@ -626,11 +661,10 @@ struct PromptIntegrationTests {
 
     @Test("Get prompt with messages")
     func testGetPrompt() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "PromptTestServer",
-            version: "1.0",
+            info: .init(name: "PromptTestServer", version: "1.0"),
             capabilities: .init(prompts: .init())
         )
 
@@ -640,19 +674,18 @@ struct PromptIntegrationTests {
         ]
 
         // Register get prompt handler
-        await server.withMethodHandler(GetPrompt.self) { params in
+        await server.setHandler(for: GetPrompt.self) { params, _ in
             #expect(params.name == "interview")
             #expect(params.arguments?["position"] == "Software Engineer")
 
             return GetPrompt.Result(
-                description: "Interview preparation prompt",
-                messages: expectedMessages
+                messages: expectedMessages,
+                description: "Interview preparation prompt"
             )
         }
 
         let client = Client(
-            name: "PromptTestClient",
-            version: "1.0",
+            info: .init(name: "PromptTestClient", version: "1.0"),
             configuration: .handshake
         )
 
@@ -674,11 +707,10 @@ struct PromptIntegrationTests {
 
     @Test("Get prompt with mixed content types")
     func testGetPromptMixedContent() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "PromptTestServer",
-            version: "1.0",
+            info: .init(name: "PromptTestServer", version: "1.0"),
             capabilities: .init(prompts: .init())
         )
 
@@ -690,18 +722,17 @@ struct PromptIntegrationTests {
         ]
 
         // Register get prompt handler
-        await server.withMethodHandler(GetPrompt.self) { params in
+        await server.setHandler(for: GetPrompt.self) { params, _ in
             #expect(params.name == "design_review")
 
             return GetPrompt.Result(
-                description: "Design review prompt with multimedia",
-                messages: expectedMessages
+                messages: expectedMessages,
+                description: "Design review prompt with multimedia"
             )
         }
 
         let client = Client(
-            name: "PromptTestClient",
-            version: "1.0",
+            info: .init(name: "PromptTestClient", version: "1.0"),
             configuration: .handshake
         )
 
@@ -720,11 +751,10 @@ struct PromptIntegrationTests {
 
     @Test("Prompt with resource content")
     func testPromptWithResourceContent() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "PromptTestServer",
-            version: "1.0",
+            info: .init(name: "PromptTestServer", version: "1.0"),
             capabilities: .init(prompts: .init())
         )
 
@@ -736,21 +766,20 @@ struct PromptIntegrationTests {
 
         let expectedMessages: [Prompt.Message] = [
             .user("Review this code:"),
-            .user(.resource(resource: resourceContent, annotations: nil, _meta: nil)),
+            .user(.resource(resourceContent, annotations: nil, meta: nil)),
             .assistant("I'll review the code for you."),
         ]
 
         // Register get prompt handler
-        await server.withMethodHandler(GetPrompt.self) { _ in
+        await server.setHandler(for: GetPrompt.self) { _, _ in
             GetPrompt.Result(
-                description: "Code review prompt",
-                messages: expectedMessages
+                messages: expectedMessages,
+                description: "Code review prompt"
             )
         }
 
         let client = Client(
-            name: "PromptTestClient",
-            version: "1.0",
+            info: .init(name: "PromptTestClient", version: "1.0"),
             configuration: .handshake
         )
 
@@ -769,16 +798,15 @@ struct PromptIntegrationTests {
 
     @Test("List prompts with pagination")
     func testListPromptsWithPagination() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "PromptTestServer",
-            version: "1.0",
+            info: .init(name: "PromptTestServer", version: "1.0"),
             capabilities: .init(prompts: .init())
         )
 
         // Register list prompts handler with pagination
-        await server.withMethodHandler(ListPrompts.self) { params in
+        await server.setHandler(for: ListPrompts.self) { params, _ in
             if let cursor = params.cursor {
                 #expect(cursor == "page2")
                 return ListPrompts.Result(
@@ -800,8 +828,7 @@ struct PromptIntegrationTests {
         }
 
         let client = Client(
-            name: "PromptTestClient",
-            version: "1.0",
+            info: .init(name: "PromptTestClient", version: "1.0"),
             configuration: .handshake
         )
 
@@ -830,17 +857,15 @@ struct PromptIntegrationTests {
 
     @Test("Prompt without capability fails")
     func testPromptWithoutCapabilityFails() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         // Server WITHOUT prompts capability
         let server = Server(
-            name: "PromptTestServer",
-            version: "1.0"
+            info: .init(name: "PromptTestServer", version: "1.0")
         )
 
         let client = Client(
-            name: "PromptTestClient",
-            version: "1.0",
+            info: .init(name: "PromptTestClient", version: "1.0"),
             configuration: .handshake
         )
 
@@ -858,17 +883,16 @@ struct PromptIntegrationTests {
 
     @Test("Strict mode succeeds when server declares prompts capability")
     func testPromptStrictCapabilitiesSuccess() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "StrictPromptTestServer",
-            version: "1.0",
+            info: .init(name: "StrictPromptTestServer", version: "1.0"),
             capabilities: .init(prompts: .init()),
             configuration: .strict
         )
 
         // Register list prompts handler
-        await server.withMethodHandler(ListPrompts.self) { _ in
+        await server.setHandler(for: ListPrompts.self) { _, _ in
             ListPrompts.Result(
                 prompts: [
                     Prompt(name: "test", description: "Test prompt")
@@ -877,8 +901,7 @@ struct PromptIntegrationTests {
         }
 
         let client = Client(
-            name: "StrictPromptTestClient",
-            version: "1.0",
+            info: .init(name: "StrictPromptTestClient", version: "1.0"),
             configuration: .strictHandshake
         )
 
@@ -897,19 +920,17 @@ struct PromptIntegrationTests {
 
     @Test("Strict mode fails when server doesn't declare prompts capability")
     func testPromptStrictCapabilitiesError() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         // Server WITHOUT prompts capability in strict mode
         let server = Server(
-            name: "StrictPromptTestServer",
-            version: "1.0",
+            info: .init(name: "StrictPromptTestServer", version: "1.0"),
             capabilities: .init(),
             configuration: .strict
         )
 
         let client = Client(
-            name: "StrictPromptTestClient",
-            version: "1.0",
+            info: .init(name: "StrictPromptTestClient", version: "1.0"),
             configuration: .strictHandshake
         )
 
@@ -927,18 +948,17 @@ struct PromptIntegrationTests {
 
     @Test("Non-strict mode succeeds even without server capability declaration")
     func testPromptNonStrictCapabilities() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         // Server WITHOUT prompts capability in non-strict mode
         let server = Server(
-            name: "NonStrictPromptTestServer",
-            version: "1.0",
+            info: .init(name: "NonStrictPromptTestServer", version: "1.0"),
             capabilities: .init(),
             configuration: .default
         )
 
         // Register list prompts handler anyway
-        await server.withMethodHandler(ListPrompts.self) { _ in
+        await server.setHandler(for: ListPrompts.self) { _, _ in
             ListPrompts.Result(
                 prompts: [
                     Prompt(name: "non_strict_test", description: "Non-strict test prompt")
@@ -947,8 +967,7 @@ struct PromptIntegrationTests {
         }
 
         let client = Client(
-            name: "NonStrictPromptTestClient",
-            version: "1.0",
+            info: .init(name: "NonStrictPromptTestClient", version: "1.0"),
             configuration: .handshake
         )
 
@@ -963,5 +982,45 @@ struct PromptIntegrationTests {
 
         await server.stop()
         await client.disconnect()
+    }
+
+    @Test("Prompt.Argument isRequired encodes as required on the wire and round-trips")
+    func testPromptArgumentIsRequiredWireKey() throws {
+        let argument = Prompt.Argument(name: "a", isRequired: true)
+        let wire = try wireString(argument)
+        #expect(wire == #"{"name":"a","required":true}"#)
+        #expect(!wire.contains("isRequired"))
+        let decoded = try JSONDecoder().decode(Prompt.Argument.self, from: Data(wire.utf8))
+        #expect(decoded == argument)
+    }
+
+    @Test("Prompt.Argument isRequired omits false on the wire, defaults missing/null to false, and rejects non-booleans")
+    func testPromptArgumentIsRequiredFlagCodec() throws {
+        let decoder = JSONDecoder()
+
+        #expect(try wireString(Prompt.Argument(name: "a")) == #"{"name":"a"}"#)
+        #expect(try wireString(Prompt.Argument(name: "a", isRequired: false)) == #"{"name":"a"}"#)
+        #expect(try wireString(Prompt.Argument(name: "a", isRequired: true)) == #"{"name":"a","required":true}"#)
+
+        for json in [
+            #"{"name":"a"}"#,
+            #"{"name":"a","required":false}"#,
+            #"{"name":"a","required":null}"#,
+        ] {
+            let decoded = try decoder.decode(Prompt.Argument.self, from: Data(json.utf8))
+            #expect(decoded.isRequired == false)
+        }
+
+        let required = try decoder.decode(Prompt.Argument.self, from: Data(#"{"name":"a","required":true}"#.utf8))
+        #expect(required.isRequired == true)
+
+        for bad in [
+            #"{"name":"a","required":"yes"}"#,
+            #"{"name":"a","required":1}"#,
+        ] {
+            #expect(throws: DecodingError.self) {
+                try decoder.decode(Prompt.Argument.self, from: Data(bad.utf8))
+            }
+        }
     }
 }

@@ -4,16 +4,17 @@ import struct Foundation.Data
 import struct Foundation.Date
 import class Foundation.JSONDecoder
 import class Foundation.JSONEncoder
+import struct Foundation.URL
 
 /// Model Context Protocol server
 public actor Server {
     /// The server configuration
     public struct Configuration: Hashable, Codable, Sendable {
         /// The default configuration.
-        public static let `default` = Configuration(strict: false)
+        public static let `default` = Configuration(isStrict: false)
 
         /// The strict configuration.
-        public static let strict = Configuration(strict: true)
+        public static let strict = Configuration(isStrict: true)
 
         /// When strict mode is enabled, the server:
         /// - Requires handshake-era clients to send an initialize request before
@@ -23,14 +24,13 @@ public actor Server {
         ///
         /// Stateless requests (2026-07-28 and later) carry their client's
         /// capabilities and are never initialized; strict mode does not gate
-        /// them. To gate clients, pass an `initializeHook` and a
-        /// `statelessRequestHook` to ``Server/start(transport:initializeHook:statelessRequestHook:)``.
+        /// them. To gate clients, pass an `admissionCheck` to ``Server/init(info:instructions:capabilities:configuration:requestStateProtection:admissionCheck:)``.
         ///
         /// While the MCP specification requires clients to initialize the connection
         /// before sending other requests, some implementations may not follow this.
         /// Disabling strict mode allows the server to be more lenient with non-compliant
         /// clients, though this may lead to undefined behavior.
-        public var strict: Bool
+        public var isStrict: Bool
 
         /// The protocol versions the server serves, newest first.
         ///
@@ -49,33 +49,53 @@ public actor Server {
 
         /// The most `subscriptions/listen` streams open at once. Further
         /// streams are refused with -32600.
-        public var maxSubscriptionStreams: Int
+        public var maximumSubscriptionStreams: Int
 
         /// The most resource URIs, and separately the most task IDs, that one
         /// `subscriptions/listen` stream may name. A stream that names more
         /// of either is refused with -32602.
-        public var maxResourceSubscriptions: Int
+        public var maximumResourceSubscriptions: Int
+
+        /// Creates a server configuration with default settings.
+        public init() {
+            self.isStrict = false
+            self.protocolVersions = Version.stateless + Version.handshake
+            self.cacheHints = [:]
+            self.defaultCacheHint = .uncached
+            self.maximumSubscriptionStreams = 1000
+            self.maximumResourceSubscriptions = 256
+        }
 
         /// Creates a server configuration.
+        ///
+        /// - Parameters:
+        ///   - isStrict: See ``isStrict``.
+        ///   - protocolVersions: See ``protocolVersions``.
+        ///   - cacheHints: See ``cacheHints``.
+        ///   - defaultCacheHint: See ``defaultCacheHint``.
+        ///   - maximumSubscriptionStreams: See ``maximumSubscriptionStreams``.
+        ///   - maximumResourceSubscriptions: See ``maximumResourceSubscriptions``.
         public init(
-            strict: Bool = false,
+            isStrict: Bool = false,
             protocolVersions: [String] = Version.stateless + Version.handshake,
             cacheHints: [String: CacheHint] = [:],
             defaultCacheHint: CacheHint = .uncached,
-            maxSubscriptionStreams: Int = 1000,
-            maxResourceSubscriptions: Int = 256
+            maximumSubscriptionStreams: Int = 1000,
+            maximumResourceSubscriptions: Int = 256
         ) {
-            self.strict = strict
+            self.isStrict = isStrict
             self.protocolVersions = protocolVersions
             self.cacheHints = cacheHints
             self.defaultCacheHint = defaultCacheHint
-            self.maxSubscriptionStreams = maxSubscriptionStreams
-            self.maxResourceSubscriptions = maxResourceSubscriptions
+            self.maximumSubscriptionStreams = maximumSubscriptionStreams
+            self.maximumResourceSubscriptions = maximumResourceSubscriptions
         }
 
         private enum CodingKeys: String, CodingKey {
-            case strict, protocolVersions, cacheHints, defaultCacheHint
-            case maxSubscriptionStreams, maxResourceSubscriptions
+            case isStrict = "strict"
+            case protocolVersions, cacheHints, defaultCacheHint
+            case maximumSubscriptionStreams = "maxSubscriptionStreams"
+            case maximumResourceSubscriptions = "maxResourceSubscriptions"
         }
 
         /// Decodes a configuration; keys added after `strict` take their
@@ -83,135 +103,140 @@ public actor Server {
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             let defaults = Configuration()
-            strict = try container.decode(Bool.self, forKey: .strict)
+            isStrict = try container.decode(Bool.self, forKey: .isStrict)
             protocolVersions =
                 try container.decodeIfPresent([String].self, forKey: .protocolVersions) ?? defaults.protocolVersions
             cacheHints = try container.decodeIfPresent([String: CacheHint].self, forKey: .cacheHints) ?? [:]
             defaultCacheHint =
                 try container.decodeIfPresent(CacheHint.self, forKey: .defaultCacheHint) ?? defaults.defaultCacheHint
-            maxSubscriptionStreams =
-                try container.decodeIfPresent(Int.self, forKey: .maxSubscriptionStreams)
-                ?? defaults.maxSubscriptionStreams
-            maxResourceSubscriptions =
-                try container.decodeIfPresent(Int.self, forKey: .maxResourceSubscriptions)
-                ?? defaults.maxResourceSubscriptions
+            maximumSubscriptionStreams =
+                try container.decodeIfPresent(Int.self, forKey: .maximumSubscriptionStreams)
+                ?? defaults.maximumSubscriptionStreams
+            maximumResourceSubscriptions =
+                try container.decodeIfPresent(Int.self, forKey: .maximumResourceSubscriptions)
+                ?? defaults.maximumResourceSubscriptions
         }
     }
 
-    /// Implementation information
-    public struct Info: Hashable, Codable, Sendable {
-        /// The server name
-        public let name: String
-        /// A human-readable server title for display
-        public let title: String?
-        /// The server version
-        public let version: String
-        /// Optional description of the server
-        public let description: String?
-        /// Optional website URL for the server
-        public let websiteUrl: String?
-        /// Optional set of sized icons for display in a user interface
-        public let icons: [Icon]?
+    /// Renamed to ``Implementation``.
+    @available(*, unavailable, renamed: "Implementation")
+    public typealias Info = Implementation
 
-        /// Creates the server implementation information.
-        public init(
-            name: String,
-            version: String,
-            title: String? = nil,
-            description: String? = nil,
-            websiteUrl: String? = nil,
-            icons: [Icon]? = nil
-        ) {
-            self.name = name
-            self.title = title
-            self.version = version
-            self.description = description
-            self.websiteUrl = websiteUrl
-            self.icons = icons
-        }
-    }
-
-    /// Server capabilities
+    /// Server capabilities.
+    ///
+    /// Capability flags (`subscribe` and `listChanged`) declare what the server
+    /// supports; they do not report that a change has happened, and declaring a
+    /// flag sends nothing on its own — call ``Server/notify(_:)`` when a list or
+    /// resource changes.
+    ///
+    /// At protocol 2026-07-28, a `subscriptions/listen` stream carries a
+    /// list-changed kind or honors resource URIs only when the matching flag is
+    /// `true`, and ``Client`` asks only for kinds the server declares. At
+    /// handshake revisions (`2025-11-25` and earlier), ``Server/notify(_:)``
+    /// does not read these flags.
     public struct Capabilities: Hashable, Codable, Sendable {
         /// The `resources` capability: the server serves resources.
         ///
-        /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#capabilities
+        /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources#capabilities
         public struct Resources: Hashable, Codable, Sendable {
-            /// Whether the server sends `notifications/resources/updated` for
-            /// the resources a client subscribes to.
+            /// Whether the server declares support for resource subscriptions
+            /// (`notifications/resources/updated`).
             ///
             /// With `true`, clients can call `resources/subscribe` (handshake)
             /// or name resource URIs in a `subscriptions/listen` filter
-            /// (2026-07-28). With `nil` or `false`, the server does not
-            /// support subscriptions, and a listen stream honors no resource
-            /// URIs. Declaring the flag does not send anything: call
-            /// ``Server/notify(_:)`` when a resource changes.
-            public var subscribe: Bool?
-            /// Whether the server sends `notifications/resources/list_changed`
-            /// when the list of resources changes.
-            ///
-            /// Declaring the flag does not send anything: call
-            /// ``Server/notify(_:)`` after each change. A
-            /// `subscriptions/listen` stream carries the notification only
-            /// when this is `true`; `nil` or `false` means the server does not
-            /// send it.
-            public var listChanged: Bool?
+            /// (2026-07-28).
+            public var subscribe: Bool
+            /// Whether the server declares support for resource list-change
+            /// notifications (`notifications/resources/list_changed`).
+            public var listChanged: Bool
 
             /// Creates the `resources` capability.
             ///
             /// - Parameters:
-            ///   - subscribe: Whether the server sends
+            ///   - subscribe: Whether the server declares support for
             ///     `notifications/resources/updated` for subscribed resources.
-            ///   - listChanged: Whether the server sends
+            ///   - listChanged: Whether the server declares support for
             ///     `notifications/resources/list_changed`.
             public init(
-                subscribe: Bool? = nil,
-                listChanged: Bool? = nil
+                subscribe: Bool = false,
+                listChanged: Bool = false
             ) {
                 self.subscribe = subscribe
                 self.listChanged = listChanged
+            }
+
+            private enum CodingKeys: String, CodingKey {
+                case subscribe, listChanged
+            }
+
+            public init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                subscribe = try container.decodeFlag(forKey: .subscribe)
+                listChanged = try container.decodeFlag(forKey: .listChanged)
+            }
+
+            public func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encodeFlag(subscribe, forKey: .subscribe)
+                try container.encodeFlag(listChanged, forKey: .listChanged)
             }
         }
 
         /// The `tools` capability: the server serves tools.
         public struct Tools: Hashable, Codable, Sendable {
-            /// Whether the server sends `notifications/tools/list_changed`
-            /// when the list of tools changes.
-            ///
-            /// Declaring the flag does not send anything: call
-            /// ``Server/notify(_:)`` after each change. A
-            /// `subscriptions/listen` stream carries the notification only
-            /// when this is `true`; `nil` or `false` means the server does not
-            /// send it.
-            public var listChanged: Bool?
+            /// Whether the server declares support for tool list-change
+            /// notifications (`notifications/tools/list_changed`).
+            public var listChanged: Bool
 
             /// Creates the `tools` capability.
             ///
-            /// - Parameter listChanged: Whether the server sends
+            /// - Parameter listChanged: Whether the server declares support for
             ///   `notifications/tools/list_changed`.
-            public init(listChanged: Bool? = nil) {
+            public init(listChanged: Bool = false) {
                 self.listChanged = listChanged
+            }
+
+            private enum CodingKeys: String, CodingKey {
+                case listChanged
+            }
+
+            public init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                listChanged = try container.decodeFlag(forKey: .listChanged)
+            }
+
+            public func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encodeFlag(listChanged, forKey: .listChanged)
             }
         }
 
         /// The `prompts` capability: the server serves prompts.
         public struct Prompts: Hashable, Codable, Sendable {
-            /// Whether the server sends `notifications/prompts/list_changed`
-            /// when the list of prompts changes.
-            ///
-            /// Declaring the flag does not send anything: call
-            /// ``Server/notify(_:)`` after each change. A
-            /// `subscriptions/listen` stream carries the notification only
-            /// when this is `true`; `nil` or `false` means the server does not
-            /// send it.
-            public var listChanged: Bool?
+            /// Whether the server declares support for prompt list-change
+            /// notifications (`notifications/prompts/list_changed`).
+            public var listChanged: Bool
 
             /// Creates the `prompts` capability.
             ///
-            /// - Parameter listChanged: Whether the server sends
+            /// - Parameter listChanged: Whether the server declares support for
             ///   `notifications/prompts/list_changed`.
-            public init(listChanged: Bool? = nil) {
+            public init(listChanged: Bool = false) {
                 self.listChanged = listChanged
+            }
+
+            private enum CodingKeys: String, CodingKey {
+                case listChanged
+            }
+
+            public init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                listChanged = try container.decodeFlag(forKey: .listChanged)
+            }
+
+            public func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encodeFlag(listChanged, forKey: .listChanged)
             }
         }
 
@@ -230,18 +255,38 @@ public actor Server {
         /// The `tasks` capability of protocol 2025-11-25 (SEP-1686): which
         /// task methods the server serves and which requests it runs as tasks.
         ///
-        /// ``Server/withTasks(_:)`` sets it for 2025-11-25 clients; at
+        /// ``Server/serveTasks(with:)`` sets it for 2025-11-25 clients; at
         /// 2026-07-28 tasks are the `io.modelcontextprotocol/tasks` extension.
         public struct Tasks: Hashable, Codable, Sendable {
+            /// Marker capability indicating the server serves `tasks/list`.
+            public struct List: Hashable, Codable, Sendable {
+                /// Creates the `tasks/list` capability marker.
+                public init() {}
+            }
+
+            /// Marker capability indicating the server serves `tasks/cancel`.
+            public struct Cancel: Hashable, Codable, Sendable {
+                /// Creates the `tasks/cancel` capability marker.
+                public init() {}
+            }
+
             /// The requests that may run as tasks.
             public struct Requests: Hashable, Codable, Sendable {
                 /// Tool requests that may run as tasks.
                 public struct Tools: Hashable, Codable, Sendable {
+                    /// Marker capability indicating `tools/call` may run as a task.
+                    public struct Call: Hashable, Codable, Sendable {
+                        /// Creates the `tools/call` task capability marker.
+                        public init() {}
+                    }
+
                     /// Present when `tools/call` may run as a task.
-                    public var call: [String: Value]?
+                    public var call: Call?
 
                     /// Creates the tool requests that may run as tasks.
-                    public init(call: [String: Value]? = nil) {
+                    ///
+                    /// - Parameter call: See ``call``.
+                    public init(call: Call? = nil) {
                         self.call = call
                     }
                 }
@@ -250,21 +295,28 @@ public actor Server {
                 public var tools: Tools?
 
                 /// Creates the requests that may run as tasks.
+                ///
+                /// - Parameter tools: See ``tools``.
                 public init(tools: Tools? = nil) {
                     self.tools = tools
                 }
             }
 
             /// Present when the server serves `tasks/list`.
-            public var list: [String: Value]?
+            public var list: List?
             /// Present when the server serves `tasks/cancel`.
-            public var cancel: [String: Value]?
+            public var cancel: Cancel?
             /// The requests that may run as tasks.
             public var requests: Requests?
 
             /// Creates the `tasks` capability.
+            ///
+            /// - Parameters:
+            ///   - list: See ``list``.
+            ///   - cancel: See ``cancel``.
+            ///   - requests: See ``requests``.
             public init(
-                list: [String: Value]? = nil, cancel: [String: Value]? = nil, requests: Requests? = nil
+                list: List? = nil, cancel: Cancel? = nil, requests: Requests? = nil
             ) {
                 self.list = list
                 self.cancel = cancel
@@ -293,8 +345,44 @@ public actor Server {
         /// Protocol extensions supported by the server, keyed by extension
         /// identifier, with extension-defined settings (SEP-2133).
         public var extensions: [String: Value]?
+        /// The skills extension settings (`io.modelcontextprotocol/skills`), stored in ``extensions``.
+        public var skills: SkillsExtensionSettings? {
+            get { SkillsExtensionSettings(extensions: extensions) }
+            set {
+                if let newValue {
+                    var updated = extensions ?? [:]
+                    updated[ExtensionID.skills] = newValue.value
+                    extensions = updated
+                } else {
+                    extensions?.removeValue(forKey: ExtensionID.skills)
+                    if extensions?.isEmpty == true { extensions = nil }
+                }
+            }
+        }
+
+        /// Creates empty server capabilities.
+        public init() {
+            self.completions = nil
+            self.logging = nil
+            self.prompts = nil
+            self.resources = nil
+            self.tools = nil
+            self.experimental = nil
+            self.extensions = nil
+            self.tasks = nil
+        }
 
         /// Creates server capabilities.
+        ///
+        /// - Parameters:
+        ///   - completions: See ``completions``.
+        ///   - logging: See ``logging``.
+        ///   - prompts: See ``prompts``.
+        ///   - resources: See ``resources``.
+        ///   - tools: See ``tools``.
+        ///   - experimental: See ``experimental``.
+        ///   - extensions: See ``extensions``.
+        ///   - tasks: See ``tasks``.
         public init(
             completions: Completions? = nil,
             logging: Logging? = nil,
@@ -316,8 +404,6 @@ public actor Server {
         }
     }
 
-    /// Server information
-    private let serverInfo: Server.Info
     /// The server connection
     private var connection: (any Transport)?
     /// The server logger
@@ -330,12 +416,17 @@ public actor Server {
     }()
     private let decoder = JSONDecoder()
 
-    /// The server name
-    public nonisolated var name: String { serverInfo.name }
-    /// A human-readable server title
-    public nonisolated var title: String? { serverInfo.title }
-    /// The server version
-    public nonisolated var version: String { serverInfo.version }
+    /// The server's implementation information.
+    public nonisolated let info: Implementation
+    /// Replaced by ``info``.
+    @available(*, unavailable, message: "Use info.name")
+    public nonisolated var name: String { fatalError() }
+    /// Replaced by ``info``.
+    @available(*, unavailable, message: "Use info.title")
+    public nonisolated var title: String? { fatalError() }
+    /// Replaced by ``info``.
+    @available(*, unavailable, message: "Use info.version")
+    public nonisolated var version: String { fatalError() }
     /// Instructions describing how to use the server and its features
     ///
     /// This can be used by clients to improve the LLM's understanding of
@@ -344,26 +435,34 @@ public actor Server {
     /// For example, this information MAY be added to the system prompt.
     public nonisolated let instructions: String?
     /// The server capabilities
-    public var capabilities: Capabilities
+    public private(set) var capabilities: Capabilities
     /// The server configuration
-    public var configuration: Configuration
+    public private(set) var configuration: Configuration
 
     /// Request handlers, by method name. A request selects one only by the
     /// same code points: `ExactString` keys.
-    private var methodHandlers: [ExactString: RequestHandlerBox] = [:]
+    private var methodHandlers: [ExactString: RequestHandlerBox<HandlerContext>] = [:]
     /// The methods whose handler is the SDK's default, which `start` may
-    /// replace; a handler registered with `withMethodHandler` is never replaced.
+    /// replace; a handler registered with `setHandler(for:_:)` is never replaced.
     private var defaultHandlerMethods: Set<ExactString> = []
     /// The level of the last `logging/setLevel` on this connection; `nil`
     /// before one, when every message is sent.
     private var clientLogLevel: LogLevel?
     /// Notification handlers, by method name (`ExactString`, as requests).
-    private var notificationHandlers: [ExactString: [NotificationHandlerBox]] = [:]
+    private var notificationHandlers: [ExactString: [(id: Int, box: NotificationHandlerBox)]] = [:]
+    /// Next unique registration token for notification handlers.
+    private var nextNotificationHandlerID = 0
     /// Whether the built-in `notifications/cancelled` handler is registered:
     /// once per server, not on every `start`.
     private var registeredCancellationHandler = false
     /// Pending request tasks (for cancellation support)
     private var pendingRequestTasks: [ID: Task<Response<AnyMethod>, Error>] = [:]
+    /// Lifetime state for each pending request, cancelled alongside its handler task.
+    private var pendingRequestLifetimes: [ID: RequestLifetime] = [:]
+    /// In-flight notification sends started from a request's `HandlerContext`, by request ID.
+    private var activeContextSends: [ID: Int] = [:]
+    /// Waiters draining `activeContextSends` before writing the request's response.
+    private var contextSendWaiters: [ID: [CheckedContinuation<Void, Never>]] = [:]
     /// Requests received whose handler task is not registered yet, and
     /// whether `notifications/cancelled` arrived for them meanwhile.
     private var startingRequests: [ID: Bool] = [:]
@@ -373,12 +472,12 @@ public actor Server {
     /// Tool names logged as invalid or duplicate (SEP-986).
     private var toolNameWarnings = ToolNameWarnings()
 
-    /// Runs and keeps tasks; set by ``withTasks(_:)``.
+    /// Runs and keeps tasks; set by ``serveTasks(with:)``.
     private var taskManager: TaskManager?
 
     /// The resources the server answers before the application's handlers;
-    /// set by ``withAppResources(_:listInResources:)`` and
-    /// ``withSkills(_:listInResources:)``.
+    /// set by ``serveAppResources(_:listsInResources:)`` and
+    /// ``serveSkills(from:listsInResources:)``.
     private var builtInResourceSources: [BuiltInResourceSource] = []
     /// This server's observer of `taskManager`'s changes.
     private var taskObserver: Int?
@@ -419,7 +518,7 @@ public actor Server {
     /// Whether the server is initialized
     private var isInitialized = false
     /// The client information
-    private var clientInfo: Client.Info?
+    private var clientInfo: Implementation?
     /// The client capabilities
     private var clientCapabilities: Client.Capabilities?
     /// The protocol version
@@ -442,54 +541,124 @@ public actor Server {
     private var stopWaiters: [CheckedContinuation<Void, Never>] = []
     /// The task for the message handling loop
     private var task: Task<Void, Never>?
-    /// How the last run ended, for ``waitUntilCompleted()``: `nil` from the moment
-    /// ``start(transport:initializeHook:statelessRequestHook:)`` begins a run until its
+    /// How the last run ended, for ``waitUntilFinished()``: `nil` from the moment
+    /// ``start(transport:)`` begins a run until its
     /// loop ends, `stop()` ends it, or `start` fails. Before the first start it is a normal
     /// end, so a wait returns at once.
     private var loopOutcome: Result<Void, any Swift.Error>? = .success(())
     /// Counts the runs started, so the end of a replaced run doesn't settle the current one.
     private var loopRun = 0
-    /// The callers of ``waitUntilCompleted()`` waiting for the current run to end.
+    /// The callers of ``waitUntilFinished()`` waiting for the current run to end.
     private var loopWaiters: [CheckedContinuation<Void, any Swift.Error>] = []
-    /// Whether ``start(transport:initializeHook:statelessRequestHook:)`` got an initialize hook.
-    private var hasInitializeHook = false
-    /// Runs before each stateless request; see ``start(transport:initializeHook:statelessRequestHook:)``.
-    private var statelessRequestHook: StatelessRequestHook?
+    /// Runs before requests not covered by an initialized session; set at `Server.init`.
+    private let admissionCheck: AdmissionCheck?
 
-    /// A hook that runs before a stateless request (2026-07-28 and later) is
-    /// handled, with the client info and capabilities from its `_meta`.
-    /// ``Server/currentHandlerContext`` is set, so the hook can read the
-    /// originating HTTP request. Throwing refuses the request: an
-    /// ``MCPError`` is sent as is, any other error as -32600.
+    /// A check that runs before requests not covered by an initialized session, with the
+    /// request's context. Throwing refuses the request: an ``MCPError`` is sent as is, any other
+    /// error as -32600.
     ///
-    /// Behind ``StatelessHTTPServerTransport`` it also runs before every
-    /// handshake request other than `initialize`, with `nil` client info and
-    /// empty capabilities: such a request has no session, so the
-    /// `initialize` that passed the initialize hook does not cover it.
-    public typealias StatelessRequestHook =
-        @Sendable (_ clientInfo: Client.Info?, _ capabilities: Client.Capabilities) async throws -> Void
+    /// The check runs in the dispatcher before the handler (including when the application
+    /// replaces the built-in `initialize` handler):
+    /// - for `initialize` at the handshake revisions, with `clientInfo` and `clientCapabilities`
+    ///   read from its parameters;
+    /// - for every 2026-07-28 request, with the values from its `_meta`;
+    /// - behind ``StatelessHTTPServerTransport``, for every handshake request other than
+    ///   `initialize`, with `nil` client info and capabilities (the request has no session);
+    /// - for any handshake request received before a session is initialized (such as `ping` or
+    ///   requests on a non-strict server), with `nil` client info and capabilities.
+    ///
+    /// It does not run for later requests of an initialized handshake session.
+    public typealias AdmissionCheck = @Sendable (HandlerContext) async throws -> Void
 
     /// Seals and verifies `requestState` at 2026-07-28; `nil` when disabled.
     private nonisolated let requestStateBoundary: RequestStateBoundary?
 
+    /// Creates a server with its name and version.
+    ///
+    /// Prefer passing array literals for `capabilities` and `configuration`:
+    /// ```swift
+    /// let server = Server(
+    ///     name: "my-server",
+    ///     version: "1.0.0",
+    ///     capabilities: [.tools, .resources(subscribe: true)],
+    ///     configuration: [.strict]
+    /// )
+    /// ```
+    ///
+    /// For additional implementation metadata (`title`, `description`,
+    /// `websiteURL`, or `icons`), use
+    /// ``init(info:instructions:capabilities:configuration:requestStateProtection:admissionCheck:)``.
+    ///
+    /// - Parameters:
+    ///   - name: The server's implementation name.
+    ///   - version: The server's implementation version.
+    ///   - instructions: How to use the server, for the client's model.
+    ///   - capabilities: The features the server provides.
+    ///   - configuration: Protocol and validation settings.
+    ///   - requestStateProtection: How the `requestState` of input-required
+    ///     results is protected at 2026-07-28 (SEP-2322).
+    ///   - admissionCheck: An optional check that runs before requests not
+    ///     covered by an initialized session. See ``AdmissionCheck``.
+    public init(
+        name: String,
+        version: String,
+        instructions: String? = nil,
+        capabilities: Server.Capabilities = [],
+        configuration: Configuration = .default,
+        requestStateProtection: RequestStateProtection = .ephemeral(),
+        admissionCheck: AdmissionCheck? = nil
+    ) {
+        self.init(
+            info: Implementation(name: name, version: version),
+            instructions: instructions,
+            capabilities: capabilities,
+            configuration: configuration,
+            requestStateProtection: requestStateProtection,
+            admissionCheck: admissionCheck
+        )
+    }
+
     /// Creates a server.
     ///
     /// - Parameters:
-    ///   - name: The server name.
-    ///   - version: The server version.
-    ///   - title: A human-readable title for display.
-    ///   - description: What the server does, for display.
-    ///   - websiteUrl: The URL of the server's website.
-    ///   - icons: Icons for display in a user interface.
+    ///   - info: The server's name, version, and display details.
     ///   - instructions: How to use the server, for the client's model.
     ///   - capabilities: The features the server provides.
     ///   - configuration: Protocol and validation settings.
     ///   - requestStateProtection: How the `requestState` of input-required
     ///     results is protected at 2026-07-28 (SEP-2322). The default uses a
     ///     key held only by this process; servers with several instances pass
-    ///     shared keys. `nil` sends the state as the handler wrote it and
-    ///     trusts what clients echo: use it only when the state cannot affect
-    ///     authorization, resource access or business logic.
+    ///     shared keys. Pass ``RequestStateProtection/unprotected`` to disable
+    ///     protection only when the state cannot affect authorization, resource
+    ///     access, or business logic.
+    ///   - admissionCheck: An optional check that runs before requests not
+    ///     covered by an initialized session. See ``AdmissionCheck``.
+    public init(
+        info: Implementation,
+        instructions: String? = nil,
+        capabilities: Server.Capabilities = [],
+        configuration: Configuration = .default,
+        requestStateProtection: RequestStateProtection = .ephemeral(),
+        admissionCheck: AdmissionCheck? = nil
+    ) {
+        self.info = info
+        self.capabilities = capabilities
+        self.configuration = configuration
+        self.instructions = instructions
+        self.admissionCheck = admissionCheck
+        self.requestStateBoundary =
+            requestStateProtection.isEnabled
+            ? RequestStateBoundary(
+                protection: requestStateProtection,
+                audience: requestStateProtection.audience ?? info.name)
+            : nil
+    }
+
+    /// Replaced by ``init(info:instructions:capabilities:configuration:requestStateProtection:admissionCheck:)``.
+    @available(
+        *, unavailable,
+        message: "Pass title, description, websiteURL, or icons through Implementation: Server(info: Implementation(...), ...)"
+    )
     public init(
         name: String,
         version: String,
@@ -499,66 +668,38 @@ public actor Server {
         icons: [Icon]? = nil,
         instructions: String? = nil,
         capabilities: Server.Capabilities = .init(),
-        configuration: Configuration = .default,
-        requestStateProtection: RequestStateProtection? = .ephemeral()
+        configuration: Configuration = .default
     ) {
-        self.serverInfo = Server.Info(
-            name: name,
-            version: version,
-            title: title,
-            description: description,
-            websiteUrl: websiteUrl,
-            icons: icons
-        )
-        self.capabilities = capabilities
-        self.configuration = configuration
-        self.instructions = instructions
-        self.requestStateBoundary = requestStateProtection.map {
-            RequestStateBoundary(protection: $0, audience: $0.audience ?? name)
-        }
+        fatalError()
     }
 
-    /// Start the server
+    /// Starts the server on `transport`.
     ///
     /// `start` adds the SDK's handlers for `initialize`, `ping`,
     /// `logging/setLevel` (with the `logging` capability),
     /// `subscriptions/listen` and `server/discover`, except where a handler
-    /// registered with ``withMethodHandler(_:handler:)`` exists: that one is
-    /// kept. An application `Initialize` handler therefore replaces the SDK's
-    /// handshake: `initializeHook` and version negotiation do not run, and the
-    /// server neither records the client's info and capabilities nor counts
-    /// as initialized: list-changed and resource-updated notifications are
-    /// not sent on the connection, and with
-    /// ``Configuration/strict-swift.property`` later requests are refused.
+    /// registered with ``setHandler(for:_:)`` exists: that one is
+    /// kept. An application `Initialize` handler replaces the SDK's default
+    /// version negotiation; when it returns a result on a stateful
+    /// connection, the server records the client's info and capabilities,
+    /// the returned `protocolVersion`, and marks the session initialized.
+    /// Any ``AdmissionCheck`` passed to `Server.init` still runs before the
+    /// handler.
     ///
     /// A call while ``stop()`` is in progress waits until that `stop()` has
     /// disconnected its transport, and then begins a new run.
     ///
-    /// - Parameters:
-    ///   - transport: The transport to use for the server. `start` calls its
-    ///     ``Transport/connect()``, so pass one that is not connected yet.
-    ///   - initializeHook: An optional hook that runs when the client sends an
-    ///     initialize request, in the SDK's `Initialize` handler
-    ///   - statelessRequestHook: An optional hook that runs before every
-    ///     stateless request (2026-07-28 and later), which never sends
-    ///     `initialize`, and behind ``StatelessHTTPServerTransport`` before
-    ///     every handshake request other than `initialize`, which has no
-    ///     session. When `initializeHook` is set and this hook is not,
-    ///     stateless requests are refused with -32022, so a gate in
-    ///     `initializeHook` cannot be bypassed; clients then fall back to
-    ///     `initialize`. Behind ``StatelessHTTPServerTransport`` handshake
-    ///     requests other than `initialize` are then refused with -32600.
+    /// - Parameter transport: The transport to use for the server. `start` calls its
+    ///   ``Transport/connect()``, so pass one that is not connected yet.
     /// - Throws: The error ``Transport/connect()`` throws;
-    ///   ``MCPError/internalError(_:)`` when the server is already starting or running,
-    ///   or when ``stop()`` is called while `start` is preparing or connecting and
-    ///   `connect()` does not throw first. When `start` fails after beginning a run
-    ///   without a ``stop()``, the run fails with the error: ``waitUntilCompleted()``
+    ///   ``MCPError/alreadyConnected`` when the server is already starting or running;
+    ///   or ``MCPError/connectionClosed`` when ``stop()`` is called while `start` is
+    ///   preparing or connecting and `connect()` does not throw first. When `start` fails after beginning a run
+    ///   without a ``stop()``, the run fails with the error: ``waitUntilFinished()``
     ///   throws it until the next `start`. A ``stop()`` meanwhile ends the run normally
     ///   instead.
     public func start(
-        transport: any Transport,
-        initializeHook: (@Sendable (Client.Info, Client.Capabilities) async throws -> Void)? = nil,
-        statelessRequestHook: StatelessRequestHook? = nil
+        transport: any Transport
     ) async throws {
         // A stop() in progress releases the waiters of its run once it has disconnected:
         // the next run begins after that, in FIFO order across queued start/stop calls.
@@ -574,7 +715,7 @@ public actor Server {
             }
         }
         guard loopOutcome != nil else {
-            throw MCPError.internalError("Server is already started")
+            throw MCPError.alreadyConnected
         }
         if connection != nil || task != nil {
             // A previous run ended on its own without stop(): tear down its
@@ -588,7 +729,7 @@ public actor Server {
                 await tearDownConnection()
             }
         }
-        // A new run begins: from here on waitUntilCompleted() waits for it, not for the
+        // A new run begins: from here on waitUntilFinished() waits for it, not for the
         // outcome of the run before.
         loopRun += 1
         let run = loopRun
@@ -598,10 +739,14 @@ public actor Server {
         // isStopping before it first suspends, and increments the generation only after.
         let generation = connectionGeneration
         func stopped() -> Bool { isStopping || connectionGeneration != generation || run != loopRun }
+        isInitialized = false
+        clientInfo = nil
+        clientCapabilities = nil
+        protocolVersion = nil
+        servedStatelessRequest = false
+        clientLogLevel = nil
         self.connection = transport
-        self.hasInitializeHook = initializeHook != nil
-        self.statelessRequestHook = statelessRequestHook
-        registerDefaultHandlers(initializeHook: initializeHook)
+        registerDefaultHandlers()
         if !registeredCancellationHandler {
             registeredCancellationHandler = true
             registerCancellationHandler()
@@ -615,13 +760,13 @@ public actor Server {
         do {
             await transport.prepare(servingProtocolVersions: configuration.protocolVersions)
             guard !stopped() else {
-                throw MCPError.internalError("Server stopped while starting")
+                throw MCPError.connectionClosed
             }
             try await transport.connect()
             guard !stopped() else {
                 // stop() disconnects the transport, if it has not yet, and ends the run.
                 await transport.disconnect()
-                throw MCPError.internalError("Server stopped while starting")
+                throw MCPError.connectionClosed
             }
         } catch {
             // Fails the run's waiters with the error. After a stop(), that stop() ends
@@ -634,7 +779,7 @@ public actor Server {
         }
 
         logger?.debug(
-            "Server started", metadata: ["name": "\(name)", "version": "\(version)"]
+            "Server started", metadata: ["name": "\(info.name)", "version": "\(info.version)"]
         )
 
         // Start message handling loop
@@ -675,7 +820,7 @@ public actor Server {
                         } else if let request = try? decoder.decode(AnyRequest.self, from: data) {
                             guard admit(request.id) else {
                                 do {
-                                    try await send(
+                                    try await sendResponse(
                                         AnyMethod.response(
                                             id: request.id, error: .invalidRequest(Self.inProgress(request.id))))
                                 } catch {
@@ -686,7 +831,7 @@ public actor Server {
                                 continue
                             }
                             // Handle request in a separate task to avoid blocking the receive loop
-                            let isListen = request.method == SubscriptionsListen.name
+                            let isListen = request.method == OpenSubscriptionStream.name
                             let handling = Task {
                                 _ = try? await self.handleRequest(
                                     request, sendResponse: true, generation: generation)
@@ -700,7 +845,7 @@ public actor Server {
                             // `jsonrpc` is invalid gets -32600; it is not a
                             // notification.
                             if let id {
-                                try? await send(AnyMethod.response(id: id, error: .invalidRequest(reason)))
+                                try? await sendResponse(AnyMethod.response(id: id, error: .invalidRequest(reason)))
                             } else {
                                 await sendUnattributedError(.invalidRequest(reason))
                             }
@@ -724,7 +869,7 @@ public actor Server {
                             logger?.warning("Invalid message", metadata: ["error": "\(error)"])
                             switch item {
                             case .invalid(let id?, _):
-                                try? await send(AnyMethod.response(id: id, error: error))
+                                try? await sendResponse(AnyMethod.response(id: id, error: error))
                             case .invalidResponse(let id, _):
                                 if let id { failPendingRequest(answeredBy: id) }
                                 await sendUnattributedError(error)
@@ -766,7 +911,19 @@ public actor Server {
         }
     }
 
-    /// Settles ``waitUntilCompleted()`` for run `run`: every waiter returns, or throws
+    /// Replaced by the `admissionCheck` parameter of `Server.init`.
+    @available(
+        *, unavailable,
+        message: "Pass the check to Server.init(info:...admissionCheck:); it runs for initialize and for every stateless request"
+    )
+    public func start(
+        transport: any Transport,
+        initializeHook: @escaping @Sendable (Implementation, Client.Capabilities) async throws -> Void
+    ) async throws {
+        fatalError()
+    }
+
+    /// Settles ``waitUntilFinished()`` for run `run`: every waiter returns, or throws
     /// `error`. Does nothing when a later start replaced the run, or the loop, ``stop()``
     /// or a failed start already settled it.
     private func loopDidEnd(run: Int, error: (any Swift.Error)?) {
@@ -794,7 +951,7 @@ public actor Server {
         }
     }
 
-    /// Stop the server
+    /// Stops the server.
     ///
     /// Open `subscriptions/listen` streams end with their result, as with
     /// ``closeSubscriptions()``, and `stop()` waits until those results are
@@ -802,7 +959,7 @@ public actor Server {
     /// authorized is refused.
     ///
     /// The server can be started again with
-    /// ``start(transport:initializeHook:statelessRequestHook:)``; the next
+    /// ``start(transport:)``; the next
     /// connection starts from a fresh handshake, with no client info,
     /// capabilities or negotiated protocol version from the previous one.
     ///
@@ -812,7 +969,7 @@ public actor Server {
     /// stops that run too before returning.
     public func stop() async {
         // A second stop() would find no connection and release the waiters of
-        // waitUntilCompleted() while the first one is still disconnecting.
+        // waitUntilFinished() while the first one is still disconnecting.
         if isStopping || isDrainingStopWaiters {
             var resumedFromQueue = false
             while isStopping || (isDrainingStopWaiters && !resumedFromQueue) {
@@ -841,13 +998,13 @@ public actor Server {
 
     /// Tears down the current connection's subscriptions, task observer, in-flight requests,
     /// handshake state, and transport. Called under `isStopping = true` from ``stop()`` and
-    /// from ``start(transport:initializeHook:statelessRequestHook:)`` when restarting after a
+    /// from ``start(transport:)`` when restarting after a
     /// run whose receive stream ended without ``stop()``.
     private func tearDownConnection() async {
         closeSubscriptions()
         // The handlers resume only once this suspends: closing the
         // transport first lost their results.
-        let ending = listeners.values.compactMap { listenRequests[$0.context.id] }
+        let ending = listeners.values.compactMap { listenRequests[$0.context.requestID] }
         for handling in ending { await handling.value }
 
         if let manager = taskManager, let token = taskObserver {
@@ -868,6 +1025,9 @@ public actor Server {
         connectionGeneration += 1
         let handlerTasks = pendingRequestTasks
         pendingRequestTasks = [:]
+        let handlerLifetimes = pendingRequestLifetimes
+        pendingRequestLifetimes = [:]
+        for lifetime in handlerLifetimes.values { lifetime.cancel() }
         for handler in handlerTasks.values { handler.cancel() }
         startingRequests = [:]
 
@@ -878,7 +1038,7 @@ public actor Server {
         let phasesToCancel = self.outgoingRequestPhases
         self.outgoingRequestPhases = [:]
         for (_, entry) in pendingRequestsToCancel {
-            entry.pending.resume(throwing: MCPError.internalError("Server disconnected"))
+            entry.pending.resume(throwing: MCPError.connectionClosed)
         }
         for (_, phase) in phasesToCancel {
             if case .withdrawnWhileSending(let pending, _, _) = phase {
@@ -923,13 +1083,13 @@ public actor Server {
     ///
     /// ```swift
     /// try await withTaskCancellationHandler {
-    ///     try await server.waitUntilCompleted()
+    ///     try await server.waitUntilFinished()
     /// } onCancel: {
     ///     Task { await server.stop() }
     /// }
     /// ```
     ///
-    /// Each ``start(transport:initializeHook:statelessRequestHook:)`` begins a run, and a
+    /// Each ``start(transport:)`` begins a run, and a
     /// call waits for the current one: once `start` has begun its run, the outcome of the
     /// run before no longer answers. `start` begins it at once, or, when a ``stop()`` is in
     /// progress, once that `stop()` has disconnected its transport: a call in between gets
@@ -945,8 +1105,8 @@ public actor Server {
     ///
     /// - Throws: The error the transport's receive stream threw, other than
     ///   ``MCPError/connectionClosed``, or the error
-    ///   ``start(transport:initializeHook:statelessRequestHook:)`` threw for this run.
-    public func waitUntilCompleted() async throws {
+    ///   ``start(transport:)`` threw for this run.
+    public func waitUntilFinished() async throws {
         if let loopOutcome { return try loopOutcome.get() }
         try await withCheckedThrowingContinuation {
             (continuation: CheckedContinuation<Void, any Swift.Error>) in
@@ -954,7 +1114,11 @@ public actor Server {
         }
     }
 
-    /// The ``waitUntilCompleted()`` calls waiting for the loop to end. Tests wait on it.
+    /// Renamed to ``waitUntilFinished()``.
+    @available(*, unavailable, renamed: "waitUntilFinished()")
+    public func waitUntilCompleted() async throws { fatalError() }
+
+    /// The ``waitUntilFinished()`` calls waiting for the loop to end. Tests wait on it.
     var completionWaiterCount: Int { loopWaiters.count }
 
     /// The ``stop()`` and `start` calls waiting for the stop in progress. Tests wait on it.
@@ -962,106 +1126,24 @@ public actor Server {
 
     // MARK: - Request Context
 
-    /// Per-dispatch context the SDK attaches to the currently executing handler.
-    ///
-    /// Exposed via the ``Server/currentHandlerContext`` task-local so method
-    /// handlers can observe the originating HTTP request (headers, auth, path,
-    /// body) without changing the `withMethodHandler` signature.
-    public struct HandlerContext: Sendable {
-        /// The JSON-RPC request id of the in-flight request. SDK-internal use
-        /// (e.g. transports closing an SSE stream mid-call per SEP-1699).
-        package let id: ID
+    /// Replaced by the `context` parameter passed to handlers registered with ``setHandler(for:_:)``.
+    @available(
+        *, unavailable,
+        message: "Use the context parameter of the handler: setHandler(for:) { params, context in ... }"
+    )
+    public static var currentHandlerContext: HandlerContext? { fatalError() }
 
-        /// The originating HTTP request, from the transport's
-        /// ``Transport/httpRequest(for:)``. `nil` for transports that don't
-        /// carry HTTP context (stdio, in-memory) or for handlers reached off the
-        /// dispatch path.
-        public let httpContext: HTTPRequest?
-
-        /// The protocol version of the request: from its `_meta` for stateless
-        /// requests, otherwise the version negotiated by `initialize`.
-        public let protocolVersion: String?
-
-        /// The capabilities the client declared for this request, or at
-        /// `initialize` for handshake connections.
-        public let clientCapabilities: Client.Capabilities?
-
-        /// The client implementation, if it identified itself.
-        public let clientInfo: Client.Info?
-
-        /// The lowest log level the client wants for this request. Stateless
-        /// requests that omit it receive no log notifications.
-        public let logLevel: LogLevel?
-
-        /// Whether the request is a self-contained 2026-07-28 request.
-        public let isStateless: Bool
-
-        /// The method of the request; `nil` for a context made by the application.
-        var method: String?
-
-        /// How the request may run as a task; set for `tools/call` on a
-        /// server with ``Server/withTasks(_:)``.
-        var taskRuntime: TaskRuntime?
-
-        /// Sends input requests to the client during the request; set on
-        /// connections that allow server requests.
-        var inputBridge: InputBridge?
-
-        /// Sends progress for the request's progress token; set when it has one.
-        var progressReporter: ProgressReporter?
-
-        /// The feature profile of ``protocolVersion``.
-        public var profile: ProtocolProfile? { protocolVersion.map(Version.profile(for:)) }
-
-        /// Creates a context, for example to test a handler that reads
-        /// ``Server/currentHandlerContext`` without a connection:
-        ///
-        /// ```swift
-        /// let context = Server.HandlerContext(id: 1, httpContext: nil, isStateless: true)
-        /// let result = try await Server.$currentHandlerContext.withValue(context) {
-        ///     try await handler(params)
-        /// }
-        /// ```
-        public init(
-            id: ID,
-            httpContext: HTTPRequest?,
-            protocolVersion: String? = nil,
-            clientCapabilities: Client.Capabilities? = nil,
-            clientInfo: Client.Info? = nil,
-            logLevel: LogLevel? = nil,
-            isStateless: Bool = false
-        ) {
-            self.id = id
-            self.httpContext = httpContext
-            self.protocolVersion = protocolVersion
-            self.clientCapabilities = clientCapabilities
-            self.clientInfo = clientInfo
-            self.logLevel = logLevel
-            self.isStateless = isStateless
-        }
-    }
-
-    /// The handler context for the currently executing method handler.
-    ///
-    /// Set via `@TaskLocal` before dispatching each request, so it propagates
-    /// automatically into the handler task. `nil` outside of a handler.
-    ///
-    /// When spawning `Task.detached { … }` from inside a handler, capture the
-    /// value up front — detached tasks do not inherit task-locals:
-    ///
-    /// ```swift
-    /// let ctx = Server.currentHandlerContext
-    /// Task.detached { await doWork(with: ctx?.httpContext) }
-    /// ```
-    @TaskLocal public static var currentHandlerContext: HandlerContext? = nil
+    /// Whether the server currently has an active run started by `start`.
+    var isRunning: Bool { loopOutcome == nil }
 
     // MARK: - Registration
 
-    /// Register a method handler
+    /// Sets the handler of `method`'s requests, replacing any handler for it, the SDK's
+    /// default included.
     ///
     /// Handlers for `tools/call`, `prompts/get` and `resources/read` may
     /// return an input-required result (SEP-2322), made with
-    /// `inputRequired(_:requestState:_meta:)`. At 2026-07-28 it goes to the
+    /// `inputRequired(_:meta:)`. At 2026-07-28 it goes to the
     /// client, which retries with the responses. For earlier clients the
     /// server sends the input requests itself and calls the handler again
     /// with the responses, calling it at most 10 times, so one handler serves both.
@@ -1069,79 +1151,97 @@ public actor Server {
     /// A handler for a method the SDK answers itself (`initialize`, `ping`,
     /// `logging/setLevel`, `subscriptions/listen`, `server/discover`)
     /// replaces the SDK's, whether registered before or after
-    /// ``start(transport:initializeHook:statelessRequestHook:)``. For
-    /// `Initialize`, the `initializeHook` passed to `start` then does not run.
+    /// ``start(transport:)``. Any ``AdmissionCheck`` passed to `Server.init`
+    /// still runs before an application `Initialize` handler.
+    ///
+    /// - Parameters:
+    ///   - method: The protocol method type to handle.
+    ///   - handler: An asynchronous closure receiving the decoded request
+    ///     parameters and ``HandlerContext``, and returning the method's result.
+    public func setHandler<M: Method>(
+        for method: M.Type,
+        _ handler: @escaping @Sendable (M.Parameters, HandlerContext) async throws -> M.Result
+    ) {
+        let roundTrips = MRTR.carriers.contains(M.name)
+        methodHandlers[ExactString(M.name)] = RequestHandlerBox {
+            [weak self] (request: Request<M>, context: HandlerContext) -> Response<M> in
+            guard roundTrips, let self else {
+                return Response(id: request.id, result: try await handler(request.params, context))
+            }
+            let result = try await self.serveRoundTrips(
+                M.self, request.params, context: context, handler: handler)
+            return Response(id: request.id, result: result)
+        }
+        defaultHandlerMethods.remove(ExactString(M.name))
+    }
+
+    /// Replaced by ``setHandler(for:_:)``.
+    @available(*, unavailable, message: "Use setHandler(for:_:); the handler takes (parameters, context)")
     @discardableResult
     public func withMethodHandler<M: Method>(
         _ type: M.Type,
         handler: @escaping @Sendable (M.Parameters) async throws -> M.Result
     ) -> Self {
-        let roundTrips = MRTR.carriers.contains(M.name)
-        methodHandlers[ExactString(M.name)] = TypedRequestHandler { [weak self] (request: Request<M>) -> Response<M> in
-            guard roundTrips, let self else {
-                return Response(id: request.id, result: try await handler(request.params))
-            }
-            let result = try await self.serveRoundTrips(M.self, request.params, handler: handler)
-            return Response(id: request.id, result: result)
-        }
-        defaultHandlerMethods.remove(ExactString(M.name))
-        return self
+        fatalError()
     }
 
     /// Registers a default handler unless the application registered one.
     private func registerDefault<M: Method>(
-        _ type: M.Type, handler: @escaping @Sendable (M.Parameters) async throws -> M.Result
+        _ type: M.Type,
+        handler: @escaping @Sendable (M.Parameters, HandlerContext) async throws -> M.Result
     ) {
         let name = ExactString(M.name)
         guard methodHandlers[name] == nil || defaultHandlerMethods.contains(name) else { return }
-        withMethodHandler(type, handler: handler)
+        setHandler(for: type, handler)
         defaultHandlerMethods.insert(name)
     }
 
     // MARK: - Tasks (SEP-1686, SEP-2663)
 
-    /// Serves tasks with `manager`.
+    /// Serves tasks with `manager` (SEP-1686, SEP-2663). Call it before `start(transport:)`.
     ///
     /// The server then answers the task methods of each protocol version it
     /// serves, and declares tasks to clients: at 2026-07-28 the
     /// `io.modelcontextprotocol/tasks` extension in `server/discover`. A
     /// `tools/call` handler runs work as a task with
-    /// ``HandlerContext/runAsTask(ttl:pollInterval:_:)``; which tools may do
+    /// ``HandlerContext/runAsTask(timeToLive:pollInterval:_:)``; which tools may do
     /// so is declared by each tool's `execution.taskSupport` in `tools/list`.
     ///
     /// Servers that serve the same clients, such as the per-session servers
     /// of a stateful HTTP transport, should share one manager.
-    @discardableResult
-    public func withTasks(_ manager: TaskManager = TaskManager()) -> Self {
+    ///
+    /// - Parameter manager: The task manager that runs and stores tasks. Defaults
+    ///   to a new ``TaskManager``.
+    public func serveTasks(with manager: TaskManager = TaskManager()) {
+        precondition(!isRunning, "Call serveTasks(with:) before start(transport:)")
         taskManager = manager
-        registerDefault(GetTask.self) { [weak self] params in
+        registerDefault(GetTask.self) { [weak self] params, context in
             guard let self else { throw MCPError.internalError("Server is gone") }
-            return try await self.serveGetTask(params)
+            return try await self.serveGetTask(params, context: context)
         }
-        registerDefault(UpdateTask.self) { [weak self] params in
+        registerDefault(UpdateTask.self) { [weak self] params, context in
             guard let self else { throw MCPError.internalError("Server is gone") }
-            return try await self.serveUpdateTask(params)
+            return try await self.serveUpdateTask(params, context: context)
         }
-        registerDefault(CancelTask.self) { [weak self] params in
+        registerDefault(CancelTask.self) { [weak self] params, context in
             guard let self else { throw MCPError.internalError("Server is gone") }
-            return try await self.serveCancelTask(params)
+            return try await self.serveCancelTask(params, context: context)
         }
-        registerDefault(GetTaskPayload.self) { [weak self] params in
+        registerDefault(GetTaskPayload.self) { [weak self] params, context in
             guard let self else { throw MCPError.internalError("Server is gone") }
-            return try await self.serveTaskPayload(params)
+            return try await self.serveTaskPayload(params, context: context)
         }
-        registerDefault(ListTasks.self) { [weak self] params in
+        registerDefault(ListTasks.self) { [weak self] params, context in
             guard let self else { throw MCPError.internalError("Server is gone") }
-            return try await self.serveListTasks(params)
+            return try await self.serveListTasks(params, context: context)
         }
-        return self
     }
 
     /// The manager, the caller and the task generation of a task request.
-    private func taskRequest(_ method: String) throws -> (TaskManager, HandlerContext, TaskGeneration) {
-        guard let manager = taskManager, let context = Server.currentHandlerContext,
-            let generation = context.profile?.taskGeneration
-        else {
+    private func taskRequest(
+        _ method: String, context: HandlerContext
+    ) throws -> (TaskManager, HandlerContext, TaskGeneration) {
+        guard let manager = taskManager, let generation = context.profile?.taskGeneration else {
             throw MCPError.methodNotFound("\(method) is not available at this protocol version")
         }
         return (manager, context, generation)
@@ -1151,40 +1251,49 @@ public actor Server {
         .invalidParams("Unknown task: \(MCPRequestHeaders.sanitized(id))")
     }
 
-    private func serveGetTask(_ params: GetTask.Parameters) async throws -> TaskSnapshot {
-        let (manager, context, generation) = try taskRequest(GetTask.name)
-        guard let record = try await manager.lookup(params.taskId, context: context, generation: generation) else {
-            throw Self.unknownTask(params.taskId)
+    private func serveGetTask(_ params: GetTask.Parameters, context: HandlerContext) async throws -> TaskSnapshot {
+        let (manager, context, generation) = try taskRequest(GetTask.name, context: context)
+        guard let record = try await manager.lookup(params.taskID, context: context, generation: generation) else {
+            throw Self.unknownTask(params.taskID)
         }
         return record.snapshot(detailed: generation == .v2)
     }
 
-    private func serveUpdateTask(_ params: UpdateTask.Parameters) async throws -> Empty {
-        let (manager, context, generation) = try taskRequest(UpdateTask.name)
+    private func serveUpdateTask(_ params: UpdateTask.Parameters, context: HandlerContext) async throws -> Empty {
+        let (manager, context, generation) = try taskRequest(UpdateTask.name, context: context)
         guard generation == .v2 else {
             throw MCPError.methodNotFound("\(UpdateTask.name) is not available at this protocol version")
         }
-        guard try await manager.lookup(params.taskId, context: context, generation: generation) != nil else {
-            throw Self.unknownTask(params.taskId)
+        guard try await manager.lookup(params.taskID, context: context, generation: generation) != nil else {
+            throw Self.unknownTask(params.taskID)
         }
-        try await manager.submit(params.taskId, params.inputResponses)
+        try await manager.submit(params.taskID, params.inputResponses)
         return Empty()
     }
 
-    private func serveCancelTask(_ params: CancelTask.Parameters) async throws -> CancelTask.Result {
-        let (manager, context, generation) = try taskRequest(CancelTask.name)
-        guard let record = try await manager.lookup(params.taskId, context: context, generation: generation) else {
-            throw Self.unknownTask(params.taskId)
+    private func serveCancelTask(
+        _ params: CancelTask.Parameters, context: HandlerContext
+    ) async throws -> CancelTask.Result {
+        let (manager, context, generation) = try taskRequest(CancelTask.name, context: context)
+        guard let record = try await manager.lookup(params.taskID, context: context, generation: generation) else {
+            throw Self.unknownTask(params.taskID)
         }
         switch generation {
         case .v2:
-            try await manager.cancel(record.id)
+            if let cancelled = try await manager.cancel(id: record.id), !cancelled.status.isTerminal {
+                throw MCPError.internalError("The task changed concurrently and could not be updated")
+            }
             return CancelTask.Result()
         case .v1:
             guard !record.status.isTerminal else {
                 throw MCPError.invalidParams("The task is already \(record.snapshot(detailed: false).status)")
             }
-            let cancelled = try await manager.cancel(record.id) ?? record
+            guard let cancelled = try await manager.cancel(id: record.id) else {
+                throw Self.unknownTask(params.taskID)
+            }
+            guard cancelled.status.isTerminal else {
+                throw MCPError.internalError("The task changed concurrently and could not be updated")
+            }
             return CancelTask.Result(task: cancelled.snapshot(detailed: false))
         }
     }
@@ -1197,13 +1306,13 @@ public actor Server {
     /// A request the client fails fails the call waiting for it; one not
     /// answered because this request or the connection ended (including
     /// ``stop()``) is sent again by the next `tasks/result`.
-    private func serveTaskPayload(_ params: GetTaskPayload.Parameters) async throws -> Value {
-        let (manager, context, generation) = try taskRequest(GetTaskPayload.name)
+    private func serveTaskPayload(_ params: GetTaskPayload.Parameters, context: HandlerContext) async throws -> Value {
+        let (manager, context, generation) = try taskRequest(GetTaskPayload.name, context: context)
         guard generation == .v1 else {
             throw MCPError.methodNotFound("\(GetTaskPayload.name) is not available at this protocol version")
         }
-        guard var record = try await manager.lookup(params.taskId, context: context, generation: .v1) else {
-            throw Self.unknownTask(params.taskId)
+        guard var record = try await manager.lookup(params.taskID, context: context, generation: .v1) else {
+            throw Self.unknownTask(params.taskID)
         }
         while !record.status.isTerminal {
             try Task.checkCancellation()
@@ -1211,11 +1320,12 @@ public actor Server {
             if input.isEmpty {
                 try await manager.waitForChange(record.id, from: record, timeout: .seconds(30))
             } else {
+                let responses: [String: InputResponse]?
                 do {
                     // Delivery ends when the task does, withdrawing the requests.
                     let id = record.id
-                    let responses = try await withThrowingTaskGroup(of: [String: InputResponse]?.self) { group in
-                        group.addTask { try await self.fulfill(input, relatedTask: id) }
+                    responses = try await withThrowingTaskGroup(of: [String: InputResponse]?.self) { group in
+                        group.addTask { try await self.fulfill(input, relatedTask: id, context: context) }
                         group.addTask {
                             try await manager.waitUntilFinished(id)
                             return nil
@@ -1223,22 +1333,30 @@ public actor Server {
                         defer { group.cancelAll() }
                         return try await group.next() ?? nil
                     }
-                    if let responses {
-                        try await manager.submit(record.id, responses)
-                    } else {
-                        await manager.releaseInput(record.id, input.keys)
-                    }
                 } catch let error as MCPError
                     where !Task.isCancelled && connection != nil && !Self.isConnectionFailure(error)
                 {
                     await manager.failInput(record.id, Set(input.keys), error)
+                    responses = nil
                 } catch {
                     await manager.releaseInput(record.id, input.keys)
                     throw error
                 }
+                if let responses {
+                    do {
+                        try await manager.submit(record.id, responses)
+                    } catch let error as MCPError where error.code == .invalidParams {
+                        await manager.failInput(record.id, Set(input.keys), error)
+                    } catch {
+                        await manager.releaseInput(record.id, input.keys)
+                        throw error
+                    }
+                } else {
+                    await manager.releaseInput(record.id, input.keys)
+                }
             }
             guard let next = try await manager.lookup(record.id, context: context, generation: .v1) else {
-                throw Self.unknownTask(params.taskId)
+                throw Self.unknownTask(params.taskID)
             }
             record = next
         }
@@ -1260,21 +1378,15 @@ public actor Server {
 
     /// The caller's tasks (`tasks/list`, 2025-11-25), oldest first, 100 a
     /// page. Served only when tasks are bound to principals.
-    private func serveListTasks(_ params: ListTasks.Parameters) async throws -> ListTasks.Result {
-        let (manager, context, generation) = try taskRequest(ListTasks.name)
+    private func serveListTasks(
+        _ params: ListTasks.Parameters, context: HandlerContext
+    ) async throws -> ListTasks.Result {
+        let (manager, context, generation) = try taskRequest(ListTasks.name, context: context)
         guard generation == .v1, manager.bindsPrincipals else {
             throw MCPError.methodNotFound("\(ListTasks.name) is not available")
         }
-        let tasks = try await manager.list(context: context, generation: .v1)
-        var start = 0
-        if let cursor = params.cursor {
-            guard let index = tasks.firstIndex(where: { $0.id.isExactly(cursor) }) else {
-                throw MCPError.invalidParams("Invalid cursor")
-            }
-            start = index
-        }
-        let page = tasks[start...].prefix(Self.taskPageSize)
-        let next = start + page.count < tasks.count ? tasks[start + page.count].id : nil
+        let (page, next) = try await manager.listPage(
+            context: context, generation: .v1, cursor: params.cursor, limit: Self.taskPageSize)
         return ListTasks.Result(tasks: page.map { $0.snapshot(detailed: false) }, nextCursor: next)
     }
 
@@ -1315,7 +1427,7 @@ public actor Server {
             if !augmented, support == .required {
                 throw MCPError.methodNotFound("The tool runs only as a task")
             }
-            let requested = task.flatMap { try? TaskMetadata(decoding: $0) }?.ttl
+            let requested = task.flatMap { try? TaskMetadata(decoding: $0) }?.timeToLive
             var runtime = TaskRuntime(
                 manager: manager, generation: .v1, accepted: augmented, requestedTTL: requested, support: support)
             if manager.configuration.sendsStatusNotifications {
@@ -1366,7 +1478,7 @@ public actor Server {
             try? await connection.send(data)
         case .v2:
             guard listeners.values.contains(where: { $0.tasks.contains(ExactString(record.id)) }),
-                let snapshot = try? Value(record.snapshot(detailed: true))
+                let snapshot = try? Value(encoding: record.snapshot(detailed: true))
             else { return }
             publish(.task(id: record.id, snapshot: snapshot), to: nil)
         }
@@ -1398,8 +1510,8 @@ public actor Server {
             if advertised.tasks == nil {
                 // `list` only with principals: unbound tasks must not be listed.
                 advertised.tasks = .init(
-                    list: manager.bindsPrincipals ? [:] : nil, cancel: [:],
-                    requests: .init(tools: .init(call: [:])))
+                    list: manager.bindsPrincipals ? .init() : nil, cancel: .init(),
+                    requests: .init(tools: .init(call: .init())))
             }
         case nil:
             advertised.tasks = nil
@@ -1420,7 +1532,7 @@ public actor Server {
                 fields["execution"] = nil
                 return .object(fields)
             })
-        return Response(id: response.id, result: .object(object))
+        return Response(id: response.id, result: Swift.Result.success(.object(object)))
     }
 
     // MARK: - Skills (SEP-2640)
@@ -1429,23 +1541,23 @@ public actor Server {
         installResourceSource(
             .init(
                 key: .skills, lists: listInResources,
-                read: { uri in try await catalog.readResource(uri: uri) },
-                list: { cursor in try await catalog.listResources(cursor: cursor) }))
-        var extensions = capabilities.extensions ?? [:]
-        extensions[ExtensionID.skills] = SkillsSettings(directoryRead: catalog.supportsDirectoryRead ? true : nil).value
-        capabilities.extensions = extensions
-        registerDefault(ListSkills.self) { params in
-            try await catalog.listSkills(cursor: params.cursor)
+                read: { uri, context in try await catalog.readResource(uri: uri, context: context) },
+                list: { cursor, context in try await catalog.listResources(cursor: cursor, context: context) }))
+        capabilities.skills = SkillsExtensionSettings(directoryRead: catalog.supportsDirectoryRead ? true : nil)
+        registerDefault(ListSkills.self) { params, context in
+            try await catalog.listSkills(cursor: params.cursor, context: context)
         }
-        registerDefault(GetSkill.self) { params in
-            guard let skill = try await catalog.skill(uri: params.uri) else {
+        registerDefault(GetSkill.self) { params, context in
+            guard let skill = try await catalog.skill(uri: params.uri, context: context) else {
                 throw MCPError.invalidParams("Not a skill: \(MCPRequestHeaders.sanitized(params.uri))")
             }
             return GetSkill.Result(skill: skill)
         }
         if catalog.supportsDirectoryRead {
-            registerDefault(ReadResourceDirectory.self) { params in
-                guard let result = try await catalog.readDirectory(uri: params.uri, cursor: params.cursor) else {
+            registerDefault(ReadResourceDirectory.self) { params, context in
+                guard let result = try await catalog.readDirectory(
+                    uri: params.uri, cursor: params.cursor, context: context)
+                else {
                     throw MCPError.invalidParams("Not a directory: \(MCPRequestHeaders.sanitized(params.uri))")
                 }
                 return result
@@ -1458,8 +1570,8 @@ public actor Server {
     func installAppResources(_ catalog: AppResourceCatalog, listInResources: Bool) {
         installResourceSource(
             .init(
-                key: .apps, lists: listInResources, read: { uri in catalog.read(uri: uri) },
-                list: { cursor in try catalog.list(cursor: cursor) }))
+                key: .apps, lists: listInResources, read: { uri, _ in catalog.read(uri: uri) },
+                list: { cursor, _ in try catalog.list(cursor: cursor) }))
         var extensions = capabilities.extensions ?? [:]
         extensions[ExtensionID.ui] = [:]
         capabilities.extensions = extensions
@@ -1471,10 +1583,10 @@ public actor Server {
         builtInResourceSources = builtInResourceSources.installing(source)
         if capabilities.resources == nil { capabilities.resources = .init() }
         // Built-in resources are read before these; they answer for the rest.
-        registerDefault(ReadResource.self) { params in
+        registerDefault(ReadResource.self) { params, _ in
             throw MCPError.resourceNotFound(uri: params.uri)
         }
-        registerDefault(ListResources.self) { _ in ListResources.Result(resources: []) }
+        registerDefault(ListResources.self) { _, _ in ListResources.Result(resources: []) }
     }
 
     // MARK: - Multi round-trip requests (SEP-2322)
@@ -1483,12 +1595,12 @@ public actor Server {
     /// `requestState` at 2026-07-28, and fulfills input requests itself for
     /// earlier clients.
     private nonisolated func serveRoundTrips<M: Method>(
-        _: M.Type, _ params: M.Parameters,
-        handler: @Sendable (M.Parameters) async throws -> M.Result
+        _: M.Type, _ params: M.Parameters, context: HandlerContext,
+        handler: @Sendable (M.Parameters, HandlerContext) async throws -> M.Result
     ) async throws -> M.Result {
-        guard let context = Server.currentHandlerContext,
-            var params = params as? any InputRespondingParameters
-        else { return try await handler(params) }
+        guard var params = params as? any InputRespondingParameters else {
+            return try await handler(params, context)
+        }
 
         // Computed once: the arguments do not change between rounds.
         let original = params
@@ -1504,7 +1616,7 @@ public actor Server {
         if context.isStateless {
             if let token = params.requestState, let boundary = requestStateBoundary {
                 do {
-                    let verified = try boundary.unseal(
+                    let verified = try await boundary.unseal(
                         token, method: M.name, binding: binding, context: context)
                     if let consume = boundary.protection.consume {
                         let fresh: Bool
@@ -1519,7 +1631,7 @@ public actor Server {
                                 metadata: ["method": "\(M.name)", "error": "\(error)"])
                             throw MCPError.internalError("Could not check requestState")
                         }
-                        if !fresh { throw InvalidRequestState("replayed") }
+                        if !fresh { throw InvalidRequestStateError("replayed") }
                     }
                     params = params.retrying(inputResponses: params.inputResponses, requestState: verified.state)
                 } catch let error as MCPError {
@@ -1529,7 +1641,7 @@ public actor Server {
                 } catch {
                     await logger?.warning(
                         "requestState rejected",
-                        metadata: ["method": "\(M.name)", "reason": "\((error as? InvalidRequestState)?.reason ?? "\(error)")"])
+                        metadata: ["method": "\(M.name)", "reason": "\((error as? InvalidRequestStateError)?.reason ?? "\(error)")"])
                     throw RequestStateBoundary.rejection
                 }
             }
@@ -1542,7 +1654,7 @@ public actor Server {
         var stateOnlyDelay = MRTR.stateOnlyInitialDelay
         while true {
             try Task.checkCancellation()
-            let result = try await handler(params as! M.Parameters)
+            let result = try await handler(params as! M.Parameters, context)
             guard var asking = result as? any InputRequiringResult else { return result }
             if asking.isInputRequired, asking.hasContent {
                 await logger?.error("Handler returned both content and input requests", metadata: ["method": "\(M.name)"])
@@ -1559,7 +1671,7 @@ public actor Server {
                 try Self.checkInputRequests(
                     asking.inputRequests ?? [:], method: M.name, declared: context.clientCapabilities)
                 if let state = asking.requestState, let boundary = requestStateBoundary {
-                    asking.requestState = try boundary.seal(
+                    asking.requestState = try await boundary.seal(
                         state, method: M.name, binding: binding(), context: context)
                 }
                 return asking as! M.Result
@@ -1584,7 +1696,7 @@ public actor Server {
                     requests, method: M.name, declared: context.clientCapabilities,
                     checkingCapabilities: context.clientCapabilities != nil || !sessionless)
             }
-            let responses = try await fulfill(requests)
+            let responses = try await fulfill(requests, context: context)
             params = params.retrying(
                 inputResponses: responses.isEmpty ? nil : responses, requestState: asking.requestState)
             round += 1
@@ -1623,12 +1735,14 @@ public actor Server {
     /// Sends input requests to a client before 2026-07-28, concurrently.
     /// Cancelling the calling task cancels the requests still outstanding.
     /// `relatedTask` adds related-task metadata to each request.
-    private func fulfill(_ requests: [String: InputRequest], relatedTask: String? = nil) async throws
-        -> [String: InputResponse]
-    {
+    private func fulfill(
+        _ requests: [String: InputRequest],
+        relatedTask: String? = nil,
+        context: HandlerContext? = nil
+    ) async throws -> [String: InputResponse] {
         try await withThrowingTaskGroup(of: (String, InputResponse).self) { group in
             for (key, request) in requests {
-                group.addTask { (key, try await self.fulfill(request, relatedTask: relatedTask)) }
+                group.addTask { (key, try await self.fulfill(request, relatedTask: relatedTask, context: context)) }
             }
             var responses: [String: InputResponse] = [:]
             for try await (key, response) in group {
@@ -1638,7 +1752,11 @@ public actor Server {
         }
     }
 
-    private func fulfill(_ request: InputRequest, relatedTask: String?) async throws -> InputResponse {
+    private func fulfill(
+        _ request: InputRequest,
+        relatedTask: String?,
+        context: HandlerContext?
+    ) async throws -> InputResponse {
         var meta: Metadata?
         if let relatedTask {
             meta = Metadata()
@@ -1646,14 +1764,16 @@ public actor Server {
         }
         switch request {
         case .elicitation(let params):
-            return .elicitation(try await ask(CreateElicitation.request(params, _meta: meta)))
+            return .elicitation(try await ask(CreateElicitation.request(params, meta: meta), context: context))
         case .sampling(let params):
-            return .sampling(try await ask(CreateSamplingMessage.request(params, _meta: meta)))
+            return .sampling(try await ask(CreateSamplingMessage.request(params, meta: meta), context: context))
         case .listRoots:
-            return .roots(try await ask(ListRoots.request(_meta: meta)))
+            return .roots(try await ask(ListRoots.request(meta: meta), context: context))
         case .unknown(let method, let params):
             return .unknown(
-                try await ask(Request<UnknownInputRequest>(method: method, params: params, _meta: meta)))
+                try await ask(
+                    Request<UnknownInputRequest>(method: method, params: params, meta: meta),
+                    context: context))
         }
     }
 
@@ -1668,10 +1788,11 @@ public actor Server {
     /// Sends one bridged request to the client. A client error fails the
     /// carrier with -32603; a failure of the connection is thrown as it is;
     /// cancellation withdraws the request.
-    private func ask<M: Method>(_ request: Request<M>) async throws -> M.Result {
+    private func ask<M: Method>(_ request: Request<M>, context: HandlerContext? = nil) async throws -> M.Result {
         try Task.checkCancellation()
-        let relatedRequestID = Server.currentHandlerContext?.id
-        let task = try send(request)
+        try context?.lifetime.check()
+        let relatedRequestID = context?.requestID
+        let task = try send(request, context: context)
         do {
             return try await result(
                 of: task, withdrawing: request.id, relatedTo: relatedRequestID,
@@ -1683,11 +1804,17 @@ public actor Server {
 
     /// Sends a request to the client and waits for its result. Cancelling the
     /// caller withdraws the request: the client gets `notifications/cancelled`.
-    private func sendAndAwait<M: Method>(_ request: Request<M>, cancellationReason: String) async throws -> M.Result {
+    private func sendAndAwait<M: Method>(
+        _ request: Request<M>,
+        context: HandlerContext? = nil,
+        cancellationReason: String
+    ) async throws -> M.Result {
         try Task.checkCancellation()
-        let relatedRequestID = Server.currentHandlerContext?.id
+        try context?.lifetime.check()
+        let relatedRequestID = context?.requestID
         return try await result(
-            of: send(request), withdrawing: request.id, relatedTo: relatedRequestID, reason: cancellationReason)
+            of: send(request, context: context), withdrawing: request.id, relatedTo: relatedRequestID,
+            reason: cancellationReason)
     }
 
     /// Waits for the result of the request `id` names; cancelling the caller
@@ -1697,10 +1824,17 @@ public actor Server {
     func result<R: Sendable>(
         of task: Task<R, Error>, withdrawing id: ID, relatedTo relatedRequestID: ID?, reason: String
     ) async throws -> R {
-        try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            Task { await self.withdraw(id, relatedTo: relatedRequestID, reason: reason) }
+        do {
+            return try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                Task { await self.withdraw(id, relatedTo: relatedRequestID, reason: reason) }
+            }
+        } catch {
+            if Task.isCancelled {
+                throw CancellationError()
+            }
+            throw error
         }
     }
 
@@ -1723,10 +1857,10 @@ public actor Server {
         beforeRegisteringOutgoingRequest = hook
     }
 
-    /// Whether `error` is the transport's, not the client's answer.
+    /// Whether `error` is local or the transport's, not the client's answer.
     private static func isConnectionFailure(_ error: MCPError) -> Bool {
         switch error {
-        case .connectionClosed, .transportError: return true
+        case .connectionClosed, .transportError, .notConnected, .requestFinished: return true
         default: return false
         }
     }
@@ -1765,8 +1899,16 @@ public actor Server {
     private func sendWithdrawal(
         id: ID, relatedTo relatedRequestID: ID?, reason: String?, on connection: any Transport
     ) async {
+        if let relatedRequestID {
+            beginContextSend(for: relatedRequestID)
+        }
+        defer {
+            if let relatedRequestID {
+                endContextSend(for: relatedRequestID)
+            }
+        }
         do {
-            let cancelled = CancelledNotification.message(.init(requestId: id, reason: reason))
+            let cancelled = CancelledNotification.message(.init(requestID: id, reason: reason))
             try await connection.send(
                 encoder.encode(cancelled), options: TransportSendOptions(relatedRequestID: relatedRequestID))
         } catch {
@@ -1774,55 +1916,96 @@ public actor Server {
         }
     }
 
-    /// Register a notification handler
+    /// Adds a handler for `notification`; handlers of one notification run in the order added.
+    ///
+    /// - Parameters:
+    ///   - notification: The notification type to observe.
+    ///   - handler: An asynchronous closure invoked whenever a matching notification arrives.
+    /// - Returns: A ``NotificationHandlerRegistration`` that removes the handler when cancelled.
+    @discardableResult
+    public func addNotificationHandler<N: Notification>(
+        for notification: N.Type,
+        _ handler: @escaping @Sendable (Message<N>) async throws -> Void
+    ) -> NotificationHandlerRegistration {
+        let key = ExactString(N.name)
+        nextNotificationHandlerID += 1
+        let id = nextNotificationHandlerID
+        notificationHandlers[key, default: []].append((id: id, box: NotificationHandlerBox(handler)))
+        return NotificationHandlerRegistration { [weak self] in
+            await self?.removeNotificationHandler(for: key, id: id)
+        }
+    }
+
+    private func removeNotificationHandler(for key: ExactString, id: Int) {
+        guard var entries = notificationHandlers[key] else { return }
+        entries.removeAll { $0.id == id }
+        if entries.isEmpty {
+            notificationHandlers.removeValue(forKey: key)
+        } else {
+            notificationHandlers[key] = entries
+        }
+    }
+
+    /// Replaced by ``addNotificationHandler(for:_:)``.
+    @available(*, unavailable, message: "Use addNotificationHandler(for:_:), which returns a registration")
     @discardableResult
     public func onNotification<N: Notification>(
         _ type: N.Type,
         handler: @escaping @Sendable (Message<N>) async throws -> Void
     ) -> Self {
-        notificationHandlers[ExactString(N.name), default: []].append(TypedNotificationHandler(handler))
-        return self
+        fatalError()
     }
 
     // MARK: - Sending
 
-    /// Send a response to a request
-    public func send<M: Method>(_ response: Response<M>) async throws {
+    /// Removed in 1.0: a handler's return value is the response.
+    @available(*, unavailable, message: "Return the result from the request handler; the server sends the response")
+    public func send<M: Method>(_ response: Response<M>) async throws { fatalError() }
+
+    /// Send a response to a request.
+    ///
+    /// - Throws: ``MCPError/notConnected`` when the server is not started, or
+    ///   the error of encoding or sending the response.
+    func sendResponse<M: Method>(_ response: Response<M>) async throws {
         guard let connection = connection else {
-            throw MCPError.internalError("Server connection not initialized")
+            throw MCPError.notConnected
         }
 
         let responseData = try encoder.encode(response)
         try await connection.send(responseData)
     }
 
-    /// Send a notification to connected clients.
+    /// Sends a notification to connected clients without attaching it to a client request.
     ///
-    /// Called from a method handler, the notification is delivered on the
-    /// stream of the request being handled when the transport has one.
+    /// List-changed and resource-updated notifications are published to open
+    /// `subscriptions/listen` streams and, on an initialized handshake
+    /// connection, sent on the connection. To send a notification on a
+    /// request's stream from inside a handler, call ``HandlerContext/notify(_:)``.
+    /// Every caller's matching stream receives them; use ``notify(_:where:)``
+    /// to reach only some callers.
     ///
-    /// List-changed and resource-updated notifications are also delivered to
-    /// the matching `subscriptions/listen` streams. At 2026-07-28 they are
-    /// sent only there: without an `initialize` session they are not sent on
-    /// the connection. Behind ``StatelessHTTPServerTransport`` a handler of a
-    /// handshake request sends them on its request's stream. Every caller's
-    /// matching stream receives them; use ``notify(_:to:)`` to reach only
-    /// some callers.
+    /// - Parameter notification: The notification message to send.
+    /// - Throws: ``MCPError/notConnected`` when the server is not started, or
+    ///   the error of encoding or sending the notification.
     public func notify<N: Notification>(_ notification: Message<N>) async throws {
         try await notify(notification, matching: nil)
     }
 
     /// Sends a list-changed or resource-updated notification only to the
     /// `subscriptions/listen` streams whose caller `recipients` accepts, for
-    /// example by the principal in `context.httpContext`.
+    /// example by the principal in `context.httpRequest`.
     ///
     /// On an `initialize` session the notification is also sent on the
     /// connection, as ``notify(_:)`` does: that session has one client.
-    /// Behind ``StatelessHTTPServerTransport`` a handler of a handshake
-    /// request sends it on its request's stream only when `recipients`
-    /// accepts that request's context.
+    ///
+    /// - Parameters:
+    ///   - notification: The notification message to send.
+    ///   - recipients: A predicate receiving each listener's ``HandlerContext`` and
+    ///     returning `true` if that stream should receive the notification.
+    /// - Throws: ``MCPError/notConnected`` when the server is not started, or
+    ///   the error of encoding or sending the notification.
     public func notify<N: Notification>(
-        _ notification: Message<N>, to recipients: @escaping @Sendable (HandlerContext) -> Bool
+        _ notification: Message<N>, where recipients: @escaping @Sendable (HandlerContext) -> Bool
     ) async throws {
         try await notify(notification, matching: recipients)
     }
@@ -1831,22 +2014,252 @@ public actor Server {
         _ notification: Message<N>, matching recipients: ((HandlerContext) -> Bool)?
     ) async throws {
         guard let connection = connection else {
-            throw MCPError.internalError("Server connection not initialized")
+            throw MCPError.notConnected
         }
 
         let notificationData = try encoder.encode(notification)
         if let event = SubscriptionEvent(notification) {
             publish(event, to: recipients)
-            // A handshake handler behind a sessionless transport sends it
-            // on its own request's stream, when `recipients` accepts that
-            // caller: one server serves every client there.
-            let sessionlessHandshake =
-                isSessionless
-                && Server.currentHandlerContext.map { !$0.isStateless && (recipients?($0) ?? true) } == true
+            guard isInitialized else { return }
+        }
+        try await connection.send(notificationData, options: TransportSendOptions(relatedRequestID: nil))
+    }
+
+    // MARK: - Context Operations
+
+    private func beginContextSend(for id: ID) {
+        activeContextSends[id, default: 0] += 1
+    }
+
+    private func endContextSend(for id: ID) {
+        let remaining = (activeContextSends[id] ?? 1) - 1
+        if remaining <= 0 {
+            activeContextSends.removeValue(forKey: id)
+            if let waiters = contextSendWaiters.removeValue(forKey: id) {
+                for waiter in waiters {
+                    waiter.resume()
+                }
+            }
+        } else {
+            activeContextSends[id] = remaining
+        }
+    }
+
+    private func drainContextSends(for id: ID) async {
+        while (activeContextSends[id] ?? 0) > 0 {
+            await withCheckedContinuation { continuation in
+                contextSendWaiters[id, default: []].append(continuation)
+            }
+        }
+    }
+
+    func checkContextActive(_ context: HandlerContext) throws {
+        try Task.checkCancellation()
+        try context.lifetime.check()
+        guard connection != nil else {
+            throw MCPError.notConnected
+        }
+    }
+
+    func notifyFromContext<N: Notification>(
+        _ notification: Message<N>,
+        context: HandlerContext
+    ) async throws {
+        try Task.checkCancellation()
+        try context.lifetime.check()
+        guard let connection else {
+            throw MCPError.notConnected
+        }
+
+        let notificationData = try encoder.encode(notification)
+        if let event = SubscriptionEvent(notification) {
+            publish(event, to: nil)
+            let sessionlessHandshake = isSessionless && !context.isStateless
             guard isInitialized || sessionlessHandshake else { return }
         }
+        beginContextSend(for: context.requestID)
+        defer { endContextSend(for: context.requestID) }
         try await connection.send(
-            notificationData, options: TransportSendOptions(relatedRequestID: Server.currentHandlerContext?.id))
+            notificationData,
+            options: TransportSendOptions(relatedRequestID: context.requestID)
+        )
+    }
+
+    func sendTaskProgress(
+        token: ProgressToken,
+        progress: Double,
+        total: Double?,
+        message: String?,
+        lifetime: RequestLifetime
+    ) async throws {
+        try lifetime.check()
+        try Task.checkCancellation()
+        guard let connection else {
+            throw MCPError.notConnected
+        }
+        let notification = ProgressNotification.message(
+            .init(progressToken: token, progress: progress, total: total, message: message)
+        )
+        let data = try encoder.encode(notification)
+        try await connection.send(data, options: TransportSendOptions(relatedRequestID: nil))
+    }
+
+    func logFromContext(
+        level: LogLevel,
+        logger: String?,
+        data: Value,
+        context: HandlerContext
+    ) async throws {
+        try Task.checkCancellation()
+        try context.lifetime.check()
+        guard connection != nil else {
+            throw MCPError.notConnected
+        }
+        if context.isStateless {
+            guard let minimum = context.logLevel, level >= minimum else { return }
+        } else if let minimum = clientLogLevel, level < minimum {
+            return
+        }
+        let notification = LogMessageNotification.message(
+            .init(level: level, logger: logger, data: data)
+        )
+        try await notifyFromContext(notification, context: context)
+    }
+
+    func requestInputFromContext(
+        _ requests: [String: InputRequest],
+        context: HandlerContext
+    ) async throws -> [String: InputResponse] {
+        try Task.checkCancellation()
+        try context.lifetime.check()
+        guard connection != nil else {
+            throw MCPError.notConnected
+        }
+        if context.profile?.allowsServerRequests == false {
+            let method = requests.sorted(by: { $0.key < $1.key }).first?.value.method ?? "input"
+            throw MCPError.invalidRequest(
+                "\(method) cannot be sent at protocol version \(context.protocolVersion ?? ""): return an input-required result"
+            )
+        }
+        guard !requests.isEmpty else { return [:] }
+        try Self.checkInputRequests(
+            requests,
+            method: context.method.isEmpty ? CallTool.name : context.method,
+            declared: context.clientCapabilities,
+            checkingCapabilities: context.clientCapabilities != nil || !isSessionless
+        )
+        return try await fulfill(requests, context: context)
+    }
+
+    func requestFormElicitationFromContext(
+        message: String,
+        requestedSchema: Elicitation.RequestedSchema,
+        meta: Metadata?,
+        context: HandlerContext
+    ) async throws -> CreateElicitation.Result {
+        try Task.checkCancellation()
+        try context.lifetime.check()
+        guard connection != nil else {
+            throw MCPError.notConnected
+        }
+        if let refusal = serverRequestRefusal(CreateElicitation.name, context: context) {
+            throw MCPError.invalidRequest(refusal)
+        }
+        try validateClientCapability("Form elicitation", context: context) { capabilities in
+            guard let elicitation = capabilities.elicitation else { return false }
+            return elicitation.form != nil || elicitation.url == nil
+        }
+        let request = CreateElicitation.request(
+            .form(.init(message: message, requestedSchema: requestedSchema, meta: meta))
+        )
+        return try await sendAndAwait(
+            request, context: context, cancellationReason: Self.stoppedWaitingReason)
+    }
+
+    func requestURLElicitationFromContext(
+        message: String,
+        url: URL,
+        elicitationID: String,
+        meta: Metadata?,
+        context: HandlerContext
+    ) async throws -> CreateElicitation.Result {
+        try Task.checkCancellation()
+        try context.lifetime.check()
+        guard connection != nil else {
+            throw MCPError.notConnected
+        }
+        if let refusal = serverRequestRefusal(CreateElicitation.name, context: context) {
+            throw MCPError.invalidRequest(refusal)
+        }
+        try validateClientCapability("URL elicitation", context: context) {
+            $0.elicitation?.url != nil
+        }
+        let request = CreateElicitation.request(
+            .url(
+                .init(
+                    message: message,
+                    url: url.absoluteString,
+                    elicitationID: elicitationID,
+                    meta: meta
+                )
+            )
+        )
+        return try await sendAndAwait(
+            request, context: context, cancellationReason: Self.stoppedWaitingReason)
+    }
+
+    func requestSamplingFromContext(
+        messages: [Sampling.Message],
+        modelPreferences: Sampling.ModelPreferences?,
+        systemPrompt: String?,
+        includeContext: Sampling.ContextInclusion?,
+        temperature: Double?,
+        maxTokens: Int,
+        stopSequences: [String]?,
+        tools: [Tool]?,
+        toolChoice: CreateSamplingMessage.ToolChoice?,
+        meta: Metadata?,
+        context: HandlerContext
+    ) async throws -> CreateSamplingMessage.Result {
+        try Task.checkCancellation()
+        try context.lifetime.check()
+        guard connection != nil else {
+            throw MCPError.notConnected
+        }
+        if let refusal = serverRequestRefusal(CreateSamplingMessage.name, context: context) {
+            throw MCPError.invalidRequest(refusal)
+        }
+        let params = CreateSamplingMessage.Parameters(
+            messages: messages,
+            modelPreferences: modelPreferences,
+            systemPrompt: systemPrompt,
+            includeContext: includeContext,
+            temperature: temperature,
+            maxTokens: maxTokens,
+            stopSequences: stopSequences,
+            meta: meta,
+            tools: tools,
+            toolChoice: toolChoice
+        )
+        try validateClientCapability(\.sampling, "Sampling", context: context)
+        if params.usesTools {
+            try validateClientCapability("Sampling with tools", evenIfNotStrict: true, context: context) {
+                $0.sampling?.tools != nil
+            }
+        }
+        if params.usesContext {
+            try validateClientCapability("Sampling with context", context: context) {
+                $0.sampling?.context != nil
+            }
+        }
+        if let problem = params.toolMessageProblem() {
+            throw MCPError.invalidParams(problem)
+        }
+        return try await sendAndAwait(
+            CreateSamplingMessage.request(params),
+            context: context,
+            cancellationReason: Self.stoppedWaitingReason
+        )
     }
 
     // MARK: - Subscriptions (2026-07-28)
@@ -1855,9 +2268,9 @@ public actor Server {
         let filter: SubscriptionFilter
         /// `filter.resourceSubscriptions`, for lookups by the same code points.
         let resources: Set<ExactString>
-        /// `filter.taskIds`, for lookups by the same code points.
+        /// `filter.taskIDs`, for lookups by the same code points.
         let tasks: Set<ExactString>
-        /// The caller, for ``notify(_:to:)``.
+        /// The caller, for ``notify(_:where:)``.
         let context: HandlerContext
         let events: AsyncStream<SubscriptionEvent>.Continuation
     }
@@ -1869,21 +2282,24 @@ public actor Server {
     private var subscriptionAuthorizer:
         (@Sendable (SubscriptionFilter, HandlerContext) async throws -> SubscriptionFilter)?
 
-    /// Sets a check that runs for each `subscriptions/listen` stream
-    /// (2026-07-28) with the requested filter and the caller's context,
-    /// before the server acknowledges it. Return the filter to serve, for
-    /// example without the resource URIs the caller may not read, or throw
-    /// an `MCPError` to refuse the stream.
+    /// Sets the check that narrows or refuses each `subscriptions/listen` stream.
+    ///
+    /// Runs for each `subscriptions/listen` stream (2026-07-28) with the requested filter and
+    /// the caller's context, before the server acknowledges it. Return the filter to serve, for
+    /// example without the resource URIs the caller may not read, or throw an `MCPError` to
+    /// refuse the stream.
     ///
     /// Without one, any caller can listen to every list change and to any
     /// resource URI, and ``notify(_:)`` reaches every caller's matching
     /// stream.
-    @discardableResult
-    public func withSubscriptionAuthorizer(
+    ///
+    /// - Parameter authorize: An asynchronous closure receiving the requested
+    ///   ``SubscriptionFilter`` and caller ``HandlerContext``, returning the
+    ///   authorized filter or throwing an ``MCPError`` to refuse the stream.
+    public func setSubscriptionAuthorizer(
         _ authorize: @escaping @Sendable (SubscriptionFilter, HandlerContext) async throws -> SubscriptionFilter
-    ) -> Self {
+    ) {
         subscriptionAuthorizer = authorize
-        return self
     }
 
     /// The most events buffered for a listen stream; older ones are dropped.
@@ -1914,16 +2330,13 @@ public actor Server {
     /// The part of a filter this server honors: kinds whose capability it declares.
     private func honored(_ requested: SubscriptionFilter) -> SubscriptionFilter {
         SubscriptionFilter(
-            toolsListChanged: requested.toolsListChanged == true && capabilities.tools?.listChanged == true
-                ? true : nil,
-            promptsListChanged: requested.promptsListChanged == true
-                && capabilities.prompts?.listChanged == true ? true : nil,
-            resourcesListChanged: requested.resourcesListChanged == true
-                && capabilities.resources?.listChanged == true ? true : nil,
+            toolsListChanged: requested.toolsListChanged && capabilities.tools?.listChanged == true,
+            promptsListChanged: requested.promptsListChanged && capabilities.prompts?.listChanged == true,
+            resourcesListChanged: requested.resourcesListChanged && capabilities.resources?.listChanged == true,
             resourceSubscriptions: capabilities.resources?.subscribe == true
                 && requested.resourceSubscriptions?.isEmpty == false
                 ? requested.resourceSubscriptions : nil,
-            taskIds: requested.taskIds?.isEmpty == false ? requested.taskIds : nil)
+            taskIDs: requested.taskIDs?.isEmpty == false ? requested.taskIDs : nil)
     }
 
     /// The requested filter with duplicate URIs removed; throws -32602 for
@@ -1933,9 +2346,9 @@ public actor Server {
         if let uris = requested.resourceSubscriptions {
             var seen: Set<ExactString> = []
             let unique = uris.filter { seen.insert(ExactString($0)).inserted }
-            guard unique.count <= configuration.maxResourceSubscriptions else {
+            guard unique.count <= configuration.maximumResourceSubscriptions else {
                 throw MCPError.invalidParams(
-                    "A listen stream may name at most \(configuration.maxResourceSubscriptions) resources")
+                    "A listen stream may name at most \(configuration.maximumResourceSubscriptions) resources")
             }
             guard unique.allSatisfy({ $0.utf8.count <= Self.maxSubscriptionURILength }) else {
                 throw MCPError.invalidParams(
@@ -1943,37 +2356,37 @@ public actor Server {
             }
             filter.resourceSubscriptions = unique
         }
-        if let ids = requested.taskIds {
+        if let ids = requested.taskIDs {
             var seen: Set<ExactString> = []
             let unique = ids.filter { seen.insert(ExactString($0)).inserted }
-            guard unique.count <= configuration.maxResourceSubscriptions else {
+            guard unique.count <= configuration.maximumResourceSubscriptions else {
                 throw MCPError.invalidParams(
-                    "A listen stream may name at most \(configuration.maxResourceSubscriptions) tasks")
+                    "A listen stream may name at most \(configuration.maximumResourceSubscriptions) tasks")
             }
             guard unique.allSatisfy({ $0.utf8.count <= Self.maxSubscriptionURILength }) else {
                 throw MCPError.invalidParams("Task ids may have at most \(Self.maxSubscriptionURILength) bytes")
             }
-            filter.taskIds = unique
+            filter.taskIDs = unique
         }
         return filter
     }
 
     /// Serves one `subscriptions/listen` stream: acknowledges, then forwards
     /// matching events until the client goes away or the server closes it.
-    private func serveListen(_ params: SubscriptionsListen.Parameters) async throws
-        -> SubscriptionsListen.Result
-    {
-        guard let connection, let context = Server.currentHandlerContext else {
-            throw MCPError.internalError("Server connection not initialized")
+    private func serveListen(
+        _ params: OpenSubscriptionStream.Parameters, context: HandlerContext
+    ) async throws -> OpenSubscriptionStream.Result {
+        guard let connection else {
+            throw MCPError.notConnected
         }
         func checkCapacity() throws {
-            guard listeners.count < configuration.maxSubscriptionStreams else {
-                throw MCPError.invalidRequest("Too many open \(SubscriptionsListen.name) streams")
+            guard listeners.count < configuration.maximumSubscriptionStreams else {
+                throw MCPError.invalidRequest("Too many open \(OpenSubscriptionStream.name) streams")
             }
         }
         try checkCapacity()
         var requested = try checked(params.notifications)
-        if requested.taskIds?.isEmpty == false {
+        if requested.taskIDs?.isEmpty == false {
             guard context.clientCapabilities?.declaresTasksExtension == true else {
                 throw MCPError.missingRequiredClientCapabilities(
                     .init(extensions: [ExtensionID.tasks: [:]]),
@@ -1984,18 +2397,18 @@ public actor Server {
             requested = try checked(try await authorize(requested, context))
             try checkCapacity()
         }
-        if let ids = requested.taskIds, !ids.isEmpty {
-            requested.taskIds = try await visibleTasks(ids, context: context)
+        if let ids = requested.taskIDs, !ids.isEmpty {
+            requested.taskIDs = try await visibleTasks(ids, context: context)
             try checkCapacity()
         }
         // The server may have stopped, or be stopping, while the authorizer
         // or the task lookup ran.
         guard !isStopping, let current = self.connection, current === connection else {
-            throw MCPError.internalError("Server stopped")
+            throw MCPError.connectionClosed
         }
         let filter = honored(requested)
         var meta = Metadata()
-        meta.subscriptionID = context.id
+        meta.subscriptionID = context.requestID
 
         let (events, continuation) = AsyncStream<SubscriptionEvent>.makeStream(
             bufferingPolicy: .bufferingNewest(Self.listenerBufferSize))
@@ -2005,22 +2418,22 @@ public actor Server {
         // acknowledgement is still first because only this task writes.
         listeners[token] = Listener(
             filter: filter, resources: Set((filter.resourceSubscriptions ?? []).map { ExactString($0) }),
-            tasks: Set((filter.taskIds ?? []).map { ExactString($0) }),
+            tasks: Set((filter.taskIDs ?? []).map { ExactString($0) }),
             context: context, events: continuation)
         defer { listeners[token] = nil }
 
         let ack = Message<SubscriptionsAcknowledgedNotification>(
-            method: SubscriptionsAcknowledgedNotification.name,
-            params: .init(notifications: filter), _meta: meta)
-        try await connection.send(encoder.encode(ack), options: TransportSendOptions(relatedRequestID: context.id))
+            .init(notifications: filter), meta: meta)
+        try await connection.send(
+            encoder.encode(ack), options: TransportSendOptions(relatedRequestID: context.requestID))
 
         for await event in events {
             try await connection.send(
-                encoder.encode(event.message(subscriptionID: context.id)),
-                options: TransportSendOptions(relatedRequestID: context.id))
+                encoder.encode(event.message(subscriptionID: context.requestID)),
+                options: TransportSendOptions(relatedRequestID: context.requestID))
         }
         try Task.checkCancellation()
-        return SubscriptionsListen.Result(_meta: meta)
+        return OpenSubscriptionStream.Result(meta: meta)
     }
 
     /// After the result that closes a `subscriptions/listen` stream the
@@ -2032,7 +2445,7 @@ public actor Server {
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/cancellation
     private func sendListenTeardown(_ id: ID) async {
         guard !isSessionless, let connection else { return }
-        let cancelled = CancelledNotification.message(.init(requestId: id, reason: "Subscription closed"))
+        let cancelled = CancelledNotification.message(.init(requestID: id, reason: "Subscription closed"))
         do {
             try await connection.send(encoder.encode(cancelled))
         } catch {
@@ -2041,19 +2454,20 @@ public actor Server {
     }
 
     /// Send a request to the client and return a Task for the response
-    func send<M: Method>(_ request: Request<M>) throws -> Task<M.Result, Error> {
+    func send<M: Method>(_ request: Request<M>, context: HandlerContext? = nil) throws -> Task<M.Result, Error> {
+        try context?.lifetime.check()
         guard let connection = connection else {
-            throw MCPError.internalError("Server connection not initialized")
+            throw MCPError.notConnected
         }
 
-        if let refusal = serverRequestRefusal(M.name) {
+        if let refusal = serverRequestRefusal(M.name, context: context) {
             throw MCPError.invalidRequest(refusal)
         }
 
         let requestData = try encoder.encode(request)
-        let relatedRequestID = Server.currentHandlerContext?.id
+        let relatedRequestID = context?.requestID
         let generation = connectionGeneration
-        let warning = unassociatedRequestWarning(M.name)
+        let warning = unassociatedRequestWarning(M.name, relatedTo: relatedRequestID)
 
         outgoingRequestPhases[request.id] = .unsent
         inFlightSendCount += 1
@@ -2072,13 +2486,21 @@ public actor Server {
                     guard generation == self.connectionGeneration else {
                         // `stop()` ended the connection before the request was
                         // registered, and no longer resumes it.
-                        continuation.resume(throwing: MCPError.internalError("Server disconnected"))
+                        continuation.resume(throwing: MCPError.connectionClosed)
                         return
                     }
                     guard case .unsent = self.outgoingRequestPhases.removeValue(forKey: request.id) else {
                         // Withdrawn before it was registered.
                         continuation.resume(throwing: CancellationError())
                         return
+                    }
+                    if let context {
+                        do {
+                            try context.lifetime.check()
+                        } catch {
+                            continuation.resume(throwing: error)
+                            return
+                        }
                     }
                     // Add pending response before sending
                     self.addPendingResponse(
@@ -2091,7 +2513,15 @@ public actor Server {
 
                     // Send the request
                     let sendError: (any Swift.Error)?
+                    if let relatedRequestID {
+                        self.beginContextSend(for: relatedRequestID)
+                    }
                     do {
+                        defer {
+                            if let relatedRequestID {
+                                self.endContextSend(for: relatedRequestID)
+                            }
+                        }
                         try await connection.send(
                             requestData, options: TransportSendOptions(relatedRequestID: relatedRequestID))
                         sendError = nil
@@ -2132,10 +2562,11 @@ public actor Server {
     /// handshake revision, is at 2026-07-28, which has no server-to-client
     /// requests (SEP-2260); and a sessionless transport has no stream outside a
     /// request, so the request would wait for an answer that never comes.
-    private func serverRequestRefusal(_ method: String) -> String? {
-        if let context = Server.currentHandlerContext {
+    private func serverRequestRefusal(_ method: String, context: HandlerContext? = nil) -> String? {
+        if let context {
             guard context.profile?.allowsServerRequests == false else { return nil }
-            return "\(method) cannot be sent at protocol version \(context.protocolVersion ?? "")"
+            return
+                "\(method) cannot be sent at protocol version \(context.protocolVersion ?? ""): return an input-required result"
         }
         if let protocolVersion {
             guard !Version.profile(for: protocolVersion).allowsServerRequests else { return nil }
@@ -2161,9 +2592,9 @@ public actor Server {
     /// the request is sent anyway. `ping` and `roots/list` are not checked: at
     /// 2025-11-25 a server can ask for roots after
     /// `notifications/roots/list_changed`.
-    private func unassociatedRequestWarning(_ method: String) -> String? {
+    private func unassociatedRequestWarning(_ method: String, relatedTo relatedRequestID: ID?) -> String? {
         guard method == CreateSamplingMessage.name || method == CreateElicitation.name else { return nil }
-        if let id = Server.currentHandlerContext?.id, pendingRequestTasks[id] != nil { return nil }
+        if let id = relatedRequestID, pendingRequestTasks[id] != nil { return nil }
         guard unassociatedRequestMethods.insert(method).inserted else { return nil }
         return "\(method) was sent while the server handled no client request. SEP-2260 requires "
             + "this request to belong to a client request: send it from the handler of the request "
@@ -2196,7 +2627,7 @@ public actor Server {
 
     // MARK: - Sampling
 
-    /// Request sampling from the connected client
+    /// Requests sampling from the connected client.
     ///
     /// Sampling allows servers to request LLM completions through the client,
     /// enabling sophisticated agentic behaviors while maintaining human-in-the-loop control.
@@ -2208,17 +2639,17 @@ public actor Server {
     /// 4. Client reviews the completion
     /// 5. Client returns the result to the server
     ///
-    /// Call it from the handler of the request that needs the answer: the
-    /// request then belongs to that client request (SEP-2260). Sent while the
-    /// server handles no client request, it is sent anyway, and the server logs
-    /// one warning for each method.
+    /// Sends `sampling/createMessage` without attaching it to a client request,
+    /// logging one SEP-2260 warning for the method. From a request handler, call
+    /// ``HandlerContext/requestSampling(messages:modelPreferences:systemPrompt:includeContext:temperature:maxTokens:stopSequences:tools:toolChoice:meta:)``
+    /// instead so the request belongs to that client request.
     ///
     /// With `tools`, the model can ask for tool calls: the result then has
     /// ``Sampling/StopReason/toolUse`` and one tool use block for each call.
     /// To continue, send a new request with the history, the assistant
     /// message with the tool uses, and a user message with one tool result
     /// for each tool use. Limit the number of rounds, and send
-    /// `toolChoice: .init(mode: .none)` on the last round to get a final
+    /// `toolChoice: .disabled` on the last round to get a final
     /// answer.
     ///
     /// Cancelling the task that awaits this method withdraws the request: the
@@ -2242,16 +2673,19 @@ public actor Server {
     ///   - tools: Tools the model can use during this request. They do not
     ///     need to be tools of the server.
     ///   - toolChoice: Whether the model can, must, or must not use the tools.
-    ///   - _meta: Optional request metadata
+    ///   - meta: Optional request metadata
     /// - Returns: The sampling result containing the model used, stop reason, role, and content
-    /// - Throws: ``MCPError/methodNotFound(_:)`` when the request has `tools`
+    /// - Throws: ``MCPError/notConnected`` when the server is not started;
+    ///   ``MCPError/connectionClosed`` when the server stops while an uncancelled
+    ///   caller is waiting; ``MCPError/methodNotFound(_:)`` when the request has `tools`
     ///   or `toolChoice` and the client did not declare `sampling.tools`. In
     ///   strict mode, also when the client did not declare `sampling`, or when
     ///   `includeContext` is not `none` and the client did not declare
     ///   `sampling.context`. ``MCPError/invalidParams(_:)`` when the messages
     ///   break the rules for tool uses and tool results. The SDK checks these
     ///   before it sends the request. `CancellationError` when the task that
-    ///   awaits this method is cancelled before the client answers.
+    ///   awaits this method is cancelled before the client answers (including
+    ///   when ``stop()`` cancels a running handler).
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/sampling
     @available(*, deprecated, message: "Sampling is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, call the API of an LLM provider from the server.")
     public func requestSampling(
@@ -2264,10 +2698,10 @@ public actor Server {
         stopSequences: [String]? = nil,
         tools: [Tool]? = nil,
         toolChoice: CreateSamplingMessage.ToolChoice? = nil,
-        _meta: Metadata? = nil
+        meta: Metadata? = nil
     ) async throws -> CreateSamplingMessage.Result {
         guard connection != nil else {
-            throw MCPError.internalError("Server connection not initialized")
+            throw MCPError.notConnected
         }
 
         let params = CreateSamplingMessage.Parameters(
@@ -2278,7 +2712,7 @@ public actor Server {
             temperature: temperature,
             maxTokens: maxTokens,
             stopSequences: stopSequences,
-            _meta: _meta,
+            meta: meta,
             tools: tools,
             toolChoice: toolChoice
         )
@@ -2303,61 +2737,50 @@ public actor Server {
 
     // MARK: - Elicitation
 
-    /// Request user input from the client using form-based elicitation
+    /// Requests user input from the client using form-based elicitation.
     ///
-    /// Elicitation allows servers to request user input during operations.
-    /// This is useful for collecting user feedback, confirmations, or data
-    /// that the server needs but doesn't have.
-    ///
-    /// The flow:
-    /// 1. Server requests elicitation with a message and optional schema
-    /// 2. Client displays the request to the user
-    /// 3. User provides input or declines
-    /// 4. Client returns the result to the server
-    ///
-    /// Call it from the handler of the request that needs the answer: the
-    /// request then belongs to that client request (SEP-2260). Sent while the
-    /// server handles no client request, it is sent anyway, and the server logs
-    /// one warning for each method.
+    /// Sends `elicitation/create` without attaching it to a client request, logging
+    /// one SEP-2260 warning for the method. From a request handler, call
+    /// ``HandlerContext/requestElicitation(message:requestedSchema:meta:)`` instead
+    /// so the request belongs to that client request.
     ///
     /// Cancelling the task that awaits this method withdraws the request: the
     /// client gets `notifications/cancelled`, and this throws
-    /// `CancellationError`. The notification takes the route of the request.
-    /// Over HTTP, after the client cancelled the request whose handler awaits
-    /// this method, that route is closed: ``StatefulHTTPServerTransport`` sends
-    /// it on the session's GET stream, or stores it for replay when none is
-    /// open, and ``StatelessHTTPServerTransport`` doesn't send it. When the
-    /// client has already answered, this returns the answer and sends no
-    /// `notifications/cancelled`.
+    /// `CancellationError`. When the client has already answered, this returns
+    /// the answer and sends no `notifications/cancelled`.
     ///
     /// - Parameters:
-    ///   - message: The message to display to the user
-    ///   - mode: The elicitation mode (form or url)
-    ///   - requestedSchema: Optional JSON schema describing the expected response
-    ///   - _meta: Optional request metadata
-    /// - Returns: The elicitation result containing the action and optional content
-    /// - Throws: MCPError if the request fails; `CancellationError` when the
-    ///   task that awaits this method is cancelled before the client answers.
-    /// - SeeAlso: https://modelcontextprotocol.io/docs/concepts/elicitation
+    ///   - message: The message to display to the user.
+    ///   - requestedSchema: JSON schema describing the expected response.
+    ///   - meta: Optional request metadata.
+    /// - Returns: The elicitation result containing the action and optional content.
+    /// - Throws: ``MCPError/notConnected`` when the server is not started;
+    ///   ``MCPError/connectionClosed`` when the server stops while an uncancelled
+    ///   caller is waiting; ``MCPError`` if the request fails; `CancellationError`
+    ///   when the task that awaits this method is cancelled before the client
+    ///   answers (including when ``stop()`` cancels a running handler).
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation
     public func requestElicitation(
         message: String,
-        requestedSchema: Elicitation.RequestSchema,
-        mode: Elicitation.Mode? = nil,
-        _meta: Metadata? = nil
+        requestedSchema: Elicitation.RequestedSchema = .init(),
+        meta: Metadata? = nil
     ) async throws -> CreateElicitation.Result {
         guard connection != nil else {
-            throw MCPError.internalError("Server connection not initialized")
+            throw MCPError.notConnected
         }
 
-        try validateClientCapability(\.elicitation, "Elicitation")
+        try validateClientCapability("Form elicitation") { capabilities in
+            guard let elicitation = capabilities.elicitation else { return false }
+            return elicitation.form != nil || elicitation.url == nil
+        }
 
         let request = CreateElicitation.request(
             .form(
                 .init(
                     message: message,
-                    mode: mode,
+                    mode: nil,
                     requestedSchema: requestedSchema,
-                    _meta: _meta
+                    meta: meta
                 )
             )
         )
@@ -2365,88 +2788,108 @@ public actor Server {
         return try await sendAndAwait(request, cancellationReason: Self.stoppedWaitingReason)
     }
 
-    /// Request user input from the client using URL-based elicitation
+    /// Replaced by ``requestElicitation(message:requestedSchema:meta:)``.
+    @available(
+        *, unavailable,
+        message: "Drop mode:; requestElicitation(message:requestedSchema:meta:) sends a form elicitation"
+    )
+    public func requestElicitation(
+        message: String,
+        requestedSchema: Elicitation.RequestedSchema,
+        mode: Elicitation.Mode?,
+        _meta: Metadata? = nil
+    ) async throws -> CreateElicitation.Result {
+        fatalError()
+    }
+
+    /// Requests user input from the client using URL-based elicitation.
     ///
-    /// URL-based elicitation directs the user to an external URL for authentication
-    /// or data collection. This is useful for OAuth flows or other web-based input.
-    ///
-    /// Call it from the handler of the request that needs the answer: the
-    /// request then belongs to that client request (SEP-2260). Sent while the
-    /// server handles no client request, it is sent anyway, and the server logs
-    /// one warning for each method.
+    /// Sends `elicitation/create` without attaching it to a client request, logging
+    /// one SEP-2260 warning for the method. From a request handler, call
+    /// ``HandlerContext/requestElicitation(message:url:elicitationID:meta:)``
+    /// instead so the request belongs to that client request.
     ///
     /// Cancelling the task that awaits this method withdraws the request: the
     /// client gets `notifications/cancelled`, and this throws
-    /// `CancellationError`. The notification takes the route of the request.
-    /// Over HTTP, after the client cancelled the request whose handler awaits
-    /// this method, that route is closed: ``StatefulHTTPServerTransport`` sends
-    /// it on the session's GET stream, or stores it for replay when none is
-    /// open, and ``StatelessHTTPServerTransport`` doesn't send it. When the
-    /// client has already answered, this returns the answer and sends no
-    /// `notifications/cancelled`.
+    /// `CancellationError`. When the client has already answered, this returns
+    /// the answer and sends no `notifications/cancelled`.
     ///
     /// - Parameters:
-    ///   - message: The message to display to the user
-    ///   - url: The URL to direct the user to
-    ///   - elicitationId: Unique identifier for this elicitation
-    ///   - _meta: Optional request metadata
-    /// - Returns: The elicitation result containing the action and optional content
-    /// - Throws: MCPError if the request fails; `CancellationError` when the
-    ///   task that awaits this method is cancelled before the client answers.
-    /// - SeeAlso: https://modelcontextprotocol.io/docs/concepts/elicitation
+    ///   - message: The message to display to the user.
+    ///   - url: The URL to direct the user to.
+    ///   - elicitationID: Unique identifier for this elicitation.
+    ///   - meta: Optional request metadata.
+    /// - Returns: The elicitation result containing the action and optional content.
+    /// - Throws: ``MCPError/notConnected`` when the server is not started;
+    ///   ``MCPError/connectionClosed`` when the server stops while an uncancelled
+    ///   caller is waiting; ``MCPError`` if the request fails; `CancellationError`
+    ///   when the task that awaits this method is cancelled before the client
+    ///   answers (including when ``stop()`` cancels a running handler).
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation
+    public func requestElicitation(
+        message: String,
+        url: URL,
+        elicitationID: String,
+        meta: Metadata? = nil
+    ) async throws -> CreateElicitation.Result {
+        guard connection != nil else {
+            throw MCPError.notConnected
+        }
+
+        try validateClientCapability("URL elicitation") { $0.elicitation?.url != nil }
+
+        let request = CreateElicitation.request(
+            .url(
+                .init(
+                    message: message,
+                    url: url.absoluteString,
+                    elicitationID: elicitationID,
+                    meta: meta
+                )
+            )
+        )
+
+        return try await sendAndAwait(request, cancellationReason: Self.stoppedWaitingReason)
+    }
+
+    /// Replaced by ``requestElicitation(message:url:elicitationID:meta:)``.
+    @available(
+        *, unavailable,
+        message: "Pass a URL: requestElicitation(message:url:elicitationID:meta:)"
+    )
     public func requestElicitation(
         message: String,
         url: String,
         elicitationId: String,
         _meta: Metadata? = nil
     ) async throws -> CreateElicitation.Result {
-        guard connection != nil else {
-            throw MCPError.internalError("Server connection not initialized")
-        }
-
-        try validateClientCapability(\.elicitation, "Elicitation")
-
-        let request = CreateElicitation.request(
-            .url(
-                .init(
-                    message: message,
-                    url: url,
-                    elicitationId: elicitationId,
-                    _meta: _meta
-                )
-            )
-        )
-
-        return try await sendAndAwait(request, cancellationReason: Self.stoppedWaitingReason)
+        fatalError()
     }
 
     // MARK: - Logging
 
-    /// Send a log message notification to connected clients.
+    /// Sends a log message notification to connected clients without attaching it to a request.
     ///
-    /// Servers that declare the `logging` capability can send structured log messages
-    /// to clients. A stateless (2026-07-28) request receives messages only at or above
-    /// the level in its `_meta`. On handshake connections the built-in
-    /// `logging/setLevel` handler records the client's level, and messages below it
-    /// are not sent; before the client sets a level, every message is sent.
+    /// On handshake connections the built-in `logging/setLevel` handler records the client's
+    /// level, and messages below it are not sent; before the client sets a level, every message
+    /// is sent. From inside a request handler, call ``HandlerContext/log(level:logger:data:)-(_,_,Value)``
+    /// instead so stateless (2026-07-28) requests receive logs gated by their `_meta` level on
+    /// the request's stream.
     ///
     /// - Parameters:
     ///   - level: The severity level of the log message
     ///   - logger: Optional logger name to identify the source
     ///   - data: Arbitrary JSON-serializable data for the log message
-    /// - Throws: MCPError if the server is not connected
-    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/logging/
-@available(*, deprecated, message: "Logging is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, log to stderr (stdio) or use OpenTelemetry.")
+    /// - Throws: ``MCPError/notConnected`` if the server is not started, or a
+    ///   transport error.
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/logging
+    @available(*, deprecated, message: "Logging is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, log to stderr (stdio) or use OpenTelemetry.")
     public func log(
         level: LogLevel,
         logger: String? = nil,
         data: Value
     ) async throws {
-        // A stateless request receives log notifications only at or above
-        // the level it set in `_meta`, and none when it set no level.
-        if let context = Server.currentHandlerContext, context.isStateless {
-            guard let minimum = context.logLevel, level >= minimum else { return }
-        } else if let minimum = clientLogLevel, level < minimum {
+        if let minimum = clientLogLevel, level < minimum {
             return
         }
         let notification = LogMessageNotification.message(
@@ -2455,7 +2898,7 @@ public actor Server {
         try await notify(notification)
     }
 
-    /// Send a log message notification with codable data.
+    /// Sends a log message notification with codable data.
     ///
     /// Convenience method that encodes data to JSON before sending.
     ///
@@ -2463,21 +2906,22 @@ public actor Server {
     ///   - level: The severity level of the log message
     ///   - logger: Optional logger name to identify the source
     ///   - data: Any codable data for the log message
-    /// - Throws: MCPError if the server is not connected or encoding fails
-    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/logging/
+    /// - Throws: ``MCPError/notConnected`` if the server is not started, or an
+    ///   encoding or transport error.
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/logging
     @available(*, deprecated, message: "Logging is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, log to stderr (stdio) or use OpenTelemetry.")
     public func log<T: Codable>(
         level: LogLevel,
         logger: String? = nil,
         data: T
     ) async throws {
-        let value = try Value(data)
+        let value = try Value(encoding: data)
         try await log(level: level, logger: logger, data: value)
     }
 
     // MARK: - Roots
 
-    /// Request the list of roots from the connected client
+    /// Requests the list of roots from the connected client.
     ///
     /// Roots define filesystem boundaries that servers can operate within.
     /// The client must have declared the `roots` capability and registered
@@ -2494,14 +2938,17 @@ public actor Server {
     /// `notifications/cancelled`.
     ///
     /// - Returns: Array of Root objects representing accessible directories/files
-    /// - Throws: MCPError if the client doesn't support roots or request fails;
-    ///   `CancellationError` when the task that awaits this method is
-    ///   cancelled before the client answers.
+    /// - Throws: ``MCPError/notConnected`` when the server is not started;
+    ///   ``MCPError/connectionClosed`` when the server stops while an uncancelled
+    ///   caller is waiting; ``MCPError`` if the client doesn't support roots or
+    ///   request fails; `CancellationError` when the task that awaits this method
+    ///   is cancelled before the client answers (including when ``stop()`` cancels
+    ///   a running handler).
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/roots
     @available(*, deprecated, message: "Roots is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, pass directories or files in tool arguments, resource URIs or server configuration.")
     public func listRoots() async throws -> [Root] {
         guard connection != nil else {
-            throw MCPError.internalError("Server connection not initialized")
+            throw MCPError.notConnected
         }
 
         try validateClientCapability(\.roots, "Roots")
@@ -2616,7 +3063,7 @@ public actor Server {
             let responseData = try encoder.encode(replies)
 
             guard let connection = connection else {
-                throw MCPError.internalError("Server connection not initialized")
+                throw MCPError.notConnected
             }
 
             try await connection.send(responseData)
@@ -2645,7 +3092,7 @@ public actor Server {
         // sent: a client that has the response may reuse the id. After
         // `stop()` the entries of `startingRequests` and `pendingRequestTasks`
         // are gone, or belong to the next connection.
-        let isListenStream = sendResponse && request.method == SubscriptionsListen.name
+        let isListenStream = sendResponse && request.method == OpenSubscriptionStream.name
         // Each return before the handler task is registered calls this once.
         func untrackStarting() {
             if isListenStream { listenRequests[request.id] = nil }
@@ -2672,7 +3119,7 @@ public actor Server {
             guard generation == connectionGeneration else { return nil }
             let response = AnyMethod.response(id: request.id, error: error)
             if sendResponse {
-                try await send(response)
+                try await self.sendResponse(response)
                 return nil
             }
             return response
@@ -2681,8 +3128,8 @@ public actor Server {
         let era: RequestEra
         do {
             era = try StatelessRequests.classify(
-                request._meta, served: configuration.protocolVersions)
-            try StatelessRequests.checkProgressToken(request._meta)
+                request.meta, served: configuration.protocolVersions)
+            try StatelessRequests.checkProgressToken(request.meta)
         } catch let error as MCPError {
             return try await reject(error)
         } catch {
@@ -2696,7 +3143,7 @@ public actor Server {
             // that name their version: one that names none is missing a
             // required `_meta` field (-32602), not at an unsupported version.
             if handshakeVersions.isEmpty, request.method != Initialize.name,
-                request._meta?[MetaKey.protocolVersion] == nil
+                request.meta?[MetaKey.protocolVersion] == nil
             {
                 return try await reject(
                     StatelessRequests.missingProtocolVersion(served: configuration.protocolVersions))
@@ -2710,7 +3157,7 @@ public actor Server {
                 let requested =
                     request.method == Initialize.name
                     ? request.params.objectValue?["protocolVersion"]?.stringValue
-                    : request._meta?.protocolVersion
+                    : request.meta?.protocolVersion
                 return try await reject(
                     .unsupportedProtocolVersion(
                         supported: configuration.protocolVersions, requested: requested))
@@ -2718,28 +3165,12 @@ public actor Server {
             // The client SHOULD NOT send requests other than pings before the
             // server has responded to the initialize request. Without a
             // session there is nothing to initialize.
-            if configuration.strict, !isInitialized, !isSessionless,
+            if configuration.isStrict, !isInitialized, !isSessionless,
                 request.method != Initialize.name, request.method != Ping.name
             {
                 return try await reject(.invalidRequest("Server is not initialized"))
             }
-            // Without a session, a request is not tied to the `initialize`
-            // that passed the initialize hook: the stateless hook gates it,
-            // and without one it is refused.
-            if isSessionless, request.method != Initialize.name, hasInitializeHook,
-                statelessRequestHook == nil
-            {
-                return try await reject(
-                    .invalidRequest(
-                        "Request refused: without a session the initialize hook cannot gate \(request.method)"))
-            }
         case .stateless(let info):
-            // An initialize hook gates handshake clients; without a stateless
-            // hook, stateless requests would bypass it.
-            if hasInitializeHook, statelessRequestHook == nil {
-                return try await reject(
-                    .unsupportedProtocolVersion(supported: handshakeVersions, requested: info.protocolVersion))
-            }
             if StatelessRequests.removedMethods.contains(request.method) {
                 return try await reject(
                     .methodNotFound(
@@ -2766,53 +3197,71 @@ public actor Server {
         }
 
         // Ask the transport for the originating HTTP request so handlers can observe
-        // headers/auth via `Server.currentHandlerContext?.httpContext`. Transports
-        // that don't carry HTTP context (stdio, in-memory) return nil.
-        let httpContext = await connection?.httpRequest(for: request.id)
+        // headers/auth via `context.httpRequest`. Transports that don't carry HTTP
+        // context (stdio, in-memory) return nil.
+        let httpRequest = await connection?.httpRequest(for: request.id)
         // `stop()` may have run meanwhile, and a new connection may have started.
         guard generation == connectionGeneration else {
             untrackStarting()
             return nil
         }
+        let lifetime = RequestLifetime()
+        let initializeParams: Initialize.Parameters? =
+            if case .handshake = era, request.method == Initialize.name {
+                try? decoder.decode(Initialize.Parameters.self, from: encoder.encode(request.params))
+            } else {
+                nil
+            }
         var dispatchContext: HandlerContext
         switch era {
         case .handshake where isSessionless:
             // No session: each request stands alone, and only its
             // `MCP-Protocol-Version` header says which revision it uses.
-            let header = httpContext?.header(HTTPHeaderName.protocolVersion)
+            let header = httpRequest?.value(forHeader: HTTPHeaderName.protocolVersion)
             dispatchContext = HandlerContext(
-                id: request.id, httpContext: httpContext,
+                server: self,
+                lifetime: lifetime,
+                requestID: request.id,
+                method: request.method,
+                meta: request.meta,
+                httpRequest: httpRequest,
                 protocolVersion: header.flatMap { Version.handshake.contains($0) ? $0 : nil },
-                clientCapabilities: nil,
-                clientInfo: nil)
+                clientCapabilities: initializeParams?.capabilities,
+                clientInfo: initializeParams?.clientInfo,
+                logLevel: nil,
+                isStateless: false)
         case .handshake:
             dispatchContext = HandlerContext(
-                id: request.id, httpContext: httpContext,
+                server: self,
+                lifetime: lifetime,
+                requestID: request.id,
+                method: request.method,
+                meta: request.meta,
+                httpRequest: httpRequest,
                 protocolVersion: protocolVersion,
-                clientCapabilities: clientCapabilities,
-                clientInfo: clientInfo)
+                clientCapabilities: initializeParams?.capabilities ?? clientCapabilities,
+                clientInfo: initializeParams?.clientInfo ?? clientInfo,
+                logLevel: nil,
+                isStateless: false)
         case .stateless(let info):
             dispatchContext = HandlerContext(
-                id: request.id, httpContext: httpContext,
+                server: self,
+                lifetime: lifetime,
+                requestID: request.id,
+                method: request.method,
+                meta: request.meta,
+                httpRequest: httpRequest,
                 protocolVersion: info.protocolVersion,
                 clientCapabilities: info.clientCapabilities,
                 clientInfo: info.clientInfo,
                 logLevel: info.logLevel,
                 isStateless: true)
-            servedStatelessRequest = true
-        }
-        dispatchContext.method = request.method
-        if let token = request._meta?.progressToken {
-            dispatchContext.progressReporter = { [weak self] progress, total, message in
-                try await self?.notify(
-                    ProgressNotification.message(
-                        .init(progressToken: token, progress: progress, total: total, message: message)))
-            }
         }
         if !dispatchContext.isStateless {
+            let bridgeContext = dispatchContext
             dispatchContext.inputBridge = { [weak self] requests in
-                guard let self else { throw MCPError.internalError("Server is gone") }
-                return try await self.fulfill(requests)
+                guard let self else { throw MCPError.notConnected }
+                return try await self.fulfill(requests, context: bridgeContext)
             }
         }
         let taskManager = request.method == CallTool.name ? taskManager : nil
@@ -2822,114 +3271,137 @@ public actor Server {
             defaultHandlerMethods.contains(ExactString(ListResources.name))
             ? nil : methodHandlers[ExactString(ListResources.name)]
         let handlerContext = dispatchContext
-        // Checked in the handler task, after the stateless hook, so it can be
+        // Checked in the handler task, after the admission check, so it can be
         // cancelled and an unauthorized client cannot trigger it.
         let headerCheck: HTTPRequest? =
             handlerContext.isStateless && request.method == CallTool.name
                 && handlerContext.profile?.usesStandardHeaders == true
-            ? httpContext : nil
+            ? httpRequest : nil
         let cacheHint = configuration.cacheHints[request.method] ?? configuration.defaultCacheHint
         let annotate: @Sendable (Response<AnyMethod>) -> Response<AnyMethod> = {
-            [serverInfo] response in
+            [info] response in
             guard handlerContext.isStateless, case .success(let value) = response.result else {
                 return response
             }
             return Response(
                 id: response.id,
-                result: StatelessRequests.annotate(
-                    value, method: request.method, serverInfo: serverInfo, cacheHint: cacheHint))
+                result: Swift.Result.success(
+                    StatelessRequests.annotate(
+                        value, method: request.method, serverInfo: info, cacheHint: cacheHint)))
         }
 
-        // Sessionless handshake requests, other than `initialize`, pass the
-        // same hook with no client info or capabilities.
+        // The admission check runs for `initialize`, for every 2026-07-28 request,
+        // behind a sessionless transport for every handshake request, and for any
+        // handshake request received before a session is initialized.
         let gatesRequest =
-            handlerContext.isStateless || (isSessionless && request.method != Initialize.name)
-        let statelessHook = gatesRequest ? statelessRequestHook : nil
+            handlerContext.isStateless || request.method == Initialize.name || isSessionless || !isInitialized
+        let check = gatesRequest ? admissionCheck : nil
+        if handlerContext.isStateless, check == nil {
+            servedStatelessRequest = true
+        }
 
         // Create a task to handle the request with cancellation support.
-        // Set currentHandlerContext as a task local so handlers see it.
-        var handlerTask: Task<Response<AnyMethod>, Error>!
-        Server.$currentHandlerContext.withValue(handlerContext) {
-            handlerTask = Task<Response<AnyMethod>, Error> {
-                do {
-                    // Check if task was cancelled before starting
+        let handlerTask = Task<Response<AnyMethod>, Error> {
+            do {
+                // Check if task was cancelled before starting
+                try Task.checkCancellation()
+
+                if let check {
+                    do {
+                        try await check(handlerContext)
+                    } catch let error as MCPError {
+                        return AnyMethod.response(id: request.id, error: error)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        return AnyMethod.response(
+                            id: request.id, error: .invalidRequest("Request refused: \(error.localizedDescription)"))
+                    }
                     try Task.checkCancellation()
-
-                    if let hook = statelessHook {
-                        do {
-                            try await hook(handlerContext.clientInfo, handlerContext.clientCapabilities ?? .init())
-                        } catch let error as MCPError {
-                            return AnyMethod.response(id: request.id, error: error)
-                        } catch is CancellationError {
-                            throw CancellationError()
-                        } catch {
-                            return AnyMethod.response(
-                                id: request.id, error: .invalidRequest("Request refused: \(error.localizedDescription)"))
-                        }
+                    guard generation == self.connectionGeneration else {
+                        throw CancellationError()
                     }
-
-                    var listing: ToolListing?
-                    if let http = headerCheck,
-                        let mismatch = try await self.parameterHeaderError(
-                            request, http: http, context: handlerContext, listing: &listing)
-                    {
-                        return AnyMethod.response(id: request.id, error: mismatch)
+                    if handlerContext.isStateless {
+                        self.markServedStatelessRequest(generation: generation)
                     }
-
-                    if let declared = handlerContext.clientCapabilities {
-                        DeprecationNotices.current.log(forClient: declared, to: self.logger)
-                    }
-
-                    var context = handlerContext
-                    if let manager = taskManager {
-                        do {
-                            context.taskRuntime = try await self.taskRuntime(
-                                for: request, context: handlerContext, manager: manager, listing: &listing)
-                        } catch let error as MCPError {
-                            return annotate(AnyMethod.response(id: request.id, error: error))
-                        }
-                    }
-
-                    // Handle request and get response
-                    var response = try await Server.$currentHandlerContext.withValue(context) {
-                        if !resourceSources.isEmpty,
-                            let served = try await Self.builtInResources(
-                                request, sources: resourceSources, applicationList: applicationList,
-                                cacheHint: cacheHint)
-                        {
-                            return served
-                        }
-                        return try await handler(request)
-                    }
-                    if request.method == ListTools.name {
-                        await self.warnAboutToolNames(in: response)
-                        if handlerContext.isStateless {
-                            response = await self.droppingInvalidHeaderTools(response)
-                        }
-                        if handlerContext.profile?.taskGeneration != .v1 {
-                            response = Self.strippingExecution(response)
-                        }
-                    }
-                    return annotate(response)
-                } catch is CancellationError {
-                    // Request was cancelled, don't send a response per MCP spec
-                    logger?.debug(
-                        "Request cancelled",
-                        metadata: ["id": "\(request.id)", "method": "\(request.method)"]
-                    )
-                    throw CancellationError()
-                } catch {
-                    let mcpError =
-                        error as? MCPError ?? MCPError.internalError(error.localizedDescription)
-                    return AnyMethod.response(id: request.id, error: mcpError)
                 }
+
+                var listing: ToolListing?
+                if let http = headerCheck,
+                    let mismatch = try await self.parameterHeaderError(
+                        request, http: http, context: handlerContext, listing: &listing)
+                {
+                    return AnyMethod.response(id: request.id, error: mismatch)
+                }
+
+                if let declared = handlerContext.clientCapabilities {
+                    DeprecationNotices.current.log(forClient: declared, to: self.logger)
+                }
+
+                var context = handlerContext
+                if let manager = taskManager {
+                    do {
+                        context.taskRuntime = try await self.taskRuntime(
+                            for: request, context: handlerContext, manager: manager, listing: &listing)
+                    } catch let error as MCPError {
+                        return annotate(AnyMethod.response(id: request.id, error: error))
+                    }
+                }
+
+                // Handle request and get response
+                var response: Response<AnyMethod>
+                if !resourceSources.isEmpty,
+                    let served = try await Self.builtInResources(
+                        request, context: context, sources: resourceSources,
+                        applicationList: applicationList, cacheHint: cacheHint)
+                {
+                    response = served
+                } else {
+                    response = try await handler(request, context: context)
+                }
+                if request.method == Initialize.name, !handlerContext.isStateless,
+                    case .success(let value) = response.result,
+                    let params = initializeParams
+                {
+                    let negotiated =
+                        value.objectValue?["protocolVersion"]?.stringValue ?? params.protocolVersion
+                    self.completeCustomInitialize(
+                        params: params,
+                        protocolVersion: negotiated,
+                        generation: generation,
+                        context: context
+                    )
+                }
+                if request.method == ListTools.name {
+                    await self.warnAboutToolNames(in: response)
+                    if handlerContext.isStateless {
+                        response = await self.droppingInvalidHeaderTools(response)
+                    }
+                    if handlerContext.profile?.taskGeneration != .v1 {
+                        response = Self.strippingExecution(response)
+                    }
+                }
+                return annotate(response)
+            } catch is CancellationError {
+                // Request was cancelled, don't send a response per MCP spec
+                logger?.debug(
+                    "Request cancelled",
+                    metadata: ["id": "\(request.id)", "method": "\(request.method)"]
+                )
+                throw CancellationError()
+            } catch {
+                let mcpError =
+                    error as? MCPError ?? MCPError.internalError(error.localizedDescription)
+                return AnyMethod.response(id: request.id, error: mcpError)
             }
         }
 
-        // Store the handler task for potential cancellation
+        // Store the handler task and lifetime for potential cancellation
         pendingRequestTasks[request.id] = handlerTask
+        pendingRequestLifetimes[request.id] = lifetime
         if startingRequests.removeValue(forKey: request.id) == true {
             // `notifications/cancelled` arrived before the task was registered.
+            lifetime.cancel()
             handlerTask.cancel()
         }
 
@@ -2943,19 +3415,24 @@ public actor Server {
             if isListenStream { listenRequests[request.id] = nil }
             if generation == connectionGeneration, pendingRequestTasks[request.id] == handlerTask {
                 pendingRequestTasks.removeValue(forKey: request.id)
+                pendingRequestLifetimes.removeValue(forKey: request.id)
             }
         }
-        defer { release() }
+        defer {
+            lifetime.finish()
+            release()
+        }
 
         do {
             let response = try await handlerTask.value
+            lifetime.finish()
             // Cancelled after it created a task: no one will learn the task's id.
             if handlerTask.isCancelled, let manager = taskManager,
                 case .success(let value) = response.result,
                 let taskID = value.objectValue?["taskId"]?.stringValue
                     ?? value.objectValue?["task"]?.objectValue?["taskId"]?.stringValue
             {
-                _ = try? await manager.cancel(taskID)
+                _ = try? await manager.cancel(id: taskID)
                 return nil
             }
             // `stop()` ended the connection while the handler ran.
@@ -2965,16 +3442,20 @@ public actor Server {
             // cancelled request (2025-11-25 basic/utilities/cancellation).
             if handlerTask.isCancelled { return nil }
 
+            await drainContextSends(for: request.id)
+            guard generation == connectionGeneration else { return nil }
+            if handlerTask.isCancelled { return nil }
+
             if sendResponse {
                 // The teardown of a stream the server closed names the id: it
                 // stays in flight until then, and a cancellation that arrives
                 // meanwhile still skips the teardown.
                 var tearsDown = false
-                if request.method == SubscriptionsListen.name, case .success = response.result {
+                if request.method == OpenSubscriptionStream.name, case .success = response.result {
                     tearsDown = true
                 }
                 if !tearsDown { release() }
-                try await send(response)
+                try await self.sendResponse(response)
                 if tearsDown, !handlerTask.isCancelled {
                     await sendListenTeardown(request.id)
                 }
@@ -2983,17 +3464,22 @@ public actor Server {
 
             return response
         } catch is CancellationError {
+            lifetime.finish()
             // Request was cancelled, don't send a response per MCP spec
             return nil
         } catch {
+            lifetime.finish()
             guard generation == connectionGeneration else { return nil }
             // This should not happen as errors are caught in the task
             let mcpError = error as? MCPError ?? MCPError.internalError(error.localizedDescription)
             let response = AnyMethod.response(id: request.id, error: mcpError)
 
+            await drainContextSends(for: request.id)
+            guard generation == connectionGeneration else { return nil }
+
             if sendResponse {
                 release()
-                try await send(response)
+                try await self.sendResponse(response)
                 return nil
             }
 
@@ -3029,11 +3515,11 @@ public actor Server {
             // Single-valued, and a value may contain commas: only separate
             // field lines count as a repeat.
             if let repeated = parameters.first(where: {
-                http.isRepeated($0.fieldName, valuesMayContainCommas: true)
+                http.isRepeated($0.headerName, valuesMayContainCommas: true)
             }) {
-                return .headerMismatch("\(repeated.fieldName) header appears more than once")
+                return .headerMismatch("\(repeated.headerName) header appears more than once")
             }
-            return MCPRequestHeaders.validate(parameters, arguments: arguments, header: http.header)
+            return MCPRequestHeaders.validate(parameters, arguments: arguments, header: http.value(forHeader:))
                 .map { MCPError.headerMismatch($0) }
         case .invalid?:
             return .headerMismatch("The tool has an invalid \(MCPRequestHeaders.schemaKeyword) annotation")
@@ -3044,7 +3530,7 @@ public actor Server {
 
     /// The `x-mcp-header` parameters of a listed tool.
     enum ToolHeaders: Sendable {
-        case valid([MCPRequestHeaders.Parameter])
+        case valid([Tool.HeaderParameter])
         /// Hidden from `tools/list` for an invalid annotation.
         case invalid
     }
@@ -3085,7 +3571,7 @@ public actor Server {
     }
 
     private static func listTools(
-        _ handler: RequestHandlerBox, context: HandlerContext, request: Request<AnyMethod>
+        _ handler: RequestHandlerBox<HandlerContext>, context: HandlerContext, request: Request<AnyMethod>
     ) async throws -> [String: ToolInfo]? {
         var tools: [String: ToolInfo] = [:]
         var cursor: String?
@@ -3094,10 +3580,8 @@ public actor Server {
             var params: [String: Value] = [:]
             if let cursor { params["cursor"] = .string(cursor) }
             let list = Request<AnyMethod>(
-                id: request.id, method: ListTools.name, params: .object(params), _meta: request._meta)
-            let response = try? await Server.$currentHandlerContext.withValue(context) {
-                try await handler(list)
-            }
+                id: request.id, method: ListTools.name, params: .object(params), meta: request.meta)
+            let response = try? await handler(list, context: context)
             try Task.checkCancellation()
             guard case .success(let result)? = response?.result else { return nil }
             for tool in result.objectValue?["tools"]?.arrayValue ?? [] {
@@ -3156,7 +3640,7 @@ public actor Server {
         }
         guard valid.count != tools.count else { return response }
         object["tools"] = .array(valid)
-        return Response(id: response.id, result: .object(object))
+        return Response(id: response.id, result: Swift.Result.success(.object(object)))
     }
 
     private func handleMessage(_ message: Message<AnyNotification>) async throws {
@@ -3169,7 +3653,7 @@ public actor Server {
         // error. A connection that served a stateless request has a
         // 2026-07-28 client, which never initializes, and a cancellation is
         // always let through.
-        if configuration.strict, !isInitialized, !isSessionless, !servedStatelessRequest,
+        if configuration.isStrict, !isInitialized, !isSessionless, !servedStatelessRequest,
             message.method != InitializedNotification.name, message.method != CancelledNotification.name
         {
             logger?.warning(
@@ -3181,9 +3665,9 @@ public actor Server {
         guard let handlers = notificationHandlers[ExactString(message.method)] else { return }
 
         // Convert notification parameters to concrete type and call handlers
-        for handler in handlers {
+        for entry in handlers {
             do {
-                try await handler(message)
+                try await entry.box(message)
             } catch {
                 logger?.error(
                     "Error handling notification",
@@ -3196,7 +3680,14 @@ public actor Server {
     }
 
     private func handleResponse(_ response: Response<AnyMethod>) async {
-        if let pendingRequest = self.removePendingResponse(id: response.id)?.pending {
+        guard let id = response.id else {
+            logger?.warning(
+                "Received response with null ID",
+                metadata: ["result": "\(response.result)"]
+            )
+            return
+        }
+        if let pendingRequest = self.removePendingResponse(id: id)?.pending {
             switch response.result {
             case .success(let value):
                 pendingRequest.resume(returning: value)
@@ -3206,7 +3697,7 @@ public actor Server {
         } else {
             logger?.warning(
                 "Received response for unknown request",
-                metadata: ["id": "\(response.id)"]
+                metadata: ["id": "\(id)"]
             )
         }
     }
@@ -3230,6 +3721,11 @@ public actor Server {
     /// Whether this connection has served a stateless (2026-07-28) request.
     private var servedStatelessRequest = false
 
+    private func markServedStatelessRequest(generation: Int) {
+        guard generation == connectionGeneration else { return }
+        servedStatelessRequest = true
+    }
+
     /// Whether the transport has no connection or session, so that each
     /// handshake request stands alone (``StatelessHTTPServerTransport``).
     private var isSessionless: Bool {
@@ -3240,23 +3736,22 @@ public actor Server {
     /// Throws an error if the server is configured to be strict and the capability is not supported.
     private func validateClientCapability<T>(
         _ keyPath: KeyPath<Client.Capabilities, T?>,
-        _ name: String
+        _ name: String,
+        context: HandlerContext? = nil
     )
         throws
     {
-        try validateClientCapability(name) { $0[keyPath: keyPath] != nil }
+        try validateClientCapability(name, context: context) { $0[keyPath: keyPath] != nil }
     }
 
     /// Throws -32601 when the client did not declare a capability. Checks only
     /// in strict mode, unless `evenIfNotStrict` is set.
     private func validateClientCapability(
-        _ name: String, evenIfNotStrict: Bool = false,
+        _ name: String, evenIfNotStrict: Bool = false, context: HandlerContext? = nil,
         _ isDeclared: (Client.Capabilities) -> Bool
     ) throws {
-        guard configuration.strict || evenIfNotStrict else { return }
-        guard let capabilities = Server.currentHandlerContext?.clientCapabilities
-            ?? clientCapabilities
-        else {
+        guard configuration.isStrict || evenIfNotStrict else { return }
+        guard let capabilities = context?.clientCapabilities ?? clientCapabilities else {
             // A sessionless handshake request carries no capabilities:
             // let the client answer.
             if isSessionless { return }
@@ -3267,105 +3762,118 @@ public actor Server {
         }
     }
 
-    private func registerDefaultHandlers(
-        initializeHook: (@Sendable (Client.Info, Client.Capabilities) async throws -> Void)?
-    ) {
+    private func registerDefaultHandlers() {
         // The handlers are stored on the server: capturing it strongly would
         // keep every started server alive.
 
         // Initialize
-        registerDefault(Initialize.self) { [weak self] params in
+        registerDefault(Initialize.self) { [weak self] params, context in
             guard let self else { throw MCPError.internalError("Server is gone") }
-            // Behind a sessionless transport every client sends its own
-            // `initialize`; the server keeps no per-client state.
-            let sessionless = await self.isSessionless
-            let initialized = await self.isInitialized
-            guard sessionless || !initialized else {
-                throw MCPError.invalidRequest("Server is already initialized")
-            }
-
-            // Negotiate among the configured handshake revisions.
-            let handshakeVersions = await self.handshakeVersions
-            guard let newest = handshakeVersions.first else {
-                throw MCPError.unsupportedProtocolVersion(
-                    supported: await self.configuration.protocolVersions,
-                    requested: params.protocolVersion)
-            }
-
-            // Call initialization hook if registered
-            if let hook = initializeHook {
-                try await hook(params.clientInfo, params.capabilities)
-            }
-            // The request context has no client capabilities yet; behind a
-            // sessionless transport it never has them (SEP-2577).
-            DeprecationNotices.current.log(forClient: params.capabilities, to: await self.logger)
-
-            let clientRequestedVersion = params.protocolVersion
-            let negotiatedProtocolVersion =
-                handshakeVersions.contains(clientRequestedVersion) ? clientRequestedVersion : newest
-
-            if !sessionless {
-                await self.setInitialState(
-                    clientInfo: params.clientInfo,
-                    clientCapabilities: params.capabilities,
-                    protocolVersion: negotiatedProtocolVersion
-                )
-            }
-
-            return Initialize.Result(
-                protocolVersion: negotiatedProtocolVersion,
-                capabilities: await self.advertisedCapabilities(for: negotiatedProtocolVersion),
-                serverInfo: self.serverInfo,
-                instructions: self.instructions
-            )
+            return try await self.handleDefaultInitialize(params, context: context)
         }
 
         // Ping
-        registerDefault(Ping.self) { _ in return Empty() }
+        registerDefault(Ping.self) { _, _ in return Empty() }
 
         // Log level (handshake connections; 2026-07-28 sets it per request)
         if capabilities.logging != nil {
-            registerDefault(SetLoggingLevel.self) { [weak self] params in
+            registerDefault(SetLoggingLevel.self) { [weak self] params, context in
                 guard let self else { throw MCPError.internalError("Server is gone") }
-                await self.setClientLogLevel(params.level)
+                try await self.setClientLogLevel(params.level, context: context)
                 return Empty()
             }
         }
 
         // Notification streams (2026-07-28 and later)
-        registerDefault(SubscriptionsListen.self) { [weak self] params in
+        registerDefault(OpenSubscriptionStream.self) { [weak self] params, context in
             guard let self else { throw MCPError.internalError("Server is gone") }
-            return try await self.serveListen(params)
+            return try await self.serveListen(params, context: context)
         }
 
         // Discovery (2026-07-28 and later)
-        registerDefault(ServerDiscover.self) { [weak self] _ in
+        registerDefault(DiscoverServer.self) { [weak self] _, context in
             guard let self else { throw MCPError.internalError("Server is gone") }
-            return ServerDiscover.Result(
+            return DiscoverServer.Result(
                 supportedVersions: await self.configuration.protocolVersions,
                 capabilities: await self.advertisedCapabilities(
-                    for: Server.currentHandlerContext?.protocolVersion ?? Version.stateless[0]),
+                    for: context.protocolVersion ?? Version.stateless[0]),
                 instructions: self.instructions
             )
         }
     }
 
-    /// Records the level of `logging/setLevel`. Behind a sessionless
-    /// transport there is no connection to record it for.
-    private func setClientLogLevel(_ level: LogLevel) {
-        guard !isSessionless else { return }
-        clientLogLevel = level
+    private func handleDefaultInitialize(
+        _ params: Initialize.Parameters,
+        context: HandlerContext
+    ) throws -> Initialize.Result {
+        try Task.checkCancellation()
+        try context.lifetime.check()
+        guard !isStopping, connection != nil else {
+            throw MCPError.connectionClosed
+        }
+        // Behind a sessionless transport every client sends its own
+        // `initialize`; the server keeps no per-client state.
+        guard isSessionless || !isInitialized else {
+            throw MCPError.invalidRequest("Server is already initialized")
+        }
+
+        // Negotiate among the configured handshake revisions.
+        guard let newest = handshakeVersions.first else {
+            throw MCPError.unsupportedProtocolVersion(
+                supported: configuration.protocolVersions,
+                requested: params.protocolVersion)
+        }
+
+        // The request context has no client capabilities yet; behind a
+        // sessionless transport it never has them (SEP-2577).
+        DeprecationNotices.current.log(forClient: params.capabilities, to: logger)
+
+        let clientRequestedVersion = params.protocolVersion
+        let negotiatedProtocolVersion =
+            handshakeVersions.contains(clientRequestedVersion) ? clientRequestedVersion : newest
+
+        if !isSessionless {
+            clientInfo = params.clientInfo
+            clientCapabilities = params.capabilities
+            protocolVersion = negotiatedProtocolVersion
+            isInitialized = true
+        }
+
+        return Initialize.Result(
+            protocolVersion: negotiatedProtocolVersion,
+            capabilities: advertisedCapabilities(for: negotiatedProtocolVersion),
+            serverInfo: info,
+            instructions: instructions
+        )
     }
 
-    private func setInitialState(
-        clientInfo: Client.Info,
-        clientCapabilities: Client.Capabilities,
-        protocolVersion: String
-    ) async {
-        self.clientInfo = clientInfo
-        self.clientCapabilities = clientCapabilities
+    /// Records session state when a custom `Initialize` handler succeeds on a stateful connection.
+    private func completeCustomInitialize(
+        params: Initialize.Parameters,
+        protocolVersion: String,
+        generation: Int,
+        context: HandlerContext
+    ) {
+        guard generation == connectionGeneration, !isStopping, connection != nil, !isSessionless, !isInitialized else {
+            return
+        }
+        guard !Task.isCancelled, (try? context.lifetime.check()) != nil else { return }
+        clientInfo = params.clientInfo
+        clientCapabilities = params.capabilities
         self.protocolVersion = protocolVersion
-        self.isInitialized = true
+        isInitialized = true
+    }
+
+    /// Records the level of `logging/setLevel`. Behind a sessionless
+    /// transport there is no connection to record it for.
+    private func setClientLogLevel(_ level: LogLevel, context: HandlerContext) throws {
+        try Task.checkCancellation()
+        try context.lifetime.check()
+        guard !isStopping, connection != nil else {
+            throw MCPError.connectionClosed
+        }
+        guard !isSessionless else { return }
+        clientLogLevel = level
     }
 
     /// Records a request received on the connection in `startingRequests`,
@@ -3409,6 +3917,7 @@ public actor Server {
     /// registers. Returns `false` for a request that is unknown or complete.
     private func cancelRequestHandler(id: ID) -> Bool {
         if let task = pendingRequestTasks.removeValue(forKey: id) {
+            pendingRequestLifetimes.removeValue(forKey: id)?.cancel()
             task.cancel()
             return true
         }
@@ -3418,21 +3927,21 @@ public actor Server {
     }
 
     private func registerCancellationHandler() {
-        onNotification(CancelledNotification.self) { [weak self] message in
+        addNotificationHandler(for: CancelledNotification.self) { [weak self] message in
             guard let self else { return }
 
-            let requestId = message.params.requestId
+            let requestID = message.params.requestID
             let reason = message.params.reason
 
             await self.logger?.debug(
                 "Received cancellation notification",
                 metadata: [
-                    "requestId": requestId.map { "\($0)" } ?? "none",
+                    "requestId": requestID.map { "\($0)" } ?? "none",
                     "reason": reason.map { "\($0)" } ?? "none",
                 ]
             )
 
-            guard let requestId = requestId else {
+            guard let requestID = requestID else {
                 await self.logger?.warning(
                     "Received cancellation notification with no requestId (violates spec MUST)",
                     metadata: ["reason": reason.map { "\($0)" } ?? "none"]
@@ -3441,17 +3950,17 @@ public actor Server {
             }
 
             // Cancel the pending request task if it exists and remove from tracking
-            if await self.cancelRequestHandler(id: requestId) {
+            if await self.cancelRequestHandler(id: requestID) {
                 await self.logger?.debug(
                     "Cancelled request",
-                    metadata: ["requestId": "\(requestId)"]
+                    metadata: ["requestId": "\(requestID)"]
                 )
             } else {
                 // Request may have already completed or is unknown
                 // Per MCP spec, we should ignore this gracefully
                 await self.logger?.trace(
                     "Cancellation notification for unknown or completed request",
-                    metadata: ["requestId": "\(requestId)"]
+                    metadata: ["requestId": "\(requestID)"]
                 )
             }
         }

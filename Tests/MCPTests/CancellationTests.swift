@@ -8,12 +8,11 @@ import Testing
 struct CancellationTests {
     @Test("Client sends CancelledNotification")
     func testClientSendsCancellation() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init()
         )
 
@@ -22,8 +21,8 @@ struct CancellationTests {
 
         let pingRequest = Ping.request()
         let received = Flag()
-        await server.onNotification(CancelledNotification.self) { message in
-            if message.params.requestId == pingRequest.id { await received.set() }
+        await server.addNotificationHandler(for: CancelledNotification.self) { message in
+            if message.params.requestID == pingRequest.id { await received.set() }
         }
 
         // Connect client
@@ -33,7 +32,7 @@ struct CancellationTests {
         let context = try await client.send(pingRequest)
 
         // Cancel the request
-        try await client.cancelRequest(context.requestID, reason: "Test cancellation")
+        try await client.cancelRequest(context.id, reason: "Test cancellation")
 
         // Verify cancellation was sent (server should have received it)
         #expect(await eventually { await received.isSet })
@@ -45,7 +44,7 @@ struct CancellationTests {
     @Test("Cancelling connect does not cancel initialize on the wire")
     func testCancelledConnectSendsNoCancellation() async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let connecting = Task { try await client.connect(transport: transport) }
         try await transport.waitForSentMessages()
         connecting.cancel()
@@ -61,7 +60,7 @@ struct CancellationTests {
     @Test("A notifications/cancelled naming a pending request fails it with CancellationError")
     func testClientReceivesCancellation() async throws {
         let transport = MockTransport()
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         try await connectAnsweringInitialize(client, over: transport)
 
         let pingRequest = Ping.request()
@@ -72,7 +71,7 @@ struct CancellationTests {
         // The peer cancels the request: the client stops waiting for it.
         try await transport.queue(
             notification: CancelledNotification.message(
-                .init(requestId: pingRequest.id, reason: "Server cancelled")))
+                .init(requestID: pingRequest.id, reason: "Server cancelled")))
 
         let result = await outcome(within: .seconds(30)) { try await context.value }
         #expect(result.error is CancellationError, "got \(result)")
@@ -80,14 +79,13 @@ struct CancellationTests {
         await client.disconnect()
     }
 
-    @Test("RequestContext structure")
-    func testRequestContextStructure() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    @Test("RequestHandle structure")
+    func testRequestHandleStructure() async throws {
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init()
         )
 
@@ -97,12 +95,12 @@ struct CancellationTests {
 
         // Create a request with send
         let pingRequest = Ping.request()
-        let context: RequestContext<Ping.Result> = try await client.send(pingRequest)
+        let context: RequestHandle<Ping.Result> = try await client.send(pingRequest)
 
-        // Verify the context has the correct requestID
-        #expect(context.requestID == pingRequest.id)
+        // Verify the handle has the correct id
+        #expect(context.id == pingRequest.id)
 
-        // Await the result through the context
+        // Await the result through the handle
         let result = try await context.value
         #expect(result == Empty())
 
@@ -110,78 +108,76 @@ struct CancellationTests {
         await server.stop()
     }
 
-    @Test("callTool with RequestContext overload")
-    func testCallToolWithRequestContext() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    @Test("callTool with RequestHandle overload")
+    func testCallToolWithRequestHandle() async throws {
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init(tools: .init())
         )
 
         // Register a tool handler
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [Tool(name: "testTool", description: "A test tool", inputSchema: .object([:]))])
         }
 
-        await server.withMethodHandler(CallTool.self) { params in
-            return .init(content: [.text(text: "Result for \(params.name)")], isError: false)
+        await server.setHandler(for: CallTool.self) { params, _ in
+            return .init(content: [.text("Result for \(params.name)")], isError: false)
         }
 
         // Start server and connect client
         try await server.start(transport: serverTransport)
         _ = try await client.connect(transport: clientTransport)
 
-        // Use the callTool overload that returns RequestContext (non-async version)
+        // Use the callTool overload that returns RequestHandle (non-async version)
         let context = try await client.startToolCall(name: "testTool", arguments: ["test": "value"])
 
-        // Verify we got a context
-        #expect(context.requestID != ID(stringLiteral: ""))
+        // Verify we got a handle
+        #expect(context.id != ID(stringLiteral: ""))
 
         // Get the result
         let result = try await context.value
-        #expect(result.content == [.text(text: "Result for testTool")])
+        #expect(result.content == [.text("Result for testTool")])
         #expect(result.isError == false)
 
         await client.disconnect()
         await server.stop()
     }
 
-    @Test("Cancel callTool using RequestContext overload")
-    func testCancelCallToolWithRequestContext() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    @Test("Cancel callTool using RequestHandle overload")
+    func testCancelCallToolWithRequestHandle() async throws {
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init(tools: .init())
         )
 
         // Register a tool handler that takes time
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [Tool(name: "slowTool", description: "A slow tool", inputSchema: .object([:]))])
         }
 
         let started = Flag()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             await started.set()
             try await Task.sleep(for: .seconds(5))
-            return .init(content: [.text(text: "Should not reach here")], isError: false)
+            return .init(content: [.text("Should not reach here")], isError: false)
         }
 
         // Start server and connect client
         try await server.start(transport: serverTransport)
         _ = try await client.connect(transport: clientTransport)
 
-        // Use the callTool overload that returns RequestContext (non-async version)
+        // Use the callTool overload that returns RequestHandle (non-async version)
         let context = try await client.startToolCall(name: "slowTool", arguments: [:])
 
         // Cancel once the tool is running
         #expect(await eventually { await started.isSet })
-        try await client.cancelRequest(context.requestID, reason: "Test timeout")
+        try await client.cancelRequest(context.id, reason: "Test timeout")
 
         // Try to get result - should throw CancellationError
         do {
@@ -199,12 +195,11 @@ struct CancellationTests {
 
     @Test("CancelledNotification prevents response")
     func testCancellationPreventsResponse() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init()
         )
 
@@ -213,7 +208,7 @@ struct CancellationTests {
 
         // Register a slow handler (must be after start to override default)
         let started = Flag()
-        await server.withMethodHandler(Ping.self) { _ in
+        await server.setHandler(for: Ping.self) { _, _ in
             await started.set()
             try await Task.sleep(for: .seconds(10))
             return Empty()
@@ -226,7 +221,7 @@ struct CancellationTests {
 
         // Cancel the request while it's being awaited
         #expect(await eventually { await started.isSet })
-        try await client.cancelRequest(context.requestID, reason: "Test cancellation")
+        try await client.cancelRequest(context.id, reason: "Test cancellation")
 
         // Try to get result - should throw CancellationError (proving no response was sent)
         do {
@@ -247,25 +242,25 @@ struct CancellationTests {
         .timeLimit(.minutes(2)))
     func testCancellationBeforeHandlerRegistration() async throws {
         let transport = GatedContextTransport(gating: .string("call-1"))
-        let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { _ in
-            CallTool.Result(content: [.text(text: "ran", annotations: nil, _meta: nil)])
+        let server = Server(info: .init(name: "TestServer", version: "1.0"), capabilities: .init(tools: .init()))
+        await server.setHandler(for: CallTool.self) { _, _ in
+            CallTool.Result(content: [.text("ran", annotations: nil, meta: nil)])
         }
         try await server.start(transport: transport)
         // Registered after the server's own handler, so it runs after it.
-        await server.onNotification(CancelledNotification.self) { _ in
+        await server.addNotificationHandler(for: CancelledNotification.self) { _ in
             transport.note("cancellation handled")
         }
 
         var events = transport.events.makeAsyncIterator()
         let encoder = JSONEncoder()
         await transport.deliver(
-            try encoder.encode(CallTool.request(id: .string("call-1"), .init(name: "t"))))
+            try encoder.encode(CallTool.request(.init(name: "t"), id: .string("call-1"))))
         while let event = await events.next(), event != "context call-1" {}
 
         // The handler task is not registered while its context lookup waits.
         await transport.deliver(
-            try encoder.encode(CancelledNotification.message(.init(requestId: .string("call-1")))))
+            try encoder.encode(CancelledNotification.message(.init(requestID: .string("call-1")))))
         while let event = await events.next(), event != "cancellation handled" {}
         await transport.release()
 
@@ -284,17 +279,17 @@ struct CancellationTests {
         "A cancellation for a batched request that has not started yet is kept",
         .timeLimit(.minutes(2)))
     func testCancellationOfQueuedBatchRequest() async throws {
-        let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "TestServer", version: "1.0"), capabilities: .init(tools: .init()))
         let gate = BatchGate()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             await gate.ran(params.name)
             if params.name == "first" {
                 // The batch runs its items one after another: "second" waits for this.
                 _ = await eventually { await gate.isOpen }
             }
-            return CallTool.Result(content: [.text(text: params.name, annotations: nil, _meta: nil)])
+            return CallTool.Result(content: [.text(params.name, annotations: nil, meta: nil)])
         }
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let peer = RawPeer(clientEnd)
         try await peer.start()
@@ -320,7 +315,7 @@ struct CancellationTests {
     /// A raw peer, initialized at 2025-11-25, of `server` started on an
     /// in-memory pair.
     private func connect(_ server: Server) async throws -> RawPeer {
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let peer = RawPeer(clientEnd)
         try await peer.start()
@@ -341,12 +336,12 @@ struct CancellationTests {
         "A request whose id is in flight is refused with -32600, and the first is answered",
         .timeLimit(.minutes(2)), arguments: [false, true])
     func testDuplicateInFlightIDIsRefused(stateless: Bool) async throws {
-        let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "TestServer", version: "1.0"), capabilities: .init(tools: .init()))
         let gate = BatchGate()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             await gate.ran(params.name)
             _ = await eventually { await gate.isOpen }
-            return CallTool.Result(content: [.text(text: params.name, annotations: nil, _meta: nil)])
+            return CallTool.Result(content: [.text(params.name, annotations: nil, meta: nil)])
         }
         let peer = try await connect(server)
 
@@ -376,12 +371,12 @@ struct CancellationTests {
         "A refusal of an id in flight that cannot be sent is logged, and the next message is handled",
         .timeLimit(.minutes(2)))
     func testFailedRefusalIsLogged() async throws {
-        let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "TestServer", version: "1.0"), capabilities: .init(tools: .init()))
         let gate = BatchGate()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             await gate.ran(params.name)
             _ = await eventually { await gate.isOpen }
-            return CallTool.Result(content: [.text(text: params.name, annotations: nil, _meta: nil)])
+            return CallTool.Result(content: [.text(params.name, annotations: nil, meta: nil)])
         }
         let transport = ControlledSendTransport(failing: { $0.contains("already in progress") })
         try await server.start(transport: transport)
@@ -417,7 +412,7 @@ struct CancellationTests {
             #"{"jsonrpc":"2.0","id":"x","method":"subscriptions/listen","params":{"notifications":{}}}"#,
         ])
     func testIDIsFreeOnceItsResponseIsSent(first: String) async throws {
-        let server = Server(name: "TestServer", version: "1.0")
+        let server = Server(info: .init(name: "TestServer", version: "1.0"))
         // The first reply for "x" reaches the client, and the server's send
         // of it does not return until the reuse was handled.
         let transport = ControlledSendTransport(holdingFirst: { $0.contains(#""id":"x""#) })
@@ -444,10 +439,10 @@ struct CancellationTests {
         "Cancelling a request after a duplicate of its id was refused cancels its handler",
         .timeLimit(.minutes(2)))
     func testCancellationAfterRefusedDuplicate() async throws {
-        let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "TestServer", version: "1.0"), capabilities: .init(tools: .init()))
         let started = BatchGate()
         let cancelled = BatchGate()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             await started.ran(params.name)
             do {
                 try await Task.sleep(for: .seconds(30))
@@ -455,7 +450,7 @@ struct CancellationTests {
                 await cancelled.ran(params.name)
                 throw error
             }
-            return CallTool.Result(content: [.text(text: params.name, annotations: nil, _meta: nil)])
+            return CallTool.Result(content: [.text(params.name, annotations: nil, meta: nil)])
         }
         let peer = try await connect(server)
 
@@ -480,14 +475,14 @@ struct CancellationTests {
         "A batched request whose id is in flight or repeated in the batch is refused with -32600",
         .timeLimit(.minutes(2)))
     func testDuplicateIDsInBatchAreRefused() async throws {
-        let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "TestServer", version: "1.0"), capabilities: .init(tools: .init()))
         let gate = BatchGate()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             await gate.ran(params.name)
             if params.name == "first" {
                 _ = await eventually { await gate.isOpen }
             }
-            return CallTool.Result(content: [.text(text: params.name, annotations: nil, _meta: nil)])
+            return CallTool.Result(content: [.text(params.name, annotations: nil, meta: nil)])
         }
         let peer = try await connect(server)
 
@@ -513,10 +508,10 @@ struct CancellationTests {
         "A handler that returns after its request was cancelled sends no response",
         .timeLimit(.minutes(2)))
     func testSwallowedCancellationSendsNoResponse() async throws {
-        let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "TestServer", version: "1.0"), capabilities: .init(tools: .init()))
         let started = Flag()
         let swallowed = Flag()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             await started.set()
             do {
                 try await Task.sleep(for: .seconds(30))
@@ -524,7 +519,7 @@ struct CancellationTests {
                 // Returns a result although it was cancelled.
                 await swallowed.set()
             }
-            return CallTool.Result(content: [.text(text: params.name, annotations: nil, _meta: nil)])
+            return CallTool.Result(content: [.text(params.name, annotations: nil, meta: nil)])
         }
         let peer = try await connect(server)
 
@@ -544,9 +539,9 @@ struct CancellationTests {
         "A batched handler that returns after its request was cancelled adds no reply",
         .timeLimit(.minutes(2)))
     func testSwallowedCancellationInBatchAddsNoReply() async throws {
-        let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "TestServer", version: "1.0"), capabilities: .init(tools: .init()))
         let gate = BatchGate()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             await gate.ran(params.name)
             if params.name == "swallow" {
                 do {
@@ -555,7 +550,7 @@ struct CancellationTests {
                     // Returns a result although it was cancelled.
                 }
             }
-            return CallTool.Result(content: [.text(text: params.name, annotations: nil, _meta: nil)])
+            return CallTool.Result(content: [.text(params.name, annotations: nil, meta: nil)])
         }
         let peer = try await connect(server)
 
@@ -575,11 +570,11 @@ struct CancellationTests {
         "A request that reuses the id of a cancelled request still running can be cancelled",
         .timeLimit(.minutes(2)))
     func testReusedIDOfCancelledRequestCanBeCancelled() async throws {
-        let server = Server(name: "TestServer", version: "1.0", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "TestServer", version: "1.0"), capabilities: .init(tools: .init()))
         let gate = BatchGate()
         let cancelled = BatchGate()
         let firstReturned = Flag()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             await gate.ran(params.name)
             do {
                 try await Task.sleep(for: .seconds(30))
@@ -623,18 +618,17 @@ struct CancellationTests {
         "Withdrawal sends notifications/cancelled before the awaiting handler resumes",
         .timeLimit(.minutes(1)))
     func testWithdrawalSendsBeforeHandlerResumes() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let gated = GatedSendTransport(serverTransport, gatingMethod: CancelledNotification.name)
         defer { Task { await gated.release() } }
 
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         let elicitationStarted = Flag()
         let handlerResumed = Flag()
         let heldTask = TaskHolder<CreateElicitation.Result>()
-        await server.withMethodHandler(CallTool.self) { [weak server] _ in
-            guard let server else { throw MCPError.internalError("The server is gone") }
+        await server.setHandler(for: CallTool.self) { _, context in
             let elicitation = Task {
-                try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
+                try await context.requestElicitation(message: "Confirm?", requestedSchema: .init())
             }
             await heldTask.hold(elicitation)
             _ = try? await elicitation.value
@@ -643,9 +637,9 @@ struct CancellationTests {
         }
 
         let client = Client(
-            name: "c", version: "1",
+            info: .init(name: "c", version: "1"),
             capabilities: .init(elicitation: .init()), configuration: .handshake)
-        await client.withElicitationHandler { _ in
+        await client.setElicitationHandler { _, _ in
             await elicitationStarted.set()
             try await Task.sleep(for: .seconds(60))
             return CreateElicitation.Result(action: .decline)
@@ -667,7 +661,7 @@ struct CancellationTests {
         // the handler must not resume and send the parent response yet.
         try await client.ping()
         #expect(await !handlerResumed.isSet)
-        let callID = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(callContext.requestID))
+        let callID = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(callContext.id))
         #expect(await !gated.hasResponse(forID: callID))
 
         await gated.release()
@@ -686,15 +680,15 @@ struct CancellationTests {
         "Cancelling during an in-flight request send waits until the send finishes before sending notifications/cancelled",
         .timeLimit(.minutes(1)))
     func testWithdrawalWaitsForInFlightRequestSend() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let gated = GatedSendTransport(serverTransport, gatingMethod: CreateElicitation.name)
         defer { Task { await gated.release() } }
 
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let client = Client(
-            name: "c", version: "1",
+            info: .init(name: "c", version: "1"),
             capabilities: .init(elicitation: .init()), configuration: .handshake)
-        await client.withElicitationHandler { _ in
+        await client.setElicitationHandler { _, _ in
             try await Task.sleep(for: .seconds(60))
             return CreateElicitation.Result(action: .decline)
         }
@@ -732,13 +726,13 @@ struct CancellationTests {
         "Cancelling during a failing in-flight request send sends no notifications/cancelled",
         .timeLimit(.minutes(1)))
     func testWithdrawalSkippedWhenInFlightRequestSendFails() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let gated = GatedSendTransport(serverTransport, gatingMethod: CreateElicitation.name)
         defer { Task { await gated.release() } }
 
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let client = Client(
-            name: "c", version: "1",
+            info: .init(name: "c", version: "1"),
             capabilities: .init(elicitation: .init()), configuration: .handshake)
 
         try await server.start(transport: gated)
@@ -767,13 +761,13 @@ struct CancellationTests {
         "Server.stop() during a withdrawn in-flight send resumes the caller once and sends no cancellation",
         .timeLimit(.minutes(1)))
     func testStopDuringWithdrawnInFlightSend() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let gated = GatedSendTransport(serverTransport, gatingMethod: CreateElicitation.name)
         defer { Task { await gated.release() } }
 
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let client = Client(
-            name: "c", version: "1",
+            info: .init(name: "c", version: "1"),
             capabilities: .init(elicitation: .init()), configuration: .handshake)
 
         try await server.start(transport: gated)
@@ -804,11 +798,11 @@ struct CancellationTests {
         "Cancelling between Server.send and registration never sends the request or a cancellation",
         .timeLimit(.minutes(1)))
     func testCancellationBetweenSendAndRegistrationSendsNothing() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let recorder = RecordingTransport(serverTransport)
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let client = Client(
-            name: "c", version: "1",
+            info: .init(name: "c", version: "1"),
             capabilities: .init(elicitation: .init()), configuration: .handshake)
 
         let registrationGate = AsyncGate()
@@ -848,14 +842,14 @@ struct CancellationTests {
         "Cancelling after the client has already answered returns the answer and sends no cancellation",
         .timeLimit(.minutes(1)))
     func testCancellationAfterClientAnsweredReturnsAnswerWithoutWithdrawal() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let recorder = RecordingTransport(serverTransport)
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let client = Client(
-            name: "c", version: "1",
+            info: .init(name: "c", version: "1"),
             capabilities: .init(elicitation: .init()), configuration: .handshake)
         let expected = CreateElicitation.Result(action: .accept, content: ["ok": .bool(true)])
-        await client.withElicitationHandler { _ in expected }
+        await client.setElicitationHandler { _, _ in expected }
 
         try await server.start(transport: recorder)
         try await client.connect(transport: clientTransport)
@@ -890,7 +884,7 @@ struct CancellationTests {
         // 1. When client.connect fails early, answer is cancelled without issuing a duplicate disconnect.
         let failingTransport = MockTransport()
         await failingTransport.setFailConnect(true)
-        let handshakeClient = Client(name: "c", version: "1", configuration: .handshake)
+        let handshakeClient = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         await #expect(throws: MCPError.self) {
             try await connectAnsweringInitialize(handshakeClient, over: failingTransport)
         }
@@ -900,7 +894,7 @@ struct CancellationTests {
         //    the underlying DecodingError is surfaced instead of MCPError.connectionClosed.
         let badTransport = MockTransport()
         try await badTransport.send(Data("not-json".utf8), options: .init())
-        let badClient = Client(name: "c", version: "1", configuration: .handshake)
+        let badClient = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         do {
             try await connectAnsweringInitialize(badClient, over: badTransport)
             Issue.record("Expected responder DecodingError")
@@ -913,7 +907,7 @@ struct CancellationTests {
         //    throws CancellationError and the cancelled responder does not add a second disconnect.
         let cancelTransport = MockTransport()
         await cancelTransport.setPauseSend(true)
-        let cancelClient = Client(name: "c", version: "1", configuration: .handshake)
+        let cancelClient = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         let connectTask = Task {
             try await connectAnsweringInitialize(cancelClient, over: cancelTransport)
         }
@@ -929,39 +923,39 @@ struct CancellationTests {
         "A stale failed send from a stopped run does not fail a restarted run's request with the same ID",
         .timeLimit(.minutes(1)))
     func testStaleFailedSendAfterRestartDoesNotFailNewRunRequest() async throws {
-        let server = Server(name: "s", version: "1")
+        let server = Server(info: .init(name: "s", version: "1"))
         let reusedID: ID = .string("reused-id")
 
         // Run 1: pause the send on gated1, then stop() the server.
-        let (clientTransport1, serverTransport1) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport1, serverTransport1) = InMemoryTransport.makePair()
         let gated1 = GatedSendTransport(serverTransport1, gatingMethod: CreateElicitation.name)
         defer { Task { await gated1.release() } }
         let client1 = Client(
-            name: "c1", version: "1",
+            info: .init(name: "c1", version: "1"),
             capabilities: .init(elicitation: .init()), configuration: .handshake)
         try await server.start(transport: gated1)
         try await client1.connect(transport: clientTransport1)
 
         let request1 = CreateElicitation.request(
-            id: reusedID, .form(.init(message: "Run 1", requestedSchema: .init())))
+            .form(.init(message: "Run 1", requestedSchema: .init())), id: reusedID)
         let task1 = try await server.send(request1)
         try #require(await eventually { await gated1.isHeld })
 
         await server.stop()
         let result1 = await outcome(within: .seconds(10)) { try await task1.value }
-        #expect(result1.mcpError == .internalError("Server disconnected"))
+        #expect(result1.mcpError == .connectionClosed)
         await client1.disconnect()
 
         // Run 2: restart the same server and send a new request reusing the same ID.
-        let (clientTransport2, serverTransport2) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport2, serverTransport2) = InMemoryTransport.makePair()
         let client2 = Client(
-            name: "c2", version: "1",
+            info: .init(name: "c2", version: "1"),
             capabilities: .init(elicitation: .init()), configuration: .handshake)
         let run2Started = Flag()
         let answerGate = AsyncGate()
         defer { Task { await answerGate.release() } }
         let expected = CreateElicitation.Result(action: .accept, content: ["run": .int(2)])
-        await client2.withElicitationHandler { _ in
+        await client2.setElicitationHandler { _, _ in
             await run2Started.set()
             await answerGate.wait()
             return expected
@@ -970,7 +964,7 @@ struct CancellationTests {
         try await client2.connect(transport: clientTransport2)
 
         let request2 = CreateElicitation.request(
-            id: reusedID, .form(.init(message: "Run 2", requestedSchema: .init())))
+            .form(.init(message: "Run 2", requestedSchema: .init())), id: reusedID)
         let task2 = try await server.send(request2)
         try #require(await eventually { await run2Started.isSet })
 
@@ -985,6 +979,166 @@ struct CancellationTests {
 
         await client2.disconnect()
         await server.stop()
+    }
+
+    @Test("RequestHandle.cancel(reason:) sends notifications/cancelled with reason at 2025-11-25, and cancelling one waiter cancels all waiters")
+    func testRequestHandleCancelReasonAndSharedWaiters() async throws {
+        // 1. handle.cancel(reason:) sends notifications/cancelled with exact reason at 2025-11-25.
+        do {
+            let (clientEnd, serverEnd) = InMemoryTransport.makePair()
+            let recorder = GatedSendTransport(clientEnd, gatingMethods: [])
+            let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
+            let started = Flag()
+            await server.setHandler(for: CallTool.self) { _, _ in
+                await started.set()
+                try await Task.sleep(for: .seconds(60))
+                return .init(content: [])
+            }
+            try await server.start(transport: serverEnd)
+            defer { Task { await server.stop() } }
+
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
+            _ = try await client.connect(transport: recorder)
+            defer { Task { await client.disconnect() } }
+
+            let handle = try await client.startToolCall(name: "slow")
+            #expect(await eventually { await started.isSet })
+
+            await handle.cancel(reason: "User stopped")
+            await #expect(throws: CancellationError.self) { _ = try await handle.value }
+
+            #expect(await eventually {
+                let sent = await recorder.forwarded
+                return sent.contains { $0.objectValue?["method"] == .string(CancelledNotification.name) }
+            })
+            let cancelledMsg = try #require(
+                await recorder.forwarded.last { $0.objectValue?["method"] == .string(CancelledNotification.name) }
+            )
+            let expectedIDJSON = String(decoding: try JSONEncoder().encode(handle.id), as: UTF8.self)
+            expectWire(
+                cancelledMsg,
+                matches: try wireJSON(
+                    #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":\#(expectedIDJSON),"reason":"User stopped"}}"#
+                )
+            )
+        }
+
+        // 2. Cancelling one waiter of handle.value cancels the request and gives CancellationError to a second waiter.
+        do {
+            let (clientEnd, serverEnd) = InMemoryTransport.makePair()
+            let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
+            let started = Flag()
+            let serverCancelled = Flag()
+            await server.setHandler(for: CallTool.self) { _, _ in
+                await started.set()
+                do {
+                    try await Task.sleep(for: .seconds(60))
+                } catch is CancellationError {
+                    await serverCancelled.set()
+                    throw CancellationError()
+                }
+                return .init(content: [])
+            }
+            try await server.start(transport: serverEnd)
+            defer { Task { await server.stop() } }
+
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
+            _ = try await client.connect(transport: clientEnd)
+            defer { Task { await client.disconnect() } }
+
+            let handle = try await client.startToolCall(name: "slow")
+            #expect(await eventually { await started.isSet })
+
+            let waiter1 = Task { try await handle.value }
+            let waiter2 = Task { try await handle.value }
+            waiter1.cancel()
+
+            await #expect(throws: CancellationError.self) { _ = try await waiter1.value }
+            await #expect(throws: CancellationError.self) { _ = try await waiter2.value }
+            #expect(await eventually { await serverCancelled.isSet })
+        }
+    }
+
+    @Test("Cancelling a callTool caller cancels the request on the server")
+    func testCancellingCallToolCancelsRequest() async throws {
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
+        let started = Flag()
+        let serverCancelled = Flag()
+        await server.setHandler(for: CallTool.self) { _, _ in
+            await started.set()
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch is CancellationError {
+                await serverCancelled.set()
+                throw CancellationError()
+            }
+            return .init(content: [])
+        }
+        try await server.start(transport: serverEnd)
+        defer { Task { await server.stop() } }
+
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
+        _ = try await client.connect(transport: clientEnd)
+        defer { Task { await client.disconnect() } }
+
+        let task = Task { try await client.callTool(name: "slow") }
+        #expect(await eventually { await started.isSet })
+        task.cancel()
+
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        #expect(await eventually { await serverCancelled.isSet })
+    }
+
+    @Test("At 2026-07-28, cancelling handle.value abandons the transport stream instead of sending notifications/cancelled")
+    func testCancellingSendValueAt2026AbandonsStream() async throws {
+        actor AbandoningTransport: TransportWrapper {
+            nonisolated let wrapped: any Transport
+            private(set) var abandonedIDs: [ID] = []
+            private(set) var sentMethods: [String] = []
+
+            init(_ wrapped: any Transport) { self.wrapped = wrapped }
+
+            func send(_ data: Data, options: TransportSendOptions) async throws {
+                if let value = try? JSONDecoder().decode(Value.self, from: data),
+                    let method = value.objectValue?["method"]?.stringValue
+                {
+                    sentMethods.append(method)
+                }
+                try await wrapped.send(data, options: options)
+            }
+
+            func abandonRequest(_ id: ID) async -> Bool {
+                abandonedIDs.append(id)
+                return true
+            }
+        }
+
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
+        let transport = AbandoningTransport(clientEnd)
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
+        let started = Flag()
+        await server.setHandler(for: CallTool.self) { _, _ in
+            await started.set()
+            try await Task.sleep(for: .seconds(60))
+            return .init(content: [])
+        }
+        try await server.start(transport: serverEnd)
+        defer { Task { await server.stop() } }
+
+        let client = Client(info: .init(name: "c", version: "1"))
+        _ = try await client.connect(transport: transport)
+        defer { Task { await client.disconnect() } }
+
+        let handle = try await client.startToolCall(name: "slow")
+        #expect(await eventually { await started.isSet })
+
+        let waiter = Task { try await handle.value }
+        waiter.cancel()
+
+        await #expect(throws: CancellationError.self) { _ = try await waiter.value }
+        #expect(await eventually { await transport.abandonedIDs == [handle.id] })
+        #expect(await !transport.sentMethods.contains(CancelledNotification.name))
     }
 }
 

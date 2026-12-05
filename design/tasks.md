@@ -67,7 +67,7 @@ a task runs, an in-memory cache is authoritative and store writes are serialized
 input (`ResponseSlot` per `requestInput` call), the work's Swift `Task` and change waiters stay
 in memory: a task is a durable handle, not durable execution.
 
-Limits: `maxActiveTasks`, `maxActiveTasksPerPrincipal` (only with a principal), default and
+Limits: `maximumActiveTasks`, `maximumActiveTasksPerPrincipal` (only with a principal), default and
 maximum TTL (a v1 requested `ttl` is clamped). Expiry on access, plus a sweep of the store
 every 64 creations, and of the running tasks before a limit refuses a call; an expired task's
 work is cancelled and its change waiters woken. At a limit, a `required` tool or a v1 augmented
@@ -91,11 +91,11 @@ read from a new session, and 2026-07-28 has no sessions.
 ### The handler API
 
 ```swift
-await server.withTasks(manager)
-server.withMethodHandler(CallTool.self) { params in
-    try await Server.runAsTask { task in        // TaskContext
-        let answer = try await task.elicit(message: "Continue?")
-        return CallTool.Result(content: [.text(text: "done")])
+await server.serveTasks(with: manager)
+await server.setHandler(for: CallTool.self) { params, context in
+    try await context.runAsTask { task in        // TaskContext
+        let answer = try await task.requestElicitation(message: "Continue?")
+        return CallTool.Result(content: [.text("done")])
     }
 }
 ```
@@ -111,14 +111,14 @@ caller's context, so a per-caller list is honored:
 | `optional` | the client's choice | a task for declaring clients |
 | `required` | -32601 when not augmented | -32021 for non-declaring clients |
 
-`runAsTask` creates a task when the runtime accepts one and runs the body inline otherwise. The
-work runs without `Server.currentHandlerContext`; `TaskContext.request` carries the creating
-request's context. `requestInput` namespaces keys (`key`, `key#2`, ...) so a key is never
+`context.runAsTask` creates a task when the runtime accepts one and runs the body inline otherwise.
+`TaskContext.handlerContext` carries the creating request's context. `requestInput` namespaces keys
+(`key`, `key#2`, ...) so a key is never
 reused in a task's lifetime. Inline, the body asks through the handshake bridge (server
 requests), or fails with -32021 at 2026-07-28, where inline work cannot ask: tools that ask
 mid-run should be `required`. A `requestInput` call the work cancels withdraws its requests.
-External jobs finish the task with `TaskManager.complete(_:with:)` or `fail(_:with:)`, which
-also cancel the work; the body waits with `TaskContext.untilFinished()`.
+External jobs finish the task with `TaskManager.complete(id:with:)` or `fail(id:with:)`, which
+also cancel the work; the body waits with `TaskContext.waitUntilFinished()`.
 
 ### Serving each revision
 
@@ -137,8 +137,9 @@ also cancel the work; the body waits with `TaskContext.untilFinished()`.
   error, `stop()`) is released for the next `tasks/result`. Then the call's result with
   related-task `_meta`, or the stored error; cancelled: -32603.
 - `tools/list` keeps `execution` only at 2025-11-25.
-- `Mcp-Name` carries `params.taskId` for the three v2 methods (`MCPRequestHeaders`, the
-  stateless transport's probe and `HTTPClientTransport`).
+- `Mcp-Name` carries `params.taskId` for the three v2 methods (`Client` computes it via
+  `MCPRequestHeaders` into `options.headers`, `HTTPClientTransport` forwards it, and the stateless
+  transport's probe checks it).
 
 ### Notifications
 
@@ -146,7 +147,7 @@ The manager hands each change to each observer in order (one `AsyncStream` per o
 server observes once it created a v1 task or a listen stream names a v2 task, and stops on
 `stop()`. v1: the server that created the task sends `notifications/tasks/status` on its
 connection when the status changes (`sendsStatusNotifications`), without related-task
-metadata. v2: `SubscriptionFilter.taskIds`; the acknowledgement keeps the caller's own v2 tasks;
+metadata. v2: `SubscriptionFilter.taskIDs`; the acknowledgement keeps the caller's own v2 tasks;
 each change is a `SubscriptionEvent.task` with the detailed snapshot, sent as
 `notifications/tasks`.
 
@@ -164,8 +165,8 @@ each change is a `SubscriptionEvent.task` with the detailed snapshot, sent as
   the server's requests on that stream reach the same handlers. Completed: the tool result; failed: the `MCPError` (v1 with a tool
   error: the `isError` result); cancelled: `TaskCancelledError`. Any other error in the loop,
   including a throwing handler or Swift cancellation, sends a best-effort `tasks/cancel`.
-- Low level: `startToolCall` returns the create result; `task(_:)`, `task(id:)`, `getTask`,
-  `updateTask`, `cancelTask`, `taskResult`, `listTasks`.
+- Low level: `startToolCall` returns the create result; `taskHandle(for:)`, `taskHandle(id:)`, `getTask(id:)`,
+  `updateTask(id:inputResponses:)`, `cancelTask(id:)`, `waitForTaskResult(id:)`, `listTasks`.
 
 ## Alternatives considered
 

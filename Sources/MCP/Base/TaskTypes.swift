@@ -56,15 +56,6 @@ public struct TaskStatus: RawRepresentable, Hashable, Codable, Sendable,
         self.rawValue = value
     }
 
-    public init(from decoder: Decoder) throws {
-        rawValue = try decoder.singleValueContainer().decode(String.self)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
-
     public var description: String { rawValue }
 
     /// The request is being processed.
@@ -102,15 +93,6 @@ public struct TaskSupport: RawRepresentable, Hashable, Codable, Sendable,
         self.rawValue = value
     }
 
-    public init(from decoder: Decoder) throws {
-        rawValue = try decoder.singleValueContainer().decode(String.self)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
-
     public var description: String { rawValue }
 
     /// The tool never runs as a task. The default.
@@ -130,27 +112,29 @@ public struct TaskSupport: RawRepresentable, Hashable, Codable, Sendable,
 /// The `task` member of a request the client augments to run as a task
 /// (protocol 2025-11-25).
 public struct TaskMetadata: Hashable, Codable, Sendable {
-    /// How long the client wants the server to keep the task, in
-    /// milliseconds. The server may keep it for less.
-    public var ttl: Int?
+    /// How long the client wants the server to keep the task. The server may
+    /// keep it for less.
+    public var timeToLive: Duration?
 
     /// Creates the `task` member of a request.
-    public init(ttl: Int? = nil) {
-        self.ttl = ttl
+    ///
+    /// - Parameter timeToLive: See ``timeToLive``.
+    public init(timeToLive: Duration? = nil) {
+        self.timeToLive = timeToLive
     }
 
     private enum CodingKeys: String, CodingKey {
-        case ttl
+        case timeToLive = "ttl"
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        ttl = container.decodeMilliseconds(forKey: .ttl)
+        timeToLive = container.decodeDuration(forKey: .timeToLive)
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encodeIfPresent(ttl, forKey: .ttl)
+        try container.encodeMilliseconds(timeToLive, forKey: .timeToLive)
     }
 }
 
@@ -164,20 +148,20 @@ public struct TaskMetadata: Hashable, Codable, Sendable {
 /// completed and ``error`` once it failed. Decoding accepts both forms.
 public struct TaskSnapshot: Hashable, Sendable {
     /// The task's identifier, chosen by the server.
-    public var taskId: String
+    public var taskID: String
     /// The task's state.
     public var status: TaskStatus
     /// A human-readable description of the state.
     public var statusMessage: String?
-    /// When the task was created, as an ISO 8601 timestamp.
-    public var createdAt: String
-    /// When the task last changed, as an ISO 8601 timestamp.
-    public var lastUpdatedAt: String
-    /// How long the server keeps the task after it was created, in
-    /// milliseconds; `nil` when it does not say.
-    public var ttlMs: Int?
-    /// How long the client should wait between polls, in milliseconds.
-    public var pollIntervalMs: Int?
+    /// When the task was created.
+    public var createdAt: Date
+    /// When the task last changed.
+    public var lastUpdatedAt: Date
+    /// How long the server keeps the task after it was created; `nil` when it
+    /// does not say.
+    public var timeToLive: Duration?
+    /// How long the client should wait between polls.
+    public var pollInterval: Duration?
     /// The requests the client must fulfill, keyed by names the server
     /// chooses (2026-07-28, while the status is ``TaskStatus/inputRequired``).
     public var inputRequests: [String: InputRequest]?
@@ -187,41 +171,56 @@ public struct TaskSnapshot: Hashable, Sendable {
     /// The error the request failed with (2026-07-28, once the task failed).
     public var error: MCPError?
     /// Metadata.
-    public var _meta: Metadata?
+    public var meta: Metadata?
 
     /// The form the task is encoded in. Not part of equality: it doesn't
     /// change what the task is.
     @EqualityIgnored var generation: TaskGeneration
 
     /// Creates a task in its 2026-07-28 form.
+    ///
+    /// - Parameters:
+    ///   - taskID: See ``taskID``.
+    ///   - status: See ``status``.
+    ///   - createdAt: See ``createdAt``.
+    ///   - statusMessage: See ``statusMessage``.
+    ///   - lastUpdatedAt: See ``lastUpdatedAt``. Defaults to `createdAt`.
+    ///   - timeToLive: See ``timeToLive``.
+    ///   - pollInterval: See ``pollInterval``.
+    ///   - inputRequests: See ``inputRequests``.
+    ///   - result: See ``result``.
+    ///   - error: See ``error``.
+    ///   - meta: See ``meta``.
     public init(
-        taskId: String,
+        taskID: String,
         status: TaskStatus,
+        createdAt: Date,
         statusMessage: String? = nil,
-        createdAt: String,
-        lastUpdatedAt: String,
-        ttlMs: Int? = nil,
-        pollIntervalMs: Int? = nil,
+        lastUpdatedAt: Date? = nil,
+        timeToLive: Duration? = nil,
+        pollInterval: Duration? = nil,
         inputRequests: [String: InputRequest]? = nil,
         result: Value? = nil,
         error: MCPError? = nil,
-        _meta: Metadata? = nil
+        meta: Metadata? = nil
     ) {
-        self.taskId = taskId
+        self.taskID = taskID
         self.status = status
-        self.statusMessage = statusMessage
         self.createdAt = createdAt
-        self.lastUpdatedAt = lastUpdatedAt
-        self.ttlMs = ttlMs
-        self.pollIntervalMs = pollIntervalMs
+        self.statusMessage = statusMessage
+        self.lastUpdatedAt = lastUpdatedAt ?? createdAt
+        self.timeToLive = timeToLive
+        self.pollInterval = pollInterval
         self.inputRequests = inputRequests
         self.result = result
         self.error = error
-        self._meta = _meta
+        self.meta = meta
         self.generation = .v2
     }
 
     /// ``result`` as a tool call result; `nil` when absent or of another shape.
+    ///
+    /// - Complexity: Decodes ``result`` through JSON into `CallTool.Result` on each read.
     public var callToolResult: CallTool.Result? {
         try? decodedCallToolResult()
     }
@@ -231,12 +230,6 @@ public struct TaskSnapshot: Hashable, Sendable {
         guard let result else { return nil }
         return try decodeResponseResult(result, as: CallTool.Result.self)
     }
-
-    /// ``createdAt`` as a date; `nil` when it is not an ISO 8601 timestamp.
-    public var createdDate: Date? { TaskTimestamp.date(from: createdAt) }
-
-    /// ``lastUpdatedAt`` as a date; `nil` when it is not an ISO 8601 timestamp.
-    public var lastUpdatedDate: Date? { TaskTimestamp.date(from: lastUpdatedAt) }
 
     /// The same task in the form of `generation`, without the members that
     /// form does not have.
@@ -263,50 +256,68 @@ public struct TaskSnapshot: Hashable, Sendable {
 
 extension TaskSnapshot: Codable {
     private enum CodingKeys: String, CodingKey {
-        case taskId, status, statusMessage, createdAt, lastUpdatedAt
+        case taskID = "taskId"
+        case status, statusMessage, createdAt, lastUpdatedAt
         case ttl, ttlMs, pollInterval, pollIntervalMs
-        case inputRequests, result, error, _meta
+        case inputRequests, result, error
+        case meta = "_meta"
     }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        taskId = try container.decode(String.self, forKey: .taskId)
+        taskID = try container.decode(String.self, forKey: .taskID)
         status = try container.decode(TaskStatus.self, forKey: .status)
         statusMessage = try? container.decodeIfPresent(String.self, forKey: .statusMessage)
-        createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
-        lastUpdatedAt = try container.decodeIfPresent(String.self, forKey: .lastUpdatedAt) ?? createdAt
+        guard let createdAtString = try container.decodeIfPresent(String.self, forKey: .createdAt),
+            let created = TaskTimestamp.date(from: createdAtString)
+        else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .createdAt, in: container,
+                debugDescription: "createdAt must be an ISO 8601 timestamp")
+        }
+        createdAt = created
+        if let lastUpdatedAtString = try container.decodeIfPresent(String.self, forKey: .lastUpdatedAt) {
+            guard let updated = TaskTimestamp.date(from: lastUpdatedAtString) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .lastUpdatedAt, in: container,
+                    debugDescription: "lastUpdatedAt must be an ISO 8601 timestamp")
+            }
+            lastUpdatedAt = updated
+        } else {
+            lastUpdatedAt = created
+        }
         let isV1 =
             !container.contains(.ttlMs) && !container.contains(.pollIntervalMs)
             && (container.contains(.ttl) || container.contains(.pollInterval))
         generation = isV1 ? .v1 : .v2
-        ttlMs = container.decodeMilliseconds(forKey: isV1 ? .ttl : .ttlMs)
-        pollIntervalMs = container.decodeMilliseconds(forKey: isV1 ? .pollInterval : .pollIntervalMs)
+        timeToLive = container.decodeDuration(forKey: isV1 ? .ttl : .ttlMs)
+        pollInterval = container.decodeDuration(forKey: isV1 ? .pollInterval : .pollIntervalMs)
         inputRequests = try container.decodeIfPresent([String: InputRequest].self, forKey: .inputRequests)
         result = try container.decodeIfPresent(Value.self, forKey: .result)
         error = try container.decodeIfPresent(MCPError.self, forKey: .error)
-        _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+        meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(taskId, forKey: .taskId)
+        try container.encode(taskID, forKey: .taskID)
         try container.encode(status, forKey: .status)
         try container.encodeIfPresent(statusMessage, forKey: .statusMessage)
-        try container.encode(createdAt, forKey: .createdAt)
-        try container.encode(lastUpdatedAt, forKey: .lastUpdatedAt)
+        try container.encode(TaskTimestamp.string(from: createdAt), forKey: .createdAt)
+        try container.encode(TaskTimestamp.string(from: lastUpdatedAt), forKey: .lastUpdatedAt)
         switch generation {
         case .v1:
             // `ttl` is required, `null` for an unlimited lifetime.
-            if let ttlMs { try container.encode(ttlMs, forKey: .ttl) } else { try container.encodeNil(forKey: .ttl) }
-            try container.encodeIfPresent(pollIntervalMs, forKey: .pollInterval)
+            try container.encodeMillisecondsOrNull(timeToLive, forKey: .ttl)
+            try container.encodeMilliseconds(pollInterval, forKey: .pollInterval)
         case .v2:
-            if let ttlMs { try container.encode(ttlMs, forKey: .ttlMs) } else { try container.encodeNil(forKey: .ttlMs) }
-            try container.encodeIfPresent(pollIntervalMs, forKey: .pollIntervalMs)
+            try container.encodeMillisecondsOrNull(timeToLive, forKey: .ttlMs)
+            try container.encodeMilliseconds(pollInterval, forKey: .pollIntervalMs)
             try container.encodeIfPresent(inputRequests, forKey: .inputRequests)
             try container.encodeIfPresent(result, forKey: .result)
             try container.encodeIfPresent(error, forKey: .error)
         }
-        try container.encodeIfPresent(_meta, forKey: ._meta)
+        try container.encodeIfPresent(meta, forKey: .meta)
     }
 }
 
@@ -322,14 +333,17 @@ public enum GetTask: Method {
     /// The parameters of `tasks/get`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The task to read.
-        public let taskId: String
-        /// Request metadata.
-        public var _meta: Metadata?
+        public var taskID: String
 
         /// Creates the parameters of a `tasks/get` request.
-        public init(taskId: String, _meta: Metadata? = nil) {
-            self.taskId = taskId
-            self._meta = _meta
+        ///
+        /// - Parameter taskID: See ``taskID``.
+        public init(taskID: String) {
+            self.taskID = taskID
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case taskID = "taskId"
         }
     }
 
@@ -346,29 +360,30 @@ public enum UpdateTask: Method {
     /// The parameters of `tasks/update`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The task to answer.
-        public let taskId: String
+        public var taskID: String
         /// The responses, keyed as the task's `inputRequests` were. Any
         /// subset of the outstanding requests may be answered.
-        public let inputResponses: [String: InputResponse]
-        /// Request metadata.
-        public var _meta: Metadata?
+        public var inputResponses: [String: InputResponse]
 
         /// Creates the parameters of a `tasks/update` request.
-        public init(taskId: String, inputResponses: [String: InputResponse], _meta: Metadata? = nil) {
-            self.taskId = taskId
+        ///
+        /// - Parameters:
+        ///   - taskID: See ``taskID``.
+        ///   - inputResponses: See ``inputResponses``.
+        public init(taskID: String, inputResponses: [String: InputResponse]) {
+            self.taskID = taskID
             self.inputResponses = inputResponses
-            self._meta = _meta
         }
 
         private enum CodingKeys: String, CodingKey {
-            case taskId, inputResponses, _meta
+            case taskID = "taskId"
+            case inputResponses
         }
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            taskId = try container.decode(String.self, forKey: .taskId)
+            taskID = try container.decode(String.self, forKey: .taskID)
             inputResponses = try MRTR.decodeInputResponses(container, forKey: .inputResponses) ?? [:]
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
         }
     }
 }
@@ -385,14 +400,17 @@ public enum CancelTask: Method {
     /// The parameters of `tasks/cancel`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The task to cancel.
-        public let taskId: String
-        /// Request metadata.
-        public var _meta: Metadata?
+        public var taskID: String
 
         /// Creates the parameters of a `tasks/cancel` request.
-        public init(taskId: String, _meta: Metadata? = nil) {
-            self.taskId = taskId
-            self._meta = _meta
+        ///
+        /// - Parameter taskID: See ``taskID``.
+        public init(taskID: String) {
+            self.taskID = taskID
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case taskID = "taskId"
         }
     }
 
@@ -403,17 +421,19 @@ public enum CancelTask: Method {
         public var task: TaskSnapshot?
 
         /// Creates the result of a `tasks/cancel` request.
+        ///
+        /// - Parameter task: See ``task``.
         public init(task: TaskSnapshot? = nil) {
             self.task = task
         }
 
         private enum CodingKeys: String, CodingKey {
-            case taskId
+            case taskID = "taskId"
         }
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            task = container.contains(.taskId) ? try TaskSnapshot(from: decoder) : nil
+            task = container.contains(.taskID) ? try TaskSnapshot(from: decoder) : nil
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -438,14 +458,17 @@ public enum GetTaskPayload: Method {
     /// The parameters of `tasks/result`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The task whose result to return.
-        public let taskId: String
-        /// Request metadata.
-        public var _meta: Metadata?
+        public var taskID: String
 
         /// Creates the parameters of a `tasks/result` request.
-        public init(taskId: String, _meta: Metadata? = nil) {
-            self.taskId = taskId
-            self._meta = _meta
+        ///
+        /// - Parameter taskID: See ``taskID``.
+        public init(taskID: String) {
+            self.taskID = taskID
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case taskID = "taskId"
         }
     }
 
@@ -459,7 +482,7 @@ public enum ListTasks: Method {
     /// The parameters of `tasks/list`.
     public struct Parameters: NotRequired, Hashable, Codable, Sendable {
         /// The cursor from the `nextCursor` of a previous result, or `nil` for the first page.
-        public let cursor: String?
+        public var cursor: String?
 
         /// Creates the parameters of a request for the first page.
         public init() {
@@ -467,6 +490,8 @@ public enum ListTasks: Method {
         }
 
         /// Creates the parameters of a request for the page at `cursor`.
+        ///
+        /// - Parameter cursor: See ``cursor``.
         public init(cursor: String) {
             self.cursor = cursor
         }
@@ -475,24 +500,34 @@ public enum ListTasks: Method {
     /// The result of `tasks/list`.
     public struct Result: Hashable, Codable, Sendable {
         /// The tasks on this page.
-        public let tasks: [TaskSnapshot]
+        public var tasks: [TaskSnapshot]
         /// The cursor of the next page, or `nil` on the last page.
-        public let nextCursor: String?
+        public var nextCursor: String?
         /// Result metadata.
-        public var _meta: Metadata?
+        public var meta: Metadata?
 
         /// Creates the result of a `tasks/list` request.
-        public init(tasks: [TaskSnapshot], nextCursor: String? = nil, _meta: Metadata? = nil) {
+        ///
+        /// - Parameters:
+        ///   - tasks: See ``tasks``.
+        ///   - nextCursor: See ``nextCursor``.
+        ///   - meta: See ``meta``.
+        public init(tasks: [TaskSnapshot], nextCursor: String? = nil, meta: Metadata? = nil) {
             self.tasks = tasks
             self.nextCursor = nextCursor
-            self._meta = _meta
+            self.meta = meta
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case tasks, nextCursor
+            case meta = "_meta"
         }
     }
 }
 
 /// Sent by the server when a task changes: `notifications/tasks/status`
 /// (2025-11-25). The client may use it instead of polling.
-public struct TaskStatusNotification: Notification {
+public enum TaskStatusNotification: Notification {
     public static let name = "notifications/tasks/status"
     public typealias Parameters = TaskSnapshot
 }
@@ -500,7 +535,7 @@ public struct TaskStatusNotification: Notification {
 /// Sent on a `subscriptions/listen` stream that names the task when it
 /// changes: `notifications/tasks` (2026-07-28). Carries the task as
 /// `tasks/get` returns it.
-public struct TaskUpdatedNotification: Notification {
+public enum TaskUpdatedNotification: Notification {
     public static let name = "notifications/tasks"
     public typealias Parameters = TaskSnapshot
 }

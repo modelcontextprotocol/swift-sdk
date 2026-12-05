@@ -15,15 +15,6 @@ public struct ResultType: RawRepresentable, Hashable, Codable, Sendable,
         self.rawValue = value
     }
 
-    public init(from decoder: Decoder) throws {
-        rawValue = try decoder.singleValueContainer().decode(String.self)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
-
     public var description: String { rawValue }
 
     /// The request finished; the result holds its outcome.
@@ -54,15 +45,6 @@ public struct CacheScope: RawRepresentable, Hashable, Codable, Sendable,
         self.rawValue = value
     }
 
-    public init(from decoder: Decoder) throws {
-        rawValue = try decoder.singleValueContainer().decode(String.self)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
-    }
-
     public var description: String { rawValue }
 
     /// Any client may reuse the result.
@@ -85,9 +67,9 @@ extension KeyedDecodingContainer {
 /// `server/discover`. A `nil` hint is filled in by the server for clients at
 /// protocol 2026-07-28 and later, and omitted for earlier clients.
 public protocol CacheableResult: Sendable {
-    /// How long the result may be reused, in milliseconds. Zero means the
-    /// result is stale immediately.
-    var ttlMs: Int? { get set }
+    /// How long the result may be reused. `.zero` means the result is stale
+    /// immediately.
+    var timeToLive: Duration? { get set }
     /// Who may reuse the result.
     var cacheScope: CacheScope? { get set }
 }

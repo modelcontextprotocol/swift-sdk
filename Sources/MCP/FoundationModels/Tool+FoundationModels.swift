@@ -25,28 +25,37 @@ import Foundation
         /// Decode the arguments of a call with
         /// ``CallTool/Parameters/arguments(as:)``.
         ///
+        /// - Parameters:
+        ///   - name: See ``name``.
+        ///   - description: See ``description``.
+        ///   - arguments: The `Generable` type whose generation schema defines ``inputSchema``.
+        ///   - title: See ``title``.
+        ///   - annotations: See ``annotations``.
+        ///   - icons: See ``icons``.
+        ///   - meta: See ``meta``.
+        ///   - execution: See ``execution``.
         /// - Throws: ``FoundationModels/GenerationSchema/JSONSchemaError``
         ///   when the schema of `arguments` is not an object, as MCP requires
         ///   (a `@Generable` enum or a `String` cannot be the arguments), or
         ///   `EncodingError` when the schema contains a non-finite bound.
         public init<Arguments: Generable>(
             name: String,
-            title: String? = nil,
             description: String?,
             arguments: Arguments.Type,
-            annotations: Annotations = nil,
+            title: String? = nil,
+            annotations: Annotations = [],
             icons: [Icon]? = nil,
-            _meta: Metadata? = nil,
+            meta: Metadata? = nil,
             execution: Execution? = nil
         ) throws {
             self.init(
                 name: name,
-                title: title,
                 description: description,
                 inputSchema: try Self.objectSchema(Arguments.generationSchema, of: "arguments"),
+                title: title,
                 annotations: annotations,
                 icons: icons,
-                _meta: _meta,
+                meta: meta,
                 execution: execution)
         }
 
@@ -54,33 +63,43 @@ import Foundation
         /// schemas of `Generable` types.
         ///
         /// Return the output of a call with
-        /// ``CallTool/Result/init(_:isError:_meta:)``, which fills
+        /// ``CallTool/Result/init(_:isError:meta:)``, which fills
         /// `structuredContent`.
         ///
+        /// - Parameters:
+        ///   - name: See ``name``.
+        ///   - description: See ``description``.
+        ///   - arguments: The `Generable` type whose generation schema defines ``inputSchema``.
+        ///   - output: The `Generable` type whose generation schema defines ``outputSchema``.
+        ///   - title: See ``title``.
+        ///   - annotations: See ``annotations``.
+        ///   - icons: See ``icons``.
+        ///   - meta: See ``meta``.
+        ///   - execution: See ``execution``.
         /// - Throws: ``FoundationModels/GenerationSchema/JSONSchemaError``
         ///   when the schema of `arguments` or `output` is not an object, as
         ///   MCP requires, or `EncodingError` when a schema contains a
         ///   non-finite bound.
         public init<Arguments: Generable, Output: Generable>(
             name: String,
-            title: String? = nil,
             description: String?,
             arguments: Arguments.Type,
             output: Output.Type,
-            annotations: Annotations = nil,
+            title: String? = nil,
+            annotations: Annotations = [],
             icons: [Icon]? = nil,
-            _meta: Metadata? = nil,
+            meta: Metadata? = nil,
             execution: Execution? = nil
         ) throws {
             self.init(
                 name: name,
-                title: title,
                 description: description,
                 inputSchema: try Self.objectSchema(Arguments.generationSchema, of: "arguments"),
+                title: title,
                 annotations: annotations,
                 outputSchema: try Self.objectSchema(Output.generationSchema, of: "output"),
                 icons: icons,
-                _meta: _meta,
+                meta: meta,
                 execution: execution)
         }
 
@@ -91,39 +110,46 @@ import Foundation
         /// that schema is the output schema. Serve calls with
         /// `call(_:)` on the tool.
         ///
+        /// - Parameters:
+        ///   - tool: The FoundationModels tool to expose over MCP.
+        ///   - title: See ``title``.
+        ///   - annotations: See ``annotations``.
+        ///   - icons: See ``icons``.
+        ///   - meta: See ``meta``.
+        ///   - execution: See ``execution``.
         /// - Throws: ``FoundationModels/GenerationSchema/JSONSchemaError``
         ///   when the tool's parameters are not an object, as MCP requires, or
         ///   `EncodingError` when a schema contains a non-finite bound.
         public init<T: FoundationModels.Tool>(
             _ tool: T,
             title: String? = nil,
-            annotations: Annotations = nil,
+            annotations: Annotations = [],
             icons: [Icon]? = nil,
-            _meta: Metadata? = nil,
+            meta: Metadata? = nil,
             execution: Execution? = nil
         ) throws {
             var outputSchema: Value?
             if let output = T.Output.self as? any Generable.Type {
-                let encoded = try Value(output.generationSchema)
+                let encoded = try Value(encoding: output.generationSchema)
                 if encoded.objectValue?["type"]?.stringValue == "object" {
                     outputSchema = encoded
                 }
             }
             self.init(
                 name: tool.name,
-                title: title,
                 description: tool.description,
                 inputSchema: try Self.objectSchema(tool.parameters, of: "arguments"),
+                title: title,
                 annotations: annotations,
                 outputSchema: outputSchema,
                 icons: icons,
-                _meta: _meta,
+                meta: meta,
                 execution: execution)
         }
 
         /// `schema` as JSON Schema, which must be an object.
         static func objectSchema(_ schema: GenerationSchema, of role: String) throws -> Value {
-            let value = try Value(schema)
+            let value = try Value(encoding: schema)
             guard value.objectValue?["type"]?.stringValue == "object" else {
                 throw GenerationSchema.JSONSchemaError(
                     pointer: "", reason: "The schema of the tool's \(role) must be an object")
@@ -135,8 +161,8 @@ import Foundation
     @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
     @available(tvOS, unavailable)
     extension CallTool.Parameters {
-        /// The arguments of the call, decoded into a FoundationModels type
-        /// such as a `@Generable` struct.
+        /// Decodes the call's arguments into a FoundationModels type, such as a
+        /// `@Generable` struct.
         ///
         /// Missing arguments are decoded as an empty object. Decoding checks
         /// the structure and property types of `T`; `@Guide` constraints
@@ -148,6 +174,8 @@ import Foundation
         /// is decoded by ``Value`` as a `Double` before this check, so it is
         /// already rounded.
         ///
+        /// - Parameter type: The target type to decode from the call arguments.
+        /// - Returns: The decoded arguments value of type `T`.
         /// - Throws: ``MCPError/invalidParams(_:)`` when the arguments do not
         ///   match `type`, contain an ``Value/int(_:)`` outside exact `Double`
         ///   precision, or contain a non-finite number, so that the call is
@@ -213,13 +241,17 @@ import Foundation
         /// becomes one text block. Any other value becomes one text block with
         /// its JSON.
         ///
+        /// - Parameters:
+        ///   - output: The FoundationModels output value to encode into the tool result.
+        ///   - isError: See ``isError``.
+        ///   - meta: See ``meta``.
         /// - Throws: `EncodingError` when `output` contains a non-finite
         ///   floating-point value (`NaN` or `Infinity`) that cannot be encoded
         ///   as JSON.
         public init(
             _ output: some ConvertibleToGeneratedContent,
-            isError: Bool? = nil,
-            _meta: Metadata? = nil
+            isError: Bool = false,
+            meta: Metadata? = nil
         ) throws {
             let content = output.generatedContent
             switch content.kind {
@@ -227,15 +259,15 @@ import Foundation
                 let structured = Self.droppingNullProperties(Value(content))
                 let text = try Self.encodeJSONText(structured)
                 self.init(
-                    content: [.text(text: text)],
+                    content: [.text(text)],
                     structuredContent: Optional.some(structured),
                     isError: isError,
-                    _meta: _meta)
+                    meta: meta)
             case .string(let text):
-                self.init(content: [.text(text: text)], isError: isError, _meta: _meta)
+                self.init(content: [.text(text)], isError: isError, meta: meta)
             default:
                 let encoded = try Self.encodeJSONText(Self.droppingNullProperties(Value(content)))
-                self.init(content: [.text(text: encoded)], isError: isError, _meta: _meta)
+                self.init(content: [.text(encoded)], isError: isError, meta: meta)
             }
         }
 
@@ -269,7 +301,7 @@ import Foundation
         /// Serves a `tools/call` request with this tool.
         ///
         /// Decodes the arguments, calls `call(arguments:)` and returns its
-        /// output with `CallTool.Result(_:isError:_meta:)`.
+        /// output with `CallTool.Result(_:isError:meta:)`.
         ///
         /// An error the tool throws becomes a result with `isError` set, so that
         /// the model can read it and correct the call. The text is the error's
@@ -280,8 +312,11 @@ import Foundation
         /// catch errors in the tool) to send a specific message. `MCPError` and
         /// `CancellationError` are thrown unchanged.
         ///
-        /// - Throws: `MCPError.invalidParams` when the arguments do not match
-        ///   the tool's `Arguments`.
+        /// - Parameter parameters: The incoming `tools/call` parameters.
+        /// - Returns: The encoded tool call result, or an error result with `isError` set when the tool throws a non-MCP error.
+        /// - Throws: ``MCPError/invalidParams(_:)`` when the arguments do not match
+        ///   the tool's `Arguments`, or any ``MCPError`` or `CancellationError`
+        ///   thrown while executing the tool.
         public func call(_ parameters: CallTool.Parameters) async throws -> CallTool.Result {
             let arguments = try parameters.arguments(as: Arguments.self)
             do {
@@ -294,7 +329,7 @@ import Foundation
                 throw CancellationError()
             } catch {
                 let message = (error as? LocalizedError)?.errorDescription ?? "The tool failed."
-                return CallTool.Result(content: [.text(text: message)], isError: true)
+                return CallTool.Result(content: [.text(message)], isError: true)
             }
         }
     }

@@ -11,6 +11,8 @@ import Foundation
         /// A number that is integral and fits in `Int` becomes ``int(_:)``, as
         /// when `Value` decodes JSON; any other number becomes ``double(_:)``.
         /// An object keeps its properties but not their order.
+        ///
+        /// - Parameter content: The generated content to convert.
         public init(_ content: GeneratedContent) {
             switch content.kind {
             case .null:
@@ -44,6 +46,8 @@ import Foundation
         /// magnitude above `2^53` (`9_007_199_254_740_992`) lose precision;
         /// ``CallTool/Parameters/arguments(as:)`` rejects out-of-range integers
         /// before conversion. The properties of an object are in sorted order.
+        ///
+        /// - Parameter value: The JSON value to convert.
         public init(_ value: Value) {
             switch value {
             case .null:

@@ -83,7 +83,7 @@ struct SkillPackageTests {
         files["SKILL.md"] = manifest("big")
         #expect(throws: SkillPackage.ValidationError.self) { try SkillPackage(path: "big", files: files) }
         _ = try SkillPackage(path: "big", files: files, enforcesLimits: false)
-        let large = ["SKILL.md": manifest("large"), "blob": Data(count: Skill.maximumTotalSize)]
+        let large = ["SKILL.md": manifest("large"), "blob": Data(count: Skill.maximumTotalByteCount)]
         #expect(throws: SkillPackage.ValidationError.self) { try SkillPackage(path: "large", files: large) }
         #expect(throws: SkillPackage.ValidationError.self) {
             try SkillPackage(path: "pdf", files: ["SKILL.md": manifest("pdf")], scheme: "Not A Scheme")
@@ -103,7 +103,7 @@ struct SkillPackageTests {
         let blob = skill.appendingPathComponent("blob")
         #expect(FileManager.default.createFile(atPath: blob.path, contents: nil))
         let handle = try FileHandle(forWritingTo: blob)
-        try handle.truncate(atOffset: UInt64(Skill.maximumTotalSize) + 1)
+        try handle.truncate(atOffset: UInt64(Skill.maximumTotalByteCount) + 1)
         try handle.close()
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: blob.path)
 
@@ -202,19 +202,26 @@ struct SkillPackageTests {
 
 @Suite("In-memory skill catalog")
 struct InMemorySkillCatalogTests {
+    private let listContext = Server.HandlerContext(requestID: 1, method: ListSkills.name)
+    private let getContext = Server.HandlerContext(requestID: 1, method: GetSkill.name)
+    private let readContext = Server.HandlerContext(requestID: 1, method: ReadResource.name)
+    private let dirContext = Server.HandlerContext(requestID: 1, method: ReadResourceDirectory.name)
+
     @Test("Pages of the listing, an invalid cursor, replacing the skills")
     func listing() async throws {
         let catalog = InMemorySkillCatalog(try ["a", "b", "c"].map { try package($0) }, pageSize: 2)
-        let first = try await catalog.listSkills(cursor: nil)
+        let first = try await catalog.listSkills(cursor: nil, context: listContext)
         #expect(first.skills.map(\.name) == ["a", "b"])
-        let second = try await catalog.listSkills(cursor: try #require(first.nextCursor))
+        let second = try await catalog.listSkills(cursor: try #require(first.nextCursor), context: listContext)
         #expect(second.skills.map(\.name) == ["c"])
         #expect(second.nextCursor == nil)
-        await #expect(throws: MCPError.invalidParams("Invalid cursor")) { try await catalog.listSkills(cursor: "x") }
+        await #expect(throws: MCPError.invalidParams("Invalid cursor")) {
+            try await catalog.listSkills(cursor: "x", context: listContext)
+        }
 
-        await catalog.setSkills([try package("a"), try package("d"), try package("a", ["new.md": data("n")])])
-        #expect(try await catalog.listSkills(cursor: nil).skills.map(\.name) == ["d", "a"])
-        #expect(await catalog.readResource(uri: "skill://a/new.md") != nil)
+        await catalog.replaceSkills(with: [try package("a"), try package("d"), try package("a", ["new.md": data("n")])])
+        #expect(try await catalog.listSkills(cursor: nil, context: listContext).skills.map(\.name) == ["d", "a"])
+        #expect(await catalog.readResource(uri: "skill://a/new.md", context: readContext) != nil)
     }
 
     @Test("A cursor past the end is -32602; at the end, an empty page")
@@ -222,22 +229,22 @@ struct InMemorySkillCatalogTests {
         let catalog = InMemorySkillCatalog(try ["a", "b", "c"].map { try package($0) }, pageSize: 2)
         for cursor in ["4", "1000", String(Int.max)] {
             await #expect(throws: MCPError.invalidParams("Invalid cursor"), "\(cursor)") {
-                try await catalog.listSkills(cursor: cursor)
+                try await catalog.listSkills(cursor: cursor, context: listContext)
             }
             await #expect(throws: MCPError.invalidParams("Invalid cursor"), "\(cursor)") {
-                try await catalog.readDirectory(uri: "skill://a", cursor: cursor)
+                try await catalog.readDirectory(uri: "skill://a", cursor: cursor, context: dirContext)
             }
         }
-        let end = try await catalog.listSkills(cursor: "3")
+        let end = try await catalog.listSkills(cursor: "3", context: listContext)
         #expect(end.skills.isEmpty)
         #expect(end.nextCursor == nil)
-        let last = try await catalog.listSkills(cursor: "2")
+        let last = try await catalog.listSkills(cursor: "2", context: listContext)
         #expect(last.skills.map(\.name) == ["c"])
-        #expect(try await catalog.readDirectory(uri: "skill://a", cursor: "1")?.resources.isEmpty == true)
+        #expect(try await catalog.readDirectory(uri: "skill://a", cursor: "1", context: dirContext)?.resources.isEmpty == true)
 
         let unbounded = InMemorySkillCatalog(try ["a", "b", "c"].map { try package($0) }, pageSize: .max)
-        #expect(try await unbounded.listSkills(cursor: "1").skills.map(\.name) == ["b", "c"])
-        #expect(try await unbounded.readDirectory(uri: "skill://a", cursor: "0")?.resources.count == 1)
+        #expect(try await unbounded.listSkills(cursor: "1", context: listContext).skills.map(\.name) == ["b", "c"])
+        #expect(try await unbounded.readDirectory(uri: "skill://a", cursor: "0", context: dirContext)?.resources.count == 1)
     }
 
     @Test("Packages with one skill URI: the last wins, its entry, bytes and directories")
@@ -245,16 +252,16 @@ struct InMemorySkillCatalogTests {
         let first = try package("a", ["x.md": data("one"), "old.md": data("o")])
         let second = try package("a", ["x.md": data("two")])
         let replaced = InMemorySkillCatalog()
-        await replaced.setSkills([first, second])
+        await replaced.replaceSkills(with: [first, second])
         for catalog in [InMemorySkillCatalog([first, second]), replaced] {
             #expect(await catalog.skills.count == 1)
-            let entry = try #require(await catalog.skill(uri: "skill://a/SKILL.md"))
+            let entry = try #require(await catalog.skill(uri: "skill://a/SKILL.md", context: getContext))
             guard case .manifest(let files) = entry.resources else { Issue.record("no manifest"); return }
             let x = try #require(files.first { $0.uri == "skill://a/x.md" })
-            let read = try #require(await catalog.readResource(uri: "skill://a/x.md"))
+            let read = try #require(await catalog.readResource(uri: "skill://a/x.md", context: readContext))
             #expect(read.contents.first?.body == .text("two"))
             #expect(x.digest == SkillResource.digest(of: data("two")))
-            let root = try await catalog.readDirectory(uri: "skill://a", cursor: nil)
+            let root = try await catalog.readDirectory(uri: "skill://a", cursor: nil, context: dirContext)
             #expect(root?.resources.map(\.name) == ["SKILL.md", "x.md"])
         }
     }
@@ -265,23 +272,24 @@ struct InMemorySkillCatalogTests {
             try package("pdf", ["templates/invoice.md": data("i"), "templates/regional/eu.md": data("e")]),
             try package("acme/billing/refunds"),
         ])
-        #expect(await catalog.skill(uri: "skill://pdf/SKILL.md")?.name == "pdf")
-        #expect(await catalog.skill(uri: "skill://pdf/templates/invoice.md") == nil)
-        let read = try #require(await catalog.readResource(uri: "skill://pdf/templates/invoice.md"))
+        #expect(await catalog.skill(uri: "skill://pdf/SKILL.md", context: getContext)?.name == "pdf")
+        #expect(await catalog.skill(uri: "skill://pdf/templates/invoice.md", context: getContext) == nil)
+        let read = try #require(await catalog.readResource(uri: "skill://pdf/templates/invoice.md", context: readContext))
         #expect(read.contents.first?.body == .text("i"))
         #expect(read.contents.first?.mimeType == "text/markdown")
-        #expect(await catalog.readResource(uri: "skill://pdf/missing.md") == nil)
+        #expect(await catalog.readResource(uri: "skill://pdf/missing.md", context: readContext) == nil)
 
-        let root = try #require(try await catalog.readDirectory(uri: "skill://pdf", cursor: nil))
+        let root = try #require(try await catalog.readDirectory(uri: "skill://pdf", cursor: nil, context: dirContext))
         #expect(root.resources.map(\.name) == ["SKILL.md", "templates"])
-        #expect(root.resources.last?.mimeType == ReadResourceDirectory.directoryMimeType)
-        let templates = try #require(try await catalog.readDirectory(uri: "skill://pdf/templates", cursor: nil))
+        #expect(root.resources.last?.mimeType == ReadResourceDirectory.directoryMIMEType)
+        let templates = try #require(
+            try await catalog.readDirectory(uri: "skill://pdf/templates", cursor: nil, context: dirContext))
         #expect(templates.resources.map(\.uri) == ["skill://pdf/templates/invoice.md", "skill://pdf/templates/regional"])
         #expect(templates.resources.first?.size == 1)
-        let prefix = try #require(try await catalog.readDirectory(uri: "skill://acme", cursor: nil))
+        let prefix = try #require(try await catalog.readDirectory(uri: "skill://acme", cursor: nil, context: dirContext))
         #expect(prefix.resources.map(\.uri) == ["skill://acme/billing"])
-        #expect(try await catalog.readDirectory(uri: "skill://pdf/SKILL.md", cursor: nil) == nil)
-        #expect(try await catalog.readDirectory(uri: "skill://pdf/", cursor: nil) == nil)
+        #expect(try await catalog.readDirectory(uri: "skill://pdf/SKILL.md", cursor: nil, context: dirContext) == nil)
+        #expect(try await catalog.readDirectory(uri: "skill://pdf/", cursor: nil, context: dirContext) == nil)
     }
 }
 
@@ -290,24 +298,24 @@ struct SkillServerTests {
     private func server(
         listInResources: Bool = true, appResources: [Resource]? = nil, appPageSize: Int = 1
     ) async throws -> WireExchange {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         if let appResources {
-            await server.withMethodHandler(ListResources.self) { params in
+            await server.setHandler(for: ListResources.self) { params, _ in
                 let start = Int(params.cursor ?? "0") ?? 0
                 let end = min(appResources.count, start + appPageSize)
                 return .init(
                     resources: Array(appResources[start..<end]), nextCursor: end < appResources.count ? "\(end)" : nil)
             }
-            await server.withMethodHandler(ReadResource.self) { params in
+            await server.setHandler(for: ReadResource.self) { params, _ in
                 guard params.uri == "app://doc" else { throw MCPError.resourceNotFound(uri: params.uri) }
                 return .init(contents: [.text("doc", uri: params.uri)])
             }
         }
-        await server.withSkills(
-            InMemorySkillCatalog([
+        await server.serveSkills(
+            from: InMemorySkillCatalog([
                 try package("pdf", ["references/FORMS.md": data("forms")]), try package("acme/refunds"),
             ]),
-            listInResources: listInResources)
+            listsInResources: listInResources)
         let wire = WireExchange(server: server)
         try await wire.start()
         return wire
@@ -327,7 +335,7 @@ struct SkillServerTests {
     func discover() async throws {
         let wire = try await server()
         defer { Task { await wire.stop() } }
-        let capabilities = try await result(wire, ServerDiscover.name).objectValue?["capabilities"]
+        let capabilities = try await result(wire, DiscoverServer.name).objectValue?["capabilities"]
         expectWire(
             try #require(capabilities),
             matches: ["extensions": [ExtensionID.skills: ["directoryRead": true]], "resources": [:]])
@@ -429,13 +437,13 @@ struct SkillServerTests {
 
     @Test("resources/list: a paged catalog follows the application's last page")
     func compositePaged() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(resources: .init()))
-        await server.withMethodHandler(ListResources.self) { params in
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(resources: .init()))
+        await server.setHandler(for: ListResources.self) { params, _ in
             params.cursor == nil
                 ? .init(resources: [Resource(name: "one", uri: "app://1")], nextCursor: "next")
                 : .init(resources: [Resource(name: "two", uri: "app://2")])
         }
-        await server.withSkills(InMemorySkillCatalog([try package("a"), try package("b")], pageSize: 1))
+        await server.serveSkills(from: InMemorySkillCatalog([try package("a"), try package("b")], pageSize: 1))
         let wire = WireExchange(server: server)
         try await wire.start()
         defer { Task { await wire.stop() } }
@@ -468,7 +476,7 @@ struct SkillServerTests {
 
     @Test("Without the extension, skills/* and resources/directory/read are -32601")
     func undeclared() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(resources: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(resources: .init()))
         let wire = WireExchange(server: server)
         try await wire.start()
         defer { Task { await wire.stop() } }
@@ -501,7 +509,7 @@ struct SkillServerTests {
 
 @Suite("Skill wire types")
 struct SkillWireTests {
-    @Test("Resources: a manifest, dynamic, or kept as unrecognized")
+    @Test("Resources: a manifest, dynamic, or kept as unknown")
     func resources() throws {
         func decode(_ json: String) throws -> Skill {
             try JSONDecoder().decode(Skill.self, from: Data(json.utf8))
@@ -511,8 +519,8 @@ struct SkillWireTests {
         #expect(manifest.resources == .manifest([SkillResource(uri: "skill://a/SKILL.md", digest: "sha256:00", size: 1)]))
         #expect(manifest.frontmatter["icon"] == .string("data:image/png;base64,aGk="))
         #expect(try decode("{\(base),\"resources\":\"dynamic\"}").resources == .dynamic)
-        #expect(try decode("{\(base),\"resources\":\"static\"}").resources == .unrecognized("static"))
-        #expect(try decode("{\(base)}").resources == .unrecognized(.null))
+        #expect(try decode("{\(base),\"resources\":\"static\"}").resources == .unknown("static"))
+        #expect(try decode("{\(base)}").resources == .unknown(.null))
 
         let encoded = String(
             decoding: try JSONEncoder().encode(try decode("{\(base),\"resources\":\"dynamic\"}")), as: UTF8.self)
@@ -520,13 +528,49 @@ struct SkillWireTests {
         #expect(encoded.contains(#""icon":"data:image\/png;base64,aGk=""#))
     }
 
+    @Test("Skill.Resources.unknown round-trips cleanly")
+    func unknownResourcesRoundTrip() throws {
+        let stringSkill = Skill(
+            uri: "skill://a/SKILL.md",
+            frontmatter: ["name": "a", "description": "d"],
+            resources: .unknown("static")
+        )
+        let stringWire = try wireString(stringSkill)
+        #expect(
+            stringWire
+                == #"{"frontmatter":{"description":"d","name":"a"},"resources":"static","uri":"skill://a/SKILL.md"}"#
+        )
+        #expect(try JSONDecoder().decode(Skill.self, from: Data(stringWire.utf8)) == stringSkill)
+
+        let objectSkill = Skill(
+            uri: "skill://a/SKILL.md",
+            frontmatter: ["name": "a", "description": "d"],
+            resources: .unknown(.object(["kind": .string("future")]))
+        )
+        let objectWire = try wireString(objectSkill)
+        #expect(
+            objectWire
+                == #"{"frontmatter":{"description":"d","name":"a"},"resources":{"kind":"future"},"uri":"skill://a/SKILL.md"}"#
+        )
+        #expect(try JSONDecoder().decode(Skill.self, from: Data(objectWire.utf8)) == objectSkill)
+
+        let nullSkill = Skill(
+            uri: "skill://a/SKILL.md",
+            frontmatter: ["name": "a", "description": "d"],
+            resources: .unknown(.null)
+        )
+        let nullWire = try wireString(nullSkill)
+        #expect(nullWire == #"{"frontmatter":{"description":"d","name":"a"},"uri":"skill://a/SKILL.md"}"#)
+        #expect(try JSONDecoder().decode(Skill.self, from: Data(nullWire.utf8)) == nullSkill)
+    }
+
     @Test("Settings: declared as an object, with or without directoryRead")
     func settings() {
-        #expect(SkillsSettings(nil) == nil)
-        #expect(SkillsSettings([ExtensionID.skills: [:]]) == SkillsSettings())
-        #expect(SkillsSettings([ExtensionID.skills: ["directoryRead": true]])?.directoryRead == true)
+        #expect(SkillsExtensionSettings(extensions: nil) == nil)
+        #expect(SkillsExtensionSettings(extensions: [ExtensionID.skills: [:]]) == SkillsExtensionSettings())
+        #expect(SkillsExtensionSettings(extensions: [ExtensionID.skills: ["directoryRead": true]])?.directoryRead == true)
         for value: Value in [.null, false, true, "skills", []] {
-            #expect(SkillsSettings([ExtensionID.skills: value]) == nil, "\(value)")
+            #expect(SkillsExtensionSettings(extensions: [ExtensionID.skills: value]) == nil, "\(value)")
         }
     }
 }

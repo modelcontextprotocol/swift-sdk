@@ -123,6 +123,7 @@ let package = Package(
             dependencies: [
                 "MCP",
                 .product(name: "Logging", package: "swift-log"),
+                .product(name: "Crypto", package: "swift-crypto"),
             ],
             path: "conformance/everything-client"
         ),

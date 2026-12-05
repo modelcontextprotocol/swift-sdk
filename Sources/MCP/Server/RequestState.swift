@@ -7,11 +7,13 @@ import class Foundation.JSONDecoder
 import class Foundation.JSONEncoder
 
 /// Thrown by a ``RequestStateCodec`` for a token it did not mint unchanged.
-public struct InvalidRequestState: Error, Hashable, Sendable {
+public struct InvalidRequestStateError: Error, Hashable, Sendable {
     /// A reason for the server log. It is never sent to the client.
     public let reason: String
 
     /// Creates an error with a reason for the server log.
+    ///
+    /// - Parameter reason: See ``reason``.
     public init(_ reason: String) {
         self.reason = reason
     }
@@ -22,14 +24,34 @@ public struct InvalidRequestState: Error, Hashable, Sendable {
 /// The server stamps and checks the claims (expiry, request binding,
 /// audience, principal) itself. A codec provides integrity and, ideally,
 /// confidentiality: `unseal(seal(payload))` returns `payload`, and `unseal`
-/// throws ``InvalidRequestState`` for any token the codec did not mint
-/// unchanged. Both methods are synchronous, so cache key material instead of
-/// calling a key service for each token.
+/// throws ``InvalidRequestStateError`` for any token the codec did not mint
+/// unchanged.
 public protocol RequestStateCodec: Sendable {
     /// Returns an opaque, URL-safe token that protects `payload`.
-    func seal(_ payload: Data) throws -> String
-    /// Reverses ``seal(_:)``.
-    func unseal(_ token: String) throws -> Data
+    ///
+    /// - Parameter payload: The plaintext request-state payload to protect.
+    /// - Returns: An opaque, URL-safe token encoding and authenticating `payload`.
+    /// - Throws: An error if the payload cannot be sealed.
+    func seal(_ payload: Data) async throws -> String
+    /// Reverses ``seal(_:)`` and returns the authenticated payload.
+    ///
+    /// - Parameter token: The opaque token echoed by the client.
+    /// - Returns: The original plaintext payload.
+    /// - Throws: ``InvalidRequestStateError`` for any token the codec did not
+    ///   mint unchanged, or an error if unsealing fails.
+    func unseal(_ token: String) async throws -> Data
+}
+
+/// Sentinel codec used by ``RequestStateProtection/unprotected``; never called because
+/// ``Server`` builds no boundary when ``RequestStateProtection/isEnabled`` is `false`.
+private struct UnprotectedRequestStateCodec: RequestStateCodec {
+    func seal(_ payload: Data) throws -> String {
+        throw InvalidRequestStateError("request state protection is disabled")
+    }
+
+    func unseal(_ token: String) throws -> Data {
+        throw InvalidRequestStateError("request state protection is disabled")
+    }
 }
 
 /// The built-in codec: AES-256-GCM under keys derived with HKDF-SHA256.
@@ -56,20 +78,32 @@ public struct AESGCMRequestStateCodec: RequestStateCodec {
     private let ring: [Data: SymmetricKey]
     private let sealingKeyID: Data
 
+    /// Why ``init(keys:)`` refused its keys.
+    ///
+    /// Frozen: no case is added in 1.x (the three ways a key list can be wrong).
+    public enum KeyError: Error, Hashable, Sendable {
+        /// The key list was empty.
+        case noKeys
+        /// The key at `index` had fewer than ``AESGCMRequestStateCodec/minimumKeyLength`` bytes.
+        case keyTooShort(index: Int, byteCount: Int)
+        /// The key at `index` derived the same key identifier as an earlier key.
+        case duplicateKey(index: Int)
+    }
+
     /// Creates a codec from secrets of at least ``minimumKeyLength`` random bytes.
     ///
-    /// - Throws: ``MCPError/invalidRequest(_:)`` for an empty list, a short
-    ///   key or a duplicate key.
+    /// - Parameter keys: One or more secrets of at least ``minimumKeyLength`` bytes.
+    ///   The first key seals tokens; every key unseals.
+    /// - Throws: ``KeyError`` for an empty list, a short key, or a duplicate key.
     public init(keys: [Data]) throws {
         guard !keys.isEmpty else {
-            throw MCPError.invalidRequest("AESGCMRequestStateCodec needs at least one key")
+            throw KeyError.noKeys
         }
         var ring: [Data: SymmetricKey] = [:]
         var sealingKeyID = Data()
         for (index, secret) in keys.enumerated() {
             guard secret.count >= Self.minimumKeyLength else {
-                throw MCPError.invalidRequest(
-                    "Request state keys need at least \(Self.minimumKeyLength) bytes; keys[\(index)] has \(secret.count)")
+                throw KeyError.keyTooShort(index: index, byteCount: secret.count)
             }
             let key = HKDF<SHA256>.deriveKey(
                 inputKeyMaterial: SymmetricKey(data: secret), info: Self.derivationInfo, outputByteCount: 32)
@@ -77,7 +111,7 @@ public struct AESGCMRequestStateCodec: RequestStateCodec {
                 Data(SHA256.hash(data: Self.keyIDLabel + Data(bytes)).prefix(Self.keyIDLength))
             }
             guard ring[keyID] == nil else {
-                throw MCPError.invalidRequest("keys[\(index)] duplicates an earlier key")
+                throw KeyError.duplicateKey(index: index)
             }
             ring[keyID] = key
             if index == 0 { sealingKeyID = keyID }
@@ -86,7 +120,9 @@ public struct AESGCMRequestStateCodec: RequestStateCodec {
         self.sealingKeyID = sealingKeyID
     }
 
-    /// A codec under a new random key that only this process holds.
+    /// Creates a codec under a new random key that only this process holds.
+    ///
+    /// - Returns: A new codec backed by a randomly generated 256-bit key.
     public static func random() -> AESGCMRequestStateCodec {
         let secret = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
         // A 32-byte key is always accepted.
@@ -94,8 +130,13 @@ public struct AESGCMRequestStateCodec: RequestStateCodec {
     }
 
     /// Encrypts `payload` under the first key and returns a `v1.` token.
+    ///
+    /// - Parameter payload: The plaintext payload to encrypt and authenticate.
+    /// - Returns: A `v1.` base64url-encoded sealed token.
+    /// - Throws: ``InvalidRequestStateError`` if no sealing key is available, or
+    ///   a `CryptoKitError` if AES-GCM sealing fails.
     public func seal(_ payload: Data) throws -> String {
-        guard let key = ring[sealingKeyID] else { throw InvalidRequestState("no sealing key") }
+        guard let key = ring[sealingKeyID] else { throw InvalidRequestStateError("no sealing key") }
         let box = try AES.GCM.seal(
             payload, using: key, authenticating: Data(Self.prefix.utf8) + sealingKeyID)
         return Self.prefix + (sealingKeyID + box.nonce + box.ciphertext + box.tag).base64URLEncodedString()
@@ -103,15 +144,17 @@ public struct AESGCMRequestStateCodec: RequestStateCodec {
 
     /// Decrypts a token sealed under any key of the codec.
     ///
-    /// - Throws: ``InvalidRequestState`` for a malformed token, an unknown key or
+    /// - Parameter token: The `v1.` token to verify and decrypt.
+    /// - Returns: The decrypted plaintext payload.
+    /// - Throws: ``InvalidRequestStateError`` for a malformed token, an unknown key or
     ///   a failed authentication.
     public func unseal(_ token: String) throws -> Data {
         guard token.hasPrefix(Self.prefix),
             let raw = Data(base64URLEncoded: String(token.dropFirst(Self.prefix.count))),
             raw.count >= Self.keyIDLength + Self.nonceLength + Self.tagLength
-        else { throw InvalidRequestState("malformed") }
+        else { throw InvalidRequestStateError("malformed") }
         let keyID = raw.prefix(Self.keyIDLength)
-        guard let key = ring[Data(keyID)] else { throw InvalidRequestState("unknown key") }
+        guard let key = ring[Data(keyID)] else { throw InvalidRequestStateError("unknown key") }
         let body = raw.dropFirst(Self.keyIDLength)
         do {
             let box = try AES.GCM.SealedBox(
@@ -120,7 +163,7 @@ public struct AESGCMRequestStateCodec: RequestStateCodec {
                 tag: body.suffix(Self.tagLength))
             return try AES.GCM.open(box, using: key, authenticating: Data(Self.prefix.utf8) + keyID)
         } catch {
-            throw InvalidRequestState("seal")
+            throw InvalidRequestStateError("seal")
         }
     }
 }
@@ -144,6 +187,11 @@ public struct AESGCMRequestStateCodec: RequestStateCodec {
 /// Any failure is answered with -32602 "Invalid or expired requestState";
 /// the reason goes to the server log.
 public struct RequestStateProtection: Sendable {
+    /// Whether protection is enabled. `false` only for ``unprotected``, in which case
+    /// the other properties are ignored.
+    public var isEnabled: Bool { enabled }
+    private let enabled: Bool
+
     /// The codec that seals and opens tokens.
     public var codec: any RequestStateCodec
     /// How long a sealed state stays valid.
@@ -154,7 +202,7 @@ public struct RequestStateProtection: Sendable {
     /// State sealed for one principal fails for another. `nil` binds nothing:
     /// on a server with several users, a client that sends the same request
     /// and arguments can echo another user's state until it expires.
-    public var principal: (@Sendable (Server.HandlerContext) -> String?)?
+    public var principal: PrincipalResolver?
     /// Records a verified token's unique id until its expiry and returns
     /// whether it was new. `false` rejects the token as replayed. Back it
     /// with a store shared by every instance that holds the keys. A client
@@ -164,16 +212,15 @@ public struct RequestStateProtection: Sendable {
     /// replays until expiry.
     public var consume: (@Sendable (_ tokenID: String, _ expiry: Date) async throws -> Bool)?
 
-    /// Creates protection with a custom codec.
-    ///
-    /// State stays valid for 10 minutes by default.
-    public init(
+    private init(
+        enabled: Bool,
         codec: any RequestStateCodec,
-        timeToLive: Duration = .seconds(600),
-        audience: String? = nil,
-        principal: (@Sendable (Server.HandlerContext) -> String?)? = nil,
-        consume: (@Sendable (_ tokenID: String, _ expiry: Date) async throws -> Bool)? = nil
+        timeToLive: Duration,
+        audience: String?,
+        principal: PrincipalResolver?,
+        consume: (@Sendable (_ tokenID: String, _ expiry: Date) async throws -> Bool)?
     ) {
+        self.enabled = enabled
         self.codec = codec
         self.timeToLive = timeToLive
         self.audience = audience
@@ -181,14 +228,46 @@ public struct RequestStateProtection: Sendable {
         self.consume = consume
     }
 
-    /// Protection under shared secrets, for servers with several instances
-    /// or that must accept state across restarts. See
-    /// ``AESGCMRequestStateCodec`` for key rotation.
+    /// Creates protection with a custom codec.
+    ///
+    /// State stays valid for 10 minutes by default.
+    ///
+    /// - Parameters:
+    ///   - codec: See ``codec``.
+    ///   - timeToLive: See ``timeToLive``.
+    ///   - audience: See ``audience``.
+    ///   - principal: See ``principal``.
+    ///   - consume: See ``consume``.
+    public init(
+        codec: any RequestStateCodec,
+        timeToLive: Duration = .seconds(600),
+        audience: String? = nil,
+        principal: PrincipalResolver? = nil,
+        consume: (@Sendable (_ tokenID: String, _ expiry: Date) async throws -> Bool)? = nil
+    ) {
+        self.init(
+            enabled: true, codec: codec, timeToLive: timeToLive,
+            audience: audience, principal: principal, consume: consume)
+    }
+
+    /// Creates protection under shared secrets, for servers with several instances
+    /// or that must accept state across restarts.
+    ///
+    /// See ``AESGCMRequestStateCodec`` for key rotation.
+    ///
+    /// - Parameters:
+    ///   - keys: One or more secrets of at least ``AESGCMRequestStateCodec/minimumKeyLength`` bytes.
+    ///   - timeToLive: See ``timeToLive``.
+    ///   - audience: See ``audience``.
+    ///   - principal: See ``principal``.
+    ///   - consume: See ``consume``.
+    /// - Throws: ``AESGCMRequestStateCodec/KeyError`` for an empty list, a short key,
+    ///   or a duplicate key.
     public init(
         keys: [Data],
         timeToLive: Duration = .seconds(600),
         audience: String? = nil,
-        principal: (@Sendable (Server.HandlerContext) -> String?)? = nil,
+        principal: PrincipalResolver? = nil,
         consume: (@Sendable (_ tokenID: String, _ expiry: Date) async throws -> Bool)? = nil
     ) throws {
         self.init(
@@ -196,12 +275,32 @@ public struct RequestStateProtection: Sendable {
             principal: principal, consume: consume)
     }
 
-    /// Protection under a key generated now and held only by this process:
-    /// the default. Suits one process (stdio, one HTTP instance). State from
-    /// another instance or from before a restart is rejected, and the client
-    /// must start the request again.
+    /// Creates protection under a key generated now and held only by this process.
+    ///
+    /// This is the default protection and suits one process (stdio or one HTTP
+    /// instance). State from another instance or from before a restart is
+    /// rejected, and the client must start the request again.
+    ///
+    /// - Parameter timeToLive: How long a sealed state stays valid. Defaults to
+    ///   10 minutes.
+    /// - Returns: Ephemeral request-state protection backed by a random key.
     public static func ephemeral(timeToLive: Duration = .seconds(600)) -> RequestStateProtection {
         RequestStateProtection(codec: AESGCMRequestStateCodec.random(), timeToLive: timeToLive)
+    }
+
+    /// Disables request-state protection: sends the state as the handler wrote it and
+    /// trusts what clients echo.
+    ///
+    /// Use this only when the state cannot affect authorization, resource access, or
+    /// business logic.
+    public static var unprotected: RequestStateProtection {
+        RequestStateProtection(
+            enabled: false,
+            codec: UnprotectedRequestStateCodec(),
+            timeToLive: .zero,
+            audience: nil,
+            principal: nil,
+            consume: nil)
     }
 }
 
@@ -248,60 +347,62 @@ struct RequestStateBoundary: Sendable {
     /// Seals `state` for a round of `method` with the request `binding`.
     func seal(
         _ state: String, method: String, binding: Binding, context: Server.HandlerContext?, now: Date = Date()
-    ) throws -> String {
+    ) async throws -> String {
         let issued = now.timeIntervalSince1970
         let claims = Claims(
             v: Self.envelopeVersion, iat: issued,
             exp: issued + protection.timeToLive.seconds,
             m: method, t: binding.target, a: binding.digest, aud: audience,
-            p: principal(context).map(Self.principalClaim), s: state,
+            p: await principal(context).map(Self.principalClaim), s: state,
             jti: Self.randomID())
-        return try protection.codec.seal(Self.encoder.encode(claims))
+        return try await protection.codec.seal(Self.encoder.encode(claims))
     }
 
     /// Verifies a token for a round of `method`, returning the plaintext.
     /// `binding` is computed only once the token is authenticated.
     ///
-    /// - Throws: ``InvalidRequestState`` with the reason.
+    /// - Throws: ``InvalidRequestStateError`` with the reason.
     func unseal(
         _ token: String, method: String, binding: () -> Binding, context: Server.HandlerContext?,
         now: Date = Date()
-    ) throws -> Verified {
+    ) async throws -> Verified {
         let payload: Data
         do {
-            payload = try protection.codec.unseal(token)
-        } catch let error as InvalidRequestState {
+            payload = try await protection.codec.unseal(token)
+        } catch let error as InvalidRequestStateError {
             throw error
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
-            throw InvalidRequestState("codec error: \(error)")
+            throw InvalidRequestStateError("codec error: \(error)")
         }
         guard let claims = try? JSONDecoder().decode(Claims.self, from: payload),
             claims.v == Self.envelopeVersion
-        else { throw InvalidRequestState("malformed") }
+        else { throw InvalidRequestStateError("malformed") }
         let time = now.timeIntervalSince1970
-        guard claims.iat <= time + Self.futureSkew else { throw InvalidRequestState("issued in the future") }
-        guard time < claims.exp else { throw InvalidRequestState("expired") }
+        guard claims.iat <= time + Self.futureSkew else { throw InvalidRequestStateError("issued in the future") }
+        guard time < claims.exp else { throw InvalidRequestStateError("expired") }
         let expected = binding()
         // By code points: a canonically equivalent method or target is
         // another request on the wire.
         guard claims.m.isExactly(method), claims.t.isExactly(expected.target), claims.a == expected.digest else {
-            throw InvalidRequestState("request binding")
+            throw InvalidRequestStateError("request binding")
         }
-        guard claims.aud.isExactly(audience) else { throw InvalidRequestState("audience") }
-        switch (claims.p, principal(context)) {
+        guard claims.aud.isExactly(audience) else { throw InvalidRequestStateError("audience") }
+        switch (claims.p, await principal(context)) {
         case (nil, nil):
             break
         case (let claim?, let principal?):
-            guard Self.principalMatches(claim, principal) else { throw InvalidRequestState("principal") }
+            guard Self.principalMatches(claim, principal) else { throw InvalidRequestStateError("principal") }
         default:
-            throw InvalidRequestState("principal")
+            throw InvalidRequestStateError("principal")
         }
         return Verified(state: claims.s, tokenID: claims.jti, expiry: Date(timeIntervalSince1970: claims.exp))
     }
 
-    private func principal(_ context: Server.HandlerContext?) -> String? {
+    private func principal(_ context: Server.HandlerContext?) async -> String? {
         guard let principal = protection.principal, let context else { return nil }
-        return principal(context)
+        return await principal.principal(for: context)
     }
 
     private static let encoder: JSONEncoder = {

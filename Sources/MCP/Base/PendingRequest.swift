@@ -1,60 +1,13 @@
 import Foundation
-
-/// A peer response could not be decoded as the result type of a request.
-public struct ResponseDecodingError: LocalizedError, Sendable, CustomStringConvertible {
-    /// The result type the request expected.
-    public let expectedType: String
-    /// The result received from the peer.
-    public let rawResult: Value
-    /// The error raised while decoding the result.
-    public let underlyingError: any Swift.Error
-
-    /// Creates the error for a result that did not decode as `expectedType`.
-    public init(expectedType: String, rawResult: Value, underlyingError: any Swift.Error) {
-        self.expectedType = expectedType
-        self.rawResult = rawResult
-        self.underlyingError = underlyingError
-    }
-
-    /// The expected type and the decoding error, without the result.
-    public var description: String {
-        "Could not decode the result as \(expectedType): \(Self.summary(of: underlyingError))"
-    }
-
-    /// The same summary for `localizedDescription`.
-    public var errorDescription: String? { description }
-
-    /// A `DecodingError` as its coding path and debug description, such as
-    /// `content[0].text: Expected to decode String but found a number instead.`;
-    /// any other error as it prints.
-    private static func summary(of error: any Swift.Error) -> String {
-        guard let error = error as? DecodingError else { return "\(error)" }
-        let context: DecodingError.Context
-        switch error {
-        case .typeMismatch(_, let c), .valueNotFound(_, let c), .keyNotFound(_, let c), .dataCorrupted(let c):
-            context = c
-        @unknown default:
-            return "\(error)"
-        }
-        var path = ""
-        for key in context.codingPath {
-            if let index = key.intValue {
-                path += "[\(index)]"
-            } else {
-                path += path.isEmpty ? key.stringValue : ".\(key.stringValue)"
-            }
-        }
-        return path.isEmpty ? context.debugDescription : "\(path): \(context.debugDescription)"
-    }
-}
+import Synchronization
 
 /// Decodes a wire result and retains the raw value when decoding fails.
 func decodeResponseResult<T: Decodable>(_ value: Value, as type: T.Type = T.self) throws -> T {
     do {
         return try T(decoding: value)
     } catch {
-        throw ResponseDecodingError(
-            expectedType: String(reflecting: type), rawResult: value, underlyingError: error)
+        throw ResultDecodingError(
+            expectedTypeName: String(reflecting: type), rawResult: value, underlyingError: error)
     }
 }
 
@@ -71,44 +24,47 @@ struct PendingRequest<T> {
 /// A slot can be registered synchronously, before the request is sent, so a
 /// response or a cancellation that arrives first is never lost. The first
 /// outcome wins; later ones are ignored.
-final class ResponseSlot<T: Sendable>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var resolved = false
-    private var outcome: Result<T, Swift.Error>?
-    private var waiter: CheckedContinuation<T, Swift.Error>?
+final class ResponseSlot<T: Sendable>: Sendable {
+    private struct State {
+        var resolved = false
+        var outcome: Result<T, Swift.Error>?
+        var waiter: CheckedContinuation<T, Swift.Error>?
+    }
+
+    private let state = Mutex(State())
 
     /// Resolves the slot, unless it already is.
     /// - Returns: Whether this outcome is the one the sender gets.
     @discardableResult
     func resolve(_ result: Result<T, Swift.Error>) -> Bool {
-        lock.lock()
-        guard !resolved else {
-            lock.unlock()
-            return false
+        let (accepted, waiter) = state.withLock { state -> (Bool, CheckedContinuation<T, Swift.Error>?) in
+            guard !state.resolved else { return (false, nil) }
+            state.resolved = true
+            if let waiter = state.waiter {
+                state.waiter = nil
+                return (true, waiter)
+            } else {
+                state.outcome = result
+                return (true, nil)
+            }
         }
-        resolved = true
-        if let waiter {
-            self.waiter = nil
-            lock.unlock()
-            waiter.resume(with: result)
-        } else {
-            outcome = result
-            lock.unlock()
-        }
-        return true
+        waiter?.resume(with: result)
+        return accepted
     }
 
     /// Waits for the outcome. Call at most once.
     func value() async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
-            lock.lock()
+            let outcome = state.withLock { state -> Result<T, Swift.Error>? in
+                if let outcome = state.outcome {
+                    state.outcome = nil
+                    return outcome
+                }
+                state.waiter = continuation
+                return nil
+            }
             if let outcome {
-                self.outcome = nil
-                lock.unlock()
                 continuation.resume(with: outcome)
-            } else {
-                waiter = continuation
-                lock.unlock()
             }
         }
     }

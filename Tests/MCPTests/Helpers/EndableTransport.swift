@@ -180,8 +180,8 @@ actor EndableTransport: Transport {
             )
             deliver(try encoder.encode(response))
         }
-        if servesStateless, envelope.method == ServerDiscover.name, let id = envelope.id {
-            let response = ServerDiscover.response(
+        if servesStateless, envelope.method == DiscoverServer.name, let id = envelope.id {
+            let response = DiscoverServer.response(
                 id: id,
                 result: .init(
                     supportedVersions: Version.stateless,
@@ -190,13 +190,12 @@ actor EndableTransport: Transport {
             )
             deliver(try encoder.encode(response))
         }
-        if servesStateless, envelope.method == SubscriptionsListen.name, let id = envelope.id {
+        if servesStateless, envelope.method == OpenSubscriptionStream.name, let id = envelope.id {
             var meta = Metadata()
             meta.subscriptionID = id
             let ack = Message<SubscriptionsAcknowledgedNotification>(
-                method: SubscriptionsAcknowledgedNotification.name,
-                params: .init(notifications: .init(toolsListChanged: true)),
-                _meta: meta)
+                .init(notifications: .init(toolsListChanged: true)),
+                meta: meta)
             deliver(try encoder.encode(ack))
         }
     }

@@ -50,16 +50,16 @@ let serverVersion = "1.0.0"
 
 /// A server with one tool, `echo`. The same code serves both eras.
 func makeServer() async -> Server {
-    let server = Server(name: serverName, version: serverVersion, capabilities: .init(tools: .init()))
+    let server = Server(info: .init(name: serverName, version: serverVersion), capabilities: .init(tools: .init()))
     let echo = Tool(
         name: "echo", description: "Returns its input",
         inputSchema: ["type": "object", "properties": ["text": ["type": "string"]], "required": ["text"]])
-    await server.withMethodHandler(ListTools.self) { _ in .init(tools: [echo]) }
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: ListTools.self) { _, _ in .init(tools: [echo]) }
+    await server.setHandler(for: CallTool.self) { params, _ in
         guard params.name == echo.name, let text = params.arguments?["text"]?.stringValue else {
             throw MCPError.invalidParams("echo needs a string argument \"text\"")
         }
-        return .init(content: [.text(text: text)])
+        return .init(content: [.text(text)])
     }
     return server
 }
@@ -85,11 +85,11 @@ actor Router {
     /// toward the limit, since the actor runs other requests at each await.
     private var pendingSessions = 0
     /// Answers GET /mcp/server-card.
-    nonisolated let card: ServerCardValidator
+    nonisolated let card: ServerCardResponder
 
     init(port: Int) throws {
         self.port = port
-        card = try ServerCardValidator(
+        card = try ServerCardResponder(
             card: ServerCard(
                 info: .init(name: serverName, version: serverVersion),
                 endpoint: URL(string: "http://127.0.0.1:\(port)/mcp")!,
@@ -99,7 +99,7 @@ actor Router {
         stateless = StatelessHTTPServerTransport(
             validators: [
                 OriginValidator.localhost(port: port),
-                AcceptHeaderValidator(mode: .jsonOnly),
+                AcceptHeaderValidator(mode: .requiresJSON),
                 ContentTypeValidator(),
                 ProtocolVersionValidator(),
             ])
@@ -117,7 +117,7 @@ actor Router {
             return await stateless.handleRequest(request)
         }
         // Handshake era: route by session.
-        if let id = request.header(HTTPHeaderName.sessionID) {
+        if let id = request.value(forHeader: HTTPHeaderName.sessionID) {
             guard let session = sessions[id] else {
                 return .error(statusCode: 404, .invalidRequest("Session not found"))
             }
@@ -142,7 +142,7 @@ actor Router {
         let transport = StatefulHTTPServerTransport(
             validators: [
                 OriginValidator.localhost(port: port),
-                AcceptHeaderValidator(mode: .sseRequired),
+                AcceptHeaderValidator(mode: .requiresEventStream),
                 ContentTypeValidator(),
                 ProtocolVersionValidator(),
                 SessionValidator(),
@@ -157,7 +157,7 @@ actor Router {
         // A refused `initialize` (an initialize hook threw) is a stream with
         // the header too: the transport refuses later requests with its ID,
         // and the reaper closes the session once its stream has ended.
-        if let id = response.headers[HTTPHeaderName.sessionID], case .stream = response {
+        if let id = response.headers[HTTPHeaderName.sessionID], case .stream = response.body {
             sessions[id] = Session(server: server, transport: transport, inFlight: 1)
             return tracked(response) { await self.finished(id) }
         }
@@ -176,7 +176,7 @@ actor Router {
     private nonisolated func tracked(
         _ response: HTTPResponse, onEnd: @escaping @Sendable () async -> Void
     ) -> HTTPResponse {
-        guard case .stream(let events, let headers) = response else {
+        guard case .stream(let events) = response.body else {
             Task { await onEnd() }
             return response
         }
@@ -191,7 +191,9 @@ actor Router {
             await onEnd()
         }
         continuation.onTermination = { _ in forwarding.cancel() }
-        return .stream(forwarded, headers: headers)
+        var copy = response
+        copy.body = .stream(forwarded)
+        return copy
     }
 
     private func finished(_ id: String) {
@@ -307,10 +309,13 @@ final class HTTPHandler: ChannelInboundHandler, @unchecked Sendable {
         }
         do {
             try await send(.head(responseHead))
-            if case .stream(let events, _) = response {
-                for try await chunk in events { try await send(.body(.byteBuffer(ByteBuffer(bytes: chunk)))) }
-            } else if let data = response.bodyData {
+            switch response.body {
+            case .empty:
+                break
+            case .data(let data):
                 try await send(.body(.byteBuffer(ByteBuffer(bytes: data))))
+            case .stream(let events):
+                for try await chunk in events { try await send(.body(.byteBuffer(ByteBuffer(bytes: chunk)))) }
             }
         } catch {}  // the stream or a write failed: end the response
         context.eventLoop.execute {

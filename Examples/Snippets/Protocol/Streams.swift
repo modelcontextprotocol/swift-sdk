@@ -7,22 +7,22 @@ import MCP
 func listenForToolChanges() async throws -> SubscriptionFilter {
     // snippet: listen-server
     let server = Server(
-        name: "example", version: "1.0.0",
+        info: .init(name: "example", version: "1.0.0"),
         capabilities: .init(tools: .init(listChanged: true)))
     // endsnippet
-    await server.withMethodHandler(ListTools.self) { _ in .init(tools: []) }
-    let client = Client(name: "example-client", version: "1.0.0")
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
+    let client = Client(info: .init(name: "example-client", version: "1.0.0"))
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     try await client.connect(transport: clientTransport)
 
     let (changes, change) = AsyncStream<Void>.makeStream()
     // snippet: listen-client
-    await client.onNotification(ToolListChangedNotification.self) { _ in
+    await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in
         change.yield()  // refetch with listTools()
     }
     let subscription = try await client.listen(
-        .init(toolsListChanged: true, promptsListChanged: true))
+        for: .init(toolsListChanged: true, promptsListChanged: true))
     // The server does not declare prompts.listChanged, so only tools is honored.
     print(subscription.notifications)
     // endsnippet
@@ -44,22 +44,22 @@ func listenForToolChanges() async throws -> SubscriptionFilter {
 /// stream for `public://a` and `private://b` serves.
 func listenToPublicResources() async throws -> [String] {
     let server = Server(
-        name: "example", version: "1.0.0",
+        info: .init(name: "example", version: "1.0.0"),
         capabilities: .init(resources: .init(subscribe: true)))
     // snippet: listen-authorizer
-    await server.withSubscriptionAuthorizer { filter, context in
+    await server.setSubscriptionAuthorizer { filter, context in
         var allowed = filter
         allowed.resourceSubscriptions = filter.resourceSubscriptions?.filter { $0.hasPrefix("public://") }
         return allowed
     }
     // endsnippet
     let client = Client(
-        name: "example-client", version: "1.0.0",
+        info: .init(name: "example-client", version: "1.0.0"),
         configuration: .init(protocolMode: .automatic))
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     try await client.connect(transport: clientTransport)
-    let subscription = try await client.listen(.init(resourceSubscriptions: ["public://a", "private://b"]))
+    let subscription = try await client.listen(for: .init(resourceSubscriptions: ["public://a", "private://b"]))
     await subscription.cancel()
     await client.disconnect()
     await server.stop()

@@ -25,38 +25,39 @@ actor RecordingTransport: TransportWrapper {
 }
 
 @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
-private func makeServer(configuration: Server.Configuration = .default) async -> Server {
+private func makeServer(
+    configuration: Server.Configuration = .default,
+    admissionCheck: Server.AdmissionCheck? = nil
+) async -> Server {
     let server = Server(
-        name: "fixes", version: "1.0",
-        capabilities: .init(logging: .init(), tools: .init()), configuration: configuration)
-    await server.withMethodHandler(ListTools.self) { _ in
+        info: .init(name: "fixes", version: "1.0"),
+        capabilities: .init(logging: .init(), tools: .init()), configuration: configuration,
+        admissionCheck: admissionCheck)
+    await server.setHandler(for: ListTools.self) { _, _ in
         .init(tools: [Tool(name: "era", description: nil, inputSchema: ["type": "object"])])
     }
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, context in
         switch params.name {
         case "log":
-            try await server.log(level: .info, data: "hello")
-            return .init(content: [.text(text: "logged")])
+            try await context.log(level: .info, data: "hello")
+            return .init(content: [.text("logged")])
         case "progress":
-            if let token = params._meta?.progressToken {
-                try await server.notify(ProgressNotification.message(.init(progressToken: token, progress: 1)))
-            }
-            return .init(content: [.text(text: "done")])
+            try await context.reportProgress(1)
+            return .init(content: [.text("done")])
         case "sample":
-            let result = try await server.requestSampling(
+            let result = try await context.requestSampling(
                 messages: [.user(.text("Hi"))], maxTokens: 10)
-            if case .text(let text)? = result.content.asArray.first {
-                return .init(content: [.text(text: text)])
+            if case .text(let text)? = result.content.blocks.first {
+                return .init(content: [.text(text)])
             }
             return .init(content: [])
         case "confirm":
             guard params.inputResponses?["ok"]?.elicitation?.action == .accept else {
-                return .inputRequired(["ok": .elicitation(message: "Proceed?")])
+                return .inputRequired(.requests(["ok": .elicitation(message: "Proceed?")]))
             }
-            return .init(content: [.text(text: "confirmed")])
+            return .init(content: [.text("confirmed")])
         default:
-            let stateless = Server.currentHandlerContext?.isStateless == true
-            return .init(content: [.text(text: stateless ? "stateless" : "handshake")])
+            return .init(content: [.text(context.isStateless ? "stateless" : "handshake")])
         }
     }
     return server
@@ -73,15 +74,15 @@ struct RequestLifecycleTests {
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func cancelRightAfterSend() async throws {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let recorder = RecordingTransport(clientEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         try await client.connect(transport: recorder)
 
         for _ in 0..<20 {
             let context = try await client.send(Ping.request())
-            try await client.cancelRequest(context.requestID)
+            try await client.cancelRequest(context.id)
             await #expect(throws: CancellationError.self) { _ = try await context.value }
         }
         // Every cancellation follows its request on the wire.
@@ -106,17 +107,17 @@ struct RequestLifecycleTests {
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func notificationHandlerAwaitsRequest() async throws {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         let listed = Flag()
-        await client.onNotification(LogMessageNotification.self) { _ in
+        await client.addNotificationHandler(for: LogMessageNotification.self) { _ in
             _ = try await client.listTools()
             await listed.set()
         }
         try await client.connect(transport: clientEnd)
         let content = try await client.callTool(name: "log").content
-        #expect(content == [.text(text: "logged")])
+        #expect(content == [.text("logged")])
         #expect(await eventually { await listed.isSet })
         await client.disconnect()
         await server.stop()
@@ -126,17 +127,17 @@ struct RequestLifecycleTests {
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func requestHandlerAwaitsRequest() async throws {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let client = Client(
-            name: "c", version: "1", capabilities: .init(sampling: .init()), configuration: .handshake)
+            info: .init(name: "c", version: "1"), capabilities: .init(sampling: .init()), configuration: .handshake)
         await client.withSamplingHandler { _ in
             let tools = try await client.listTools().tools
             return .init(model: "m", role: .assistant, content: .text("\(tools.count) tools"))
         }
         try await client.connect(transport: clientEnd)
         let content = try await client.callTool(name: "sample").content
-        #expect(content == [.text(text: "1 tools")])
+        #expect(content == [.text("1 tools")])
         await client.disconnect()
         await server.stop()
     }
@@ -144,11 +145,11 @@ struct RequestLifecycleTests {
     @Test("The server cancels its request: the client handler stops and does not answer")
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func serverCancelsItsRequest() async throws {
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await serverEnd.connect()
         let replies = await serverEnd.receive()
         let client = Client(
-            name: "c", version: "1", capabilities: .init(roots: .init()), configuration: .handshake)
+            info: .init(name: "c", version: "1"), capabilities: .init(roots: .init()), configuration: .handshake)
         let started = Flag()
         let cancelled = Flag()
         await client.withRootsHandler {
@@ -169,7 +170,7 @@ struct RequestLifecycleTests {
         let result = Initialize.Result(
             protocolVersion: Version.v2025_11_25, capabilities: .init(),
             serverInfo: .init(name: "s", version: "1"), instructions: nil)
-        let response: Value = ["jsonrpc": "2.0", "id": id, "result": try Value(result)]
+        let response: Value = ["jsonrpc": "2.0", "id": id, "result": try Value(encoding: result)]
         try await serverEnd.send(try JSONEncoder().encode(response))
         _ = try await connecting.value
         _ = try await iterator.next()  // notifications/initialized
@@ -191,16 +192,16 @@ struct RequestLifecycleTests {
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func progressBeforeResponse() async throws {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         let handled = Flag()
-        await client.onNotification(ProgressNotification.self) { _ in
+        await client.addNotificationHandler(for: ProgressNotification.self) { _ in
             try await Task.sleep(for: .milliseconds(50))
             await handled.set()
         }
         try await client.connect(transport: clientEnd)
-        _ = try await client.callTool(name: "progress", meta: Metadata(progressToken: .unique()))
+        _ = try await client.callTool(name: "progress", meta: Metadata(progressToken: .random))
         #expect(await handled.isSet)
         await client.disconnect()
         await server.stop()
@@ -208,19 +209,19 @@ struct RequestLifecycleTests {
 
     @Test("A response waits only for progress of its own token, not of a canonically equivalent one")
     func progressTokensMatchExactly() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { [weak server] params in
-            if params.name == "b", let token = params._meta?.progressToken {
-                try await server?.notify(ProgressNotification.message(.init(progressToken: token, progress: 1)))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
+        await server.setHandler(for: CallTool.self) { params, context in
+            if params.name == "b" {
+                try await context.reportProgress(1)
             }
-            return .init(content: [.text(text: params.name)])
+            return .init(content: [.text(params.name)])
         }
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         let entered = Flag()
         let gate = AsyncStream<Void>.makeStream()
-        await client.onNotification(ProgressNotification.self) { _ in
+        await client.addNotificationHandler(for: ProgressNotification.self) { _ in
             await entered.set()
             for await _ in gate.stream { break }
         }
@@ -238,10 +239,10 @@ struct RequestLifecycleTests {
             await server.stop()
             return
         }
-        #expect(result.content == [.text(text: "a")])
+        #expect(result.content == [.text("a")])
 
         gate.continuation.finish()
-        #expect(try await b.value.content == [.text(text: "b")])
+        #expect(try await b.value.content == [.text("b")])
         await client.disconnect()
         await server.stop()
     }
@@ -250,12 +251,12 @@ struct RequestLifecycleTests {
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func handlerAwaitsOtherRequest() async throws {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         let finished = Flag()
-        let gate = AsyncStream<RequestContext<CallTool.Result>>.makeStream()
-        await client.onNotification(LogMessageNotification.self) { _ in
+        let gate = AsyncStream<RequestHandle<CallTool.Result>>.makeStream()
+        await client.addNotificationHandler(for: LogMessageNotification.self) { _ in
             for await call in gate.stream {
                 _ = try await call.value
                 break
@@ -276,16 +277,16 @@ struct RequestLifecycleTests {
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func cancelledHandlerMayAwait() async throws {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         let answered = Flag()
-        await client.onNotification(CancelledNotification.self) { _ in
+        await client.addNotificationHandler(for: CancelledNotification.self) { _ in
             _ = try await client.callTool(name: "era")
             await answered.set()
         }
         try await client.connect(transport: clientEnd)
-        try await server.notify(CancelledNotification.message(.init(requestId: "unknown", reason: nil)))
+        try await server.notify(CancelledNotification.message(.init(requestID: "unknown", reason: nil)))
         #expect(await eventually { await answered.isSet })
         await client.disconnect()
         await server.stop()
@@ -293,17 +294,17 @@ struct RequestLifecycleTests {
 
     @Test("Cancelling the task that awaits a request cancels the request")
     func cancellingTheTaskCancels() async throws {
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await serverEnd.connect()
         var incoming = await serverEnd.receive().makeAsyncIterator()
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         let connecting = Task { try await client.connect(transport: clientEnd) }
         let initialize = try JSONDecoder().decode(Value.self, from: try #require(await incoming.next()))
         let id = try #require(initialize.objectValue?["id"])
         let result = Initialize.Result(
             protocolVersion: Version.v2025_11_25, capabilities: .init(tools: .init()),
             serverInfo: .init(name: "s", version: "1"), instructions: nil)
-        try await serverEnd.send(try JSONEncoder().encode(["jsonrpc": "2.0", "id": id, "result": try Value(result)] as Value))
+        try await serverEnd.send(try JSONEncoder().encode(["jsonrpc": "2.0", "id": id, "result": try Value(encoding: result)] as Value))
         _ = try await connecting.value
         _ = try await incoming.next()  // notifications/initialized
 
@@ -323,12 +324,12 @@ struct RequestLifecycleTests {
 
     @Test("cancelRequest during a later round of an exchange sends one notifications/cancelled")
     func cancelRoundOnce() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         let retried = Flag()
         let retryCancelled = Flag()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             guard params.inputResponses != nil else {
-                return .inputRequired(["ok": .elicitation(message: "Proceed?")])
+                return .inputRequired(.requests(["ok": .elicitation(message: "Proceed?")]))
             }
             await retried.set()
             do {
@@ -339,17 +340,17 @@ struct RequestLifecycleTests {
             }
             return .init(content: [])
         }
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let recorder = RecordingTransport(clientEnd)
-        let client = Client(name: "c", version: "1", capabilities: .init(elicitation: .init()))
-        await client.withElicitationHandler { _ in .init(action: .accept, content: [:]) }
+        let client = Client(info: .init(name: "c", version: "1"), capabilities: .init(elicitation: .init()))
+        await client.setElicitationHandler { _, _ in .init(action: .accept, content: [:]) }
         try await client.connect(transport: recorder)
-        #expect(await client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == true)
 
         let context = try await client.send(CallTool.request(.init(name: "slow")))
         #expect(await eventually { await retried.isSet })
-        try await client.cancelRequest(context.requestID)
+        try await client.cancelRequest(context.id)
         await #expect(throws: (any Error).self) { _ = try await context.value }
         #expect(await eventually { await retryCancelled.isSet })
         // A second cancellation would go out before this later request.
@@ -365,22 +366,22 @@ struct RequestLifecycleTests {
     @Test("A connect replaced during discovery does not initialize the new connection")
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func connectReplacedDuringDiscovery() async throws {
-        let (firstEnd, silentEnd) = await InMemoryTransport.createConnectedPair()
+        let (firstEnd, silentEnd) = InMemoryTransport.makePair()
         try await silentEnd.connect()
         var probes = await silentEnd.receive().makeAsyncIterator()
-        let client = Client(name: "c", version: "1")
+        let client = Client(info: .init(name: "c", version: "1"))
         let connecting = Task { try await client.connect(transport: firstEnd) }
         let discover = try JSONDecoder().decode(Value.self, from: try #require(await probes.next()))
         #expect(discover.objectValue?["method"] == "server/discover")
 
         // The first discovery fails with the release of its connection.
         let server = await makeServer()
-        let (secondEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (secondEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let recorder = RecordingTransport(secondEnd)
         try await client.connect(transport: recorder)
-        await #expect(throws: MCPError.internalError("Client disconnected")) { try await connecting.value }
-        #expect(await client.isStateless)
+        await #expect(throws: MCPError.connectionClosed) { try await connecting.value }
+        #expect(await client.connectionInfo?.isStateless == true)
         #expect(await !recorder.methods.contains(Initialize.name))
         await client.disconnect()
         await server.stop()
@@ -394,7 +395,7 @@ struct ServerToClientLimitTests {
     private func connected(
         configuration: Client.Configuration = .handshake, capabilities: Client.Capabilities = .init(roots: .init())
     ) async throws -> (Client, InMemoryTransport, AsyncThrowingStream<Data, Swift.Error>.Iterator) {
-        let client = Client(name: "c", version: "1", capabilities: capabilities, configuration: configuration)
+        let client = Client(info: .init(name: "c", version: "1"), capabilities: capabilities, configuration: configuration)
         let (serverEnd, incoming) = try await connect(client)
         return (client, serverEnd, incoming)
     }
@@ -403,7 +404,7 @@ struct ServerToClientLimitTests {
     private func connect(
         _ client: Client
     ) async throws -> (InMemoryTransport, AsyncThrowingStream<Data, Swift.Error>.Iterator) {
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await serverEnd.connect()
         var incoming = await serverEnd.receive().makeAsyncIterator()
         let connecting = Task { try await client.connect(transport: clientEnd) }
@@ -412,7 +413,7 @@ struct ServerToClientLimitTests {
         let result = Initialize.Result(
             protocolVersion: Version.v2025_11_25, capabilities: .init(),
             serverInfo: .init(name: "s", version: "1"), instructions: nil)
-        try await serverEnd.send(try JSONEncoder().encode(["jsonrpc": "2.0", "id": id, "result": try Value(result)] as Value))
+        try await serverEnd.send(try JSONEncoder().encode(["jsonrpc": "2.0", "id": id, "result": try Value(encoding: result)] as Value))
         _ = try await connecting.value
         _ = try await incoming.next()  // notifications/initialized
         return (serverEnd, incoming)
@@ -556,8 +557,8 @@ struct ServerToClientLimitTests {
         logger: Logger? = nil, unblockOnDisconnect: Bool = true
     ) async throws -> (Client, StallingSendTransport, InMemoryTransport, AsyncThrowingStream<Data, Swift.Error>.Iterator)
     {
-        let client = Client(name: "c", version: "1", capabilities: capabilities, configuration: configuration)
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let client = Client(info: .init(name: "c", version: "1"), capabilities: capabilities, configuration: configuration)
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         let stalling = StallingSendTransport(clientEnd, logger: logger, unblockOnDisconnect: unblockOnDisconnect)
         try await serverEnd.connect()
         var incoming = await serverEnd.receive().makeAsyncIterator()
@@ -567,7 +568,7 @@ struct ServerToClientLimitTests {
         let result = Initialize.Result(
             protocolVersion: Version.v2025_11_25, capabilities: .init(),
             serverInfo: .init(name: "s", version: "1"), instructions: nil)
-        try await serverEnd.send(try JSONEncoder().encode(["jsonrpc": "2.0", "id": id, "result": try Value(result)] as Value))
+        try await serverEnd.send(try JSONEncoder().encode(["jsonrpc": "2.0", "id": id, "result": try Value(encoding: result)] as Value))
         _ = try await connecting.value
         _ = try await incoming.next()  // notifications/initialized
         return (client, stalling, serverEnd, incoming)
@@ -575,16 +576,16 @@ struct ServerToClientLimitTests {
 
     /// Connects a 2026-07-28 stateless client through a `StallingSendTransport`.
     private func connectedStatelessStalling() async throws -> (Client, StallingSendTransport, InMemoryTransport) {
-        let client = Client(name: "c", version: "1")
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let client = Client(info: .init(name: "c", version: "1"))
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         let stalling = StallingSendTransport(clientEnd)
         try await serverEnd.connect()
         var incoming = await serverEnd.receive().makeAsyncIterator()
         let connecting = Task { try await client.connect(transport: stalling) }
         let discover = try JSONDecoder().decode(Value.self, from: try #require(await incoming.next()))
         let id = try #require(discover.objectValue?["id"])
-        let result = ServerDiscover.Result(supportedVersions: [Version.v2026_07_28], capabilities: .init())
-        try await serverEnd.send(try JSONEncoder().encode(["jsonrpc": "2.0", "id": id, "result": try Value(result)] as Value))
+        let result = DiscoverServer.Result(supportedVersions: [Version.v2026_07_28], capabilities: .init())
+        try await serverEnd.send(try JSONEncoder().encode(["jsonrpc": "2.0", "id": id, "result": try Value(encoding: result)] as Value))
         _ = try await connecting.value
         return (client, stalling, serverEnd)
     }
@@ -593,7 +594,7 @@ struct ServerToClientLimitTests {
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func concurrencyLimit() async throws {
         var configuration = Client.Configuration.handshake
-        configuration.maxConcurrentServerRequests = 2
+        configuration.maximumConcurrentServerRequests = 2
         let (client, serverEnd, incoming) = try await connected(configuration: configuration)
         var replies = incoming
         let running = Counter()
@@ -627,7 +628,7 @@ struct ServerToClientLimitTests {
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func cancelledHandlerKeepsSlot() async throws {
         var configuration = Client.Configuration.handshake
-        configuration.maxConcurrentServerRequests = 1
+        configuration.maximumConcurrentServerRequests = 1
         let (client, serverEnd, incoming) = try await connected(configuration: configuration)
         var replies = incoming
         let running = Counter()
@@ -657,7 +658,7 @@ struct ServerToClientLimitTests {
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func reconnectKeepsDrainingSlot() async throws {
         var configuration = Client.Configuration.handshake
-        configuration.maxConcurrentServerRequests = 1
+        configuration.maximumConcurrentServerRequests = 1
         let (client, firstEnd, _) = try await connected(configuration: configuration)
         let running = Counter()
         let (release, open) = AsyncStream<Void>.makeStream()
@@ -688,7 +689,7 @@ struct ServerToClientLimitTests {
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func pingWhileBusy() async throws {
         var configuration = Client.Configuration.handshake
-        configuration.maxConcurrentServerRequests = 1
+        configuration.maximumConcurrentServerRequests = 1
         let (client, serverEnd, incoming) = try await connected(configuration: configuration)
         var replies = incoming
         let (release, open) = AsyncStream<Void>.makeStream()
@@ -750,7 +751,7 @@ struct ServerToClientLimitTests {
 
         // Flood 1000 pings while the peer stops reading.
         let drained = Flag()
-        await client.onNotification(LogMessageNotification.self) { _ in await drained.set() }
+        await client.addNotificationHandler(for: LogMessageNotification.self) { _ in await drained.set() }
         await stalling.stall()
         for index in 0..<1000 {
             try await serverEnd.send(Data(#"{"jsonrpc":"2.0","id":"p-\#(index)","method":"ping"}"#.utf8))
@@ -780,10 +781,10 @@ struct ServerToClientLimitTests {
     @Test("Backlog-full refusal flood against a stalled peer caps in-flight sends")
     func backlogRefusalFloodBounded() async throws {
         var configuration = Client.Configuration.handshake
-        configuration.maxConcurrentServerRequests = 1
+        configuration.maximumConcurrentServerRequests = 1
         let (client, stalling, serverEnd, _) = try await connectedStalling(configuration: configuration)
         let drained = Flag()
-        await client.onNotification(LogMessageNotification.self) { _ in await drained.set() }
+        await client.addNotificationHandler(for: LogMessageNotification.self) { _ in await drained.set() }
 
         await stalling.stall()
         for index in 0..<1000 {
@@ -806,9 +807,9 @@ struct ServerToClientLimitTests {
     @Test("Stateless incoming request flood against a stalled peer caps in-flight sends")
     func statelessRefusalFloodBounded() async throws {
         let (client, stalling, serverEnd) = try await connectedStatelessStalling()
-        #expect(await client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == true)
         let drained = Flag()
-        await client.onNotification(LogMessageNotification.self) { _ in await drained.set() }
+        await client.addNotificationHandler(for: LogMessageNotification.self) { _ in await drained.set() }
 
         await stalling.stall()
         for index in 0..<1000 {
@@ -841,7 +842,7 @@ struct ServerToClientLimitTests {
         #expect(await eventually { await running.isSet })
 
         let drained = Flag()
-        await client.onNotification(LogMessageNotification.self) { _ in await drained.set() }
+        await client.addNotificationHandler(for: LogMessageNotification.self) { _ in await drained.set() }
         await stalling.stall()
         for _ in 0..<1000 {
             try await serverEnd.send(Data(#"{"jsonrpc":"2.0","id":"dup","method":"roots/list"}"#.utf8))
@@ -879,7 +880,7 @@ struct ServerToClientLimitTests {
             (try? JSONDecoder().decode(Value.self, from: data))?.objectValue?["error"] != nil
         }
         let drained = Flag()
-        await client.onNotification(LogMessageNotification.self) { _ in await drained.set() }
+        await client.addNotificationHandler(for: LogMessageNotification.self) { _ in await drained.set() }
         for _ in 0..<(Client.incomingRefusalLimit + 20) {
             try await serverEnd.send(Data(#"{"jsonrpc":"2.0","id":"dup","method":"roots/list"}"#.utf8))
         }
@@ -923,7 +924,7 @@ struct ServerToClientLimitTests {
         let (client, serverEnd, _) = try await connected()
         let started = Counter()
         let (release, open) = AsyncStream<Void>.makeStream()
-        await client.withMethodHandler(Ping.self) { _ in
+        await client.setHandler(for: Ping.self) { _, _ in
             await started.increment()
             // Ignore cancellation until released so tasks remain draining after reconnect.
             await Task { for await _ in release { break } }.value
@@ -939,7 +940,7 @@ struct ServerToClientLimitTests {
         let (secondServer, secondIncoming) = try await connect(client)
         var secondReplies = secondIncoming
         let drained = Flag()
-        await client.onNotification(LogMessageNotification.self) { _ in await drained.set() }
+        await client.addNotificationHandler(for: LogMessageNotification.self) { _ in await drained.set() }
         try await secondServer.send(Data(#"{"jsonrpc":"2.0","id":"dropped","method":"ping"}"#.utf8))
         try await secondServer.send(
             Data(#"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"check"}}"#.utf8))
@@ -963,7 +964,7 @@ struct ServerToClientLimitTests {
     @Test("A custom Ping handler can reconnect without cancelling itself")
     func customPingHandlerCanReconnectWithoutSelfCancellation() async throws {
         let (client, firstServer, _) = try await connected()
-        let (secondClientEnd, secondServer) = await InMemoryTransport.createConnectedPair()
+        let (secondClientEnd, secondServer) = InMemoryTransport.makePair()
         try await secondServer.connect()
         let reconnected = Flag()
         let responder = Task<Value, any Swift.Error> {
@@ -974,7 +975,7 @@ struct ServerToClientLimitTests {
                 protocolVersion: Version.v2025_11_25, capabilities: .init(),
                 serverInfo: .init(name: "s2", version: "1"), instructions: nil)
             try await secondServer.send(
-                try JSONEncoder().encode(["jsonrpc": "2.0", "id": id, "result": try Value(result)] as Value))
+                try JSONEncoder().encode(["jsonrpc": "2.0", "id": id, "result": try Value(encoding: result)] as Value))
             _ = try await secondIncoming.next()  // notifications/initialized
             await reconnected.set()
             return try JSONDecoder().decode(Value.self, from: try #require(await secondIncoming.next()))
@@ -982,7 +983,7 @@ struct ServerToClientLimitTests {
 
         let wasCancelledAfterReconnect = Flag()
         let handlerCompleted = Flag()
-        await client.withMethodHandler(Ping.self) { _ in
+        await client.setHandler(for: Ping.self) { _, _ in
             try await client.connect(transport: secondClientEnd)
             if Task.isCancelled { await wasCancelledAfterReconnect.set() }
             await handlerCompleted.set()
@@ -996,7 +997,7 @@ struct ServerToClientLimitTests {
         #expect(await eventually { await client.inFlightPingResponseCount == 0 })
 
         // Verify the new connection is active and answers pings normally.
-        await client.withMethodHandler(Ping.self) { _ in Empty() }
+        await client.setHandler(for: Ping.self) { _, _ in Empty() }
         try await secondServer.send(Data(#"{"jsonrpc":"2.0","id":"on-second","method":"ping"}"#.utf8))
         let secondReply = try await responder.value
         #expect(secondReply.objectValue?["id"] == "on-second")
@@ -1016,7 +1017,7 @@ struct ServerToClientLimitTests {
         let slowStarted = Flag()
         let holdNextPing = Flag()
         await holdNextPing.set()
-        await client.withMethodHandler(Ping.self) { _ in
+        await client.setHandler(for: Ping.self) { _, _ in
             if await holdNextPing.isSet {
                 await slowStarted.set()
                 for await _ in releaseSlow { break }
@@ -1026,12 +1027,12 @@ struct ServerToClientLimitTests {
         try await serverEnd.send(Data(#"{"jsonrpc":"2.0","id":"slow","method":"ping"}"#.utf8))
         #expect(await eventually { await slowStarted.isSet })
         // Reset handler to default fast ping for subsequent bursts while "slow" stays active.
-        await client.withMethodHandler(Ping.self) { _ in Empty() }
+        await client.setHandler(for: Ping.self) { _, _ in Empty() }
 
         let burst1Drained = Flag()
         let burst2Drained = Flag()
         let burstCount = Counter()
-        await client.onNotification(LogMessageNotification.self) { _ in
+        await client.addNotificationHandler(for: LogMessageNotification.self) { _ in
             await burstCount.increment()
             if await burstCount.value == 1 {
                 await burst1Drained.set()
@@ -1092,18 +1093,18 @@ struct BatchTests {
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func statelessBatch() async throws {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", capabilities: .init(elicitation: .init()))
-        await client.withElicitationHandler { _ in .init(action: .accept, content: [:]) }
+        let client = Client(info: .init(name: "c", version: "1"), capabilities: .init(elicitation: .init()))
+        await client.setElicitationHandler { _, _ in .init(action: .accept, content: [:]) }
         try await client.connect(transport: clientEnd)
-        #expect(await client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == true)
 
-        var era: Task<CallTool.Result, Error>?
-        var confirm: Task<CallTool.Result, Error>?
+        var era: RequestHandle<CallTool.Result>?
+        var confirm: RequestHandle<CallTool.Result>?
         try await client.withBatch { batch in
-            era = try await batch.addRequest(CallTool.request(.init(name: "era")))
-            confirm = try await batch.addRequest(CallTool.request(.init(name: "confirm")))
+            era = try await batch.add(CallTool.request(.init(name: "era")))
+            confirm = try await batch.add(CallTool.request(.init(name: "confirm")))
         }
         #expect(text(try await #require(era).value) == "stateless")
         #expect(text(try await #require(confirm).value) == "confirmed")
@@ -1115,16 +1116,16 @@ struct BatchTests {
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func handshakeBatch() async throws {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let recorder = RecordingTransport(clientEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         try await client.connect(transport: recorder)
 
-        var tasks: [Task<CallTool.Result, Error>] = []
+        var tasks: [RequestHandle<CallTool.Result>] = []
         try await client.withBatch { batch in
             for _ in 0..<3 {
-                tasks.append(try await batch.addRequest(CallTool.request(.init(name: "era"))))
+                tasks.append(try await batch.add(CallTool.request(.init(name: "era"))))
             }
         }
         for task in tasks {
@@ -1140,15 +1141,15 @@ struct BatchTests {
     func throwingBody() async throws {
         struct Stop: Error {}
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         try await client.connect(transport: clientEnd)
 
-        var added: Task<CallTool.Result, Error>?
+        var added: RequestHandle<CallTool.Result>?
         await #expect(throws: Stop.self) {
             try await client.withBatch { batch in
-                added = try await batch.addRequest(CallTool.request(.init(name: "era")))
+                added = try await batch.add(CallTool.request(.init(name: "era")))
                 throw Stop()
             }
         }
@@ -1160,7 +1161,7 @@ struct BatchTests {
     @Test("A batch whose send fails rejects withBatch and the returned tasks")
     func sendFailure() async throws {
         let transport = MockTransport()
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
 
         let answer = Task {
             try await transport.waitForSentMessages()
@@ -1179,11 +1180,11 @@ struct BatchTests {
 
         await transport.setFailSend(true)
 
-        var added: [Task<Ping.Result, Error>] = []
+        var added: [RequestHandle<Ping.Result>] = []
         await #expect(throws: MCPError.self) {
             try await client.withBatch { batch in
-                added.append(try await batch.addRequest(Ping.request()))
-                added.append(try await batch.addRequest(Ping.request()))
+                added.append(try await batch.add(Ping.request()))
+                added.append(try await batch.add(Ping.request()))
             }
         }
 
@@ -1203,17 +1204,17 @@ struct BatchTests {
     /// A handshake client connected to a server with a `square` tool and a
     /// `greeting` prompt, the ones the `withBatch` doc examples use.
     private func connectDocExampleServer() async throws -> (Client, Server) {
-        let server = Server(name: "s", version: "1", capabilities: .init(prompts: .init(), tools: .init()))
-        await server.withMethodHandler(CallTool.self) { params in
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(prompts: .init(), tools: .init()))
+        await server.setHandler(for: CallTool.self) { params, _ in
             let n = params.arguments?["n"]?.intValue ?? 0
-            return .init(content: [.text(text: "\(n * n)")])
+            return .init(content: [.text("\(n * n)")])
         }
-        await server.withMethodHandler(GetPrompt.self) { _ in
-            .init(description: "A greeting", messages: [.user("Hello")])
+        await server.setHandler(for: GetPrompt.self) { _, _ in
+            .init(messages: [.user("Hello")], description: "A greeting")
         }
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         try await client.connect(transport: clientEnd)
         return (client, server)
     }
@@ -1221,7 +1222,7 @@ struct BatchTests {
     /// A handshake client on a `MockTransport` whose `initialize` is answered.
     private func connectMockClient() async throws -> (Client, MockTransport) {
         let transport = MockTransport()
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         try await connectAnsweringInitialize(client, over: transport)
         return (client, transport)
     }
@@ -1236,9 +1237,9 @@ struct BatchTests {
 
         // Example 1
         let tasks = try await client.withBatch { batch in
-            var tasks: [Task<CallTool.Result, Error>] = []
+            var tasks: [RequestHandle<CallTool.Result>] = []
             for i in 0..<10 {
-                tasks.append(try await batch.addRequest(
+                tasks.append(try await batch.add(
                     CallTool.request(.init(name: "square", arguments: ["n": .int(i)]))))
             }
             return tasks
@@ -1252,11 +1253,11 @@ struct BatchTests {
         }
 
         // Example 2
-        var pingTask: Task<Ping.Result, Error>?
-        var promptTask: Task<GetPrompt.Result, Error>?
+        var pingTask: RequestHandle<Ping.Result>?
+        var promptTask: RequestHandle<GetPrompt.Result>?
         try await client.withBatch { batch in
-            pingTask = try await batch.addRequest(Ping.request())
-            promptTask = try await batch.addRequest(GetPrompt.request(.init(name: "greeting")))
+            pingTask = try await batch.add(Ping.request())
+            promptTask = try await batch.add(GetPrompt.request(.init(name: "greeting")))
         }
         _ = try await pingTask?.value
         if let prompt = try await promptTask?.value {
@@ -1280,15 +1281,15 @@ struct BatchTests {
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func returnsBodyValue() async throws {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         try await client.connect(transport: clientEnd)
 
         let tasks = try await client.withBatch { batch in
             [
-                try await batch.addRequest(CallTool.request(.init(name: "era"))),
-                try await batch.addRequest(CallTool.request(.init(name: "era"))),
+                try await batch.add(CallTool.request(.init(name: "era"))),
+                try await batch.add(CallTool.request(.init(name: "era"))),
             ]
         }
         #expect(tasks.count == 2)
@@ -1303,9 +1304,9 @@ struct BatchTests {
     func discardedBodyValue() async throws {
         let (client, transport) = try await connectMockClient()
 
-        // The body returns the task; without `_ =` this compiles with no
+        // The body returns the handle; without `_ =` this compiles with no
         // "result unused" warning.
-        try await client.withBatch { try await $0.addRequest(Ping.request()) }
+        try await client.withBatch { try await $0.add(Ping.request()) }
 
         // initialize, notifications/initialized, and the batch
         #expect(await transport.sentData.count == 3)
@@ -1316,13 +1317,13 @@ struct BatchTests {
 
     /// Adds requests to a batch from its own isolation.
     private actor BatchCaller {
-        private(set) var added: [Task<Ping.Result, Error>] = []
+        private(set) var added: [RequestHandle<Ping.Result>] = []
 
         func addPings(_ count: Int, to client: Client) async throws {
             try await client.withBatch { batch in
                 for _ in 0..<count {
                     // No `await` on `added`: the body is isolated to this actor.
-                    added.append(try await batch.addRequest(Ping.request()))
+                    added.append(try await batch.add(Ping.request()))
                 }
             }
         }
@@ -1330,10 +1331,10 @@ struct BatchTests {
 
     @Test("The body of withBatch runs on the calling actor")
     func bodyRunsOnCaller() async throws {
-        let server = Server(name: "s", version: "1")
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let server = Server(info: .init(name: "s", version: "1"))
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         try await client.connect(transport: clientEnd)
 
         let caller = BatchCaller()
@@ -1355,10 +1356,10 @@ struct BatchTests {
         // Bounded, so a request that is registered but never sent fails the
         // test instead of hanging it.
         let late = await outcome(within: .seconds(5)) {
-            try await escaped.addRequest(Ping.request()).value
+            try await escaped.add(Ping.request()).value
         }
         #expect(!late.didTimeOut, "A request added after withBatch returned never completed")
-        #expect(late.mcpError == .internalError("Batch.addRequest(_:) was called after withBatch returned"))
+        #expect(late.mcpError == .requestFinished)
         // initialize and notifications/initialized only.
         #expect(await transport.sentMessages.count == 2)
         await client.disconnect()
@@ -1368,17 +1369,17 @@ struct BatchTests {
     func batchOutlivesClientScope() async throws {
         let escaped: Client.Batch
         do {
-            let server = Server(name: "s", version: "1")
-            let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+            let server = Server(info: .init(name: "s", version: "1"))
+            let (clientEnd, serverEnd) = InMemoryTransport.makePair()
             try await server.start(transport: serverEnd)
-            let client = Client(name: "c", version: "1", configuration: .handshake)
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
             try await client.connect(transport: clientEnd)
             escaped = try await client.withBatch { $0 }
             await client.disconnect()
             await server.stop()
         }
-        await #expect(throws: MCPError.internalError("Batch.addRequest(_:) was called after withBatch returned")) {
-            _ = try await escaped.addRequest(Ping.request())
+        await #expect(throws: MCPError.requestFinished) {
+            _ = try await escaped.add(Ping.request())
         }
     }
 
@@ -1386,18 +1387,18 @@ struct BatchTests {
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func childTaskAdds() async throws {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let recorder = RecordingTransport(clientEnd)
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         try await client.connect(transport: recorder)
 
         let tasks = try await client.withBatch { batch in
-            try await withThrowingTaskGroup(of: Task<CallTool.Result, Error>.self) { group in
+            try await withThrowingTaskGroup(of: RequestHandle<CallTool.Result>.self) { group in
                 for _ in 0..<4 {
-                    group.addTask { try await batch.addRequest(CallTool.request(.init(name: "era"))) }
+                    group.addTask { try await batch.add(CallTool.request(.init(name: "era"))) }
                 }
-                var tasks: [Task<CallTool.Result, Error>] = []
+                var tasks: [RequestHandle<CallTool.Result>] = []
                 for try await task in group { tasks.append(task) }
                 return tasks
             }
@@ -1413,23 +1414,23 @@ struct BatchTests {
 
     @Test("A batch whose body returns normally after a reconnect fails with connectionClosed and sends nothing")
     func normalReturnAfterReconnect() async throws {
-        let firstServer = Server(name: "s1", version: "1")
-        let (firstClientEnd, firstServerEnd) = await InMemoryTransport.createConnectedPair()
+        let firstServer = Server(info: .init(name: "s1", version: "1"))
+        let (firstClientEnd, firstServerEnd) = InMemoryTransport.makePair()
         try await firstServer.start(transport: firstServerEnd)
         let firstRecorder = RecordingTransport(firstClientEnd)
 
-        let secondServer = Server(name: "s2", version: "1")
-        let (secondClientEnd, secondServerEnd) = await InMemoryTransport.createConnectedPair()
+        let secondServer = Server(info: .init(name: "s2", version: "1"))
+        let (secondClientEnd, secondServerEnd) = InMemoryTransport.makePair()
         try await secondServer.start(transport: secondServerEnd)
         let secondRecorder = RecordingTransport(secondClientEnd)
 
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         try await client.connect(transport: firstRecorder)
 
-        var added: Task<Ping.Result, Error>?
+        var added: RequestHandle<Ping.Result>?
         await #expect(throws: MCPError.connectionClosed) {
             try await client.withBatch { batch in
-                added = try await batch.addRequest(Ping.request())
+                added = try await batch.add(Ping.request())
                 // Reconnect while the batch body is still open, then return normally.
                 try await client.connect(transport: secondRecorder)
             }
@@ -1438,13 +1439,59 @@ struct BatchTests {
         let addedTask = try #require(added)
         let taskResult = await outcome(within: .seconds(5)) { try await addedTask.value }
         #expect(!taskResult.didTimeOut, "Request added before reconnect never completed")
-        #expect(taskResult.mcpError == .internalError("Client disconnected"))
+        #expect(taskResult.mcpError == .connectionClosed)
         #expect(await firstRecorder.sent.compactMap(\.arrayValue).isEmpty)
         #expect(await secondRecorder.sent.compactMap(\.arrayValue).isEmpty)
 
         await client.disconnect()
         await firstServer.stop()
         await secondServer.stop()
+    }
+
+    @Test("Batch.add returns a RequestHandle whose value resolves and cancelling its waiter cancels the request")
+    func batchAddReturnsRequestHandleAndCancels() async throws {
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
+        try await serverEnd.connect()
+        var incoming = await serverEnd.receive().makeAsyncIterator()
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
+        let connecting = Task { try await client.connect(transport: clientEnd) }
+        let initialize = try JSONDecoder().decode(Value.self, from: try #require(await incoming.next()))
+        let initID = try #require(initialize.objectValue?["id"])
+        let initResult = Initialize.Result(
+            protocolVersion: Version.v2025_11_25, capabilities: .init(tools: .init()),
+            serverInfo: .init(name: "s", version: "1"), instructions: nil)
+        try await serverEnd.send(
+            try JSONEncoder().encode(["jsonrpc": "2.0", "id": initID, "result": try Value(encoding: initResult)] as Value))
+        _ = try await connecting.value
+        _ = try await incoming.next()  // notifications/initialized
+
+        let fastRequest = Ping.request()
+        let slowRequest = CallTool.request(.init(name: "slow"))
+        let (fast, slow): (RequestHandle<Ping.Result>, RequestHandle<CallTool.Result>) = try await client.withBatch {
+            batch in
+            let fast = try await batch.add(fastRequest)
+            let slow = try await batch.add(slowRequest)
+            return (fast, slow)
+        }
+        #expect(fast.id == fastRequest.id)
+        #expect(slow.id == slowRequest.id)
+
+        let batchMessage = try JSONDecoder().decode(Value.self, from: try #require(await incoming.next()))
+        let batchItems = try #require(batchMessage.arrayValue)
+        #expect(batchItems.count == 2)
+        let slowWireID = try #require(batchItems.last?.objectValue?["id"])
+
+        try await serverEnd.send(try JSONEncoder().encode(Ping.response(id: fastRequest.id)))
+        #expect(try await fast.value == Empty())
+
+        let waiter = Task { try await slow.value }
+        waiter.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await waiter.value }
+
+        let cancel = try JSONDecoder().decode(Value.self, from: try #require(await incoming.next()))
+        #expect(cancel.objectValue?["method"] == "notifications/cancelled")
+        #expect(cancel.objectValue?["params"]?.objectValue?["requestId"] == slowWireID)
+        await client.disconnect()
     }
 }
 
@@ -1478,7 +1525,7 @@ struct ServerReplyTests {
     /// Sends raw lines to a started server; returns what it sent back once
     /// a reply arrived and a short time after.
     private func exchange(_ server: Server, _ lines: [String]) async throws -> [Value] {
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         try await clientEnd.connect()
         let replies = await clientEnd.receive()
@@ -1518,10 +1565,10 @@ struct ServerReplyTests {
     @Test("A strict server takes notifications/cancelled from a 2026-07-28 client")
     func strictStatelessCancel() async throws {
         let server = Server(
-            name: "strict", version: "1", capabilities: .init(tools: .init()), configuration: .strict)
+            info: .init(name: "strict", version: "1"), capabilities: .init(tools: .init()), configuration: .strict)
         let started = Flag()
         let cancelled = Flag()
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             await started.set()
             do {
                 try await Task.sleep(for: .seconds(30))
@@ -1531,14 +1578,14 @@ struct ServerReplyTests {
             }
             return .init(content: [])
         }
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
-        let client = Client(name: "c", version: "1", configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .automatic))
         try await client.connect(transport: clientEnd)
-        #expect(await client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == true)
         let context = try await client.startToolCall(name: "slow")
         #expect(await eventually { await started.isSet })
-        try await client.cancelRequest(context.requestID)
+        try await client.cancelRequest(context.id)
         #expect(await eventually { await cancelled.isSet })
         await client.disconnect()
         await server.stop()
@@ -1548,7 +1595,7 @@ struct ServerReplyTests {
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
     func unreadableMessage(_ body: String, _ expectedCode: Int, _ expectedID: Value) async throws {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         let peer = RawPeer(clientEnd)
         try await server.start(transport: serverEnd)
         try await peer.start()
@@ -1570,10 +1617,87 @@ struct ServerReplyTests {
 
     @Test("A result with a null id gets -32600, as over HTTP and in a batch")
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
-    func nullIDResult() async {
-        await withKnownIssue("`Response` decodes a null id as \"\", so the message is read as a response") {
-            try await unreadableMessage(#"{"jsonrpc":"2.0","id":null,"result":{}}"#, -32600, .null)
-        }
+    func nullIDResult() async throws {
+        try await unreadableMessage(#"{"jsonrpc":"2.0","id":null,"result":{}}"#, -32600, .null)
+    }
+
+    @Test("An error response with a null id does not answer a pending Client request with id \"\"")
+    func clientNullIDErrorDoesNotAnswerEmptyStringID() async throws {
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
+        let peer = RawPeer(serverEnd)
+        try await peer.start()
+
+        let client = Client(
+            info: .init(name: "c", version: "1"),
+            configuration: .handshake)
+        let connectTask = Task { try await client.connect(transport: clientEnd) }
+
+        #expect(await eventually { await peer.received.count >= 1 })
+        let initRequest = try #require(await peer.received.first)
+        let initID = try #require(initRequest.objectValue?["id"])
+        let initIDJSON = String(decoding: try JSONEncoder().encode(initID), as: UTF8.self)
+        try await peer.send(
+            #"{"jsonrpc":"2.0","id":\#(initIDJSON),"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"s","version":"1"}}}"#
+        )
+        _ = try await connectTask.value
+
+        let emptyIDTask = Task { try await client.send(Ping.request(id: .string(""))) }
+        #expect(await eventually {
+            await peer.received.contains { $0.objectValue?["id"] == .string("") }
+        })
+
+        // Send an unattributed error with "id": null, followed by a normal request/response barrier.
+        try await peer.send(#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"unattributed"}}"#)
+        let sentinelTask = Task { try await client.send(Ping.request(id: .string("sentinel"))) }
+        #expect(await eventually {
+            await peer.received.contains { $0.objectValue?["id"] == .string("sentinel") }
+        })
+        try await peer.send(#"{"jsonrpc":"2.0","id":"sentinel","result":{}}"#)
+        _ = try await sentinelTask.value
+
+        // Now answer the "" request; if "id": null had hijacked it, emptyIDTask would throw -32600.
+        try await peer.send(#"{"jsonrpc":"2.0","id":"","result":{}}"#)
+        _ = try await emptyIDTask.value
+
+        await client.disconnect()
+        await peer.stop()
+    }
+
+    @Test("An error response with a null id does not answer a pending Server request with id \"\"")
+    @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
+    func serverNullIDErrorDoesNotAnswerEmptyStringID() async throws {
+        let server = await makeServer()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
+        let peer = RawPeer(clientEnd)
+        try await server.start(transport: serverEnd)
+        try await peer.start()
+
+        try await peer.send(
+            #"{"jsonrpc":"2.0","id":"init","method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
+        )
+        #expect(await eventually {
+            await peer.received.contains { $0.objectValue?["id"] == .string("init") }
+        })
+        try await peer.send(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+        try await peer.sync("after-init")
+
+        let emptyIDTask = try await server.send(Ping.request(id: .string("")))
+        #expect(await eventually {
+            await peer.received.contains {
+                $0.objectValue?["method"] == .string("ping") && $0.objectValue?["id"] == .string("")
+            }
+        })
+
+        // Send an unattributed error with "id": null, then synchronize so Server.handleResponse processes it first.
+        try await peer.send(#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"unattributed"}}"#)
+        try await peer.sync("sentinel")
+
+        // Now answer the "" request; if "id": null had hijacked it, emptyIDTask would throw -32600.
+        try await peer.send(#"{"jsonrpc":"2.0","id":"","result":{}}"#)
+        _ = try await emptyIDTask.value
+
+        await peer.stop()
+        await server.stop()
     }
 
     @Test("An empty batch is answered with a null id")
@@ -1621,7 +1745,7 @@ struct ServerReplyTests {
                     body: Data(#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"sample"}}"#.utf8)))
         }
         let response = await sampling.value
-        guard case .stream(let events, _) = response else {
+        guard case .stream(let events) = response.body else {
             Issue.record("expected an SSE stream, got \(response.statusCode)")
             await server.stop()
             return
@@ -1664,7 +1788,7 @@ struct ServerReplyTests {
         let response = await sessionlessPost(
             transport, #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"confirm"}}"#,
             accept: "application/json, text/event-stream")
-        guard case .stream(let events, _) = response else {
+        guard case .stream(let events) = response.body else {
             Issue.record("expected an SSE stream, got \(response.statusCode): \(response.bodyData.map { String(decoding: $0, as: UTF8.self) } ?? "")")
             return
         }
@@ -1693,7 +1817,7 @@ struct ServerReplyTests {
         let response = await sessionlessPost(
             transport, #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"confirm"}}"#,
             accept: "application/json, text/event-stream")
-        guard case .stream(let events, _) = response else {
+        guard case .stream(let events) = response.body else {
             Issue.record("expected an SSE stream, got \(response.statusCode)")
             return
         }
@@ -1728,9 +1852,9 @@ struct ServerReplyTests {
         #expect(content?.first?.objectValue?["text"] == "confirmed")
     }
 
-    @Test("Behind the stateless HTTP transport the hooks gate handshake requests")
+    @Test("Behind the stateless HTTP transport the admission check gates handshake requests")
     @available(*, deprecated, message: "Uses the deprecated sampling and logging APIs (SEP-2577)")
-    func sessionlessHooks() async throws {
+    func sessionlessAdmissionCheck() async throws {
         let call = #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"era"}}"#
         let initialize =
             #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
@@ -1739,25 +1863,21 @@ struct ServerReplyTests {
             return body.objectValue?["error"]?.objectValue?["code"]?.intValue
         }
 
-        // An initialize hook alone cannot gate requests without a session.
-        let gated = await makeServer()
-        let gatedTransport = StatelessHTTPServerTransport()
-        try await gated.start(transport: gatedTransport, initializeHook: { _, _ in })
-        #expect(try error(await sessionlessPost(gatedTransport, initialize, version: nil)) == nil)
-        #expect(try error(await sessionlessPost(gatedTransport, call)) == -32600)
-        await gated.stop()
-
-        // The stateless hook runs before each of them, with the HTTP request.
-        let hooked = await makeServer()
+        // The admission check runs for `initialize` (with clientInfo from its params)
+        // and for every other handshake request (with nil clientInfo/capabilities) with the HTTP request.
+        let hooked = await makeServer { context in
+            if context.method == Initialize.name {
+                #expect(context.clientInfo?.name == "c")
+                return
+            }
+            #expect(context.clientInfo == nil)
+            #expect(context.clientCapabilities == nil)
+            guard context.httpRequest?.value(forHeader: "Authorization") == "Bearer ok" else {
+                throw MCPError.invalidRequest("Not authorized")
+            }
+        }
         let hookedTransport = StatelessHTTPServerTransport()
-        try await hooked.start(
-            transport: hookedTransport, initializeHook: { _, _ in },
-            statelessRequestHook: { clientInfo, _ in
-                #expect(clientInfo == nil)
-                guard Server.currentHandlerContext?.httpContext?.header("Authorization") == "Bearer ok" else {
-                    throw MCPError.invalidRequest("Not authorized")
-                }
-            })
+        try await hooked.start(transport: hookedTransport)
         #expect(try error(await sessionlessPost(hookedTransport, initialize, version: nil)) == nil)
         #expect(try error(await sessionlessPost(hookedTransport, call)) == -32600)
         #expect(

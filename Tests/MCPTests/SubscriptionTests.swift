@@ -9,16 +9,16 @@ private func makeListenServer(
         prompts: .init(listChanged: true), resources: .init(subscribe: true, listChanged: true),
         tools: .init(listChanged: true))
 ) -> Server {
-    Server(name: "listen", version: "1.0", capabilities: capabilities)
+    Server(info: .init(name: "listen", version: "1.0"), capabilities: capabilities)
 }
 
 /// Connects a stateless client to `server` over an in-memory pair.
 private func connect(
     _ server: Server, mode: Client.ProtocolMode = .automatic
 ) async throws -> Client {
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
-    let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: mode))
+    let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: mode))
     try await client.connect(transport: clientTransport)
     return client
 }
@@ -75,7 +75,7 @@ private func within<T: Sendable>(
 /// Connects a stateless client through `transport`, answering
 /// `server/discover` with `capabilities`.
 private func connect(_ transport: ListenScript, capabilities: String) async throws -> Client {
-    let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+    let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
     let connecting = Task { try await client.connect(transport: transport) }
     let discover = try await transport.message(1)
     try await transport.reply(
@@ -98,7 +98,7 @@ struct SubscriptionTests {
         defer { Task { await client.disconnect(); await server.stop() } }
 
         let subscription = try await client.listen(
-            .init(
+            for: .init(
                 toolsListChanged: true, promptsListChanged: true, resourcesListChanged: true,
                 resourceSubscriptions: ["test://a"]))
         #expect(subscription.notifications == SubscriptionFilter(toolsListChanged: true))
@@ -112,18 +112,18 @@ struct SubscriptionTests {
         defer { Task { await client.disconnect(); await server.stop() } }
 
         let inbox = Inbox()
-        await client.onNotification(ToolListChangedNotification.self) { message in
-            await inbox.add(ToolListChangedNotification.name, message._meta?.subscriptionID)
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { message in
+            await inbox.add(ToolListChangedNotification.name, message.meta?.subscriptionID)
         }
-        await client.onNotification(PromptListChangedNotification.self) { message in
-            await inbox.add(PromptListChangedNotification.name, message._meta?.subscriptionID)
+        await client.addNotificationHandler(for: PromptListChangedNotification.self) { message in
+            await inbox.add(PromptListChangedNotification.name, message.meta?.subscriptionID)
         }
-        await client.onNotification(ResourceUpdatedNotification.self) { message in
-            await inbox.add(message.params.uri, message._meta?.subscriptionID)
+        await client.addNotificationHandler(for: ResourceUpdatedNotification.self) { message in
+            await inbox.add(message.params.uri, message.meta?.subscriptionID)
         }
 
         let subscription = try await client.listen(
-            .init(toolsListChanged: true, resourceSubscriptions: ["test://watched"]))
+            for: .init(toolsListChanged: true, resourceSubscriptions: ["test://watched"]))
         try await server.notify(PromptListChangedNotification.message())
         try await server.notify(ResourceUpdatedNotification.message(.init(uri: "test://other")))
         try await server.notify(ResourceUpdatedNotification.message(.init(uri: "test://watched")))
@@ -144,11 +144,11 @@ struct SubscriptionTests {
         let client = try await connect(server)
         defer { Task { await client.disconnect(); await server.stop() } }
 
-        let subscription = try await client.listen(.init(toolsListChanged: true))
+        let subscription = try await client.listen(for: .init(toolsListChanged: true))
         #expect(await server.openSubscriptionCount == 1)
         await subscription.cancel()
         #expect(await eventually { await server.openSubscriptionCount == 0 })
-        await #expect(throws: CancellationError.self) { try await subscription.finished() }
+        await #expect(throws: CancellationError.self) { try await subscription.waitUntilFinished() }
     }
 
     @Test("closeSubscriptions ends streams with the listen result")
@@ -157,9 +157,9 @@ struct SubscriptionTests {
         let client = try await connect(server)
         defer { Task { await client.disconnect(); await server.stop() } }
 
-        let subscription = try await client.listen(.init(toolsListChanged: true))
+        let subscription = try await client.listen(for: .init(toolsListChanged: true))
         await server.closeSubscriptions()
-        try await subscription.finished()
+        try await subscription.waitUntilFinished()
         #expect(await server.openSubscriptionCount == 0)
     }
 
@@ -169,9 +169,9 @@ struct SubscriptionTests {
         let client = try await connect(server)
         defer { Task { await client.disconnect() } }
 
-        let subscription = try await client.listen(.init(toolsListChanged: true))
+        let subscription = try await client.listen(for: .init(toolsListChanged: true))
         await server.stop()
-        try await within(.seconds(2)) { try await subscription.finished() }
+        try await within(.seconds(2)) { try await subscription.waitUntilFinished() }
         #expect(await server.openSubscriptionCount == 0)
     }
 
@@ -179,7 +179,7 @@ struct SubscriptionTests {
     func testStopRefusesPendingListen() async throws {
         let gate = Gate()
         let server = makeListenServer()
-        await server.withSubscriptionAuthorizer { filter, _ in
+        await server.setSubscriptionAuthorizer { filter, _ in
             await gate.wait()
             return filter
         }
@@ -205,7 +205,7 @@ struct SubscriptionTests {
     private func rawListen(_ server: Server) async throws -> (
         InMemoryTransport, AsyncThrowingStream<Data, Swift.Error>.AsyncIterator
     ) {
-        let (peer, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (peer, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         try await peer.connect()
         var messages = await peer.receive().makeAsyncIterator()
@@ -271,7 +271,7 @@ struct SubscriptionTests {
                 body: Data(
                     #"{"jsonrpc":"2.0","id":"listen-1","method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
                         .utf8)))
-        guard case .stream(let events, _) = response else {
+        guard case .stream(let events) = response.body else {
             Issue.record("expected an SSE stream, got \(response.statusCode)")
             return
         }
@@ -290,7 +290,7 @@ struct SubscriptionTests {
         let client = try await connect(server, mode: .handshake)
         defer { Task { await client.disconnect(); await server.stop() } }
 
-        await #expect(throws: MCPError.self) { try await client.listen(.init(toolsListChanged: true)) }
+        await #expect(throws: MCPError.self) { try await client.listen(for: .init(toolsListChanged: true)) }
     }
 
     @Test("List changes are sent on the connection only to handshake sessions")
@@ -299,8 +299,8 @@ struct SubscriptionTests {
             let server = makeListenServer()
             let client = try await connect(server, mode: mode)
             let inbox = Inbox()
-            await client.onNotification(ToolListChangedNotification.self) { message in
-                await inbox.add(ToolListChangedNotification.name, message._meta?.subscriptionID)
+            await client.addNotificationHandler(for: ToolListChangedNotification.self) { message in
+                await inbox.add(ToolListChangedNotification.name, message.meta?.subscriptionID)
             }
             try await server.notify(ToolListChangedNotification.message())
             // A later request flushes any notification sent before it.
@@ -315,18 +315,68 @@ struct SubscriptionTests {
     func testWire() throws {
         let filter = SubscriptionFilter(toolsListChanged: true, resourceSubscriptions: ["test://a"])
         expectWire(
-            try Value(filter),
+            try Value(encoding: filter),
             matches: try wireJSON(#"{"toolsListChanged":true,"resourceSubscriptions":["test://a"]}"#))
         var meta = Metadata()
         meta.subscriptionID = .number(7)
         let ack = Message<SubscriptionsAcknowledgedNotification>(
-            method: SubscriptionsAcknowledgedNotification.name, params: .init(notifications: filter),
-            _meta: meta)
+            .init(notifications: filter),
+            meta: meta)
         expectWire(
-            try Value(ack),
+            try Value(encoding: ack),
             matches: try wireJSON(
                 #"{"method":"notifications/subscriptions/acknowledged","params":{"notifications":{"toolsListChanged":true,"resourceSubscriptions":["test://a"]},"_meta":{"io.modelcontextprotocol/subscriptionId":7}}}"#
             ))
+    }
+
+    @Test("SubscriptionFilter omits false flags on the wire, defaults missing/null to false, and rejects non-booleans")
+    func testFilterFlagCodec() throws {
+        let decoder = JSONDecoder()
+
+        #expect(try wireString(SubscriptionFilter()) == "{}")
+        #expect(
+            try wireString(
+                SubscriptionFilter(
+                    toolsListChanged: false,
+                    promptsListChanged: false,
+                    resourcesListChanged: false)) == "{}")
+        #expect(
+            try wireString(
+                SubscriptionFilter(
+                    toolsListChanged: true,
+                    promptsListChanged: false,
+                    resourcesListChanged: true))
+                == #"{"resourcesListChanged":true,"toolsListChanged":true}"#)
+        #expect(
+            try wireString(SubscriptionFilter(promptsListChanged: true))
+                == #"{"promptsListChanged":true}"#)
+
+        for json in [
+            "{}",
+            #"{"toolsListChanged":false,"promptsListChanged":false,"resourcesListChanged":false}"#,
+            #"{"toolsListChanged":null,"promptsListChanged":null,"resourcesListChanged":null}"#,
+        ] {
+            let decoded = try decoder.decode(SubscriptionFilter.self, from: Data(json.utf8))
+            #expect(decoded.toolsListChanged == false)
+            #expect(decoded.promptsListChanged == false)
+            #expect(decoded.resourcesListChanged == false)
+        }
+
+        let allTrue = try decoder.decode(
+            SubscriptionFilter.self,
+            from: Data(#"{"toolsListChanged":true,"promptsListChanged":true,"resourcesListChanged":true}"#.utf8))
+        #expect(allTrue.toolsListChanged == true)
+        #expect(allTrue.promptsListChanged == true)
+        #expect(allTrue.resourcesListChanged == true)
+
+        for key in ["toolsListChanged", "promptsListChanged", "resourcesListChanged"] {
+            for bad in [#""yes""#, "1"] {
+                let json = #"{"\#(key)":\#(bad)}"#
+                #expect(throws: DecodingError.self) {
+                    try decoder.decode(SubscriptionFilter.self, from: Data(json.utf8))
+                }
+            }
+        }
     }
 
     @Test("A stream receives a resource or task event only for the same code points")
@@ -334,7 +384,7 @@ struct SubscriptionTests {
         // U+00C5, and A with U+030A: equal as Swift strings, different on the wire.
         let (precomposed, decomposed) = ("test://\u{C5}", "test://A\u{30A}")
         let (kelvin, kelvinSign) = ("task-K", "task-\u{212A}")
-        let filter = SubscriptionFilter(resourceSubscriptions: [precomposed], taskIds: [kelvin])
+        let filter = SubscriptionFilter(resourceSubscriptions: [precomposed], taskIDs: [kelvin])
         #expect(SubscriptionEvent.resourceUpdated(uri: precomposed).matches(filter))
         #expect(!SubscriptionEvent.resourceUpdated(uri: decomposed).matches(filter))
         #expect(SubscriptionEvent.task(id: kelvin, snapshot: [:]).matches(filter))
@@ -356,30 +406,30 @@ struct SubscriptionTests {
             try await manager.store.insert(
                 TaskRecord(
                     id: id, owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
-                    status: .working, createdAt: Date(), ttlMs: nil, pollIntervalMs: 10))
+                    createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10), status: .working))
         }
         let server = makeListenServer()
-        await server.withTasks(manager)
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        await server.serveTasks(with: manager)
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(
-            name: "probe", version: "1.0",
+            info: .init(name: "probe", version: "1.0"),
             capabilities: .init(extensions: [ExtensionID.tasks: [:]]),
             configuration: .init(protocolMode: .automatic))
         defer { Task { await client.disconnect(); await server.stop() } }
 
         let inbox = Inbox()
-        await client.onNotification(ResourceUpdatedNotification.self) { message in
-            await inbox.add(message.params.uri, message._meta?.subscriptionID)
+        await client.addNotificationHandler(for: ResourceUpdatedNotification.self) { message in
+            await inbox.add(message.params.uri, message.meta?.subscriptionID)
         }
         try await client.connect(transport: clientTransport)
 
         let (precomposed, decomposed) = ("file:///caf\u{E9}", "file:///cafe\u{301}")
         let subscription = try await client.listen(
-            .init(resourceSubscriptions: [precomposed, decomposed], taskIds: [signTask, kelvinTask]))
+            for: .init(resourceSubscriptions: [precomposed, decomposed], taskIDs: [signTask, kelvinTask]))
         let honoredURIs = try #require(subscription.notifications.resourceSubscriptions)
         #expect(honoredURIs.map(ExactString.init) == [ExactString(precomposed), ExactString(decomposed)])
-        let honoredTasks = try #require(subscription.notifications.taskIds)
+        let honoredTasks = try #require(subscription.notifications.taskIDs)
         #expect(honoredTasks.map(ExactString.init) == [ExactString(signTask), ExactString(kelvinTask)])
 
         try await server.notify(ResourceUpdatedNotification.message(.init(uri: precomposed)))
@@ -395,14 +445,14 @@ struct SubscriptionTests {
     @Test("Client 2026-07-28 resource subscriptions track canonically equivalent URIs separately")
     func testClientResourceSubscriptionsMatchExactly() async throws {
         let server = makeListenServer()
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
         defer { Task { await client.disconnect(); await server.stop() } }
 
         let inbox = Inbox()
-        await client.onNotification(ResourceUpdatedNotification.self) { message in
-            await inbox.add(message.params.uri, message._meta?.subscriptionID)
+        await client.addNotificationHandler(for: ResourceUpdatedNotification.self) { message in
+            await inbox.add(message.params.uri, message.meta?.subscriptionID)
         }
         try await client.connect(transport: clientTransport)
 
@@ -457,14 +507,14 @@ struct SubscriptionTests {
     @Test("Handlers for list changes open a background listen stream")
     func testAutomaticListChangeStream() async throws {
         let server = makeListenServer()
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
         defer { Task { await client.disconnect(); await server.stop() } }
 
         let inbox = Inbox()
-        await client.onNotification(ToolListChangedNotification.self) { message in
-            await inbox.add(ToolListChangedNotification.name, message._meta?.subscriptionID)
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { message in
+            await inbox.add(ToolListChangedNotification.name, message.meta?.subscriptionID)
         }
         try await client.connect(transport: clientTransport)
         #expect(await eventually { await server.openSubscriptionCount == 1 })
@@ -473,8 +523,8 @@ struct SubscriptionTests {
         #expect(await inbox.received.first?.subscriptionID != nil)
 
         // A new handler widens the stream; the old one is closed.
-        await client.onNotification(PromptListChangedNotification.self) { message in
-            await inbox.add(PromptListChangedNotification.name, message._meta?.subscriptionID)
+        await client.addNotificationHandler(for: PromptListChangedNotification.self) { message in
+            await inbox.add(PromptListChangedNotification.name, message.meta?.subscriptionID)
         }
         #expect(
             await eventually {
@@ -492,7 +542,7 @@ struct SubscriptionTests {
         let server = makeListenServer(capabilities: .init(tools: .init()))
         let client = try await connect(server)
         defer { Task { await client.disconnect(); await server.stop() } }
-        await client.onNotification(ToolListChangedNotification.self) { _ in }
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in }
         try await client.ping()
         try await Task.sleep(for: .milliseconds(50))
         #expect(await server.openSubscriptionCount == 0)
@@ -505,8 +555,8 @@ struct SubscriptionTests {
         defer { Task { await client.disconnect(); await server.stop() } }
 
         let inbox = Inbox()
-        await client.onNotification(ResourceUpdatedNotification.self) { message in
-            await inbox.add(message.params.uri, message._meta?.subscriptionID)
+        await client.addNotificationHandler(for: ResourceUpdatedNotification.self) { message in
+            await inbox.add(message.params.uri, message.meta?.subscriptionID)
         }
         try await client.subscribeToResource(uri: "test://a")
         try await client.subscribeToResource(uri: "test://a")
@@ -549,8 +599,8 @@ struct SubscriptionTests {
     @Test("subscribedResourceURIs lists handshake subscriptions until unsubscribe or disconnect")
     func testHandshakeSubscribedResourceURIs() async throws {
         let server = makeListenServer()
-        await server.withMethodHandler(ResourceSubscribe.self) { _ in Empty() }
-        await server.withMethodHandler(ResourceUnsubscribe.self) { _ in Empty() }
+        await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+        await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
         let client = try await connect(server, mode: .handshake)
         defer { Task { await server.stop() } }
 
@@ -568,8 +618,8 @@ struct SubscriptionTests {
     @Test("Handshake subscriptions keep canonically equivalent URIs distinct")
     func testHandshakeSubscriptionsMatchExactScalars() async throws {
         let server = makeListenServer()
-        await server.withMethodHandler(ResourceSubscribe.self) { _ in Empty() }
-        await server.withMethodHandler(ResourceUnsubscribe.self) { _ in Empty() }
+        await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+        await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
         let client = try await connect(server, mode: .handshake)
         defer { Task { await client.disconnect(); await server.stop() } }
 
@@ -599,11 +649,11 @@ struct SubscriptionTests {
     @Test("A refused resources/subscribe isn't listed, and a refused resources/unsubscribe keeps its URI")
     func testHandshakeRefusedSubscription() async throws {
         let server = makeListenServer()
-        await server.withMethodHandler(ResourceSubscribe.self) { params in
+        await server.setHandler(for: SubscribeToResource.self) { params, _ in
             guard params.uri == "test://a" else { throw MCPError.invalidParams("No resource at \(params.uri)") }
             return Empty()
         }
-        await server.withMethodHandler(ResourceUnsubscribe.self) { _ in
+        await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in
             throw MCPError.internalError("Unsubscribe failed")
         }
         let client = try await connect(server, mode: .handshake)
@@ -621,19 +671,19 @@ struct SubscriptionTests {
     @Test("A replacement stream that fails to open leaves the working stream open")
     func testFailedReplacementKeepsStream() async throws {
         let server = makeListenServer()
-        await server.withSubscriptionAuthorizer { filter, _ in
-            if filter.promptsListChanged == true { throw MCPError.invalidRequest("no prompts") }
+        await server.setSubscriptionAuthorizer { filter, _ in
+            if filter.promptsListChanged { throw MCPError.invalidRequest("no prompts") }
             return filter
         }
         let client = try await connect(server)
         defer { Task { await client.disconnect(); await server.stop() } }
 
         let inbox = Inbox()
-        await client.onNotification(ToolListChangedNotification.self) { message in
-            await inbox.add(message.method, message._meta?.subscriptionID)
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { message in
+            await inbox.add(message.method, message.meta?.subscriptionID)
         }
         #expect(await eventually { await server.openSubscriptionCount == 1 })
-        await client.onNotification(PromptListChangedNotification.self) { _ in }
+        await client.addNotificationHandler(for: PromptListChangedNotification.self) { _ in }
         try await Task.sleep(for: .milliseconds(100))
         #expect(await server.openSubscriptionCount == 1)
 
@@ -653,7 +703,7 @@ struct SubscriptionTests {
     @Test("A background stream that fails is reopened after a delay")
     func testFailedStreamReopens() async throws {
         let transport = ListenScript()
-        let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
         let connecting = Task { try await client.connect(transport: transport) }
         let discover = try await transport.message(1)
         try await transport.reply(
@@ -662,7 +712,7 @@ struct SubscriptionTests {
         _ = try await connecting.value
         defer { Task { await client.disconnect() } }
 
-        await client.onNotification(ToolListChangedNotification.self) { _ in }
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in }
         let listen = try await transport.message(2)
         #expect(listen["method"] == "subscriptions/listen")
         try await transport.acknowledge(listen)
@@ -679,7 +729,7 @@ struct SubscriptionTests {
         let client = try await connect(transport, capabilities: #"{"tools":{"listChanged":true}}"#)
         defer { Task { await client.disconnect() } }
 
-        await client.onNotification(ToolListChangedNotification.self) { _ in }
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in }
         let listen = try await transport.message(2)
         #expect(listen["method"] == "subscriptions/listen")
         try await transport.acknowledge(listen)
@@ -788,7 +838,7 @@ struct SubscriptionTests {
             transport, capabilities: #"{"tools":{"listChanged":true},"resources":{"subscribe":true}}"#)
         defer { Task { await client.disconnect() } }
 
-        await client.onNotification(ToolListChangedNotification.self) { _ in }
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in }
         let first = try await transport.message(2)
         try await transport.acknowledge(first)
         #expect(await eventually { await client.notificationStream != nil })
@@ -802,7 +852,7 @@ struct SubscriptionTests {
         try await within { try await subscribing.value }
 
         // The replacement serves what is wanted: the same filter opens nothing.
-        await client.onNotification(ToolListChangedNotification.self) { _ in }
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in }
         try await client.unsubscribeFromResource(uri: "test://a")
         let third = try await transport.message(4)
         #expect(third["method"] == "subscriptions/listen")
@@ -815,7 +865,7 @@ struct SubscriptionTests {
         let client = try await connect(transport, capabilities: #"{"tools":{"listChanged":true}}"#)
         defer { Task { await client.disconnect() } }
 
-        await client.onNotification(ToolListChangedNotification.self) { _ in }
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in }
         for (count, failures) in [(2, 1), (3, 2), (4, 3)] {
             let listen = try await transport.message(count)
             #expect(listen["method"] == "subscriptions/listen")
@@ -857,8 +907,8 @@ struct SubscriptionTests {
         defer { Task { await transport.releaseCancellations(); await client.disconnect() } }
 
         let inbox = Inbox()
-        await client.onNotification(ResourceUpdatedNotification.self) { message in
-            await inbox.add(message.params.uri, message._meta?.subscriptionID)
+        await client.addNotificationHandler(for: ResourceUpdatedNotification.self) { message in
+            await inbox.add(message.params.uri, message.meta?.subscriptionID)
         }
         let subscribingA = Task { try await client.subscribeToResource(uri: "test://a") }
         let first = try await transport.message(2)
@@ -900,10 +950,10 @@ struct SubscriptionTests {
         let during = Task { try await client.subscribeToResource(uri: "test://b") }
         _ = try await transport.message(4)
         await transport.releaseCancellations()
-        await #expect(throws: MCPError.self) { try await within(.seconds(2)) { try await during.value } }
+        await #expect(throws: MCPError.connectionClosed) { try await within(.seconds(2)) { try await during.value } }
         try await within { await closing.value }
 
-        await #expect(throws: MCPError.self) {
+        await #expect(throws: MCPError.notConnected) {
             try await within(.seconds(2)) { try await client.subscribeToResource(uri: "test://c") }
         }
     }
@@ -911,40 +961,40 @@ struct SubscriptionTests {
     @Test("Server caps listen streams and resource URIs, and removes duplicates")
     func testServerLimits() async throws {
         let server = Server(
-            name: "listen", version: "1.0",
+            info: .init(name: "listen", version: "1.0"),
             capabilities: .init(resources: .init(subscribe: true), tools: .init(listChanged: true)),
-            configuration: .init(maxSubscriptionStreams: 1, maxResourceSubscriptions: 2))
+            configuration: .init(maximumSubscriptionStreams: 1, maximumResourceSubscriptions: 2))
         let client = try await connect(server)
         defer { Task { await client.disconnect(); await server.stop() } }
 
-        let first = try await client.listen(.init(resourceSubscriptions: ["test://a", "test://a", "test://b"]))
+        let first = try await client.listen(for: .init(resourceSubscriptions: ["test://a", "test://a", "test://b"]))
         #expect(first.notifications.resourceSubscriptions == ["test://a", "test://b"])
         await #expect {
-            _ = try await client.listen(.init(toolsListChanged: true))
+            _ = try await client.listen(for: .init(toolsListChanged: true))
         } throws: { error in
             (error as? MCPError)?.code == -32600
         }
         await first.cancel()
         #expect(await eventually { await server.openSubscriptionCount == 0 })
         await #expect {
-            _ = try await client.listen(.init(resourceSubscriptions: ["test://a", "test://b", "test://c"]))
+            _ = try await client.listen(for: .init(resourceSubscriptions: ["test://a", "test://b", "test://c"]))
         } throws: { error in
             (error as? MCPError)?.code == -32602
         }
         // The same limit applies to task IDs, separately.
         await #expect {
-            _ = try await client.listen(.init(taskIds: ["t1", "t2", "t3"]))
+            _ = try await client.listen(for: .init(taskIDs: ["t1", "t2", "t3"]))
         } throws: { error in
             (error as? MCPError)?.code == -32602
         }
         let long = "test://" + String(repeating: "x", count: Server.maxSubscriptionURILength)
-        await #expect(throws: MCPError.self) { _ = try await client.listen(.init(resourceSubscriptions: [long])) }
+        await #expect(throws: MCPError.self) { _ = try await client.listen(for: .init(resourceSubscriptions: [long])) }
     }
 
     @Test("The subscription authorizer narrows the filter with the caller's context")
     func testAuthorizerNarrows() async throws {
         let server = makeListenServer()
-        await server.withSubscriptionAuthorizer { filter, context in
+        await server.setSubscriptionAuthorizer { filter, context in
             var narrowed = filter
             narrowed.resourceSubscriptions = filter.resourceSubscriptions?.filter { $0.hasPrefix("public://") }
             #expect(context.isStateless)
@@ -953,25 +1003,25 @@ struct SubscriptionTests {
         let client = try await connect(server)
         defer { Task { await client.disconnect(); await server.stop() } }
 
-        let subscription = try await client.listen(.init(resourceSubscriptions: ["public://a", "private://b"]))
+        let subscription = try await client.listen(for: .init(resourceSubscriptions: ["public://a", "private://b"]))
         #expect(subscription.notifications.resourceSubscriptions == ["public://a"])
         await #expect(throws: MCPError.self) { try await client.subscribeToResource(uri: "private://c") }
         await subscription.cancel()
     }
 
-    @Test("notify(_:to:) reaches only the streams of matching callers")
+    @Test("notify(_:where:) reaches only the streams of matching callers")
     func testTargetedNotify() async throws {
         let server = makeListenServer()
         let first = try await connect(server)
         defer { Task { await first.disconnect(); await server.stop() } }
 
         let inbox = Inbox()
-        await first.onNotification(ResourceUpdatedNotification.self) { message in
-            await inbox.add(message.params.uri, message._meta?.subscriptionID)
+        await first.addNotificationHandler(for: ResourceUpdatedNotification.self) { message in
+            await inbox.add(message.params.uri, message.meta?.subscriptionID)
         }
-        let subscription = try await first.listen(.init(resourceSubscriptions: ["test://a"]))
-        try await server.notify(ResourceUpdatedNotification.message(.init(uri: "test://a")), to: { _ in false })
-        try await server.notify(ResourceUpdatedNotification.message(.init(uri: "test://a")), to: { $0.clientInfo?.name == "probe" })
+        let subscription = try await first.listen(for: .init(resourceSubscriptions: ["test://a"]))
+        try await server.notify(ResourceUpdatedNotification.message(.init(uri: "test://a")), where: { _ in false })
+        try await server.notify(ResourceUpdatedNotification.message(.init(uri: "test://a")), where: { $0.clientInfo?.name == "probe" })
         #expect(await eventually { await inbox.received.count == 1 })
         try await Task.sleep(for: .milliseconds(30))
         #expect(await inbox.received.count == 1)

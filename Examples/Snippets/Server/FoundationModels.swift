@@ -32,10 +32,10 @@ import MCP
             arguments: ForecastQuery.self,
             output: DailyForecast.self)
 
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             ListTools.Result(tools: [forecast])
         }
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             switch params.name {
             case forecast.name:
                 // Arguments that do not match answer -32602. Check @Guide
@@ -43,7 +43,7 @@ import MCP
                 let query = try params.arguments(as: ForecastQuery.self)
                 guard (1...7).contains(query.days) else {
                     return CallTool.Result(
-                        content: [.text(text: "days must be between 1 and 7")],
+                        content: [.text("days must be between 1 and 7")],
                         isError: true)
                 }
                 let highs = (1...query.days).map { 18 + Double($0) }
@@ -79,10 +79,10 @@ import MCP
         // The same tool serves a local LanguageModelSession and MCP clients.
         let definition = try MCP.Tool(uvIndex, annotations: .init(readOnlyHint: true))
 
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             ListTools.Result(tools: [definition])
         }
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             guard params.name == uvIndex.name else {
                 throw MCPError.invalidParams("Unknown tool: \(params.name)")
             }

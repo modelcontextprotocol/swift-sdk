@@ -10,6 +10,7 @@
  * consolidating all the individual test clients into one.
  */
 
+import Crypto
 import Foundation
 import Logging
 import MCP
@@ -34,7 +35,8 @@ let conformanceProtocolMode: Client.ProtocolMode = {
 /// A client configured for the harness leg.
 func makeConformanceClient(capabilities: Client.Capabilities = .init()) -> Client {
     Client(
-        name: "test-client", version: "1.0.0", capabilities: capabilities,
+        info: .init(name: "test-client", version: "1.0.0"),
+        capabilities: capabilities,
         configuration: .init(protocolMode: conformanceProtocolMode))
 }
 
@@ -66,57 +68,51 @@ private func loadConformanceContext() -> [String: String] {
     return parsed
 }
 
-private func clientAssertionAudience(from tokenEndpoint: URL) -> String {
-    guard var components = URLComponents(url: tokenEndpoint, resolvingAgainstBaseURL: false) else {
-        return tokenEndpoint.absoluteString
+/// Placeholder delegate cleared immediately so the conformance client uses the
+/// built-in no-redirect HTTP path for the authorization code flow.
+private struct NoOpAuthorizationDelegate: OAuthAuthorizationDelegate {
+    func presentAuthorizationURL(_ url: URL, redirectURI: URL) async throws -> URL {
+        throw ConformanceError.invalidArguments("Unexpected interactive authorization")
     }
-
-    components.query = nil
-    components.fragment = nil
-
-    var path = components.path
-    if path.hasSuffix("/token") {
-        path = String(path.dropLast("/token".count))
-    } else {
-        let parts = path.split(separator: "/")
-        if !parts.isEmpty {
-            let parent = parts.dropLast()
-            path = parent.isEmpty ? "" : "/" + parent.joined(separator: "/")
-        }
-    }
-    if path == "/" {
-        path = ""
-    }
-    components.path = path
-
-    return components.url?.absoluteString ?? tokenEndpoint.absoluteString
 }
 
-private func parsePrivateKeyJWTSigningAlgorithm(
-    _ signingAlgorithm: String
-) throws -> OAuthConfiguration.PrivateKeyJWTSigningAlgorithm {
-    switch signingAlgorithm.uppercased() {
-    case OAuthConfiguration.PrivateKeyJWTSigningAlgorithm.ES256.rawValue:
-        return .ES256
-    default:
-        throw ConformanceError.invalidArguments(
-            "Unsupported signing algorithm: \(signingAlgorithm)"
-        )
+private func makeHeadlessAuthorizationCodeConfiguration(
+    authentication: OAuthConfiguration.TokenEndpointAuthentication
+) -> OAuthConfiguration {
+    let port = Int.random(in: 49152...65535)
+    let redirectURI = URL(string: "http://127.0.0.1:\(port)/callback")!
+    var configuration = OAuthConfiguration.authorizationCode(
+        authentication: authentication,
+        redirectURI: redirectURI,
+        delegate: NoOpAuthorizationDelegate()
+    )
+    configuration.authorizationDelegate = nil
+    return configuration
+}
+
+private func publicClientAuthentication(
+    for clientID: String?
+) -> OAuthConfiguration.TokenEndpointAuthentication {
+    guard let clientID, !clientID.isEmpty else {
+        return .dynamicRegistration
     }
+    if let url = URL(string: clientID), url.scheme != nil {
+        return .clientIDMetadataDocument(url)
+    }
+    return .publicClient(clientID: clientID)
 }
 
 private func makeOAuthConfiguration(
     for scenario: String,
     context: [String: String]
-) -> OAuthConfiguration {
+) throws -> OAuthConfiguration {
     let clientID = context["client_id"] ?? "test-client"
     let clientSecret = context["client_secret"] ?? "test-secret"
 
     var configuration: OAuthConfiguration
     switch scenario {
     case "auth/pre-registration":
-        configuration = .init(
-            grantType: .authorizationCode,
+        configuration = makeHeadlessAuthorizationCodeConfiguration(
             authentication: .clientSecretBasic(
                 clientID: clientID,
                 clientSecret: clientSecret
@@ -124,8 +120,7 @@ private func makeOAuthConfiguration(
         )
 
     case "auth/token-endpoint-auth-basic":
-        configuration = .init(
-            grantType: .authorizationCode,
+        configuration = makeHeadlessAuthorizationCodeConfiguration(
             authentication: .clientSecretBasic(
                 clientID: clientID,
                 clientSecret: clientSecret
@@ -133,8 +128,7 @@ private func makeOAuthConfiguration(
         )
 
     case "auth/token-endpoint-auth-post":
-        configuration = .init(
-            grantType: .authorizationCode,
+        configuration = makeHeadlessAuthorizationCodeConfiguration(
             authentication: .clientSecretPost(
                 clientID: clientID,
                 clientSecret: clientSecret
@@ -142,7 +136,7 @@ private func makeOAuthConfiguration(
         )
 
     case "auth/client-credentials-basic":
-        configuration = .init(
+        configuration = .clientCredentials(
             authentication: .clientSecretBasic(
                 clientID: clientID,
                 clientSecret: clientSecret
@@ -152,27 +146,24 @@ private func makeOAuthConfiguration(
     case "auth/client-credentials-jwt":
         let privateKeyPEM = context["private_key_pem"] ?? ""
         let signingAlgorithm = context["signing_algorithm"] ?? "ES256"
-        configuration = .init(
+        guard signingAlgorithm.uppercased() == "ES256" else {
+            throw ConformanceError.invalidArguments(
+                "Unsupported signing algorithm: \(signingAlgorithm)"
+            )
+        }
+        let privateKey = try P256.Signing.PrivateKey(pemRepresentation: privateKeyPEM)
+        configuration = .clientCredentials(
             authentication: .privateKeyJWT(
                 clientID: clientID,
-                assertionFactory: { tokenEndpoint, clientID in
-                    try OAuthConfiguration.makePrivateKeyJWTAssertion(
-                        clientID: clientID,
-                        tokenEndpoint: tokenEndpoint,
-                        privateKeyPEM: privateKeyPEM,
-                        signingAlgorithm: try parsePrivateKeyJWTSigningAlgorithm(signingAlgorithm),
-                        audience: clientAssertionAudience(from: tokenEndpoint)
-                    )
-                }
+                privateKey: privateKey
             )
         )
 
     case "auth/basic-cimd":
-        configuration = .init(
-            grantType: .authorizationCode,
-            authentication: .none(
-                clientID: context["client_id"]
-                    ?? "https://conformance-test.local/client-metadata.json")
+        let cimdClientID = context["client_id"]
+            ?? "https://conformance-test.local/client-metadata.json"
+        configuration = makeHeadlessAuthorizationCodeConfiguration(
+            authentication: publicClientAuthentication(for: cimdClientID)
         )
 
     case "auth/enterprise-managed-authorization":
@@ -182,42 +173,38 @@ private func makeOAuthConfiguration(
         var identityProvider = OAuthConfiguration.EnterpriseIdentityProvider(
             endpoint: .tokenEndpoint(
                 URL(string: context["idp_token_endpoint"] ?? "") ?? URL(string: "http://localhost/token")!),
-            authentication: .none(clientID: context["idp_client_id"] ?? ""))
+            authentication: publicClientAuthentication(for: context["idp_client_id"]))
         identityProvider.allowsLoopbackHTTP = true
         configuration = .enterpriseManaged(
             authentication: .clientSecretBasic(clientID: clientID, clientSecret: clientSecret),
             authorizationServer: nil,
             identityProvider: identityProvider,
-            idToken: { _ in idToken },
+            idTokenProvider: { _ in idToken },
             allowsDiscoveredAuthorizationServer: true)
 
     case "auth/wif-jwt-bearer":
         // SEP-1933: the workload's JWT is the assertion; the client is public.
         let workloadJWT = context["valid_jwt"] ?? ""
         // The harness names the AS only in the protected resource metadata.
-        configuration = .init(
-            grantType: .jwtBearer,
-            authentication: .none(clientID: ""),
-            assertionProvider: { _, _ in workloadJWT },
-            allowsDiscoveredAuthorizationServer: true)
+        configuration = .jwtBearer(assertionProvider: { _, _ in workloadJWT })
+        configuration.allowsDiscoveredAuthorizationServer = true
 
     case "auth/dpop", "auth/dpop-nonce":
         // SEP-1932: DPoP-bound tokens for a dynamically registered client.
-        configuration = .init(
-            grantType: .authorizationCode,
-            authentication: .none(clientID: ""),
-            dpop: .init())
+        configuration = makeHeadlessAuthorizationCodeConfiguration(
+            authentication: .dynamicRegistration
+        )
+        configuration.dpop = .ephemeral()
 
     // An empty client ID registers dynamically; a supplied one is pre-registered.
     case let s where s.hasPrefix("auth/client-credentials"):
-        configuration = .init(
-            authentication: .none(clientID: context["client_id"] ?? "")
+        configuration = .clientCredentials(
+            authentication: publicClientAuthentication(for: context["client_id"])
         )
 
     default:
-        configuration = .init(
-            grantType: .authorizationCode,
-            authentication: .none(clientID: context["client_id"] ?? "")
+        configuration = makeHeadlessAuthorizationCodeConfiguration(
+            authentication: publicClientAuthentication(for: context["client_id"])
         )
     }
 
@@ -242,11 +229,11 @@ func runAuthorizationScenario(scenario: String, args: [String]) async throws {
     }
 
     let context = loadConformanceContext()
-    let oauthConfig = makeOAuthConfiguration(for: scenario, context: context)
+    let oauthConfig = try makeOAuthConfiguration(for: scenario, context: context)
 
     let transport = HTTPClientTransport(
         endpoint: serverURL,
-        streaming: true,
+        opensStandaloneStream: true,
         authorizer: OAuthAuthorizer(configuration: oauthConfig),
         logger: logger
     )
@@ -376,7 +363,7 @@ func runToolsCallScenario(_ args: [String]) async throws {
             arguments: ["a": 5, "b": 3]
         )
         logger.debug("Tool call result", metadata: [
-            "isError": "\(result.isError ?? false)",
+            "isError": "\(result.isError)",
             "contentCount": "\(result.content.count)"
         ])
     } else {
@@ -430,7 +417,7 @@ func runRequestMetadataScenario(_ args: [String]) async throws {
     await client.withSamplingHandler { _ in
         CreateSamplingMessage.Result(model: "stub", stopReason: .endTurn, role: .assistant, content: .text("stub"))
     }
-    await client.withElicitationHandler { _ in CreateElicitation.Result(action: .decline) }
+    await client.setElicitationHandler { _, _ in CreateElicitation.Result(action: .decline) }
     await client.withRootsHandler { [] }
 
     try await client.connect(transport: HTTPClientTransport(endpoint: serverURL))
@@ -536,7 +523,7 @@ func runMultiRoundTripClientScenario(_ args: [String]) async throws {
     }
     let client = makeConformanceClient(capabilities: .init(elicitation: .init()))
     let calledUnrelated = Flag()
-    await client.withElicitationHandler { _ in
+    await client.setElicitationHandler { _, _ in
         if await calledUnrelated.set() {
             _ = try await client.callTool(name: "test_mrtr_unrelated")
         }
@@ -580,7 +567,7 @@ func runSSEScenario(_ args: [String]) async throws {
     // Create HTTP transport with streaming enabled
     let transport = HTTPClientTransport(
         endpoint: serverURL,
-        streaming: true,
+        opensStandaloneStream: true,
         logger: logger
     )
 
@@ -603,7 +590,7 @@ func runSSEScenario(_ args: [String]) async throws {
     logger.debug("Calling test_reconnection tool...")
     let result = try await client.callTool(name: "test_reconnection", arguments: [:])
     logger.debug("Tool call result received", metadata: [
-        "isError": "\(result.isError ?? false)",
+        "isError": "\(result.isError)",
         "contentCount": "\(result.content.count)"
     ])
 
@@ -636,7 +623,7 @@ func runElicitationSEP1034ClientDefaults(_ args: [String]) async throws {
     // Create HTTP transport with streaming enabled for bidirectional communication
     let transport = HTTPClientTransport(
         endpoint: serverURL,
-        streaming: true,
+        opensStandaloneStream: true,
         logger: logger
     )
 
@@ -648,7 +635,7 @@ func runElicitationSEP1034ClientDefaults(_ args: [String]) async throws {
     )
 
     // Set up elicitation handler that accepts defaults BEFORE connecting
-    await client.withElicitationHandler { [logger] params in
+    await client.setElicitationHandler { [logger] params, _ in
         let message: String
         switch params {
         case .form(let formParams):
@@ -695,7 +682,7 @@ func runElicitationSEP1034ClientDefaults(_ args: [String]) async throws {
             arguments: [:]
         )
         logger.debug("Tool call result", metadata: [
-            "isError": "\(result.isError ?? false)",
+            "isError": "\(result.isError)",
             "contentCount": "\(result.content.count)"
         ])
     } else {

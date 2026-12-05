@@ -17,9 +17,9 @@ public struct Icon: Hashable, Codable, Sendable {
     /// theme, compares equal to one with no theme, and omits `theme` if encoded
     /// again.
     public enum Theme: String, Hashable, Codable, Sendable {
-        /// Icon is designed for light backgrounds
+        /// An icon designed for light backgrounds.
         case light
-        /// Icon is designed for dark backgrounds
+        /// An icon designed for dark backgrounds.
         case dark
     }
 
@@ -31,12 +31,12 @@ public struct Icon: Hashable, Codable, Sendable {
     ///   the same domain as the client/server or a trusted domain.
     /// - Note: Consumers SHOULD take appropriate precautions when consuming SVGs
     ///   as they can contain executable JavaScript.
-    public let src: String
+    public var src: String
 
     /// Optional MIME type override if the source MIME type is missing or generic.
     ///
     /// For example: `"image/png"`, `"image/jpeg"`, or `"image/svg+xml"`.
-    public let mimeType: String?
+    public var mimeType: String?
 
     /// Optional array of strings that specify sizes at which the icon can be used.
     ///
@@ -44,7 +44,7 @@ public struct Icon: Hashable, Codable, Sendable {
     /// for scalable formats like SVG.
     ///
     /// If not provided, the client should assume that the icon can be used at any size.
-    public let sizes: [String]?
+    public var sizes: [String]?
 
     /// Optional specifier for the theme this icon is designed for.
     ///
@@ -57,15 +57,15 @@ public struct Icon: Hashable, Codable, Sendable {
     /// the specification says for an icon without a theme. Because unrecognized
     /// strings decode to `nil`, such an icon compares equal to one with no
     /// theme and omits `theme` if encoded again.
-    public let theme: Theme?
+    public var theme: Theme?
 
     /// Creates a new icon.
     ///
     /// - Parameters:
-    ///   - src: A standard URI pointing to an icon resource (HTTP/HTTPS URL or data: URI)
-    ///   - mimeType: Optional MIME type override
-    ///   - sizes: Optional array of size strings (e.g., ["48x48", "96x96"])
-    ///   - theme: Optional theme specifier
+    ///   - src: A standard URI pointing to an icon resource (HTTP/HTTPS URL or `data:` URI).
+    ///   - mimeType: Optional MIME type override.
+    ///   - sizes: Optional array of size strings (e.g., `["48x48", "96x96"]`).
+    ///   - theme: Optional theme specifier.
     public init(
         src: String,
         mimeType: String? = nil,

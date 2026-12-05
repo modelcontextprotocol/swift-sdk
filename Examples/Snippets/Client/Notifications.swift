@@ -20,7 +20,7 @@ actor ToolCache {
 /// Refetches the tool list when the server says it changed.
 func watchToolList(_ client: Client, cache: ToolCache) async {
     // snippet: list-changed
-    await client.onNotification(ToolListChangedNotification.self) { _ in
+    await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in
         // The notification carries no list: fetch it again.
         do { try await cache.refresh(from: client) } catch { print("refresh failed: \(error)") }
     }
@@ -30,15 +30,15 @@ func watchToolList(_ client: Client, cache: ToolCache) async {
 /// Opens a `subscriptions/listen` stream by hand (2026-07-28).
 func listenForChanges(_ client: Client) async throws -> SubscriptionFilter {
     // snippet: listen
-    await client.onNotification(ResourceUpdatedNotification.self) { message in
+    await client.addNotificationHandler(for: ResourceUpdatedNotification.self) { message in
         print("changed: \(message.params.uri)")
     }
     let subscription = try await client.listen(
-        .init(toolsListChanged: true, resourceSubscriptions: ["file:///notes.txt"]))
+        for: .init(toolsListChanged: true, resourceSubscriptions: ["file:///notes.txt"]))
 
     // What the server agreed to send; kinds it does not support are absent.
     let honored = subscription.notifications
-    print(honored.toolsListChanged == true, honored.resourceSubscriptions ?? [])
+    print(honored.toolsListChanged, honored.resourceSubscriptions ?? [])
 
     // Stop the stream when done.
     await subscription.cancel()
@@ -49,7 +49,7 @@ func listenForChanges(_ client: Client) async throws -> SubscriptionFilter {
 /// Subscribes to one resource at either protocol era.
 func watchNotes(_ client: Client) async throws -> Set<String> {
     // snippet: subscribe-resource
-    await client.onNotification(ResourceUpdatedNotification.self) { message in
+    await client.addNotificationHandler(for: ResourceUpdatedNotification.self) { message in
         guard let contents = try? await client.readResource(uri: message.params.uri).contents else { return }
         print("\(message.params.uri) now has \(contents.count) parts")
     }
@@ -63,8 +63,8 @@ func watchNotes(_ client: Client) async throws -> Set<String> {
 }
 
 /// Builds the subscription requests by hand, as a proxy that forwards them does.
-func subscriptionRequests(uri: String) -> (Request<ResourceSubscribe>, Request<ResourceUnsubscribe>) {
-    (ResourceSubscribe.request(.init(uri: uri)), ResourceUnsubscribe.request(.init(uri: uri)))
+func subscriptionRequests(uri: String) -> (Request<SubscribeToResource>, Request<UnsubscribeFromResource>) {
+    (SubscribeToResource.request(.init(uri: uri)), UnsubscribeFromResource.request(.init(uri: uri)))
 }
 
 // MARK: - Logging
@@ -73,7 +73,7 @@ func subscriptionRequests(uri: String) -> (Request<ResourceSubscribe>, Request<R
 @available(*, deprecated, message: "Uses the deprecated logging API (SEP-2577)")
 func receiveLogs(_ client: Client, into log: LogInbox) async throws {
     // snippet: logging
-    await client.onNotification(LogMessageNotification.self) { message in
+    await client.addNotificationHandler(for: LogMessageNotification.self) { message in
         let params = message.params
         await log.add("[\(params.level.rawValue)] \(params.logger ?? "-"): \(params.data)")
     }
@@ -95,18 +95,18 @@ actor LogInbox {
 func cancelLongCall(_ client: Client, timeout: Duration = .seconds(5)) async throws -> Bool {
     // snippet: cancel
     var cancelled = false
-    let context = try await client.startToolCall(
+    let handle = try await client.startToolCall(
         name: "slow", arguments: ["seconds": 30])
 
     // Give up after `timeout`, for example. A Stop button works the same way.
     let timer = Task {
         try await Task.sleep(for: timeout)
-        try await client.cancelRequest(context.requestID, reason: "Timed out")
+        try await client.cancelRequest(handle.id, reason: "Timed out")
     }
     defer { timer.cancel() }
 
     do {
-        _ = try await context.value
+        _ = try await handle.value
     } catch is CancellationError {
         cancelled = true  // a response that arrives later is ignored
     }
@@ -115,10 +115,10 @@ func cancelLongCall(_ client: Client, timeout: Duration = .seconds(5)) async thr
 }
 
 /// Receives progress notifications for one call.
-func callWithProgress(_ client: Client, into updates: ProgressInbox) async throws -> [Tool.Content] {
+func callWithProgress(_ client: Client, into updates: ProgressInbox) async throws -> [ContentBlock] {
     // snippet: progress
-    let token = ProgressToken.unique()
-    await client.onNotification(ProgressNotification.self) { message in
+    let token = ProgressToken.random
+    await client.addNotificationHandler(for: ProgressNotification.self) { message in
         let params = message.params
         guard params.progressToken == token else { return }
         await updates.add(params.progress, of: params.total)
@@ -141,18 +141,18 @@ actor ProgressInbox {
 /// Sends three tool calls in one JSON-RPC batch (peers at 2025-03-26).
 func callInBatch(_ client: Client) async throws -> [CallTool.Result] {
     // snippet: batch
-    let tasks = try await client.withBatch { batch in
-        var tasks: [Task<CallTool.Result, Error>] = []
+    let handles = try await client.withBatch { batch in
+        var handles: [RequestHandle<CallTool.Result>] = []
         for word in ["one", "two", "three"] {
-            tasks.append(try await batch.addRequest(
+            handles.append(try await batch.add(
                 CallTool.request(.init(name: "echo", arguments: ["text": .string(word)]))))
         }
-        return tasks
+        return handles
     }
     // The batch is sent when the closure returns; await each result.
     var results: [CallTool.Result] = []
-    for task in tasks {
-        results.append(try await task.value)
+    for handle in handles {
+        results.append(try await handle.value)
     }
     // endsnippet
     return results
@@ -164,7 +164,7 @@ func callInBatch(_ client: Client) async throws -> [CallTool.Result] {
 func connectWithCapabilities(transport: any Transport) async throws -> (Client, [String: Value]?) {
     // snippet: capabilities
     let client = Client(
-        name: "my-client", version: "1.0.0",
+        info: .init(name: "my-client", version: "1.0.0"),
         capabilities: .init(
             sampling: .init(tools: .init()),
             elicitation: .init(form: .init(), url: .init()),
@@ -172,7 +172,7 @@ func connectWithCapabilities(transport: any Transport) async throws -> (Client, 
             extensions: ["com.example/audit": ["level": "full"]]))
     try await client.connect(transport: transport)
 
-    let server = await client.serverCapabilities
+    let server = await client.connectionInfo?.capabilities
     if let audit = server?.extensions?["com.example/audit"] {
         print("the server supports com.example/audit: \(audit)")
     }
@@ -188,7 +188,7 @@ func describe(_ error: Error) -> String {
     guard let error = error as? MCPError else {
         return "not an MCP error: \(error)"  // for example CancellationError
     }
-    if error.errorCode == .urlElicitationRequired {
+    if error.code == .urlElicitationRequired {
         let urls = error.data?.objectValue?["elicitations"]?.arrayValue?.compactMap { item in
             guard let fields = item.objectValue,
                 fields["mode"]?.stringValue == "url",

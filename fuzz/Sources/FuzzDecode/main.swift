@@ -2,7 +2,7 @@
 // whatever decodes must encode again.
 
 import Foundation
-import MCP
+@testable import MCP
 
 private let decoder = JSONDecoder()
 private let encoder = JSONEncoder()
@@ -19,7 +19,7 @@ public func fuzz(_ start: UnsafeRawPointer, _ count: Int) -> CInt {
     probe(MCPError.self, data)
     probe(Initialize.Parameters.self, data)
     probe(Initialize.Result.self, data)
-    probe(ServerDiscover.Result.self, data)
+    probe(DiscoverServer.Result.self, data)
     probe(ListTools.Result.self, data)
     probe(CallTool.Parameters.self, data)
     probe(CallTool.Result.self, data)
@@ -31,7 +31,7 @@ public func fuzz(_ start: UnsafeRawPointer, _ count: Int) -> CInt {
     probe(CreateElicitation.Result.self, data)
     probe([String: InputRequest].self, data)
     probe([String: InputResponse].self, data)
-    probe(SubscriptionsListen.Parameters.self, data)
+    probe(OpenSubscriptionStream.Parameters.self, data)
     probe(Client.Capabilities.self, data)
     probe(Server.Capabilities.self, data)
     probe(DataURL.self, data)

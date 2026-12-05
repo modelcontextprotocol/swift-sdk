@@ -10,7 +10,7 @@ enum RequestEra: Sendable, Equatable {
 struct StatelessRequestInfo: Sendable, Equatable {
     let protocolVersion: String
     let clientCapabilities: Client.Capabilities
-    let clientInfo: Client.Info?
+    let clientInfo: Implementation?
     let logLevel: LogLevel?
 }
 
@@ -18,19 +18,19 @@ enum StatelessRequests {
     /// Methods that do not exist at 2026-07-28 and later.
     static let removedMethods: Set<String> = [
         Initialize.name, Ping.name, SetLoggingLevel.name,
-        ResourceSubscribe.name, ResourceUnsubscribe.name,
+        SubscribeToResource.name, UnsubscribeFromResource.name,
         GetTaskPayload.name, ListTasks.name,
     ]
 
     /// Methods that exist only at 2026-07-28 and later.
     static let statelessOnlyMethods: Set<String> = [
-        ServerDiscover.name, SubscriptionsListen.name, UpdateTask.name,
+        DiscoverServer.name, OpenSubscriptionStream.name, UpdateTask.name,
     ]
 
     /// Methods whose results carry SEP-2549 cache hints.
     static let cacheableMethods: Set<String> = [
         ListTools.name, ListPrompts.name, ListResources.name,
-        ListResourceTemplates.name, ReadResource.name, ServerDiscover.name,
+        ListResourceTemplates.name, ReadResource.name, DiscoverServer.name,
         ListSkills.name, GetSkill.name,
     ]
 
@@ -78,11 +78,11 @@ enum StatelessRequests {
     /// `io.modelcontextprotocol/protocolVersion` on a server that serves no
     /// handshake revision, with the served versions in `data.supported`.
     ///
-    /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic#meta
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic#_meta
     static func missingProtocolVersion(served: [String]) -> MCPError {
         let detail = "params._meta[\"\(MetaKey.protocolVersion)\"] is required"
         return .serverError(
-            code: MCPError.Code.invalidParams.rawValue, message: "Invalid params: \(detail)",
+            code: .invalidParams, message: "Invalid params: \(detail)",
             data: ["detail": .string(detail), "supported": .array(served.map { .string($0) })])
     }
 
@@ -110,9 +110,9 @@ enum StatelessRequests {
         case Complete.name:
             return capabilities.completions != nil
         case ListSkills.name, GetSkill.name:
-            return SkillsSettings(capabilities.extensions) != nil
+            return capabilities.skills != nil
         case ReadResourceDirectory.name:
-            return SkillsSettings(capabilities.extensions)?.directoryRead == true
+            return capabilities.skills?.directoryRead == true
         default:
             return true
         }
@@ -121,20 +121,20 @@ enum StatelessRequests {
     /// Adds the members every stateless result carries, unless the handler set them:
     /// `resultType`, `_meta.serverInfo` and, for cacheable methods, cache hints.
     static func annotate(
-        _ result: Value, method: String, serverInfo: Server.Info, cacheHint: CacheHint
+        _ result: Value, method: String, serverInfo: Implementation, cacheHint: CacheHint
     ) -> Value {
         guard case .object(var object) = result else { return result }
         if object[ResultKeys.resultType] == nil {
             object[ResultKeys.resultType] = .string(ResultType.complete.rawValue)
         }
         var meta = object["_meta"]?.objectValue ?? [:]
-        if meta[MetaKey.serverInfo] == nil, let info = try? Value(serverInfo) {
+        if meta[MetaKey.serverInfo] == nil, let info = try? Value(encoding: serverInfo) {
             meta[MetaKey.serverInfo] = info
             object["_meta"] = .object(meta)
         }
         if cacheableMethods.contains(method), object[ResultKeys.resultType] == "complete" {
             if object[ResultKeys.ttlMs] == nil {
-                object[ResultKeys.ttlMs] = .int(max(0, cacheHint.ttlMs))
+                object[ResultKeys.ttlMs] = .int(cacheHint.timeToLive.wholeMilliseconds)
             }
             if object[ResultKeys.cacheScope] == nil {
                 object[ResultKeys.cacheScope] = .string(cacheHint.scope.rawValue)
@@ -146,23 +146,41 @@ enum StatelessRequests {
 
 /// Default caching hints for results of cacheable methods (SEP-2549).
 public struct CacheHint: Hashable, Codable, Sendable {
-    /// How long the result may be reused, in milliseconds.
-    public var ttlMs: Int
+    /// How long the result may be reused.
+    public var timeToLive: Duration
     /// Who may reuse the result.
     public var scope: CacheScope
 
     /// Creates a cache hint.
-    public init(ttlMs: Int, scope: CacheScope) {
-        self.ttlMs = ttlMs
+    ///
+    /// - Parameters:
+    ///   - timeToLive: See ``timeToLive``.
+    ///   - scope: See ``scope``.
+    public init(timeToLive: Duration, scope: CacheScope) {
+        self.timeToLive = timeToLive
         self.scope = scope
     }
 
     /// Immediately stale and private to the client.
-    public static let uncached = CacheHint(ttlMs: 0, scope: .private)
+    public static let uncached = CacheHint(timeToLive: .zero, scope: .private)
 
     // The keys of `Server.Configuration`'s saved form: they do not change
     // when a property is renamed.
     private enum CodingKeys: String, CodingKey {
-        case ttlMs, scope
+        case timeToLive = "ttlMs"
+        case scope
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let ms = try container.decode(Int.self, forKey: .timeToLive)
+        timeToLive = Duration(wireMilliseconds: ms)
+        scope = try container.decode(CacheScope.self, forKey: .scope)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(timeToLive.wholeMilliseconds, forKey: .timeToLive)
+        try container.encode(scope, forKey: .scope)
     }
 }

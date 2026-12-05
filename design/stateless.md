@@ -27,14 +27,14 @@ discovery.
 ### `server/discover`
 
 ```swift
-public enum ServerDiscover: Method {
+public enum DiscoverServer: Method {
     public static let name = "server/discover"
     public struct Result: Hashable, Codable, Sendable, CacheableResult {
         public let supportedVersions: [String]
         public let capabilities: Server.Capabilities
         public let instructions: String?
-        public var _meta: Metadata?          // serverInfo
-        public var ttlMs: Int?
+        public var meta: Metadata?           // serverInfo
+        public var timeToLive: Duration?
         public var cacheScope: CacheScope?
     }
 }
@@ -51,10 +51,10 @@ Client side (`Client.discoverOrInitialize`):
 1. Send `server/discover` with the stateless `_meta` envelope at the preferred version.
 2. Success: use the requested version if `supportedVersions` lists it. Otherwise `.automatic`
    uses the first listed version in `Version.stateless`, or falls back to `initialize` when there
-   is none; `.stateless(v)` throws -32022.
+   is none; `.stateless(version: v)` throws -32022.
 3. -32022: `.automatic` retries once with the first version in `data.supported` that is in
    `Version.stateless`, even when that version equals the requested one, then falls back to
-   `initialize` when `data.supported` is empty or lists a handshake revision. `.stateless(v)`
+   `initialize` when `data.supported` is empty or lists a handshake revision. `.stateless(version: v)`
    throws the error.
 4. With `.automatic`, any other JSON-RPC error from the server, an HTTP 400/404/405 refusal
    without a JSON-RPC error for the request (`HTTPStatusError.isSessionlessRefusal`), or no
@@ -77,7 +77,7 @@ level stamped into `_meta`, and `notifyRootsChanged()` does nothing.
 |---|---|---|
 | 1. `classify(_meta, served:)` | no version, or a handshake version | other version: -32602 for invalid `_meta`, -32022 if not served |
 | 2. Method gate | `server/discover`, `subscriptions/listen` → -32601 | `initialize`, `ping`, `logging/setLevel`, `resources/subscribe`, `resources/unsubscribe` → -32601 |
-| 3. Lifecycle | `strict`: requests other than `initialize`/`ping` need `initialize` (-32600) | none; `strict` does not apply |
+| 3. Lifecycle | `isStrict`: requests other than `initialize`/`ping` need `initialize` (-32600) | none; `isStrict` does not apply |
 | 4. Capability gate | none | `tools/*`, `prompts/*`, `resources/*`, `completion/complete` need the capability → -32601 |
 | 5. Handler lookup | -32601 `Unknown method` | same |
 | 6. `HandlerContext` | fields from `initialize` | fields from `_meta`; `isStateless = true` |
@@ -87,7 +87,7 @@ level stamped into `_meta`, and `notifyRootsChanged()` does nothing.
 
 Per-request behavior inside a stateless handler:
 
-- `Server.log` sends a notification only when the request set `logLevel` and the message is at or
+- `context.log` sends a notification only when the request set `logLevel` and the message is at or
   above it. `LogLevel` is `Comparable`.
 - Server-to-client requests (`requestSampling`, `requestElicitation`, `listRoots`) throw -32600:
   the profile has `allowsServerRequests == false`. Handlers return input-required results instead
@@ -105,7 +105,7 @@ POST handling, in order:
 1. Empty body or invalid JSON: 400 -32700. Valid JSON that is not a single JSON-RPC message
    (an array, a scalar, an object with no `method`, `result` or `error`): 400 -32600.
 2. Validation pipeline. Defaults: `OriginValidator.localhost()`,
-   `AcceptHeaderValidator(mode: .jsonOnly)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`
+   `AcceptHeaderValidator(mode: .requiresJSON)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`
    (accepts `Version.stateless + Version.handshake`; unknown → 400 -32022).
 3. `Mcp-Method` and `Mcp-Name` against the body, for requests and notifications at a version
    with `usesStandardHeaders`: 400 -32020. The body is parsed once and re-serialized; the checks
@@ -140,7 +140,7 @@ Responses:
 
 Why rewrite ids: without sessions, two clients may send the same id at the same time. The
 `Server` keys pending tasks and cancellation by id, so the transport makes them unique. The
-`HandlerContext.id` is therefore the internal id, and `httpRequest(for:)` is keyed by it.
+`HandlerContext.requestID` is therefore the internal id, and `httpRequest(for:)` is keyed by it.
 
 ### Result annotation
 
@@ -148,21 +148,21 @@ Why rewrite ids: without sessions, two clients may send the same id at the same 
 
 - `resultType`: set to `"complete"` when absent. Input-required results already carry
   `"input_required"`.
-- `_meta["io.modelcontextprotocol/serverInfo"]`: set from `Server.Info` when absent.
+- `_meta["io.modelcontextprotocol/serverInfo"]`: set from `Implementation` when absent.
 - Cache hints, only for `tools/list`, `prompts/list`, `resources/list`,
   `resources/templates/list`, `resources/read` and `server/discover`, and only when `resultType`
-  is `"complete"`: `ttlMs = max(0, hint.ttlMs)` and `cacheScope = hint.scope`, each when absent.
+  is `"complete"`: `ttlMs = hint.timeToLive.wholeMilliseconds` and `cacheScope = hint.scope`, each when absent.
 - The hint is `Server.Configuration.cacheHints[method] ?? defaultCacheHint`. The default is
-  `CacheHint.uncached` (`ttlMs: 0`, `.private`).
+  `CacheHint.uncached` (`timeToLive: .zero`, `.private`).
 
-A handler that sets `ttlMs` or `cacheScope` on its result wins. For handshake requests nothing is
+A handler that sets `timeToLive` or `cacheScope` on its result wins. For handshake requests nothing is
 added, and `nil` hints are omitted from the encoding.
 
 ```swift
 let server = Server(
-    name: "catalog", version: "1.0.0",
+    info: .init(name: "catalog", version: "1.0.0"),
     capabilities: .init(tools: .init(listChanged: true)),
-    configuration: .init(cacheHints: ["tools/list": CacheHint(ttlMs: 60_000, scope: .public)]))
+    configuration: .init(cacheHints: ["tools/list": CacheHint(timeToLive: .seconds(60), scope: .public)]))
 ```
 
 ## Alternatives considered

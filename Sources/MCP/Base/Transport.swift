@@ -9,12 +9,14 @@ import struct Foundation.Data
 ///
 /// ## Contract
 ///
-/// - ``connect()`` throws when the transport is already connected, and after
-///   ``disconnect()``: a transport serves one connection. Create a new one to connect again.
+/// - ``connect()`` throws ``MCPError/alreadyConnected`` when the transport is already connected,
+///   and ``MCPError/connectionClosed`` after ``disconnect()``: a transport serves one connection.
+///   Create a new one to connect again.
 /// - ``disconnect()`` can be called any number of times, also before ``connect()``. It
 ///   finishes the stream that ``receive()`` returns.
-/// - ``send(_:options:)`` throws ``MCPError/connectionClosed`` after ``disconnect()``, and
-///   once the transport knows the peer can no longer read.
+/// - ``send(_:options:)`` throws ``MCPError/notConnected`` before ``connect()``, and
+///   ``MCPError/connectionClosed`` after ``disconnect()`` or once the transport knows the peer
+///   can no longer read.
 /// - ``receive()`` returns the same stream on every call. Iterate it from one task only: two
 ///   concurrent iterators of an `AsyncThrowingStream` trap. ``Client`` and ``Server`` iterate
 ///   it themselves, so a wrapper that taps the stream iterates the wrapped transport's stream
@@ -46,8 +48,9 @@ public protocol Transport: Actor {
 
     /// Opens the connection.
     ///
-    /// - Throws: An error when the connection cannot be opened, when the transport is
-    ///   already connected, or after ``disconnect()``.
+    /// - Throws: ``MCPError/alreadyConnected`` when the transport is already connected,
+    ///   ``MCPError/connectionClosed`` after ``disconnect()``, or another error when the
+    ///   connection cannot be opened.
     func connect() async throws
 
     /// Closes the connection and finishes the stream that ``receive()`` returns.
@@ -62,8 +65,9 @@ public protocol Transport: Actor {
     ///   - data: The encoded message, without framing.
     ///   - options: What the transport needs besides the bytes: the request the message
     ///     belongs to, and HTTP headers.
-    /// - Throws: ``MCPError/connectionClosed`` after ``disconnect()``, or once the transport
-    ///   knows the peer can no longer read; otherwise the error that stopped the send.
+    /// - Throws: ``MCPError/notConnected`` before ``connect()``, ``MCPError/connectionClosed``
+    ///   after ``disconnect()`` or once the transport knows the peer can no longer read, or
+    ///   another error that stopped the send.
     func send(_ data: Data, options: TransportSendOptions) async throws
 
     /// Returns the stream of messages from the peer.
@@ -72,6 +76,8 @@ public protocol Transport: Actor {
     /// iterators of an `AsyncThrowingStream` trap. Each element is one JSON-RPC message or
     /// batch. The stream finishes when the peer sends nothing more: at ``disconnect()``, and,
     /// normally or with an error, when the peer closes its side or the connection fails.
+    ///
+    /// - Returns: The stream of raw JSON-RPC message payloads received from the peer.
     func receive() async -> AsyncThrowingStream<Data, Swift.Error>
 
     /// Tells the transport the protocol version of the connection.
@@ -111,7 +117,7 @@ public protocol Transport: Actor {
 
     /// Tells the transport which protocol versions its server serves, newest first.
     ///
-    /// ``Server`` calls it in ``Server/start(transport:initializeHook:statelessRequestHook:)``,
+    /// ``Server`` calls it in ``Server/start(transport:)``,
     /// before ``connect()``. The default implementation does nothing.
     ///
     /// - Parameter versions: The server's `Server.Configuration.protocolVersions`.
@@ -126,7 +132,7 @@ public protocol Transport: Actor {
 
     /// Returns the HTTP request that carried request `id`, while that request is in flight.
     ///
-    /// ``Server`` puts it in ``Server/HandlerContext/httpContext`` for the request's
+    /// ``Server`` puts it in ``Server/HandlerContext/httpRequest`` for the request's
     /// handler. The default implementation returns `nil`.
     ///
     /// - Parameter id: The JSON-RPC ID of a request the transport received.
@@ -145,16 +151,27 @@ extension Transport {
     }
 
     /// Does nothing.
+    ///
+    /// - Parameter version: The negotiated protocol version, ignored by this default implementation.
     public func didNegotiate(protocolVersion version: String) async {}
 
     /// Does nothing and returns `false`.
+    ///
+    /// - Parameter id: The JSON-RPC ID of the request, ignored by this default implementation.
+    /// - Returns: Always `false`.
     @discardableResult
     public func abandonRequest(_ id: ID) async -> Bool { false }
 
     /// Returns `nil`.
+    ///
+    /// - Parameter id: The JSON-RPC ID of the request, ignored by this default implementation.
+    /// - Returns: Always `nil`.
     public func authorizationEnd(of id: ID) async -> ContinuousClock.Instant? { nil }
 
     /// Does nothing.
+    ///
+    /// - Parameter versions: The server's supported protocol versions, ignored by this default
+    ///   implementation.
     public func prepare(servingProtocolVersions versions: [String]) async {}
 
     /// Whether messages share no connection or session; `false` unless a transport says
@@ -162,6 +179,9 @@ extension Transport {
     public nonisolated var isSessionless: Bool { false }
 
     /// Returns `nil`.
+    ///
+    /// - Parameter id: The JSON-RPC ID of the request, ignored by this default implementation.
+    /// - Returns: Always `nil`.
     public func httpRequest(for id: ID) async -> HTTPRequest? { nil }
 }
 

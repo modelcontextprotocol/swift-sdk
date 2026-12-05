@@ -18,22 +18,22 @@ struct ProtocolSnippetTests {
 
     @Test func handlerContextReportsTheEra() async throws {
         let server = await makeLifecycleServer()
-        let client = Client(name: "example-client", version: "1.0.0")
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let client = Client(info: .init(name: "example-client", version: "1.0.0"))
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         try await client.connect(transport: clientTransport)
         let content = try await client.callTool(name: "whoami").content
-        #expect(content == [.text(text: "example-client at 2026-07-28, stateless: true")])
+        #expect(content == [.text("example-client at 2026-07-28, stateless: true")])
         await client.disconnect()
         await server.stop()
     }
 
     @Test(arguments: [Client.ProtocolMode.handshake, .automatic])
-    func initializeHookRefusesClient(mode: Client.ProtocolMode) async throws {
-        let server = Server(name: "example", version: "1.0.0")
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
-        try await startWithInitializeHook(server, transport: serverTransport)
-        let client = Client(name: "blocked", version: "1.0.0", configuration: .init(protocolMode: mode))
+    func admissionCheckRefusesClient(mode: Client.ProtocolMode) async throws {
+        let server = makeAdmittingServer()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = Client(info: .init(name: "blocked", version: "1.0.0"), configuration: .init(protocolMode: mode))
         await #expect(throws: MCPError.self) { try await client.connect(transport: clientTransport) }
         await client.disconnect()
         await server.stop()
@@ -54,8 +54,9 @@ struct ProtocolSnippetTests {
     }
 
     @Test func requestHeaderParameters() throws {
-        #expect(try callToolHeaders() == ["Mcp-Param-Region": "eu-west"])
-        #expect(MCPRequestHeaders.encode("Zürich") == "=?base64?WsO8cmljaA==?=")
+        let parameters = try toolHeaderParameters()
+        #expect(parameters == [Tool.HeaderParameter(nameSuffix: "Region", path: ["region"], type: .string)])
+        #expect(parameters.first?.headerName == "Mcp-Param-Region")
     }
 
     @Test func endpointRoutesStatelessRequests() async throws {
@@ -82,15 +83,15 @@ struct ProtocolSnippetTests {
         let endpoint = MCPEndpoint()
         let initialize = Initialize.request(
             .init(
-                protocolVersion: Version.v2025_11_25, capabilities: .init(),
-                clientInfo: .init(name: "curl", version: "1")))
+                capabilities: .init(), clientInfo: .init(name: "curl", version: "1"),
+                protocolVersion: Version.v2025_11_25))
         let request = HTTPRequest(
             method: "POST",
             headers: ["Content-Type": "application/json", "Accept": "application/json, text/event-stream"],
             body: try JSONEncoder().encode(initialize), path: "/mcp")
         let response = await endpoint.handle(request)
         #expect(response.headers[HTTPHeaderName.sessionID] != nil)
-        guard case .stream(let stream, _) = response else {
+        guard case .stream(let stream) = response.body else {
             Issue.record("expected an SSE stream, got \(response.statusCode)")
             return
         }
@@ -113,8 +114,8 @@ struct ProtocolSnippetTests {
             Task { for await data in toClient { await clientTransport.deliver(data) } },
         ]
         defer { bridges.forEach { $0.cancel() } }
-        let server = Server(name: "example", version: "1.0.0")
-        let client = Client(name: "example-client", version: "1.0.0")
+        let server = Server(info: .init(name: "example", version: "1.0.0"))
+        let client = Client(info: .init(name: "example-client", version: "1.0.0"))
         try await server.start(transport: serverTransport)
         let result = try await client.connect(transport: clientTransport)
         #expect(result.serverInfo?.name == "example")
@@ -145,11 +146,11 @@ struct ProtocolSnippetTests {
     }
 
     @Test func resourceNotFoundIsMinus32602() async throws {
-        let server = Server(name: "example", version: "1.0.0", capabilities: .init(resources: .init()))
+        let server = Server(info: .init(name: "example", version: "1.0.0"), capabilities: .init(resources: .init()))
         await registerResourceNotFound(on: server)
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(name: "example-client", version: "1.0.0")
+        let client = Client(info: .init(name: "example-client", version: "1.0.0"))
         try await client.connect(transport: clientTransport)
         #expect(await classifyError(client) == -32602)
         await client.disconnect()
@@ -163,7 +164,7 @@ struct ProtocolSnippetTests {
             headers: ["Content-Type": "application/json", "Accept": "application/json, text/event-stream"],
             body: Data("{}".utf8), path: "/mcp")
         let context = HTTPValidationContext(
-            httpMethod: "POST", sessionID: nil, isInitializationRequest: true)
+            method: "POST", sessionID: nil, isInitializeRequest: true)
         let challenge = try #require(await pipeline.validate(post, context: context))
         #expect(challenge.statusCode == 401)
         #expect(challenge.headers[HTTPHeaderName.wwwAuthenticate]?.contains("resource_metadata=") == true)
@@ -177,7 +178,7 @@ struct ProtocolSnippetTests {
 
         let get = HTTPRequest(method: "GET", path: "/.well-known/oauth-protected-resource")
         let getContext = HTTPValidationContext(
-            httpMethod: "GET", sessionID: nil, isInitializationRequest: false)
+            method: "GET", sessionID: nil, isInitializeRequest: false)
         #expect(await pipeline.validate(get, context: getContext)?.statusCode == 200)
     }
 
@@ -201,10 +202,10 @@ struct ProtocolSnippetTests {
         let enterprise = enterpriseConfiguration { "id-token" }
         #expect(enterprise.grantType == .jwtBearer)
         #expect(enterprise.assertionProvider != nil)
-        #expect(enterprise.endpointOverrides.authorizationServerURL == URL(string: "https://auth.example.com")!)
+        #expect(enterprise.endpointOverrides.authorizationServer == URL(string: "https://auth.example.com")!)
         let workload = workloadConfiguration { "workload-jwt" }
         #expect(workload.grantType == .jwtBearer)
-        #expect(workload.authentication == .none(clientID: ""))
+        #expect(workload.authentication == .dynamicRegistration)
     }
 
     @Test func dpopConfigurationSignsProofs() throws {

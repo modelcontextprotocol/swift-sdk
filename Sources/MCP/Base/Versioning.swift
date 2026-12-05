@@ -4,7 +4,7 @@ import Foundation
 /// following the format YYYY-MM-DD, to indicate
 /// the last date backwards incompatible changes were made.
 ///
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25
 public enum Version {
     /// Protocol revision 2024-11-05.
     public static let v2024_11_05 = "2024-11-05"
@@ -34,9 +34,10 @@ public enum Version {
     /// revision the SDK implements is `stateless[0]`.
     public static let latestHandshake: String = v2025_11_25
 
-    /// The newest handshake revision.
-    @available(*, deprecated, renamed: "latestHandshake", message: "The newest revision is Version.stateless[0]")
-    public static var latest: String { latestHandshake }
+    /// Renamed to ``latestHandshake``. The newest revision the SDK implements
+    /// is `stateless[0]`.
+    @available(*, unavailable, renamed: "latestHandshake", message: "The newest revision is Version.stateless[0]")
+    public static var latest: String { fatalError() }
 
     /// Negotiates the protocol version of an `initialize` request.
     ///
@@ -55,6 +56,9 @@ public enum Version {
     /// Versions are compared as `YYYY-MM-DD` strings, so an unknown future
     /// version gets the profile of the newest known revision before it. A
     /// string that is not a `YYYY-MM-DD` date gets the profile of ``latestHandshake``.
+    ///
+    /// - Parameter version: The protocol revision string, such as `"2026-07-28"`.
+    /// - Returns: The ``ProtocolProfile`` describing the feature flags for `version`.
     public static func profile(for version: String) -> ProtocolProfile {
         ProtocolProfile(version: version)
     }

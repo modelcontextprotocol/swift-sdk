@@ -7,7 +7,7 @@ import Foundation
 /// Internal protocol for fetching OAuth discovery metadata.
 protocol OAuthDiscoveryFetching: Sendable {
     var metadataDiscovery: any OAuthMetadataDiscovering { get }
-    func fetchProtectedResourceMetadata(candidates: [URL], fallbackIssuer: URL?, session: URLSession) async throws -> OAuthProtectedResourceMetadata
+    func fetchProtectedResourceMetadata(candidates: [URL], fallbackIssuer: URL?, session: URLSession) async throws -> DiscoveredProtectedResourceMetadata
     func fetchAuthorizationServerMetadata(candidates: [URL], trustedIssuer: URL?, reportRefused: Bool, allowingLoopback: Bool, session: URLSession) async throws -> (server: URL, metadata: OAuthAuthorizationServerMetadata)
 }
 
@@ -31,7 +31,7 @@ extension OAuthDiscoveryFetching {
 
 /// Metadata could not be fetched: a candidate failed with a network error,
 /// a status other than 404 or 410, or a body that is not metadata. Unlike
-/// ``OAuthAuthorizationError/metadataDiscoveryFailed`` it says nothing about
+/// ``OAuthAuthorizationError/protectedResourceMetadataDiscoveryFailed`` it says nothing about
 /// whether the server publishes metadata, so the SDK does not fall back to
 /// default endpoints.
 struct OAuthMetadataUnavailable: LocalizedError, Sendable {
@@ -53,7 +53,7 @@ extension OAuthMetadataFetch {
     /// Redirects are followed only to `https` hosts that are not private
     /// addresses.
     static func fetch(
-        _ url: URL, session: URLSession, validator: OAuthURLValidator, decode: (Data) throws -> Metadata?
+        _ url: URL, session: URLSession, validator: OAuthURLPolicy, decode: (Data) throws -> Metadata?
     ) async throws -> OAuthMetadataFetch {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
@@ -92,11 +92,11 @@ extension OAuthMetadataFetch {
 /// Cache management is the caller's responsibility.
 struct OAuthDiscoveryClient: Sendable {
     let metadataDiscovery: any OAuthMetadataDiscovering
-    let urlValidator: OAuthURLValidator
+    let urlValidator: OAuthURLPolicy
 
     init(
         metadataDiscovery: any OAuthMetadataDiscovering,
-        urlValidator: OAuthURLValidator
+        urlValidator: OAuthURLPolicy
     ) {
         self.metadataDiscovery = metadataDiscovery
         self.urlValidator = urlValidator
@@ -111,20 +111,20 @@ struct OAuthDiscoveryClient: Sendable {
     ///
     /// - Throws: `CancellationError` when cancelled; ``OAuthMetadataUnavailable``
     ///   when a candidate failed otherwise and none succeeded;
-    ///   ``OAuthAuthorizationError/metadataDiscoveryFailed`` when every
+    ///   ``OAuthAuthorizationError/protectedResourceMetadataDiscoveryFailed`` when every
     ///   candidate is absent and there is no fallback.
     func fetchProtectedResourceMetadata(
         candidates: [URL],
         fallbackIssuer: URL?,
         session: URLSession
-    ) async throws -> OAuthProtectedResourceMetadata {
+    ) async throws -> DiscoveredProtectedResourceMetadata {
         let decoder = JSONDecoder()
         var unavailable: OAuthMetadataUnavailable?
         for url in candidates {
-            let fetch = try await OAuthMetadataFetch<OAuthProtectedResourceMetadata>.fetch(
+            let fetch = try await OAuthMetadataFetch<DiscoveredProtectedResourceMetadata>.fetch(
                 url, session: session, validator: urlValidator
             ) {
-                let metadata = try decoder.decode(OAuthProtectedResourceMetadata.self, from: $0)
+                let metadata = try decoder.decode(DiscoveredProtectedResourceMetadata.self, from: $0)
                 return metadata.authorizationServers.isEmpty ? nil : metadata
             }
             switch fetch {
@@ -135,14 +135,14 @@ struct OAuthDiscoveryClient: Sendable {
         }
         if let unavailable { throw unavailable }
         if let fallbackIssuer {
-            return OAuthProtectedResourceMetadata(
+            return DiscoveredProtectedResourceMetadata(
                 resource: nil,
                 authorizationServers: [fallbackIssuer],
                 scopesSupported: nil,
                 isFallback: true
             )
         }
-        throw OAuthAuthorizationError.metadataDiscoveryFailed
+        throw OAuthAuthorizationError.protectedResourceMetadataDiscoveryFailed
     }
 
     /// Fetches Authorization Server Metadata from the first candidate that serves it.
@@ -154,15 +154,15 @@ struct OAuthDiscoveryClient: Sendable {
     /// candidate on a loopback host is refused unless `allowingLoopback`.
     ///
     /// - Throws: `CancellationError` when cancelled;
-    ///   ``OAuthAuthorizationError/authorizationServerIssuerMismatch(expected:actual:)``
+    ///   ``OAuthAuthorizationError/authorizationServerIssuerMismatch``
     ///   when the only metadata found names another issuer;
     ///   ``OAuthMetadataUnavailable`` when a candidate failed with an error
     ///   and none succeeded;
     ///   ``OAuthAuthorizationError/authorizationServerMetadataDiscoveryFailed``
     ///   when every candidate answered 404 or 410; the error that refused
     ///   the first candidate, such as
-    ///   ``OAuthAuthorizationError/insecureAuthorizationServerEndpoint(context:url:)``
-    ///   or ``OAuthAuthorizationError/privateIPAddressBlocked(context:url:)``,
+    ///   ``OAuthAuthorizationError/insecureAuthorizationServerEndpoint``
+    ///   or ``OAuthAuthorizationError/privateIPAddressBlocked``,
     ///   when every candidate was refused before a request and
     ///   `reportRefused` is set. Without it, such candidates end in
     ///   `authorizationServerMetadataDiscoveryFailed`, for a caller that
@@ -215,7 +215,7 @@ struct OAuthDiscoveryClient: Sendable {
         }
 
         if let mismatch {
-            throw OAuthAuthorizationError.authorizationServerIssuerMismatch(
+            throw OAuthAuthorizationError.makeAuthorizationServerIssuerMismatch(
                 expected: mismatch.expected, actual: mismatch.actual)
         }
         if let unavailable { throw unavailable }

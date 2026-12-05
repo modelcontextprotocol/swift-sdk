@@ -92,6 +92,9 @@ import Foundation
             /// `required` and nullable, and that the model omitted, is filled
             /// in as `null` before approval and execution.
             ///
+            /// - Parameter arguments: The generated arguments object matching
+            ///   ``parameters``.
+            /// - Returns: The tool result formatted as text for the model.
             /// - Throws: ``MCPError/invalidParams(_:)`` when `arguments` is not
             ///   an object; any error thrown by the `approval` callback or
             ///   ``Client/callTool(name:arguments:meta:)``.
@@ -128,8 +131,8 @@ import Foundation
                         } else {
                             others.append("[resource: \(resource.uri)]")
                         }
-                    case .resourceLink(let uri, _, _, _, _, _):
-                        others.append("[resource: \(uri)]")
+                    case .resourceLink(let resource):
+                        others.append("[resource: \(resource.uri)]")
                     case .unknown(let type, _):
                         others.append("[\(type)]")
                     }
@@ -144,14 +147,15 @@ import Foundation
                 var parts = texts
                 if !others.isEmpty { parts.append(others.joined(separator: "\n")) }
                 let body = parts.joined(separator: "\n\n")
-                if result.isError == true {
+                if result.isError {
                     return body.isEmpty ? "Error: Tool call failed." : "Error: \(body)"
                 }
                 return body
             }
         }
 
-        /// The server's tools, for a FoundationModels `LanguageModelSession`.
+        /// Returns the server's tools, wrapped for a FoundationModels
+        /// `LanguageModelSession`.
         ///
         /// Lists every page of the server's tools (`tools/list`, stopping on a
         /// repeated or empty cursor or after `maxListingPages` pages) and wraps
@@ -170,8 +174,11 @@ import Foundation
         ///
         /// - Parameter approval: Optional callback run before each tool call is
         ///   sent to the server.
-        /// - Throws: When the server has no tools capability, or listing its
-        ///   tools fails.
+        /// - Returns: The model-visible server tools whose input schemas can be
+        ///   converted, in listing order.
+        /// - Throws: ``MCPError`` when the server has no tools capability or
+        ///   listing its tools fails, or any transport error from
+        ///   ``listTools(cursor:)``.
         public func languageModelTools(
             approval: LanguageModelTool.Approval? = nil
         ) async throws -> [LanguageModelTool] {

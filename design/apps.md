@@ -21,11 +21,11 @@ implement the bridge.
 |---|---|
 | `ExtensionID.ui` | `io.modelcontextprotocol/ui` |
 | `UIExtensionSettings` | the client's `extensions[ui]`: `mimeTypes` (required by the specification) |
-| `UIResourceMeta` | `_meta.ui` of a view: `csp`, `permissions`, `domain`, `prefersBorder` |
-| `UIResourceMeta.CSP` | `connectDomains`, `resourceDomains`, `frameDomains`, `baseUriDomains` |
-| `UIResourceMeta.Permissions` | `camera`, `microphone`, `geolocation`, `clipboardWrite`: presence flags, `{}` on the wire |
-| `ToolUIMeta` | `_meta.ui` of a tool: `resourceUri`, `visibility` |
-| `ToolUIMeta.Visibility` | open struct: `.model`, `.app` |
+| `UIResourceMetadata` | `_meta.ui` of a view: `csp`, `permissions`, `domain`, `prefersBorder` |
+| `UIResourceMetadata.CSP` | `connectDomains`, `resourceDomains`, `frameDomains`, `baseURIDomains` |
+| `UIResourceMetadata.Permissions` | `camera`, `microphone`, `geolocation`, `clipboardWrite`: presence flags, `{}` on the wire |
+| `UIToolMetadata` | `_meta.ui` of a tool: `resourceURI`, `visibility` |
+| `UIToolMetadata.Visibility` | open struct: `.model`, `.app` |
 
 The accessors `Tool.ui`, `Resource.ui` and `Resource.Content.ui` read and write `_meta.ui`. The
 raw `_meta` stays the source of truth: the setters write the known fields and keep the other
@@ -41,10 +41,10 @@ or only unknown values, makes both `false`.
 
 ## Server
 
-`Server.withAppResources(_:listInResources:)` (`Server/Apps.swift`) serves `UIResource`s:
+`Server.serveAppResources(_:listsInResources:)` (`Server/Apps.swift`) serves `UIResource`s:
 validated `ui://` URIs (in lowercase, as the extension writes them: a view is found by its exact
 URI), HTML as text or bytes, and one
-`UIResourceMeta`, which goes on both the listing entry and the content item. The specification
+`UIResourceMetadata`, which goes on both the listing entry and the content item. The specification
 recommends the content item; the listing entry lets a host review the metadata before it reads
 the view. The MIME type is always `text/html;profile=mcp-app`: the specification reserves other
 types for later extensions.
@@ -53,7 +53,7 @@ Views share the built-in resource path with skills (`Server/BuiltInResources.swi
 sources (views, then skills) answer `resources/read` before the application's handler, and join
 the first `resources/list` page. Later pages continue the application's listing, then each
 source in order. One cursor (`mcp-resources:` and base64 JSON) holds every position; it replaces
-the skills-only cursor. A merged page has the shortest `ttlMs` of the pages it joins, and
+the skills-only cursor. A merged page has the shortest `timeToLive` (`ttlMs`) of the pages it joins, and
 `cacheScope: private` when any of them is private, so no entry is cached longer or more widely
 than its own page allows. A `ui://` URI that no view has goes to the application's handler, which
 can serve views that change.
@@ -89,7 +89,7 @@ recommend listing the same tools for every client, with text `content` for hosts
 
 ## Content Security Policy
 
-`UIResourceMeta.CSP.restrictiveDefault` is the policy that the specification requires without
+`UIResourceMetadata.CSP.restrictiveDefault` is the policy that the specification requires without
 `csp`:
 
 ```
@@ -97,7 +97,7 @@ default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-
 img-src 'self' data:; media-src 'self' data:; object-src 'none'; connect-src 'none'
 ```
 
-`CSP.policy()` is the construction of the specification's Security section, with the declared
+`CSP.contentSecurityPolicy` is the construction of the specification's Security section, with the declared
 origins after the fixed sources: `connect-src 'self'`, `font-src 'self'`, `frame-src 'none'` and
 `base-uri 'self'` when the lists are empty. The two texts differ for an empty `connectDomains`
 (`'none'` without `csp`, `'self'` with it); the SDK follows each text. The reference host

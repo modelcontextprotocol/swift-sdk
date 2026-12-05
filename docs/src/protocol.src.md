@@ -25,17 +25,17 @@ With `.handshake`, or after an `.automatic` fallback, the client sends `initiali
 
 %include Examples/Snippets/Protocol/Lifecycle.swift lifecycle-handshake
 
-After `connect` returns, `client.negotiatedProtocolVersion`, `client.serverInfo` and `client.serverCapabilities` are set. On the server, the client's info and capabilities are kept for the connection and passed to every handler.
+After `connect` returns, `client.connectionInfo` holds the server's `protocolVersion`, `serverInfo`, `capabilities`, `instructions` and `isStateless`. On the server, the client's info and capabilities are kept for the connection and passed to every handler.
 
-`start(transport:initializeHook:statelessRequestHook:)` takes an optional `initializeHook` that runs before the server answers `initialize`. Throw from it to refuse the client:
+`Server.init` takes an optional `admissionCheck` (`Server.AdmissionCheck`) that runs before requests not covered by an initialized session. Throw from it to refuse the request:
 
 %include Examples/Snippets/Protocol/Lifecycle.swift lifecycle-initialize-hook
 
-The hook runs only for `initialize`. Stateless requests do not reach it; pass a `statelessRequestHook` too, which runs before each of them with the client info and capabilities from its `_meta`, or check `Server.currentHandlerContext?.clientInfo` in handlers. With an initialize hook and no stateless hook, stateless requests are refused with -32022, so clients fall back to `initialize`.
+The check runs in the dispatcher before the handler (including when you replace the built-in `initialize` handler): for `initialize` at handshake revisions (with `clientInfo` and `clientCapabilities` read from its parameters), for every 2026-07-28 request (with the values from its `_meta`), behind `StatelessHTTPServerTransport` for every handshake request other than `initialize` (with `nil` client info and capabilities), and for any handshake request received before a session is initialized (such as `ping` or requests on a non-strict server, with `nil` client info and capabilities). An `MCPError` goes back as is; any other error goes back as -32600.
 
-With `Server.Configuration.strict` set (`.strict`), the server rejects requests other than `initialize` and `ping` that arrive before `initialize`, with -32600 "Server is not initialized", and ignores notifications other than `notifications/initialized`. The default is lenient. A second `initialize` on one connection fails with -32600 "Server is already initialized". Behind a `StatelessHTTPServerTransport`, which has no connection or session, every `initialize` is answered, the server keeps no client state, and `strict` does not apply to handshake requests. No session ties a later request to the `initialize` that passed the hook, so there the `statelessRequestHook` runs before every other handshake request, with no client info and empty capabilities; with an initialize hook and no stateless hook, those requests are refused with -32600.
+With `Server.Configuration.isStrict` set (`.strict`), the server rejects requests other than `initialize` and `ping` that arrive before `initialize`, with -32600 "Server is not initialized", and ignores notifications other than `notifications/initialized`. The default is lenient. A second `initialize` on one connection fails with -32600 "Server is already initialized". Behind a `StatelessHTTPServerTransport`, which has no connection or session, every `initialize` is answered, the server keeps no client state, and `isStrict` does not apply to handshake requests. No session ties a later request to an earlier `initialize`, so there the `admissionCheck` runs before every handshake request, with `nil` client info and capabilities for requests other than `initialize`.
 
-A server never answers a notification. A message that is not valid JSON gets a parse error (-32700) with `"id": null`. Valid JSON that is not a JSON-RPC message gets -32600. One with a string `method` carries its `id` when that is a string or an integer, on every transport. Any other one carries `"id": null` over HTTP; on the stream transports it carries its `id` when that is a string or an integer and it is not a response. A response that cannot be read fails the request of the server it names. On the stream transports and in a batch it gets -32600 with `"id": null`. Over HTTP it gets 400 with -32600 and `"id": null` when its `jsonrpc` is not `"2.0"`, and 202 when only its content cannot be read, such as an error without its `code`. An empty batch gets -32600 with `"id": null`. An error response with `"id": null`, a client's answer to a request it could not read, is accepted, and answers no request unless one has the id `""`. In a batch, each invalid item gets its own -32600, and a response answers the server's request it names and gets no reply. A request whose id is already in progress, from an earlier message or an earlier item of the same batch, gets -32600 and runs no handler; the request that has the id is not affected. An id is free again once its response is sent; a listen stream the server closes keeps its id until the `notifications/cancelled` that follows its result.
+A server never answers a notification. A message that is not valid JSON gets a parse error (-32700) with `"id": null`. Valid JSON that is not a JSON-RPC message gets -32600. One with a string `method` carries its `id` when that is a string or an integer, on every transport. Any other one carries `"id": null` over HTTP; on the stream transports it carries its `id` when that is a string or an integer and it is not a response. A response that cannot be read fails the request of the server it names. On the stream transports and in a batch it gets -32600 with `"id": null`. Over HTTP it gets 400 with -32600 and `"id": null` when its `jsonrpc` is not `"2.0"`, and 202 when only its content cannot be read, such as an error without its `code`. An empty batch gets -32600 with `"id": null`. An error response with `"id": null`, a client's answer to a request it could not read, is accepted and answers no request. In a batch, each invalid item gets its own -32600, and a response answers the server's request it names and gets no reply. A request whose id is already in progress, from an earlier message or an earlier item of the same batch, gets -32600 and runs no handler; the request that has the id is not affected. An id is free again once its response is sent; a listen stream the server closes keeps its id until the `notifications/cancelled` that follows its result.
 
 ### Discovery and protocol modes
 
@@ -47,7 +47,7 @@ At 2026-07-28 there is no handshake. A client may send `server/discover` to lear
 |---|---|
 | `.automatic` (default) | `server/discover` at `Version.stateless[0]`. On -32022 it retries once with the first version in `data.supported` that is in `Version.stateless`. Falls back to `initialize` (see below). |
 | `.handshake` | `initialize` with `Version.latestHandshake`. |
-| `.stateless(v)` | `server/discover` at `v`. No retry and no fallback: when the server does not serve `v`, the -32022 error is thrown. |
+| `.stateless(version: v)` | `server/discover` at `v`. No retry and no fallback: when the server does not serve `v`, the -32022 error is thrown. |
 
 `.automatic` falls back to `initialize` when:
 
@@ -61,9 +61,9 @@ Other transport errors are thrown in every mode: authorization failures, 408, 42
 
 %include Examples/Snippets/Protocol/Lifecycle.swift lifecycle-automatic
 
-`connect` returns a `Client.ConnectionInfo` in both eras: `protocolVersion`, `capabilities`, `serverInfo`, `instructions` and `isStateless`. After discovery it is built from the `server/discover` result, so code that reads `result.capabilities` works unchanged; `serverInfo` is `nil` when the server sends no `io.modelcontextprotocol/serverInfo`. `client.isStateless` is `true` when the negotiated version uses per-request `_meta`.
+`connect` returns a `Client.ConnectionInfo` in both eras: `protocolVersion`, `capabilities`, `serverInfo`, `instructions` and `isStateless`, and stores it on `client.connectionInfo`. After discovery it is built from the `server/discover` result, so code that reads `result.capabilities` works unchanged; `serverInfo` is `nil` when the server sends no `io.modelcontextprotocol/serverInfo`. `isStateless` is `true` when the negotiated version uses per-request `_meta`.
 
-To end a connection, disconnect the client and stop the server. `disconnect()` first closes the client's open listen streams, fails pending requests with -32603 "Client disconnected", and disconnects the transport. `stop()` closes the server's listen streams and fails its pending requests to the client.
+To end a connection, disconnect the client and stop the server. `disconnect()` first closes the client's open listen streams, fails pending requests with `MCPError.connectionClosed`, and disconnects the transport. `stop()` closes the server's listen streams and fails its pending requests to the client with `MCPError.connectionClosed`.
 
 %include Examples/Snippets/Protocol/Lifecycle.swift lifecycle-shutdown
 
@@ -75,12 +75,12 @@ At 2026-07-28 every request carries its context in `params._meta`. The keys are 
 |---|---|---|---|---|
 | `protocolVersion` | `io.modelcontextprotocol/protocolVersion` | `protocolVersion: String?` | client, every request | yes |
 | `clientCapabilities` | `io.modelcontextprotocol/clientCapabilities` | `clientCapabilities: Client.Capabilities?` | client, every request | yes |
-| `clientInfo` | `io.modelcontextprotocol/clientInfo` | `clientInfo: Client.Info?` | client, every request | no |
+| `clientInfo` | `io.modelcontextprotocol/clientInfo` | `clientInfo: Implementation?` | client, every request | no |
 | `logLevel` | `io.modelcontextprotocol/logLevel` | `logLevel: LogLevel?` | client, when `Configuration.logLevel` is set | no |
-| `serverInfo` | `io.modelcontextprotocol/serverInfo` | `serverInfo: Server.Info?` | server, every stateless result | no |
+| `serverInfo` | `io.modelcontextprotocol/serverInfo` | `serverInfo: Implementation?` | server, every stateless result | no |
 | `subscriptionID` | `io.modelcontextprotocol/subscriptionId` | `subscriptionID: ID?` | server, on listen streams | yes, on those messages |
 
-The client adds the envelope itself when `isStateless` is `true`. Keys that a request already has in `_meta`, such as a `progressToken`, are kept; on a conflict the caller's value wins. To build a request by hand, set the keys on `Metadata` and pass it as `_meta:` to any `Method.request(...)` factory. `Request._meta` is merged into `params._meta` when encoded.
+The client adds the envelope itself when `connectionInfo?.isStateless` is `true`. Keys that a request already has in `_meta`, such as a `progressToken`, are kept; on a conflict the caller's value wins. To build a request by hand, set the keys on `Metadata` and pass it as `meta:` to any `Method.request(...)` factory. `Request.meta` is merged into `params._meta` when encoded.
 
 %include Examples/Snippets/Protocol/Lifecycle.swift lifecycle-meta-keys
 
@@ -100,17 +100,20 @@ The request encodes as:
 }
 ```
 
-Handlers do not parse `_meta`. They read `Server.currentHandlerContext`, a task-local `HandlerContext`:
+Handlers do not parse `_meta`. Every request handler receives a `Server.HandlerContext` as its second parameter:
 
 | Property | Stateless request | Handshake request |
 |---|---|---|
+| `requestID` | the JSON-RPC ID of the request | same |
+| `method` | the method of the request, such as `tools/call` | same |
+| `meta` | the request's `_meta`, if any | same |
 | `protocolVersion` | from `_meta` | negotiated by `initialize` |
 | `clientCapabilities` | from `_meta` | sent in `initialize` |
 | `clientInfo` | from `_meta`, if sent | sent in `initialize` |
 | `logLevel` | from `_meta`; `nil` means no log notifications | `nil` (the level is set with `logging/setLevel`) |
 | `isStateless` | `true` | `false` |
 | `profile` | `Version.profile(for:)` of the version | same |
-| `httpContext` | the originating `HTTPRequest` on HTTP server transports | same |
+| `httpRequest` | the originating `HTTPRequest` on HTTP server transports | same |
 
 %include Examples/Snippets/Protocol/Lifecycle.swift lifecycle-handler-context
 
@@ -159,7 +162,7 @@ A transport moves JSON-RPC messages between a client and a server. In the SDK a 
 | `InMemoryTransport` | both | both | Same process; tests and embedding. |
 | `NetworkTransport` | both | both | Network.framework `NWConnection`; Apple platforms only. A peer on the local network needs Local Network access (`NSLocalNetworkUsageDescription`); on watchOS, use `HTTPClientTransport`. |
 
-The HTTP server transports do not open sockets. They take a framework-neutral `HTTPRequest` and return an `HTTPResponse`; an adapter for your HTTP framework converts between the two. [`Examples/http-server/main.swift`](../Examples/http-server/main.swift) is a complete adapter for SwiftNIO that serves both eras.
+The HTTP server transports (`StatefulHTTPServerTransport` and `StatelessHTTPServerTransport`, both conforming to `HTTPServerTransport`) do not open sockets. They take a framework-neutral `HTTPRequest` and return an `HTTPResponse` (`statusCode`, `headers`, and a `body` of `.empty`, `.data`, or `.stream`); an adapter for your HTTP framework converts between the two. [`Examples/http-server/main.swift`](../Examples/http-server/main.swift) is a complete adapter for SwiftNIO that serves both eras.
 
 Build the request with `HTTPRequest(method:headerFields:body:path:)`, passing the header field lines as received (with SwiftNIO, `Array(head.headers)`). The transports then see how many times each header was sent: at 2026-07-28, a repeated `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` or `Mcp-Param-*` header is refused with -32020, even when the copies are equal (a repeated handshake `MCP-Protocol-Version` gets -32022). `HTTPRequest(method:headers:body:path:)` takes a dictionary instead; join repeated lines into one value with `", "` (RFC 9110 §5.3). The transports then catch only repeated `MCP-Protocol-Version` and `Mcp-Method` headers, whose values never contain a comma.
 
@@ -169,13 +172,13 @@ A server started by its client reads requests from stdin and writes responses to
 
 %include Examples/Snippets/Protocol/Transports.swift transport-stdio-server
 
-`waitUntilCompleted()` returns when the message loop ends, which happens when stdin closes, and throws `MCPError.transportError` with the error when a read from stdin fails.
+`waitUntilFinished()` returns when the message loop ends, which happens when stdin closes, and throws `MCPError.transportError` with the error when a read from stdin fails.
 
 The SDK has no process-launching transport. A client starts the server itself and passes the pipe file descriptors to `StdioTransport(input:output:logger:)`:
 
 %include Examples/Snippets/Protocol/Transports.swift transport-stdio-client
 
-`send` fails with `MCPError.connectionClosed` after `disconnect()`, and with `MCPError.transportError` (ENOTCONN) before `connect()`. The transport never changes the descriptors' flags, and works with blocking and non-blocking descriptors alike. On a pipe, a socket or a terminal it waits until the descriptor is ready before each read and write; the wait blocks no thread, and an idle transport never wakes up. A regular file or a device such as `/dev/null` is read and written directly. The read or write itself runs on the transport's actor, so on a blocking descriptor that another process reads or writes too, or on a terminal that reports room for less than `PIPE_BUF` bytes, one call can block and hold up the transport until it returns. `disconnect()` ends a read or a send that is waiting, waits for the read loop and the sends in progress, and leaves the descriptors open. The end of the input finishes the receive stream normally; a read that fails, for example with `EIO`, finishes it by throwing `MCPError.transportError` with the error, and the client fails its pending requests with that error instead of `MCPError.connectionClosed`. Sends still work after either, until `disconnect()`. The protocol era is independent of stdio: with `.automatic` the client sends `server/discover` over the pipe like any other request.
+`send` fails with `MCPError.connectionClosed` after `disconnect()`, and with `MCPError.notConnected` before `connect()`. The transport never changes the descriptors' flags, and works with blocking and non-blocking descriptors alike. On a pipe, a socket or a terminal it waits until the descriptor is ready before each read and write; the wait blocks no thread, and an idle transport never wakes up. A regular file or a device such as `/dev/null` is read and written directly. The read or write itself runs on the transport's actor, so on a blocking descriptor that another process reads or writes too, or on a terminal that reports room for less than `PIPE_BUF` bytes, one call can block and hold up the transport until it returns. `disconnect()` ends a read or a send that is waiting, waits for the read loop and the sends in progress, and leaves the descriptors open. The end of the input finishes the receive stream normally; a read that fails, for example with `EIO`, finishes it by throwing `MCPError.transportError` with the error, and the client fails its pending requests with that error instead of `MCPError.connectionClosed`. Sends still work after either, until `disconnect()`. The protocol era is independent of stdio: with `.automatic` the client sends `server/discover` over the pipe like any other request.
 
 ### HTTP client
 
@@ -190,12 +193,12 @@ What the transport sends depends on the era of each message:
 | `MCP-Protocol-Version` | negotiated version, after `initialize` | from the message's `_meta` |
 | `Mcp-Session-Id` | the ID the server returned on `initialize` | never; `didNegotiate(protocolVersion:)` drops it |
 | `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*` | not sent | sent (see [request headers](#request-headers-sep-2243)) |
-| GET stream | opened when `streaming` is `true` | closed and never opened |
+| GET stream | opened when `opensStandaloneStream` is `true` | closed and never opened |
 | `Last-Event-ID` resumption | on the GET stream and on POST response streams | not used: a response stream that ends early fails its request |
 
 The client switches the transport when the connection opens: `Client` calls the transport's `didNegotiate(protocolVersion:)` after `initialize` and after `server/discover`. At 2026-07-28 the transport then drops the session ID and the GET stream.
 
-On handshake connections with `streaming: true`, the transport waits up to `sseInitializationTimeout` (10 s) for a session ID, then opens the GET stream for server-initiated messages. When the stream ends it reconnects after the server's SSE `retry:` interval (3000 ms by default) and sends `Last-Event-ID` with the last event ID it saw. A 405 on GET stops the stream, and so does a 404 on a GET that carried the session ID: the stream is not reopened, and the session ID is kept. The next request carries it, receives the server's 404, drops the session and reports `isSessionExpired`. A line, or the data of one event, over 16 MiB ends the stream, and the next GET opens a fresh stream without `Last-Event-ID`, since a replay would repeat the event; that event is lost.
+On handshake connections with `opensStandaloneStream: true`, the transport waits up to `sessionIDWaitTimeout` (10 s) for a session ID, then opens the GET stream for server-initiated messages. When the stream ends it reconnects after the server's SSE `retry:` interval (3000 ms by default) and sends `Last-Event-ID` with the last event ID it saw. A 405 on GET stops the stream, and so does a 404 on a GET that carried the session ID: the stream is not reopened, and the session ID is kept. The next request carries it, receives the server's 404, drops the session and reports `isSessionExpired`. A line, or the data of one event, over 16 MiB ends the stream, and the next GET opens a fresh stream without `Last-Event-ID`, since a replay would repeat the event; that event is lost.
 
 `disconnect()` ends the connection at once: it stops the GET stream, cancels the POSTs in flight and finishes the message stream. A transport dropped without `disconnect()` is still released, and then stops its GET stream and invalidates its URL sessions; a `send` still running keeps the transport alive until it finishes or its task is cancelled. A `Client` connected through it keeps it alive until `Client.disconnect()` or until the connection closes (see [Disconnecting](client.md#disconnecting)).
 
@@ -229,7 +232,7 @@ To add headers to every request (an API key, a user agent), pass `requestModifie
 
 Requests whose `MCP-Protocol-Version` is a stateless revision get 400 with -32022 and `data.supported` set to the handshake revisions, so a client in `.automatic` mode falls back to `initialize`.
 
-The default validators, `StatefulHTTPServerTransport.defaultValidators`, are `OriginValidator.localhost()`, `AcceptHeaderValidator(mode: .sseRequired)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`, `SessionValidator()`. Pass `validators:` to replace them, for example to add authentication or allow other hosts. The transport runs them in order, and the first that returns a response ends the request. A validator may suspend (`validate` is `async`), but the built-in ones other than `BearerTokenValidator` run without suspending, so with them each request is handled without other requests in between. While a validator suspends, the transport handles other requests: it validates a request again when its session is created, or dropped by a refused `initialize`, meanwhile, and answers a request whose session ended meanwhile as one on a terminated session. A `notifications/cancelled` whose validators finish before those of the request it cancels is ignored. `sessionIDGenerator:` replaces the UUID generator; IDs must be visible ASCII (0x21-0x7E) or the transport answers 500. `retryInterval:` sets the SSE `retry:` field of the priming event; priming events are sent at 2025-03-26 through 2025-11-25.
+The default validators, `StatefulHTTPServerTransport.defaultValidators`, are `OriginValidator.localhost()`, `AcceptHeaderValidator(mode: .requiresEventStream)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`, `SessionValidator()`. Pass `validators:` to replace them, for example to add authentication or allow other hosts. The transport runs them in order, and the first that returns a response ends the request. A validator may suspend (`validate` is `async`), but the built-in ones other than `BearerTokenValidator` run without suspending, so with them each request is handled without other requests in between. While a validator suspends, the transport handles other requests: it validates a request again when its session is created, or dropped by a refused `initialize`, meanwhile, and answers a request whose session ended meanwhile as one on a terminated session. A `notifications/cancelled` whose validators finish before those of the request it cancels is ignored. `sessionIDGenerator:` replaces the UUID generator; IDs must be visible ASCII (0x21-0x7E) or the transport answers 500. `retryInterval:` sets the SSE `retry:` field of the priming event; priming events are sent at 2025-03-26 through 2025-11-25.
 
 Your HTTP layer keeps one transport and one `Server` per session and routes by `Mcp-Session-Id`. The snippet leaves out what a deployed router needs: create a session only for a POST `initialize`, cap the number of sessions, and close idle ones, as [`Examples/http-server/main.swift`](../Examples/http-server/main.swift) does:
 
@@ -263,7 +266,7 @@ Validation errors:
 - At 2026-07-28 JSON-RPC errors get an HTTP status: 404 for -32601; 400 for -32600, -32602, -32020, -32021 and -32022; 200 otherwise.
 - After `disconnect()` every request gets 404, also one whose validators were still running; a request in flight at that moment gets 503.
 
-The default validators, `StatelessHTTPServerTransport.defaultValidators`, are `OriginValidator.localhost()`, `AcceptHeaderValidator(mode: .jsonOnly)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`; pass `validators:` to replace them. The transport accepts the versions in `Version.stateless + Version.handshake`; the `Server` then applies its own `protocolVersions`.
+The default validators, `StatelessHTTPServerTransport.defaultValidators`, are `OriginValidator.localhost()`, `AcceptHeaderValidator(mode: .requiresJSON)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`; pass `validators:` to replace them. The transport accepts the versions in `Version.stateless + Version.handshake`; the `Server` then applies its own `protocolVersions`.
 
 A 2026-07-28 request over HTTP needs these headers and `_meta` keys:
 
@@ -288,7 +291,7 @@ Route on `HTTPRequest.statelessProtocolVersion`. It returns the `MCP-Protocol-Ve
 
 The first stateless request starts the shared server, and requests that arrive meanwhile wait for the same start. If it fails, they get 500 and the next request tries again.
 
-[`Examples/http-server/main.swift`](../Examples/http-server/main.swift) is this router with a SwiftNIO adapter and one tool. Run it with `swift run HTTPServerExample --port 3000`; the comment at the top of the file has `curl` commands for an `initialize` request and a 2026-07-28 `server/discover` request. It also has the limits a deployed router needs: a session is created only for a POST `initialize` (400 otherwise), at most 100 sessions exist, counting handshakes still in progress (503 beyond), bodies are capped at 4 MiB (413), the validators check Host and Origin for its port, and a session is closed after 10 minutes without requests only when no response or SSE stream is open. It has no authentication, so it listens on 127.0.0.1. A refused `initialize` (an initialize hook threw) is also an SSE response with an `Mcp-Session-Id`, sent before the router can see the outcome, so the router stores it: the transport refuses later requests with that ID (400), and the slot is freed when the reaper closes the session 10 minutes after its stream ended. The SSE adapter writes each event only after the previous write completed, so a slow client slows its stream down instead of filling the server's buffers.
+[`Examples/http-server/main.swift`](../Examples/http-server/main.swift) is this router with a SwiftNIO adapter and one tool. Run it with `swift run HTTPServerExample --port 3000`; the comment at the top of the file has `curl` commands for an `initialize` request and a 2026-07-28 `server/discover` request. It also has the limits a deployed router needs: a session is created only for a POST `initialize` (400 otherwise), at most 100 sessions exist, counting handshakes still in progress (503 beyond), bodies are capped at 4 MiB (413), the validators check Host and Origin for its port, and a session is closed after 10 minutes without requests only when no response or SSE stream is open. It has no authentication, so it listens on 127.0.0.1. A refused `initialize` (an admission check threw) is also an SSE response with an `Mcp-Session-Id`, sent before the router can see the outcome, so the router stores it: the transport refuses later requests with that ID (400), and the slot is freed when the reaper closes the session 10 minutes after its stream ended. The SSE adapter writes each event only after the previous write completed, so a slow client slows its stream down instead of filling the server's buffers.
 
 A client in `.automatic` mode then works against this endpoint in both directions: its `server/discover` reaches the stateless transport; an older client's `initialize` (no stateless header) reaches the session router. Unknown future versions also go to the stateless transport, which answers with -32022 and the versions it serves.
 
@@ -302,9 +305,9 @@ At 2026-07-28 the HTTP transports mirror parts of the body in headers so that pr
 | `Mcp-Name` | `params.name` (`tools/call`, `prompts/get`) or `params.uri` (`resources/read`) | those methods |
 | `Mcp-Param-<Name>` | a `tools/call` argument whose input schema property has `"x-mcp-header": "<Name>"` | `tools/call` |
 
-The client adds `Mcp-Method` and `Mcp-Name` in `HTTPClientTransport` when `Version.profile(for:).usesStandardHeaders` is `true`. It adds `Mcp-Param-*` from the schemas it saw in `tools/list` results, and passes them to the transport in `send(_:options:)`'s `options.headers` (see [custom transports](#custom-transports)); call `listTools()` before `callTool` to get them. Values that are empty, contain characters outside printable ASCII, have a leading or trailing space, or look like an encoded value are sent as `=?base64?<base64 of UTF-8>?=`. Annotated properties must be `string`, `integer` or `boolean`, reached only through `properties`, with header names made of token characters and unique without regard to case. At 2026-07-28 a tool with an invalid annotation is dropped from `tools/list` results, by the server before it sends them and by the client when it receives them, with a logged warning.
+`Client` computes `Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*` (from the schemas it saw in `tools/list` results; call `listTools()` before `callTool` to get them) when `Version.profile(for:).usesStandardHeaders` is `true`, and passes them to the transport in `send(_:options:)`'s `options.headers` (see [custom transports](#custom-transports)). `HTTPClientTransport` sends `options.headers` as-is. Values that are empty, contain characters outside printable ASCII, have a leading or trailing space, or look like an encoded value are sent as `=?base64?<base64 of UTF-8>?=`. Annotated properties must be `string`, `integer` or `boolean`, reached only through `properties`, with header names made of token characters and unique without regard to case. At 2026-07-28 a tool with an invalid annotation is dropped from `tools/list` results, by the server before it sends them and by the client when it receives them, with a logged warning.
 
-`MCPRequestHeaders` exposes the codec for custom transports and gateways:
+`HTTPHeaderName` defines the header names (`HTTPHeaderName.mcpMethod`, `HTTPHeaderName.mcpName`, `HTTPHeaderName.mcpParameterPrefix`), and `Tool.headerParameters()` parses a tool's `x-mcp-header` annotations into `Tool.HeaderParameter` values (throwing `Tool.HeaderParameter.InvalidAnnotation` if invalid):
 
 %include Examples/Snippets/Protocol/Transports.swift transport-request-headers
 
@@ -312,7 +315,7 @@ On the server, `StatelessHTTPServerTransport` checks `Mcp-Method` and `Mcp-Name`
 
 ### In-memory
 
-`InMemoryTransport.createConnectedPair()` returns two paired transports. Messages go directly from one actor to the other. Use it for tests (see [testing.md](testing.md)) and for embedding a server in an app.
+`InMemoryTransport.makePair()` returns two paired transports. Messages go directly from one actor to the other. Use it for tests (see [testing.md](testing.md)) and for embedding a server in an app.
 
 %include Examples/Snippets/Protocol/Transports.swift transport-in-memory
 
@@ -320,9 +323,9 @@ On the server, `StatelessHTTPServerTransport` checks `Mcp-Method` and `Mcp-Name`
 
 A transport is an actor with a `nonisolated` `logger`, `connect()`, `disconnect()`, `send(_:options:)` and `receive()`. Each `Data` value is one complete JSON-RPC message or batch, without framing. `Client` and `Server` rely on this contract:
 
-- `connect()` throws when the transport is already connected, and after `disconnect()`: a transport serves one connection.
+- `connect()` throws `MCPError.alreadyConnected` when the transport is already connected, and `MCPError.connectionClosed` after `disconnect()`: a transport serves one connection.
 - `disconnect()` can be called any number of times, also before `connect()`, and finishes the stream `receive()` returns.
-- `send(_:options:)` throws `MCPError.connectionClosed` after `disconnect()`, and once the transport knows the peer can no longer read.
+- `send(_:options:)` throws `MCPError.notConnected` before `connect()`, and `MCPError.connectionClosed` after `disconnect()` or once the transport knows the peer can no longer read.
 - `receive()` returns the same stream on every call. Iterate it from one task only: two concurrent iterators of an `AsyncThrowingStream` trap. The client and server iterate it themselves; a wrapper that taps it iterates the wrapped transport's stream and returns its own.
 - The end of the stream, normally or with an error, means the peer sends nothing more: the client stops reading and disconnects, and the server stops reading. A transport may still send, as `StdioTransport` does after the end of its input.
 
@@ -331,7 +334,7 @@ A transport is an actor with a `nonisolated` `logger`, `connect()`, `disconnect(
 `send(_:options:)` gets what the transport needs besides the bytes, in `TransportSendOptions`:
 
 - `relatedRequestID`: the server passes the id of the request whose handler produced a notification or a server-to-client request. A transport with a stream per request, as the HTTP server transports have, delivers the message on that request's stream.
-- `headers`: at 2026-07-28 the client passes the `Mcp-Param-*` headers of a `tools/call` (see [request headers](#request-headers-sep-2243)). A Streamable HTTP transport sends them on the request's POST, as `HTTPClientTransport` does. A server that serves 2026-07-28 answers a call without its headers with -32020.
+- `headers`: at 2026-07-28 the client passes the SEP-2243 request headers (`Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*`, see [request headers](#request-headers-sep-2243)). A Streamable HTTP transport sends them on the request's POST, as `HTTPClientTransport` does. A server that serves 2026-07-28 answers a request without its headers with -32020.
 
 A transport that is not HTTP ignores both. `send(_:)`, without options, is a convenience that calls `send(_:options:)`.
 
@@ -344,7 +347,7 @@ The client and server also call hooks on every transport. Each has a default imp
 | `authorizationEnd(of:)` | client, while `server/discover` waits | not counting a sign-in against `discoveryTimeout` |
 | `prepare(servingProtocolVersions:)` | server, in `start(transport:)` before `connect()` | the versions -32022 lists |
 | `isSessionless` | server | serving each handshake request on its own, without `initialize` |
-| `httpRequest(for:)` | server, before each handler | `HandlerContext.httpContext` |
+| `httpRequest(for:)` | server, before each handler | `HandlerContext.httpRequest` |
 
 A transport that wraps another one, to log or count messages, adopts `TransportWrapper`: it forwards every requirement and hook to `wrapped`, so the wrapped transport keeps its behavior. Implement only what the wrapper changes, with the exact signature from `Transport`: a method whose signature only nearly matches a requirement compiles and is never called. [Troubleshooting](troubleshooting.md#recording-the-messages) has an example.
 
@@ -353,8 +356,8 @@ A transport that wraps another one, to log or count messages, adopts `TransportW
 - `Client`, `Server` and every transport are actors. Their methods are safe to call from any task.
 - The server reads messages in one loop. Each request runs in its own task, so a slow handler does not block others. Notifications are handled in order, in the loop.
 - Handlers are `@Sendable` closures and run outside the server's isolation; they call back into the server with `await`.
-- `Server.currentHandlerContext` is a `@TaskLocal`. It is set for the handler task and child tasks; it is `nil` in detached tasks and outside handlers.
-- A notification sent with `await server.notify(_:)` from a handler is handed to the transport before `notify` returns. Over HTTP it goes to the stream of the request being handled.
+- Each request handler receives its `Server.HandlerContext` as a parameter. Pass it explicitly to helpers or into `Task.detached`; its data properties stay readable after the handler returns, while its operations throw `MCPError.requestFinished` once the handler returns (or `CancellationError` after cancellation).
+- A notification sent with `await context.notify(_:)` from a handler is handed to the transport before `notify` returns. Over HTTP it goes to the stream of the request being handled.
 - MCP gives no ordering between messages on different HTTP streams.
 
 %include Examples/Snippets/Protocol/Transports.swift transport-task-local
@@ -383,7 +386,7 @@ The server answers on the request's stream:
 
 1. `notifications/subscriptions/acknowledged` first, with the honored subset of the filter. The server honors a list-change kind only when it declares `listChanged` for that feature, resource URIs only when it declares `resources.subscribe`, and `taskIds` (the tasks extension) only for the caller's own tasks of a server with [tasks](server.md#tasks). Kinds it does not honor are omitted. A filter with `taskIds` from a client that did not declare the tasks extension is refused with -32021.
 2. Every matching notification, each with `_meta["io.modelcontextprotocol/subscriptionId"]` set to the listen request's JSON-RPC id.
-3. A `SubscriptionsListen.Result` (with the same `subscriptionId` in `_meta`) when the server ends the stream gracefully, with `closeSubscriptions()` or `stop()`. On stdio and other message-stream transports a `notifications/cancelled` for the listen request follows it; over HTTP the end of the response is the teardown. `stop()` waits until both are sent before it disconnects the transport. A stream the client cancelled gets neither.
+3. An `OpenSubscriptionStream.Result` (with the same `subscriptionId` in `_meta`) when the server ends the stream gracefully, with `closeSubscriptions()` or `stop()`. On stdio and other message-stream transports a `notifications/cancelled` for the listen request follows it; over HTTP the end of the response is the teardown. `stop()` waits until both are sent before it disconnects the transport. A stream the client cancelled gets neither.
 
 The server keeps the newest 256 events per stream when the client reads slowly. The events are refetch triggers, so dropping older ones loses no state.
 
@@ -393,17 +396,17 @@ On the server there is nothing to register: every `Server` has a built-in listen
 
 %include Examples/Snippets/Protocol/Streams.swift listen-notify
 
-`notify` publishes list-changed and resource-updated notifications to every matching listen stream, of every caller; `notify(_:to:)` reaches only the streams whose caller's `HandlerContext` the closure accepts. It also sends them on the connection, but only after an `initialize` handshake; at 2026-07-28 they go only to listen streams. Behind `StatelessHTTPServerTransport`, a handler of a handshake request sends them on its request's stream; `notify(_:to:)` does so only when the closure accepts that request's context. Over `StatelessHTTPServerTransport` the transport rewrites the internal request id in `subscriptionId` back to the client's id.
+`notify` publishes list-changed and resource-updated notifications to every matching listen stream, of every caller; `notify(_:where:)` reaches only the streams whose caller's `HandlerContext` the closure accepts. It also sends them on the connection, but only after an `initialize` handshake; at 2026-07-28 they go only to listen streams. From inside a handler, `context.notify(_:)` sends on that request's stream (including handshake requests behind `StatelessHTTPServerTransport`) and also publishes list-changed and resource-updated notifications to matching listen streams. Over `StatelessHTTPServerTransport` the transport rewrites the internal request id in `subscriptionId` back to the client's id.
 
-By default any caller may listen to any list change and resource URI. To restrict streams per caller, set an authorizer: it runs before the acknowledgement with the requested filter and the caller's `HandlerContext` (including `httpContext`), and returns the filter to serve or throws an `MCPError` to refuse the stream:
+By default any caller may listen to any list change and resource URI. To restrict streams per caller, set an authorizer: it runs before the acknowledgement with the requested filter and the caller's `HandlerContext` (including `httpRequest`), and returns the filter to serve or throws an `MCPError` to refuse the stream:
 
 %include Examples/Snippets/Protocol/Streams.swift listen-authorizer
 
-`Server.Configuration.maxSubscriptionStreams` (1000) caps the open streams and `maxResourceSubscriptions` (256) the URIs, and the task ids, of one stream; duplicates are dropped before the acknowledgement.
+`Server.Configuration.maximumSubscriptionStreams` (1000) caps the open streams and `maximumResourceSubscriptions` (256) the URIs, and the task ids, of one stream; duplicates are dropped before the acknowledgement.
 
 ### Listening from the client
 
-`Client.listen(_:)` sends the request, waits for the acknowledgement and returns a `Subscription`. Notifications on the stream go to the handlers registered with `onNotification`; register them first.
+`Client.listen(for:)` sends the request, waits for the acknowledgement and returns a `Subscription`. Notifications on the stream go to the handlers registered with `addNotificationHandler(for:_:)`; register them first.
 
 %include Examples/Snippets/Protocol/Streams.swift listen-client
 
@@ -412,7 +415,7 @@ By default any caller may listen to any list change and resource URI. To restric
 - `id`: the listen request id, equal to the `subscriptionId` on its messages.
 - `notifications`: the honored filter.
 - `cancel()`: closes the stream.
-- `finished()`: returns when the server ends the stream gracefully; throws when it fails or is cancelled.
+- `waitUntilFinished()`: returns when the server ends the stream gracefully; throws when it fails or is cancelled.
 
 %include Examples/Snippets/Protocol/Streams.swift listen-cancel
 
@@ -434,8 +437,8 @@ Errors:
 | -32601 from the server | A handshake-era request for `subscriptions/listen`. |
 | -32600 from `subscribeToResource` | The server did not honor the URI (no `resources.subscribe`). |
 | -32603 "ended before it was acknowledged" | The server answered the listen request without an acknowledgement. |
-| -32600 "Too many open subscriptions/listen streams" | The server has `maxSubscriptionStreams` streams open. |
-| -32602 from the server | The filter names more than `maxResourceSubscriptions` URIs, or a URI longer than 4096 bytes. |
+| -32600 "Too many open subscriptions/listen streams" | The server has `maximumSubscriptionStreams` streams open. |
+| -32602 from the server | The filter names more than `maximumResourceSubscriptions` URIs, or a URI longer than 4096 bytes. |
 | HTTP 406 | A listen POST whose `Accept` lacks `text/event-stream`. |
 
 ## Authorization
@@ -450,21 +453,21 @@ Pass an `HTTPClientAuthorizer` to `HTTPClientTransport(endpoint:authorizer:)`. T
 
 What happens on a request:
 
-1. Before every request, and before each GET of an SSE stream, the transport requires the MCP endpoint to be `https`, or `http` on a loopback host, and fails the request with `insecureOAuthEndpoint` otherwise; it runs this check itself, whatever the authorizer is. Then it calls the authorizer's `prepare(for:session:)`, whose error fails the request too. `OAuthAuthorizer` refreshes a token that expires within `proactiveRefreshWindowSeconds` (60 s). A token issued for less than the window is refreshed halfway through the time it is sent (until 30 s before it expires), so it is not refreshed on every request. Each token is tried once; a failed refresh is ignored, and the next 401 recovers.
+1. Before every request, and before each GET of an SSE stream, the transport requires the MCP endpoint to be `https`, or `http` on a loopback host, and fails the request with `insecureEndpoint` otherwise; it runs this check itself, whatever the authorizer is. Then it calls the authorizer's `prepare(for:session:)`, whose error fails the request too. `OAuthAuthorizer` refreshes a token that expires within `proactiveRefreshWindow` (60 s). A token issued for less than the window is refreshed halfway through the time it is sent (until 30 s before it expires), so it is not refreshed on every request. Each token is tried once; a failed refresh is ignored, and the next 401 recovers.
 2. The transport builds the request, runs `requestModifier`, checks the final URL as in step 1 (a modifier that points a request at cleartext `http` gets no token, and the request fails unsent), then sets the headers of `authorizationHeaders(for:method:)` for the final URL and method: `Authorization: Bearer <token>`, or for a [DPoP](#dpop) token `Authorization: DPoP <token>` and a proof. `OAuthAuthorizer` attaches a token only to a URL its resource covers; once it has read the protected resource metadata, a URL outside the resource fails with `protectedResourceMismatch`. When neither `endpointOverrides.resource` nor the metadata names a resource, the resource is the MCP endpoint: a URL on its origin (for example one `requestModifier` gives another path) uses the endpoint's token, and a URL on another origin fails with `protectedResourceMismatch`.
-3. On 401 or 403 the transport calls `handleChallenge(_:session:)` with an `HTTPAuthorizationChallenge`: the status, the response headers, the endpoint, the JSON-RPC method and the `Authorization` header the request carried. The authorizer parses `WWW-Authenticate`, discovers metadata and gets a token, and the transport retries while the `HTTPChallengeResult` says so (`.retry`, `.retryWithDPoPNonce`; `.unhandled` fails the request). It sends one request at most `RetryPolicy.maxAuthorizationAttempts` (3) times. A 403 with `error="insufficient_scope"` requests the union of the current and the challenged scopes, up to `maxScopeUpgradeAttempts` (2) times per resource, method and scope set.
+3. On 401 or 403 the transport calls `handleChallenge(_:session:)` with an `HTTPAuthorizationChallenge`: the status, the response headers, the endpoint, the JSON-RPC method and the `Authorization` header the request carried; `bearerChallenge` and `dpopChallenge` give the parsed `WWW-Authenticate` challenges, for a custom authorizer. The authorizer parses `WWW-Authenticate`, discovers metadata and gets a token, and the transport retries while the `HTTPChallengeResult` says so (`.retry`, `.retryWithDPoPNonce`; `.unhandled` fails the request). It sends one request at most `RetryPolicy.maximumAuthorizationAttempts` (3) times. A 403 with `error="insufficient_scope"` requests the union of the current and the challenged scopes, up to `maximumScopeUpgradeAttempts` (2) times per resource, method and scope set.
 
 Discovery follows the MCP authorization spec: protected resource metadata (RFC 9728) from the challenge's `resource_metadata` or the well-known URLs, then authorization server metadata (RFC 8414, then OpenID Connect discovery). Tokens are bound to the resource with the RFC 8707 `resource` parameter. `EndpointOverrides` skips parts of discovery.
 
-`OAuthConfiguration.GrantType`:
+Build an `OAuthConfiguration` with a grant factory, then adjust optional properties on it (`endpointOverrides`, `retryPolicy`, `dpop`, `clientName`, `applicationType`, `proactiveRefreshWindow`, `allowsDiscoveredAuthorizationServer`):
 
-| Grant | Use | Notes |
+| Factory (`GrantType`) | Use | Notes |
 |---|---|---|
-| `.clientCredentials` (default) | Services without a user | Needs a confidential `authentication`. |
-| `.authorizationCode` | Apps with a user | PKCE with S256 is required; the flow fails with `pkceS256NotSupported` when the server advertises other methods only. The `authorizationDelegate` shows the URL and returns the redirect. |
-| `.jwtBearer` | Enterprise-managed authorization, workload identity | RFC 7523: presents the JWT that `assertionProvider` returns. No client registration. See [Enterprise-managed authorization](#enterprise-managed-authorization) and [Workload identity](#workload-identity). |
+| `.clientCredentials(authentication:)` (`.clientCredentials`) | Services without a user | Needs a confidential `authentication`. |
+| `.authorizationCode(authentication:redirectURI:delegate:)` (`.authorizationCode`) | Apps with a user | PKCE with S256 is required; the flow fails with `pkceS256NotSupported` when the server advertises other methods only. The `authorizationDelegate` shows the URL (with `redirectURI`) and returns the redirect. |
+| `.jwtBearer(assertionProvider:authentication:)` (`.jwtBearer`) | Enterprise-managed authorization, workload identity | RFC 7523: presents the JWT that `assertionProvider` returns. No client registration. See [Enterprise-managed authorization](#enterprise-managed-authorization) and [Workload identity](#workload-identity). |
 
-`TokenEndpointAuthentication`: `.clientSecretBasic`, `.clientSecretPost`, `.none(clientID:)` for public clients, and `.privateKeyJWT(clientID:assertionFactory:)`. `OAuthConfiguration.makePrivateKeyJWTAssertion` builds ES256 assertions.
+`TokenEndpointAuthentication`: `.clientSecretBasic(clientID:clientSecret:)`, `.clientSecretPost(clientID:clientSecret:)`, `.publicClient(clientID:)`, `.dynamicRegistration`, `.clientIDMetadataDocument(_:)` for public clients, and `.privateKeyJWT(clientID:privateKey:lifetime:)` (signed with an ES256 `OAuthSigningKey`, setting `aud` to the authorization server's issuer when known) or `.privateKeyJWT(clientID:assertionProvider:)` (taking a `ClientAssertionProvider` with a `ClientAssertionContext`).
 
 An interactive client:
 
@@ -472,12 +475,12 @@ An interactive client:
 
 %include Examples/Snippets/Protocol/Authorization.swift auth-authorization-code
 
-How the client identifies itself, with `.none(clientID:)`:
+How the client identifies itself:
 
-- **Client ID Metadata Document (CIMD).** When the client ID is an `https` URL with a path and the server metadata has `client_id_metadata_document_supported: true`, the URL is the client ID; no registration happens. If the server does not support CIMD and has no registration endpoint, the flow fails with `cimdNotSupported`. A URL client ID that is not `https` with a path fails with `invalidClientIDMetadataURL` when the server supports CIMD.
-- **Pre-registered public client.** A client ID that is not empty and not a URL was issued by the authorization server in advance; no registration happens.
-- **Dynamic client registration (RFC 7591).** Otherwise, with an empty client ID or a CIMD URL the server does not accept, when the server has a `registration_endpoint`, the authorizer registers with `client_name` (`clientName`, default `"mcp-swift-sdk"`), the redirect URI, the grant and response types, and `application_type` (SEP-837). `applicationType: nil` sends `web` for the authorization code grant with an `https` redirect URI on a non-loopback host, else `native`. The registered credentials replace `authentication` for this authorizer. A registration that fails with an error is tried again in the next flow. Without a `registration_endpoint`, an empty client ID fails with `registrationInformationRequired` before any token request, and the next flow checks the metadata again.
-- **Pre-registration.** Pass `.clientSecretBasic`, `.clientSecretPost` or `.privateKeyJWT`; no registration happens.
+- **Client ID Metadata Document (CIMD).** Pass `.clientIDMetadataDocument(_:)` with an `https` URL that has a path. When the server metadata has `client_id_metadata_document_supported: true`, the URL is the client ID; no registration happens. If the server does not support CIMD and has no registration endpoint, the flow fails with `clientIDMetadataDocumentNotSupported`. A URL that is not `https` with a path fails with `invalidClientIDMetadataURL` when the server supports CIMD.
+- **Pre-registered public client.** Pass `.publicClient(clientID:)` with a client ID issued by the authorization server in advance; no registration happens.
+- **Dynamic client registration (RFC 7591).** With `.dynamicRegistration`, or a `.clientIDMetadataDocument(_:)` URL the server does not accept, when the server has a `registration_endpoint`, the authorizer registers with `client_name` (`clientName`, default `"mcp-swift-sdk"`), the redirect URI, the grant and response types, and `application_type` (SEP-837). `applicationType: nil` sends `web` for the authorization code grant with an `https` redirect URI on a non-loopback host, else `native`. The registered credentials replace `authentication` for this authorizer. A registration that fails with an error is tried again in the next flow. Without a `registration_endpoint`, `.dynamicRegistration` fails with `registrationInformationRequired` before any token request, and the next flow checks the metadata again.
+- **Confidential pre-registration.** Pass `.clientSecretBasic`, `.clientSecretPost` or `.privateKeyJWT`; no registration happens.
 
 Tokens are kept in an `OAuthTokenStorage`, one per protected resource: the authorizer stores each token under the canonical URI it sent as the RFC 8707 `resource` (`endpointOverrides.resource`, else the `resource` of the protected resource metadata, else the MCP endpoint), so one storage can serve authorizers for several servers. The canonical URI has a lowercase scheme and host, and no user information, default port, query, dot segments or trailing slash: `https://MCP.example.com:443/mcp/` becomes `https://mcp.example.com/mcp`. This also holds for `endpointOverrides.resource`. For a server whose trailing slash is significant, pass `OAuthAuthorizer(configuration:metadataDiscovery:)` an `OAuthMetadataDiscovering` that wraps `DefaultOAuthMetadataDiscovery` and returns its `canonicalResourceURI(from:)` with the slash; matching ignores trailing slashes, so only the `resource` sent and the storage key change. The default `InMemoryOAuthTokenStorage` loses them when the process exits. Implement the protocol to persist them, in the Keychain rather than `UserDefaults` or a file, since a token carries its refresh token. Its methods are `async throws`: an error fails the request that needed the token, and `MCPError.transportError(_:)` carries it. The authorizer calls them from several tasks at once, and writes one token at a time:
 
@@ -489,14 +492,14 @@ Until the authorizer has read the protected resource metadata, the key is the MC
 
 Use one `OAuthAuthorizer` per MCP server, and the same one for every transport to that server: two authorizers for one server don't coordinate their sign-ins, even with one storage. Requests run concurrently: the authorizer handles one challenge or proactive refresh at a time, and a request whose 401, or 403 for the same scopes, arrives while another is handled retries with the token that one obtained, so concurrent challenges cause one refresh or sign-in. The authorizer compares a challenge with the token the challenged request carried, so a late 401 for a token another request already replaced retries with the new one instead of starting over. When the challenge being handled fails and leaves no usable token other than the one the waiting requests carried (the user cancelled the authorization, the grant was refused), the requests that waited for it fail with its error instead of each starting the flow again; a later request starts a new flow. A request cancelled while it waits stops waiting.
 
-`accessTokenProvider` lets the app supply a token it got elsewhere. The SDK calls it after discovery with an `AccessTokenProviderContext` (resource, endpoints, scopes); return `nil` to run the configured grant. The provider and the `authorizationDelegate` run while the authorizer handles a challenge, and the transport's other challenges wait for them: they must not send requests through the transport they authorize.
+`accessTokenProvider` lets the app supply an `OAuthAccessToken` it got elsewhere. The SDK calls it after discovery with an `AccessTokenProviderContext` (resource, endpoints, `challengedScopes`, `scopesSupported`, `requestedScopes`); return `nil` to run the configured grant. The provider and the `authorizationDelegate` run while the authorizer handles a challenge, and the transport's other challenges wait for them: they must not send requests through the transport they authorize.
 
 Issuer checks and authorization server changes:
 
-- Authorization server metadata is accepted only when its `issuer` equals the issuer the metadata URL was built from (RFC 8414 §3.3). The comparison is case-sensitive; a root issuer may differ by a trailing slash. A mismatch fails with `authorizationServerIssuerMismatch`. An issuer set in `endpointOverrides.authorizationServerURL` is trusted: its metadata is used whatever `issuer` it names, except with `.jwtBearer`, whose assertion is addressed to that issuer.
+- Authorization server metadata is accepted only when its `issuer` equals the issuer the metadata URL was built from (RFC 8414 §3.3). The comparison is case-sensitive; a root issuer may differ by a trailing slash. A mismatch fails with `authorizationServerIssuerMismatch`. An issuer set in `endpointOverrides.authorizationServer` is trusted: its metadata is used whatever `issuer` it names, except with `.jwtBearer`, whose assertion is addressed to that issuer.
 - The `iss` parameter of the authorization response must equal the metadata issuer exactly (RFC 9207). An `iss` given more than once or without a value is rejected too. A missing `iss` is rejected when the server advertises `authorization_response_iss_parameter_supported`. Errors: `authorizationResponseIssuerMismatch`, `authorizationResponseMissingIssuer`.
-- When a stored token is rejected, the authorizer refreshes it at the server that issued it. It reads the protected resource metadata again when the refresh fails, when the refreshed token is rejected too, or when the challenge names another metadata URL; a refreshed token is then refreshed again when the resource still names the same server. If the selected authorization server is no longer listed, it drops the stored token, selects a new server (SEP-2352) and drops credentials it registered at the old one; pre-registered credentials are kept. When `endpointOverrides.authorizationServerURL` configures the server, the resource cannot move away from it, and the token is kept. A read that fails falls back to the metadata read before; with none, the request fails and the token is kept. A network error or an unexpected status while reading the authorization server metadata also fails the request and keeps the token.
-- A refresh token is sent only to the server that issued it. A token without a recorded server is refreshed only at a configured `authorizationServerURL` or `tokenEndpoint`.
+- When a stored token is rejected, the authorizer refreshes it at the server that issued it. It reads the protected resource metadata again when the refresh fails, when the refreshed token is rejected too, or when the challenge names another metadata URL; a refreshed token is then refreshed again when the resource still names the same server. If the selected authorization server is no longer listed, it drops the stored token, selects a new server (SEP-2352) and drops credentials it registered at the old one; pre-registered credentials are kept. When `endpointOverrides.authorizationServer` configures the server, the resource cannot move away from it, and the token is kept. A read that fails falls back to the metadata read before; with none, the request fails and the token is kept. A network error or an unexpected status while reading the authorization server metadata also fails the request and keeps the token.
+- A refresh token is sent only to the server that issued it. A token without a recorded server is refreshed only at a configured `authorizationServer` or `tokenEndpoint`.
 - For 2025-03-26 servers that publish no metadata at all, the authorizer falls back to `/authorize`, `/token` and `/register` at the server origin, with S256. It does so only on first discovery, and only when every metadata URL answers 404 or 410; a network error, a cancelled request or another status fails the request instead.
 
 Errors reach the caller as `MCPError.transportError(_:)` with the `OAuthAuthorizationError` (or the error of the token storage, of the `requestModifier`, or of a custom authorizer; a `CancellationError` is thrown as is), or with an `HTTPStatusError` of 401 or 403 when retries run out.
@@ -509,27 +512,27 @@ In an enterprise that manages access to MCP servers (SEP-990), the user signs in
 2. The client exchanges it at the identity provider for an identity assertion (ID-JAG) with an RFC 8693 token exchange: `subject_token_type` `urn:ietf:params:oauth:token-type:id_token`, `requested_token_type` `urn:ietf:params:oauth:token-type:id-jag`, the MCP authorization server's issuer as `audience`, the MCP server as `resource`, and the requested scopes.
 3. The client presents the ID-JAG to the MCP authorization server with the jwt-bearer grant and its own credentials there.
 
-`OAuthConfiguration.enterpriseManaged(authentication:authorizationServer:identityProvider:idToken:retryPolicy:additionalTokenRequestParameters:allowsDiscoveredAuthorizationServer:)` configures all three:
+`OAuthConfiguration.enterpriseManaged(authentication:authorizationServer:identityProvider:idTokenProvider:retryPolicy:additionalTokenRequestParameters:allowsDiscoveredAuthorizationServer:)` configures all three:
 
 %include Examples/Snippets/Protocol/Authorization.swift auth-enterprise
 
 - `authorizationServer` pins the MCP authorization server, which receives the ID-JAG and the client credentials. Its metadata must name it as `issuer`, which becomes the ID-JAG's audience; otherwise the grant fails with `authorizationServerIssuerMismatch` before the token exchange. `nil` uses the server named in the protected resource metadata, so the MCP server decides where they go; it needs `allowsDiscoveredAuthorizationServer: true`, and fails with `authorizationServerNotConfigured` otherwise.
 - `identityProvider.endpoint` is the identity provider's token endpoint, or its issuer (`.issuer`), from whose metadata (`/.well-known/oauth-authorization-server`, then `/.well-known/openid-configuration`) the token endpoint is read once; a failed exchange reads it again next time, a cancelled one does not.
-- `idToken` runs before each token exchange. The SDK does not sign the user in: use the identity provider's SDK, or the authorization code flow with the `openid` scope.
-- Every 401 runs both steps again, unless the authorization server issued a refresh token. Without a refresh token, the authorizer also runs them before the token expires (`proactiveRefreshWindowSeconds`). ID-JAGs are not cached. Concurrent 401s run them once.
+- `idTokenProvider` runs before each token exchange. The SDK does not sign the user in: use the identity provider's SDK, or the authorization code flow with the `openid` scope.
+- Every 401 runs both steps again, unless the authorization server issued a refresh token. Without a refresh token, the authorizer also runs them before the token expires (`proactiveRefreshWindow`). ID-JAGs are not cached. Concurrent 401s run them once.
 - The exchange requires `issued_token_type` to be the ID-JAG type (`issuedTokenTypeMismatch` otherwise) and accepts the `token_type` `N_A`. Exchange and grant requests follow no redirects.
 
-`OAuthTokenExchange.exchange(_:tokenEndpoint:authentication:session:urlValidator:)` performs one RFC 8693 exchange for other uses, and `OAuthTokenExchange.tokenEndpoint(issuer:session:urlValidator:)` discovers a token endpoint and checks it as `exchange` does: it refuses one that is not `https` (`insecureAuthorizationServerEndpoint`), has a fragment or no host (`invalidResourceURI`), or whose host is a private IP literal, or a loopback host while the issuer is not (`privateIPAddressBlocked`). `OAuthTokenExchange.TokenType` has the token type URIs.
+`OAuthTokenExchange.exchange(_:tokenEndpoint:authentication:issuer:session:)` performs one RFC 8693 exchange for other uses, and `OAuthTokenExchange.discoverTokenEndpoint(forIssuer:session:)` discovers a token endpoint and checks it as `exchange` does: it refuses one that is not `https` (`insecureAuthorizationServerEndpoint`), has a fragment or no host (`invalidResourceURI`), or whose host is a private IP literal, or a loopback host while the issuer is not (`privateIPAddressBlocked`). `OAuthTokenExchange.TokenType` has the token type URIs.
 
 #### Workload identity
 
-A workload with a platform identity, such as a Kubernetes service account or a cloud workload identity, authenticates with a JWT its platform issued (SEP-1933). Use `.jwtBearer` with a public client and return the JWT from `assertionProvider`:
+A workload with a platform identity, such as a Kubernetes service account or a cloud workload identity, authenticates with a JWT its platform issued (SEP-1933). Use `OAuthConfiguration.jwtBearer(assertionProvider:)` and return the JWT from `assertionProvider`:
 
 %include Examples/Snippets/Protocol/Authorization.swift auth-workload-identity
 
 `AssertionContext` carries the `audience` (the authorization server's issuer), the `resource`, the `tokenEndpoint` and the `requestedScopes`. The provider runs for every token request, and before the token expires; return a JWT that is still valid.
 
-The `.jwtBearer` grant sends its assertion only to a configured server: `endpointOverrides.authorizationServerURL` or `tokenEndpoint`. Otherwise it fails with `authorizationServerNotConfigured`, because the MCP server's metadata would choose where a credential goes that a hostile server could replay at the real authorization server. `allowsDiscoveredAuthorizationServer: true` lets the metadata choose; then an assertion whose `aud` is neither the discovered issuer nor its token endpoint, or that is not a JWT with an `aud` claim, fails with `assertionAudienceMismatch` before it is sent, so do not return a token with a fixed audience for an unexpected `context.audience`. `tokenEndpoint` alone fixes where the assertion goes but not `context.audience`: the authorization server, and its issuer, still come from the protected resource metadata. Set `authorizationServerURL` to fix both; its metadata must then name it as `issuer` (RFC 8414 §3.3), or the grant fails with `authorizationServerIssuerMismatch`. The 2025-03-26 fallback to endpoints at the server origin is never used for this grant. A rejected grant (`invalid_grant`, `invalid_scope`, `unauthorized_client`) fails the request with `tokenRequestFailed` and is not retried with another grant.
+The `.jwtBearer` grant sends its assertion only to a configured server: `endpointOverrides.authorizationServer` or `tokenEndpoint`. Otherwise it fails with `authorizationServerNotConfigured`, because the MCP server's metadata would choose where a credential goes that a hostile server could replay at the real authorization server. `allowsDiscoveredAuthorizationServer: true` lets the metadata choose; then an assertion whose `aud` is neither the discovered issuer nor its token endpoint, or that is not a JWT with an `aud` claim, fails with `assertionAudienceMismatch` before it is sent, so do not return a token with a fixed audience for an unexpected `context.audience`. `tokenEndpoint` alone fixes where the assertion goes but not `context.audience`: the authorization server, and its issuer, still come from the protected resource metadata. Set `authorizationServer` to fix both; its metadata must then name it as `issuer` (RFC 8414 §3.3), or the grant fails with `authorizationServerIssuerMismatch`. The 2025-03-26 fallback to endpoints at the server origin is never used for this grant. A rejected grant (`invalid_grant`, `invalid_scope`, `unauthorized_client`) fails the request with `tokenRequestFailed` and is not retried with another grant.
 
 #### DPoP
 
@@ -539,8 +542,8 @@ With `dpop` set, tokens are sender-constrained (RFC 9449, SEP-1932): the authori
 
 - Every token request (authorization code, refresh, client credentials, jwt-bearer) carries a `DPoP` proof: an ES256 JWS with `typ` `dpop+jwt`, the public key as `jwk`, and the claims `jti`, `htm`, `htu` (the URL without user information, query and fragment) and `iat`.
 - A `token_type` of `DPoP` is presented as `Authorization: DPoP <token>` with a new proof per request, which also carries `ath`, the hash of the token. A `Bearer` answer means the server does not bind tokens: the token is used as a Bearer token, unless the protected resource sets `dpop_bound_access_tokens_required`, which fails with `dpopRequired`.
-- A `use_dpop_nonce` error, from the token endpoint (400) or from the MCP server (401 with a `DPoP` challenge), is retried once with the `DPoP-Nonce` the server sent; this retry does not count against `maxAuthorizationAttempts`. A 401 `use_dpop_nonce` without a `DPoP-Nonce` header is an ordinary challenge and counts, and so does one that arrives without a valid DPoP token, which `OAuthAuthorizer` answers with a new token. The authorizer, not the transport, decides that a challenge is a nonce retry: `OAuthAuthorizer` reads it with its `challengeParser` and reports it as `HTTPChallengeResult.isDPoPNonceRetry`; a custom `HTTPClientAuthorizer` returns `.retryWithDPoPNonce` for such a challenge. A `DPoP-Nonce` in any MCP server response is kept for the origin the request went to; the MCP server's token is kept.
-- The stored token records the key's thumbprint (`OAuthAccessToken.keyThumbprint`). A token bound to another key is discarded. Persist the key with the tokens (`P256.Signing.PrivateKey.rawRepresentation`) to use them after a relaunch, or keep it in the Secure Enclave: `DPoP(key:)` takes any `DPoPSigningKey`, which `SecureEnclave.P256.Signing.PrivateKey` is on Apple platforms. The key signs once for every request, and the request waits for the signature, which may be `async`; a signing error fails the request. A key behind a network call (a remote HSM, a key service) slows every request.
+- A `use_dpop_nonce` error, from the token endpoint (400) or from the MCP server (401 with a `DPoP` challenge), is retried once with the `DPoP-Nonce` the server sent; this retry does not count against `maximumAuthorizationAttempts`. A 401 `use_dpop_nonce` without a `DPoP-Nonce` header is an ordinary challenge and counts, and so does one that arrives without a valid DPoP token, which `OAuthAuthorizer` answers with a new token. The authorizer, not the transport, decides that a challenge is a nonce retry: `OAuthAuthorizer` parses the `DPoP` challenge and reports it as `HTTPChallengeResult.isDPoPNonceRetry`; a custom `HTTPClientAuthorizer` returns `.retryWithDPoPNonce` for such a challenge. A `DPoP-Nonce` in any MCP server response is kept for the origin the request went to; the MCP server's token is kept.
+- The stored token records the key's thumbprint (`OAuthAccessToken.keyThumbprint`). A token bound to another key is discarded. Persist the key with the tokens (`P256.Signing.PrivateKey.rawRepresentation`) to use them after a relaunch, or keep it in the Secure Enclave: `DPoP(key:)` takes any `OAuthSigningKey`, which `SecureEnclave.P256.Signing.PrivateKey` is on Apple platforms. The key signs once for every request, and the request waits for the signature, which may be `async`; a signing error fails the request. A key behind a network call (a remote HSM, a key service) slows every request.
 - With `dpop`, an authorization server whose `dpop_signing_alg_values_supported` lacks ES256 fails with `dpopAlgorithmUnsupported`, and a `Bearer` token for a resource with `dpop_bound_access_tokens_required` fails with `dpopRequired`. Without `dpop`, such a resource fails with `dpopRequired` before the grant.
 - Tokens from `accessTokenProvider` are always Bearer tokens.
 - When the MCP server sends both a `Bearer` and a `DPoP` challenge, `OAuthAuthorizer` reads the `error` and `scope` of the one for the scheme the request used (RFC 9449 §7.2), so a 403 `insufficient_scope` in the `DPoP` challenge steps up a DPoP token.
@@ -550,12 +553,12 @@ With `dpop` set, tokens are sender-constrained (RFC 9449, SEP-1932): the authori
 
 A protected server puts two validators in front of its transport's other validators:
 
-- `ProtectedResourceMetadataValidator` answers GET `/.well-known/oauth-protected-resource` (and paths below it) with an `OAuthProtectedResourceServerMetadata` document. Put it first, so discovery needs no token.
-- `BearerTokenValidator` requires `Authorization: Bearer`. Your `tokenValidator` closure verifies the token (signature, introspection) and returns a `BearerTokenValidationResult`. The closure is `async`: it can call an introspection endpoint (RFC 7662) or fetch signing keys without blocking a thread, and the transport handles other requests while it waits. It does not throw: map a failed call to a result, usually `.invalidToken`. With `.valid(BearerTokenInfo)` the validator also rejects an `expiresAt` in the past and an `audience` that does not match `resourceIdentifier`; set both fields. Pass `requiresAuthentication:` to exempt requests.
+- `ProtectedResourceMetadataResponder` answers GET `/.well-known/oauth-protected-resource` (and paths below it) with an `OAuthProtectedResourceMetadata` document. Put it first, so discovery needs no token.
+- `BearerTokenValidator` requires `Authorization: Bearer`. Your `tokenVerifier` closure verifies the token (signature, introspection) and returns a `BearerTokenValidator.Result`. The closure is `async`: it can call an introspection endpoint (RFC 7662) or fetch signing keys without blocking a thread, and the transport handles other requests while it waits. It does not throw: map a failed call to a result, usually `.invalidToken`. With `.valid(BearerTokenInfo)` the validator also rejects an `expiresAt` in the past and an `audience` that does not match `resourceIdentifier`; set both fields. Pass `requiresAuthentication:` to exempt requests.
 
 %include Examples/Snippets/Protocol/Authorization.swift auth-server-pipeline
 
-Pass the validators to the transport. The stateless transport takes the same validators; use `AcceptHeaderValidator(mode: .jsonOnly)` and leave out `SessionValidator`. To reuse a group of validators as one, wrap them in `StandardValidationPipeline(validators:)`, itself a validator.
+Pass the validators to the transport. The stateless transport takes the same validators; use `AcceptHeaderValidator(mode: .requiresJSON)` and leave out `SessionValidator`. To reuse a group of validators as one, wrap them in `StandardValidationPipeline(validators:)`, itself a validator.
 
 %include Examples/Snippets/Protocol/Authorization.swift auth-server-transport
 
@@ -568,11 +571,11 @@ Responses:
 | `.insufficientScope(requiredScopes:)` | 403 | `error="insufficient_scope"`, `scope="…"` |
 | `.malformedRequest`, a malformed Bearer header (`Bearer` without a token, two tokens, two `Authorization` lines) | 400 | adds `error="invalid_request"` and `error_description` |
 
-Handlers see the request headers, including `Authorization`, through `Server.currentHandlerContext?.httpContext`. The SDK does not pass the validated `BearerTokenInfo` to handlers; decode the token again or cache the result by token (see [Session hijacking](#session-hijacking)).
+Handlers see the request headers, including `Authorization`, through `context.httpRequest`. The SDK does not pass the validated `BearerTokenInfo` to handlers; decode the token again or cache the result by token (see [Session hijacking](#session-hijacking)).
 
 ## Security
 
-The MCP [security best practices](https://modelcontextprotocol.io/docs/tutorials/security/security_best_practices) name five attacks. This section says what the SDK does about each and what your application must do.
+The MCP [security best practices](https://modelcontextprotocol.io/docs/2026-07-28/tutorials/security/security_best_practices) name five attacks. This section says what the SDK does about each and what your application must do.
 
 ### Confused deputy
 
@@ -585,7 +588,7 @@ A proxy server that uses one static client ID at a third-party authorization ser
 
 A server must accept only tokens issued for itself and must not forward client tokens to other services.
 
-- `BearerTokenValidator` rejects tokens whose `BearerTokenInfo.audience` does not match `resourceIdentifier`. It skips the check when `audience` is `nil` (opaque tokens): then your `tokenValidator` must check the audience, for example through introspection.
+- `BearerTokenValidator` rejects tokens whose `BearerTokenInfo.audience` does not match `resourceIdentifier`. It skips the check when `audience` is `nil` (opaque tokens): then your `tokenVerifier` must check the audience, for example through introspection.
 - The SDK never forwards a token. Do not copy the `Authorization` header into calls to other services; get a separate token for them.
 
 %include Examples/Snippets/Protocol/Authorization.swift security-session-binding
@@ -594,9 +597,9 @@ A server must accept only tokens issued for itself and must not forward client t
 
 A malicious server can point OAuth discovery at internal addresses. `OAuthAuthorizer` applies these rules:
 
-- **HTTPS.** The MCP endpoint, resource metadata URLs and authorization server endpoints must be `https`; `http` is accepted only for loopback hosts (`localhost`, `127.0.0.1`, `::1`), and for authorization server endpoints not at all by default. URLs with fragments are rejected.
-- **Private addresses.** `OAuthURLValidator.isPrivateIPHost` parses literal IP hosts with `inet_pton` and rejects `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `169.254.0.0/16` (cloud metadata), `172.16.0.0/12`, `192.0.0.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `224.0.0.0/4`, `240.0.0.0/4`, `::`, `fc00::/7`, `fe80::/10`, `fec0::/10` and `ff00::/8`, in any spelling: bracketed, zoned (`%en0`), and IPv4 addresses embedded as IPv4-mapped, IPv4-compatible or NAT64 IPv6. Numeric hosts that are not a canonical dotted quad (`167772161`, `10.1`, `0x0a.0.0.1`, `012.0.0.1`) are rejected too. It never rejects host names or loopback addresses. It is applied to the challenge's `resource_metadata` URL, authorization server candidates (skipped; when every candidate is refused, discovery throws the first refusal, `privateIPAddressBlocked` or `insecureAuthorizationServerEndpoint`), the authorization, token and registration endpoints, and the token endpoint an identity provider's metadata names (`privateIPAddressBlocked`).
-- **Loopback hosts.** A URL a server names may be on a loopback host (`localhost`, a name under `.localhost`, `127.0.0.0/8`, `::1`) only when that server is on one too: the challenge's `resource_metadata` URL and the resource's authorization servers when the MCP endpoint is, and the authorization, token and registration endpoints when the selected authorization server is. Otherwise they are refused like private addresses, before any request. URLs set in `endpointOverrides` may be on loopback; the servers a configured `protectedResourceMetadataURL` lists still follow the MCP endpoint, so set `authorizationServerURL` for a local authorization server. The token endpoint that an identity provider's metadata names (`OAuthTokenExchange.tokenEndpoint(issuer:)`, which `enterpriseManaged` uses with `.issuer`) follows that provider's issuer. Redirects follow the same rule.
+- **HTTPS.** The MCP endpoint, resource metadata URLs and authorization server endpoints must be `https`; `http` is accepted only for loopback hosts (`localhost`, `127.0.0.1`, `::1`), and never for authorization server endpoints. URLs with fragments are rejected.
+- **Private addresses.** The SDK parses literal IP hosts with `inet_pton` and rejects `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `169.254.0.0/16` (cloud metadata), `172.16.0.0/12`, `192.0.0.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `224.0.0.0/4`, `240.0.0.0/4`, `::`, `fc00::/7`, `fe80::/10`, `fec0::/10` and `ff00::/8`, in any spelling: bracketed, zoned (`%en0`), and IPv4 addresses embedded as IPv4-mapped, IPv4-compatible or NAT64 IPv6. Numeric hosts that are not a canonical dotted quad (`167772161`, `10.1`, `0x0a.0.0.1`, `012.0.0.1`) are rejected too. It never rejects host names or loopback addresses. It is applied to the challenge's `resource_metadata` URL, authorization server candidates (skipped; when every candidate is refused, discovery throws the first refusal, `privateIPAddressBlocked` or `insecureAuthorizationServerEndpoint`), the authorization, token and registration endpoints, and the token endpoint an identity provider's metadata names (`privateIPAddressBlocked`).
+- **Loopback hosts.** A URL a server names may be on a loopback host (`localhost`, a name under `.localhost`, `127.0.0.0/8`, `::1`) only when that server is on one too: the challenge's `resource_metadata` URL and the resource's authorization servers when the MCP endpoint is, and the authorization, token and registration endpoints when the selected authorization server is. Otherwise they are refused like private addresses, before any request. URLs set in `endpointOverrides` may be on loopback; the servers a configured `protectedResourceMetadataURL` lists still follow the MCP endpoint, so set `authorizationServer` for a local authorization server. The token endpoint that an identity provider's metadata names (`OAuthTokenExchange.discoverTokenEndpoint(forIssuer:)`, which `enterpriseManaged` uses with `.issuer`) follows that provider's issuer. Redirects follow the same rule.
 - **Redirects.** Metadata discovery follows a redirect only to an `https` URL, or from loopback `http` to loopback `http`, whose host is not a private address, and to a loopback host (`localhost`, a name under `.localhost`, `127.0.0.0/8`, `::1`) only from a loopback host. Each hop is checked against the one before it. Token and registration requests, which carry credentials, follow no redirects. `HTTPClientTransport` follows the redirects of MCP requests to `http` and `https` URLs, except to a loopback host from a remote host, from `https` to `http`, or from a loopback host to `http` on a host that is not a loopback host; `Authorization`, `Proxy-Authorization`, `Cookie` and `Mcp-Session-Id` (of the request, the `requestModifier` or the configuration's `httpAdditionalHeaders`) go to the same origin (scheme, host and port) only (with an authorizer, a same-origin hop has the authorizer's `Authorization` for the new URL or none, not one the `requestModifier` or the configuration set), `DPoP` goes on no redirect, and a hop through another origin removes them for the rest of the chain. A 401 or 403 that such a hop leads to fails the request with `protectedResourceMismatch` instead of reaching the authorizer. OAuth discovery and server card fetches apply the same rule to their session's headers.
 
 What the SDK does not do: it checks literal IP addresses only, so a host name that resolves to a private address passes, and DNS rebinding is not prevented. On Linux (swift-corelibs-foundation), which has no per-task delegates, each OAuth request runs in a session with the caller session's configuration and the redirect check as its delegate. Run clients that connect to untrusted servers behind an egress proxy or firewall that blocks internal ranges.
@@ -624,8 +627,8 @@ A client that talks to several authorization servers can be tricked into sending
 At 2026-07-28 an input-required result (SEP-2322) may carry `requestState`, which the client echoes on the retry. The client could alter it.
 
 - By default (`requestStateProtection: .ephemeral()`) the server seals the state with AES-256-GCM under a key held by the process, bound to the method, tool, arguments digest and audience, valid for 600 s. Tampered, expired or foreign state fails with -32602 "Invalid or expired requestState"; the reason is logged.
-- With several instances or across restarts, pass shared keys. Bind the state to the user with `principal`.
-- `requestStateProtection: nil` sends the state as written and trusts what clients return. Use it only when the state cannot affect authorization, data access or business logic.
+- With several instances or across restarts, pass shared keys. Bind the state to the user with a `PrincipalResolver` passed to `principal`.
+- `requestStateProtection: .unprotected` sends the state as written and trusts what clients return. Use it only when the state cannot affect authorization, data access or business logic.
 
 %include Examples/Snippets/Protocol/Authorization.swift security-request-state
 
@@ -637,7 +640,7 @@ See [server.md](server.md#multi-round-trip-requests) for multi round-trip reques
 
 Either side may cancel a request it sent. Cancellation is advisory: the receiver stops if it can, and sends no response for a cancelled request.
 
-On the client, `cancelRequest(_:reason:)` fails the pending request with `CancellationError` at once, so a late response is ignored. How the server learns of it depends on the era and the transport:
+On the client, `cancelRequest(_:reason:)` (or `handle.cancel(reason:)` on a `RequestHandle`) fails the pending request with `CancellationError` at once, so a late response is ignored. How the server learns of it depends on the era and the transport:
 
 | Connection | What the client does |
 |---|---|
@@ -647,7 +650,7 @@ On the client, `cancelRequest(_:reason:)` fails the pending request with `Cancel
 
 On the server, `notifications/cancelled` cancels the handler's task. Over `StatelessHTTPServerTransport`, the transport does the same when the client closes an SSE reply: it injects `notifications/cancelled` for the request's internal id. A `notifications/cancelled` POSTed to that transport is honored when its `Authorization` header matches the request's ([Stateless HTTP server](#stateless-http-server)); the request's HTTP response then ends with 202 Accepted, or with the end of its SSE stream, and carries no JSON-RPC response. A handler stops when it reaches a cancellation point (`Task.sleep`, `Task.checkCancellation()`, a cancellable `await`). Once its request is cancelled, the server sends nothing for it, whether the handler throws or returns.
 
-To cancel, keep the request id: `startToolCall(name:arguments:meta:)` and `send(_:)` return a `RequestContext` that has it.
+To cancel, keep the request id: `startToolCall(name:arguments:meta:)` and `send(_:)` return a `RequestHandle` that has it.
 
 %include Examples/Snippets/Protocol/Utilities.swift cancellation-server
 
@@ -660,7 +663,7 @@ Details:
 - In a multi round-trip exchange, `cancelRequest` with the first request id cancels the current round.
 - Over stateless HTTP the transport cancels a handler only after its reply has become an SSE stream, which happens when the handler sends a notification for the request and the client accepts SSE. A reply still pending as a JSON body is not cancelled when the client goes away; the handler runs to completion and the response is discarded.
 - The server withdraws its own requests to the client (sampling, elicitation, roots) when the task that awaits them is cancelled: it sends `notifications/cancelled` on the route of the request. After the client cancelled the request whose handler awaits them, the HTTP server transports have closed that route: `StatefulHTTPServerTransport` sends the notification on the session's GET stream, or stores it for replay when none is open, and `StatelessHTTPServerTransport` doesn't send it. These requests exist only on handshake connections.
-- `RequestContext.value` throws `CancellationError` after a cancellation; `MCPError` is not used.
+- `RequestHandle.value` throws `CancellationError` after a cancellation; `MCPError` is not used.
 
 ### Ping
 
@@ -674,11 +677,11 @@ The server answers `ping` with an empty result. `Server` has no method to ping t
 
 ### Progress
 
-A requester asks for progress by putting a `progressToken` in the request's `_meta`. The handler reads it from its parameters and sends `notifications/progress` with the same token. `progress` should increase; `total` and `message` are optional.
+A requester asks for progress by putting a `progressToken` in the request's `_meta`. The handler calls `context.reportProgress(_:total:message:)`, which sends `notifications/progress` with that token on the request's stream (and does nothing when the request carried no token). `progress` should increase; `total` and `message` are optional.
 
 %include Examples/Snippets/Protocol/Utilities.swift progress-server
 
-The client registers a handler for `ProgressNotification` and sets the token with `Metadata(progressToken:)`. `ProgressToken.unique()` makes a UUID token.
+The client registers a handler for `ProgressNotification` (or reads `handle.progress` on a `RequestHandle` from `send(_:)` / `startToolCall`) and sets the token with `Metadata(progressToken:)`. `ProgressToken.random` makes a UUID token.
 
 %include Examples/Snippets/Protocol/Utilities.swift progress-client
 
@@ -694,14 +697,17 @@ Every JSON-RPC error the SDK sends or receives is an `MCPError`. `code` is the J
 | `invalidRequest(_:)` | -32600 | `{"detail"}` | Valid JSON that is not a JSON-RPC message; request before `initialize` (strict); second `initialize`; a request whose id is already in progress; server-to-client request at 2026-07-28; HTTP validation failures. |
 | `methodNotFound(_:)` | -32601 | `{"detail"}` | No handler; method removed at 2026-07-28; stateless-only method on a handshake connection; undeclared capability at 2026-07-28. |
 | `invalidParams(_:)` | -32602 | `{"detail"}` | Parameters do not decode; invalid stateless `_meta`; invalid or expired `requestState`; unknown, expired or foreign task id; cancelling a finished 2025-11-25 task. |
-| `internalError(_:)` | -32603 | `{"detail"}` | Handler threw a non-`MCPError`; local transport and HTTP failures; client disconnected. |
+| `internalError(_:)` | -32603 | `{"detail"}` | Handler threw a non-`MCPError`; protocol or server failure. |
 | `resourceNotFound(uri:message:)` | -32602 | `{"uri"}` | No resource at the URI (SEP-2164). Decoded from -32602 or the old -32002 when `data.uri` is set. |
 | `headerMismatch(_:)` | -32020 | `{"detail"}` | `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*` or `MCP-Protocol-Version` missing or different from the body. |
 | `missingRequiredClientCapabilities(_:message:)` | -32021 | `{"requiredCapabilities"}` | An input-required result needs a client capability the request did not declare; a tool that requires tasks, a task method or a listen stream naming tasks from a client without the tasks extension. |
 | `unsupportedProtocolVersion(supported:requested:)` | -32022 | `{"supported", "requested"}` | Version not served; stateless request to the stateful transport. |
 | `urlElicitationRequired(message:elicitations:)` | -32042 | `{"elicitations"}` | The user must complete URL elicitations first (2025-11-25 only). |
 | `serverError(code:message:data:)` | any code | as sent | Implementation-defined codes, -32000 and -32001 from a peer, -32021 with unreadable capabilities, or -32042 when its data cannot fit the typed case. |
-| `connectionClosed` | -32000 | none | Local only: the transport closed. |
+| `notConnected` | -32603 | none | Local only: called before connecting or after disconnecting. |
+| `alreadyConnected` | -32603 | none | Local only: `connect()` or `Server.start` called while already connected or connecting. |
+| `requestFinished` | -32603 | none | Local only: `Batch.add(_:)` called after `withBatch` returned, or a `Server.HandlerContext` operation called after its handler returned. |
+| `connectionClosed` | -32000 | none | Local only: the connection or transport closed, or `disconnect()` / `stop()` cancelled an in-flight call. |
 | `transportError(_:)` | -32001 | `{"error"}` | Local only: an I/O error. |
 
 The 2026-07-28 code policy reserves -32020 to -32099 for the specification and leaves -32000 to -32019 to implementations. Over stateless HTTP, the status code follows the error: 404 for -32601; 400 for -32600, -32602, -32020, -32021 and -32022; 200 for the rest. `HTTPClientTransport` reads the JSON-RPC body of such replies, so the caller gets the `MCPError`.

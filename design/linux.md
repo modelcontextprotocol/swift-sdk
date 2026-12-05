@@ -77,7 +77,7 @@ Checked on ubi9 and noble:
 - With a `URLCache`, corelibs looks each request up in it before the request starts, and a task
   cancelled during that lookup can be failed after it has left the session's registry, with the
   same trap. The sessions the SDK makes on Linux (`StreamingSession`, and the OAuth sessions of
-  `URLSession.oauthData(for:redirects:validator:)` and `OAuthAuthorizationCodeFlow.perform`)
+  `URLSession.oauthData(for:redirects:validator:)` and `AuthorizationCodeFlow.perform`)
   copy the caller's configuration without its `urlCache`.
 - Cancelling a task that has just finished completes it a second time: `data(for:)` then resumes
   its continuation twice and traps. A session whose request has returned is invalidated with

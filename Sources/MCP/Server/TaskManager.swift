@@ -26,11 +26,10 @@ public struct TaskRecord: Hashable, Codable, Sendable {
     public let createdAt: Date
     /// When the task last changed.
     public var lastUpdatedAt: Date
-    /// How long the task is kept after it was created, in milliseconds;
-    /// `nil` for no limit.
-    public var ttlMs: Int?
-    /// How long clients should wait between polls, in milliseconds.
-    public var pollIntervalMs: Int?
+    /// How long the task is kept after it was created; `nil` for no limit.
+    public var timeToLive: Duration?
+    /// How long clients should wait between polls.
+    public var pollInterval: Duration?
     /// The input requests the task waits for, keyed by the names sent to the
     /// client.
     public var inputRequests: [String: InputRequest]
@@ -44,21 +43,38 @@ public struct TaskRecord: Hashable, Codable, Sendable {
     // renamed.
     private enum CodingKeys: String, CodingKey {
         case id, owner, protocolVersion, method, status, statusMessage, createdAt, lastUpdatedAt
-        case ttlMs, pollIntervalMs, inputRequests, result, error
+        case timeToLive = "ttlMs"
+        case pollInterval = "pollIntervalMs"
+        case inputRequests, result, error
     }
 
     /// Creates a task record.
+    ///
+    /// - Parameters:
+    ///   - id: See ``id``.
+    ///   - owner: See ``owner``.
+    ///   - protocolVersion: See ``protocolVersion``.
+    ///   - method: See ``method``.
+    ///   - createdAt: See ``createdAt``.
+    ///   - timeToLive: See ``timeToLive``.
+    ///   - pollInterval: See ``pollInterval``.
+    ///   - status: See ``status``.
+    ///   - statusMessage: See ``statusMessage``.
+    ///   - lastUpdatedAt: See ``lastUpdatedAt``. Defaults to `createdAt`.
+    ///   - inputRequests: See ``inputRequests``.
+    ///   - result: See ``result``.
+    ///   - error: See ``error``.
     public init(
         id: String,
         owner: String?,
         protocolVersion: String,
         method: String,
+        createdAt: Date,
+        timeToLive: Duration?,
+        pollInterval: Duration?,
         status: TaskStatus = .working,
         statusMessage: String? = nil,
-        createdAt: Date,
         lastUpdatedAt: Date? = nil,
-        ttlMs: Int?,
-        pollIntervalMs: Int?,
         inputRequests: [String: InputRequest] = [:],
         result: Value? = nil,
         error: MCPError? = nil
@@ -67,23 +83,60 @@ public struct TaskRecord: Hashable, Codable, Sendable {
         self.owner = owner
         self.protocolVersion = protocolVersion
         self.method = method
+        self.createdAt = createdAt
+        self.timeToLive = timeToLive
+        self.pollInterval = pollInterval
         self.status = status
         self.statusMessage = statusMessage
-        self.createdAt = createdAt
         self.lastUpdatedAt = lastUpdatedAt ?? createdAt
-        self.ttlMs = ttlMs
-        self.pollIntervalMs = pollIntervalMs
         self.inputRequests = inputRequests
         self.result = result
         self.error = error
     }
 
-    /// When the task may be deleted; `nil` for no limit.
-    public var expiresAt: Date? {
-        ttlMs.map { createdAt.addingTimeInterval(Double($0) / 1000) }
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        owner = try container.decodeIfPresent(String.self, forKey: .owner)
+        protocolVersion = try container.decode(String.self, forKey: .protocolVersion)
+        method = try container.decode(String.self, forKey: .method)
+        status = try container.decode(TaskStatus.self, forKey: .status)
+        statusMessage = try container.decodeIfPresent(String.self, forKey: .statusMessage)
+        createdAt = try container.decode(Date.self, forKey: .createdAt)
+        lastUpdatedAt = try container.decode(Date.self, forKey: .lastUpdatedAt)
+        timeToLive = container.decodeDuration(forKey: .timeToLive)
+        pollInterval = container.decodeDuration(forKey: .pollInterval)
+        inputRequests = try container.decode([String: InputRequest].self, forKey: .inputRequests)
+        result = try container.decodeIfPresent(Value.self, forKey: .result)
+        error = try container.decodeIfPresent(MCPError.self, forKey: .error)
     }
 
-    /// Whether the task's lifetime has ended at `date`.
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encodeIfPresent(owner, forKey: .owner)
+        try container.encode(protocolVersion, forKey: .protocolVersion)
+        try container.encode(method, forKey: .method)
+        try container.encode(status, forKey: .status)
+        try container.encodeIfPresent(statusMessage, forKey: .statusMessage)
+        try container.encode(createdAt, forKey: .createdAt)
+        try container.encode(lastUpdatedAt, forKey: .lastUpdatedAt)
+        try container.encodeMilliseconds(timeToLive, forKey: .timeToLive)
+        try container.encodeMilliseconds(pollInterval, forKey: .pollInterval)
+        try container.encode(inputRequests, forKey: .inputRequests)
+        try container.encodeIfPresent(result, forKey: .result)
+        try container.encodeIfPresent(error, forKey: .error)
+    }
+
+    /// When the task may be deleted; `nil` for no limit.
+    public var expiresAt: Date? {
+        timeToLive.map { createdAt.addingTimeInterval(Double($0.wholeMilliseconds) / 1000) }
+    }
+
+    /// Returns whether the task's lifetime has ended at `date`.
+    ///
+    /// - Parameter date: The point in time to check against ``expiresAt``.
+    /// - Returns: `true` if ``expiresAt`` is at or before `date`; otherwise `false`.
     public func isExpired(at date: Date) -> Bool {
         expiresAt.map { $0 <= date } ?? false
     }
@@ -113,8 +166,8 @@ public struct TaskRecord: Hashable, Codable, Sendable {
             && statusMessage == other.statusMessage
             && sameDate(createdAt, other.createdAt)
             && sameDate(lastUpdatedAt, other.lastUpdatedAt)
-            && ttlMs == other.ttlMs
-            && pollIntervalMs == other.pollIntervalMs
+            && timeToLive == other.timeToLive
+            && pollInterval == other.pollInterval
             && inputRequests == other.inputRequests
             && result == other.result
             && error == other.error
@@ -124,13 +177,13 @@ public struct TaskRecord: Hashable, Codable, Sendable {
     /// or the outstanding input (2026-07-28, `tasks/get`).
     func snapshot(detailed: Bool) -> TaskSnapshot {
         var snapshot = TaskSnapshot(
-            taskId: id,
+            taskID: id,
             status: status,
+            createdAt: createdAt,
             statusMessage: statusMessage,
-            createdAt: TaskTimestamp.string(from: createdAt),
-            lastUpdatedAt: TaskTimestamp.string(from: lastUpdatedAt),
-            ttlMs: ttlMs,
-            pollIntervalMs: pollIntervalMs)
+            lastUpdatedAt: lastUpdatedAt,
+            timeToLive: timeToLive,
+            pollInterval: pollInterval)
         switch generation {
         case .v1:
             if status == .completed, isToolError { snapshot.status = .failed }
@@ -168,27 +221,123 @@ public struct TaskRecord: Hashable, Codable, Sendable {
 /// restart, a task the store reports as working has no work behind it: mark
 /// such tasks failed when the store loads.
 public protocol TaskStore: Sendable {
-    /// Adds a new task. Called before the task is reported to the client.
+    /// Adds a new task before it is reported to the client.
+    ///
+    /// - Parameter record: The task record to insert.
+    /// - Throws: An error if the record cannot be stored.
     func insert(_ record: TaskRecord) async throws
-    /// The task with `id`, or `nil`.
+    /// Returns the task with `id`, or `nil` when no matching task exists.
+    ///
+    /// - Parameter id: The identifier of the task to fetch.
+    /// - Returns: The stored ``TaskRecord``, or `nil` if not found.
+    /// - Throws: An error if reading from the store fails.
     func record(id: String) async throws -> TaskRecord?
-    /// Replaces the stored task with the same id. A task that is not stored,
-    /// such as one removed or expired, must not be added back: the manager
-    /// may write a task's last change after it expired.
+    /// Replaces the stored task with the same identifier.
+    ///
+    /// A task that is not stored, such as one removed or expired, must not be
+    /// added back: the manager may write a task's last change after it expired.
+    ///
+    /// - Parameter record: The updated task record to store.
+    /// - Throws: An error if writing to the store fails.
     func update(_ record: TaskRecord) async throws
     /// Removes the task with `id`.
+    ///
+    /// - Parameter id: The identifier of the task to remove.
+    /// - Throws: An error if removing the task fails.
     func remove(id: String) async throws
-    /// The tasks of `owner`, oldest first, for `tasks/list`.
+    /// Returns the tasks of `owner`, oldest first, for `tasks/list`.
+    ///
+    /// - Parameter owner: The principal that owns the tasks, or `nil` for unowned tasks.
+    /// - Returns: All matching task records ordered oldest first.
+    /// - Throws: An error if reading from the store fails.
     func records(owner: String?) async throws -> [TaskRecord]
-    /// Removes the tasks whose lifetime ended at `date` and returns their ids.
+    /// Returns up to `limit` tasks of `owner`, oldest first, starting at `cursor`.
+    ///
+    /// When `cursor` is non-`nil`, the task with that identifier is the first
+    /// element of the returned slice; when `cursor` is `nil`, listing starts
+    /// from the oldest task.
+    ///
+    /// - Parameters:
+    ///   - owner: The principal that owns the tasks, or `nil` for unowned tasks.
+    ///   - cursor: The identifier of the first task to include, or `nil` to start from the oldest.
+    ///   - limit: The maximum number of records to return.
+    /// - Returns: Up to `limit` matching task records, ordered oldest first.
+    /// - Throws: ``MCPError/invalidParams(_:)`` when `cursor` names no task of `owner`,
+    ///   or any error thrown while reading from the store.
+    func records(owner: String?, startingAt cursor: String?, limit: Int) async throws -> [TaskRecord]
+    /// Replaces the stored task with `record` only when the stored task is
+    /// unchanged from `expected`, and returns whether the update succeeded.
+    ///
+    /// Override this method to make the check atomic in a shared store. The default
+    /// implementation reads, compares with `expected`, and writes, which is not atomic
+    /// across concurrent writers.
+    ///
+    /// - Parameters:
+    ///   - record: The replacement task record.
+    ///   - expected: The previously read record that must still match the stored value.
+    /// - Returns: `true` if the stored record matched `expected` and was replaced; otherwise `false`.
+    /// - Throws: An error if reading from or writing to the store fails.
+    func update(_ record: TaskRecord, ifUnchangedFrom expected: TaskRecord) async throws -> Bool
+    /// Removes the tasks whose lifetime ended at `date` and returns their identifiers.
+    ///
+    /// - Parameter date: The cutoff date used to determine expiration.
+    /// - Returns: The identifiers of all removed tasks.
+    /// - Throws: An error if removing expired tasks fails.
     func removeExpired(asOf date: Date) async throws -> [String]
+}
+
+extension TaskStore {
+    /// Returns up to `limit` tasks of `owner`, oldest first, by slicing ``records(owner:)``.
+    ///
+    /// - Parameters:
+    ///   - owner: The principal that owns the tasks, or `nil` for unowned tasks.
+    ///   - cursor: The identifier of the first task to include, or `nil` to start from the oldest.
+    ///   - limit: The maximum number of records to return.
+    /// - Returns: Up to `limit` matching task records, ordered oldest first.
+    /// - Throws: ``MCPError/invalidParams(_:)`` when `cursor` names no task of `owner`,
+    ///   or any error thrown by ``records(owner:)``.
+    public func records(owner: String?, startingAt cursor: String?, limit: Int) async throws -> [TaskRecord] {
+        let all = try await records(owner: owner)
+        let start: Int
+        if let cursor {
+            guard let index = all.firstIndex(where: { $0.id.isExactly(cursor) }) else {
+                throw MCPError.invalidParams("Invalid cursor")
+            }
+            start = index
+        } else {
+            start = 0
+        }
+        guard limit > 0 else { return [] }
+        return Array(all[start...].prefix(limit))
+    }
+
+    /// Replaces the stored task with `record` when it matches `expected`, using a
+    /// non-atomic read-compare-write.
+    ///
+    /// Override this method in shared stores to make the check-and-replace atomic.
+    ///
+    /// - Parameters:
+    ///   - record: The replacement task record.
+    ///   - expected: The previously read record that must still match the stored value.
+    /// - Returns: `true` if the stored record matched `expected` and was replaced; otherwise `false`.
+    /// - Throws: Any error thrown by ``record(id:)`` or ``update(_:)``.
+    public func update(_ record: TaskRecord, ifUnchangedFrom expected: TaskRecord) async throws -> Bool {
+        guard let stored = try await self.record(id: record.id),
+            stored.id.isExactly(record.id),
+            stored.isUnchanged(from: expected)
+        else {
+            return false
+        }
+        try await update(record)
+        return true
+    }
 }
 
 /// A ``TaskStore`` that keeps tasks in memory for the life of the process.
 ///
 /// It keeps finished tasks, with their results, until their lifetime ends.
 /// A server open to untrusted clients bounds its memory with a shorter
-/// ``TaskManager/Configuration/maximumTTL``, or with a store that limits what
+/// ``TaskManager/Configuration/maximumTimeToLive``, or with a store that limits what
 /// it keeps.
 public actor InMemoryTaskStore: TaskStore {
     private var tasks: [ExactString: TaskRecord] = [:]
@@ -197,28 +346,55 @@ public actor InMemoryTaskStore: TaskStore {
     public init() {}
 
     /// Adds a new task.
+    ///
+    /// - Parameter record: The task record to insert.
     public func insert(_ record: TaskRecord) {
         tasks[ExactString(record.id)] = record
     }
 
-    /// The task with `id`, or `nil`.
+    /// Returns the task with `id`, or `nil`.
+    ///
+    /// - Parameter id: The identifier of the task to fetch.
+    /// - Returns: The stored ``TaskRecord``, or `nil` if not found.
     public func record(id: String) -> TaskRecord? {
         tasks[ExactString(id)]
     }
 
-    /// Replaces the stored task with the same id; does nothing for an unknown task.
+    /// Replaces the stored task with the same identifier; does nothing for an unknown task.
+    ///
+    /// - Parameter record: The updated task record to store.
     public func update(_ record: TaskRecord) {
         let key = ExactString(record.id)
         guard tasks[key] != nil else { return }
         tasks[key] = record
     }
 
+    /// Atomically replaces the stored task with `record` only when unchanged from `expected`.
+    ///
+    /// - Parameters:
+    ///   - record: The replacement task record.
+    ///   - expected: The previously read record that must still match the stored value.
+    /// - Returns: `true` if the stored record matched `expected` and was replaced; otherwise `false`.
+    public func update(_ record: TaskRecord, ifUnchangedFrom expected: TaskRecord) -> Bool {
+        let key = ExactString(record.id)
+        guard let stored = tasks[key], stored.isUnchanged(from: expected) else {
+            return false
+        }
+        tasks[key] = record
+        return true
+    }
+
     /// Removes the task with `id`.
+    ///
+    /// - Parameter id: The identifier of the task to remove.
     public func remove(id: String) {
         tasks[ExactString(id)] = nil
     }
 
-    /// The tasks of `owner`, oldest first.
+    /// Returns the tasks of `owner`, oldest first.
+    ///
+    /// - Parameter owner: The principal that owns the tasks, or `nil` for unowned tasks.
+    /// - Returns: All matching task records ordered oldest first.
     public func records(owner: String?) -> [TaskRecord] {
         let exactOwner = owner.map(ExactString.init)
         return tasks.values.filter { $0.owner.map(ExactString.init) == exactOwner }.sorted {
@@ -226,7 +402,33 @@ public actor InMemoryTaskStore: TaskStore {
         }
     }
 
-    /// Removes the tasks whose lifetime ended at `date` and returns their ids.
+    /// Returns up to `limit` tasks of `owner`, oldest first, starting at `cursor` (included).
+    ///
+    /// - Parameters:
+    ///   - owner: The principal that owns the tasks, or `nil` for unowned tasks.
+    ///   - cursor: The identifier of the first task to include, or `nil` to start from the oldest.
+    ///   - limit: The maximum number of records to return.
+    /// - Returns: Up to `limit` matching task records, ordered oldest first.
+    /// - Throws: ``MCPError/invalidParams(_:)`` when `cursor` names no task of `owner`.
+    public func records(owner: String?, startingAt cursor: String?, limit: Int) throws -> [TaskRecord] {
+        let all = records(owner: owner)
+        let start: Int
+        if let cursor {
+            guard let index = all.firstIndex(where: { $0.id.isExactly(cursor) }) else {
+                throw MCPError.invalidParams("Invalid cursor")
+            }
+            start = index
+        } else {
+            start = 0
+        }
+        guard limit > 0 else { return [] }
+        return Array(all[start...].prefix(limit))
+    }
+
+    /// Removes the tasks whose lifetime ended at `date` and returns their identifiers.
+    ///
+    /// - Parameter date: The cutoff date used to determine expiration.
+    /// - Returns: The identifiers of all removed tasks.
     public func removeExpired(asOf date: Date) -> [String] {
         let expired = tasks.values.filter { $0.isExpired(at: date) }.map(\.id)
         for id in expired { tasks[ExactString(id)] = nil }
@@ -238,7 +440,7 @@ public actor InMemoryTaskStore: TaskStore {
 
 /// Runs tasks and keeps their state (SEP-1686, SEP-2663).
 ///
-/// Pass one manager to ``Server/withTasks(_:)`` of every ``Server`` that
+/// Pass one manager to ``Server/serveTasks(with:)`` of every ``Server`` that
 /// serves the same clients: a stateful HTTP server creates one `Server` per
 /// session, and a 2025-11-25 client may read its task from a new session.
 ///
@@ -255,58 +457,67 @@ public actor TaskManager {
     public struct Configuration: Sendable {
         /// The lifetime of a task when the client asks for none; `nil` for
         /// no limit.
-        public var defaultTTL: Duration?
+        public var defaultTimeToLive: Duration?
         /// The longest lifetime a task may have; a longer one the client asks
         /// for is shortened. `nil` for no limit.
-        public var maximumTTL: Duration?
+        public var maximumTimeToLive: Duration?
         /// How long clients should wait between polls.
         public var pollInterval: Duration
         /// The most tasks running at once. When it is reached, a request that
         /// must run as a task fails with -32603 and any other runs inline.
         ///
         /// Finished tasks do not count: they stay in the store, with their
-        /// results, until their lifetime ends, so ``maximumTTL`` bounds how
+        /// results, until their lifetime ends, so ``maximumTimeToLive`` bounds how
         /// long ``InMemoryTaskStore`` keeps them.
-        public var maxActiveTasks: Int
+        public var maximumActiveTasks: Int
         /// The most tasks one principal may run at once; applies only when
         /// tasks are bound to principals.
-        public var maxActiveTasksPerPrincipal: Int
+        public var maximumActiveTasksPerPrincipal: Int
         /// Whether the server that created a 2025-11-25 task sends
         /// `notifications/tasks/status` when its status changes.
         public var sendsStatusNotifications: Bool
 
+        /// Creates a configuration with default limits and intervals.
+        public init() {
+            self.defaultTimeToLive = .seconds(3600)
+            self.maximumTimeToLive = .seconds(86_400)
+            self.pollInterval = .seconds(1)
+            self.maximumActiveTasks = 1000
+            self.maximumActiveTasksPerPrincipal = 100
+            self.sendsStatusNotifications = true
+        }
+
         /// Creates a configuration.
+        ///
+        /// - Parameters:
+        ///   - defaultTimeToLive: See ``defaultTimeToLive``.
+        ///   - maximumTimeToLive: See ``maximumTimeToLive``.
+        ///   - pollInterval: See ``pollInterval``.
+        ///   - maximumActiveTasks: See ``maximumActiveTasks``.
+        ///   - maximumActiveTasksPerPrincipal: See ``maximumActiveTasksPerPrincipal``.
+        ///   - sendsStatusNotifications: See ``sendsStatusNotifications``.
         public init(
-            defaultTTL: Duration? = .seconds(3600),
-            maximumTTL: Duration? = .seconds(86_400),
+            defaultTimeToLive: Duration? = .seconds(3600),
+            maximumTimeToLive: Duration? = .seconds(86_400),
             pollInterval: Duration = .seconds(1),
-            maxActiveTasks: Int = 1000,
-            maxActiveTasksPerPrincipal: Int = 100,
+            maximumActiveTasks: Int = 1000,
+            maximumActiveTasksPerPrincipal: Int = 100,
             sendsStatusNotifications: Bool = true
         ) {
-            self.defaultTTL = defaultTTL
-            self.maximumTTL = maximumTTL
+            self.defaultTimeToLive = defaultTimeToLive
+            self.maximumTimeToLive = maximumTimeToLive
             self.pollInterval = pollInterval
-            self.maxActiveTasks = maxActiveTasks
-            self.maxActiveTasksPerPrincipal = maxActiveTasksPerPrincipal
+            self.maximumActiveTasks = maximumActiveTasks
+            self.maximumActiveTasksPerPrincipal = maximumActiveTasksPerPrincipal
             self.sendsStatusNotifications = sendsStatusNotifications
         }
     }
-
-    /// Identifies the caller of a request, for example from
-    /// `context.httpContext`; `nil` when there is none.
-    ///
-    /// A caller without a principal cannot use tasks: no task is created for
-    /// it (a tool that requires a task fails with -32603, any other runs
-    /// inline), it sees no task and lists none. Callers without a principal
-    /// are not one principal.
-    public typealias Principal = @Sendable (Server.HandlerContext) -> String?
 
     /// Where tasks are kept.
     public nonisolated let store: any TaskStore
     /// Limits and defaults.
     public nonisolated let configuration: Configuration
-    private nonisolated let principal: Principal?
+    private nonisolated let principal: PrincipalResolver?
 
     /// Creates a task manager.
     ///
@@ -316,8 +527,8 @@ public actor TaskManager {
     ///   - principal: Binds each task to the caller that created it.
     public init(
         store: any TaskStore = InMemoryTaskStore(),
-        configuration: Configuration = .init(),
-        principal: Principal? = nil
+        configuration: Configuration = .default,
+        principal: PrincipalResolver? = nil
     ) {
         self.store = store
         self.configuration = configuration
@@ -328,15 +539,18 @@ public actor TaskManager {
     nonisolated var bindsPrincipals: Bool { principal != nil }
 
     /// The principal of a request.
-    nonisolated func owner(of context: Server.HandlerContext) -> String? {
-        principal?(context)
+    func owner(of context: Server.HandlerContext) async -> String? {
+        await principal?.principal(for: context)
     }
 
     /// The tasks that are not finished, which this process runs or waits on.
     /// The cache is authoritative while a task runs.
     private var active: [ExactString: TaskRecord] = [:]
-    /// The work of each running task.
-    private var work: [ExactString: Task<Void, Never>] = [:]
+    /// The work of each running task, tagged by token so a cancelled work task
+    /// superseded by `complete`, `fail`, or `cancel` does not overwrite the store.
+    private var work: [ExactString: (token: Int, task: Task<Void, Never>)] = [:]
+    /// Lifetime state for each active task, finished once the task reaches a terminal status.
+    private var lifetimes: [ExactString: RequestLifetime] = [:]
     /// Outstanding `requestInput` calls by task, then by token.
     private var exchanges: [ExactString: [Int: Exchange]] = [:]
     /// The input keys each task has sent, so a key is never reused.
@@ -350,7 +564,98 @@ public actor TaskManager {
     private var observers: [Int: AsyncStream<TaskRecord>.Continuation] = [:]
     /// Store writes, in order.
     private var persisting: Task<Void, Never>?
+    /// Monotonic local mutation counter per active task so an older resumed `persist`
+    /// never overwrites a newer mutation or resurrects a retired task.
+    private var mutations: [ExactString: UInt64] = [:]
+    /// Active tasks whose persisted `.updated` notification was suppressed because
+    /// a newer local mutation was in flight, so a subsequent `.failed` rollback still
+    /// notifies observers.
+    private var pendingObserverNotification: Set<ExactString> = []
+    /// Last persisted `statusMessage` per active task so back-to-back failed
+    /// `setStatusMessage` calls revert to persisted state rather than an earlier failed value.
+    private var lastPersistedStatusMessage: [ExactString: String?] = [:]
+    /// Tasks with an in-flight `cancel(id:)` persistence, ref-counted so new
+    /// work is deferred while cancellation is pending.
+    private var cancelling: [ExactString: Int] = [:]
+    /// Work submitted via `start(_:_:context:)` while a `cancel(id:)` persist was
+    /// in flight; spawned if all in-flight cancellations fail without terminating the task.
+    private var deferredWork:
+        [ExactString: (body: @Sendable (TaskContext) async throws -> CallTool.Result, context: TaskContext)] = [:]
     private var creations = 0
+
+    /// Whether a `cancel(id:)` persist is currently in flight for `id`.
+    func isCancelling(_ id: String) -> Bool {
+        cancelling[ExactString(id)] != nil
+    }
+
+    private func recordMutation(for key: ExactString) -> UInt64 {
+        let next = (mutations[key] ?? 0) &+ 1
+        mutations[key] = next
+        return next
+    }
+
+    private func pendingExchangeKeys(for key: ExactString) -> Set<String> {
+        var pending: Set<String> = []
+        for exchange in (exchanges[key] ?? [:]).values {
+            pending.formUnion(exchange.pending)
+        }
+        return pending
+    }
+
+    private func reconciledWithExchanges(_ record: TaskRecord, key: ExactString) -> TaskRecord {
+        guard !record.status.isTerminal else { return record }
+        let pending = pendingExchangeKeys(for: key)
+        var adjusted = record
+        adjusted.inputRequests = record.inputRequests.filter { pending.contains($0.key) }
+        adjusted.status = adjusted.inputRequests.isEmpty ? .working : .inputRequired
+        return adjusted
+    }
+
+    private func settleFailedMutation(key: ExactString, id: String, mutation: UInt64) {
+        if mutations[key] == mutation,
+            var current = active[key], !current.status.isTerminal
+        {
+            current.statusMessage = lastPersistedStatusMessage[key] ?? nil
+            active[key] = current
+            if pendingObserverNotification.remove(key) != nil {
+                changed(current)
+                return
+            }
+        }
+        wakeWaiters(id)
+    }
+
+    private func settleNonTerminalUpdate(
+        _ outcome: PersistOutcome,
+        key: ExactString,
+        id: String,
+        mutation: UInt64
+    ) {
+        switch outcome {
+        case .updated(let finalRecord):
+            applyPersistedUpdate(finalRecord, key: key, mutation: mutation)
+        case .terminal(let terminalRecord):
+            adoptTerminal(terminalRecord)
+        case .missing:
+            adoptMissing(id)
+        case .conflict(let latest):
+            applyPersistedUpdate(reconciledWithExchanges(latest, key: key), key: key, mutation: mutation)
+        case .failed:
+            settleFailedMutation(key: key, id: id, mutation: mutation)
+        }
+    }
+
+    private func applyPersistedUpdate(_ finalRecord: TaskRecord, key: ExactString, mutation: UInt64) {
+        guard let current = active[key], !current.status.isTerminal else { return }
+        lastPersistedStatusMessage[key] = finalRecord.statusMessage
+        if mutations[key] == mutation {
+            active[key] = finalRecord
+            changed(finalRecord)
+        } else {
+            pendingObserverNotification.insert(key)
+            wakeWaiters(finalRecord.id)
+        }
+    }
 
     private struct Exchange {
         /// The key sent to the client, for each key the caller used.
@@ -364,46 +669,106 @@ public actor TaskManager {
 
     // MARK: Public API
 
-    /// The task with `id`, or `nil` when it does not exist or expired.
+    /// Returns the task with `id`, or `nil` when it does not exist or has expired.
+    ///
+    /// - Parameter id: The identifier of the task to look up.
+    /// - Returns: The current ``TaskRecord``, or `nil` if unknown or expired.
+    /// - Throws: Any error thrown while reading from ``store``.
     public func record(id: String) async throws -> TaskRecord? {
         try await current(id)
     }
 
-    /// Completes a task with the result of its request, for work the
-    /// application runs outside the task, and cancels the task's work. A
-    /// task that already finished is unchanged.
-    public func complete(_ id: String, with result: CallTool.Result) async throws {
-        let value = try Value(result)
-        work.removeValue(forKey: ExactString(id))?.cancel()
-        await finish(id, .result(value))
+    /// Completes a task with the result of its request and cancels the task's work.
+    ///
+    /// Use this method for work the application runs outside the task. A task
+    /// that already finished is unchanged.
+    ///
+    /// - Parameters:
+    ///   - id: The identifier of the task to complete.
+    ///   - result: The tool result to record as the task's outcome.
+    /// - Throws: An error if `result` cannot be encoded as a ``Value``, or if
+    ///   persisting the completion to ``store`` fails.
+    public func complete(id: String, with result: CallTool.Result) async throws {
+        let value = try Value(encoding: result)
+        try await finish(id, .result(value), fromWorkToken: nil, maxRetries: Self.maximumTerminalCASRetries)
     }
 
-    /// Fails a task with a protocol error and cancels its work. A task that
-    /// already finished is unchanged.
-    public func fail(_ id: String, with error: MCPError) async throws {
-        work.removeValue(forKey: ExactString(id))?.cancel()
-        await finish(id, .error(error))
+    /// Fails a task with a protocol error and cancels its work.
+    ///
+    /// A task that already finished is unchanged.
+    ///
+    /// - Parameters:
+    ///   - id: The identifier of the task to fail.
+    ///   - error: The protocol error to record as the task's failure.
+    public func fail(id: String, with error: MCPError) async {
+        try? await finish(id, .error(error), fromWorkToken: nil, maxRetries: Self.maximumTerminalCASRetries)
     }
 
-    /// Cancels a task and its work. Returns the task, or `nil` when it does
-    /// not exist; a task that already finished is returned unchanged.
+    /// Cancels a task and its work.
+    ///
+    /// A task that already finished is returned unchanged.
+    ///
+    /// - Parameter id: The identifier of the task to cancel.
+    /// - Returns: The updated ``TaskRecord``, or `nil` when the task does not exist or has expired.
+    /// - Throws: Any error thrown while reading from or updating ``store``.
     @discardableResult
-    public func cancel(_ id: String) async throws -> TaskRecord? {
-        guard var record = try await current(id) else { return nil }
-        guard !record.status.isTerminal else { return record }
-        let key = ExactString(record.id)
+    public func cancel(id: String) async throws -> TaskRecord? {
+        guard let expected = try await current(id) else { return nil }
+        guard !expected.status.isTerminal else { return expected }
+        let key = ExactString(expected.id)
+        var record = expected
+        Self.applyCancel(to: &record)
+        record.lastUpdatedAt = Date()
+        cancelling[key, default: 0] += 1
+        defer {
+            if let remaining = cancelling[key], remaining > 1 {
+                cancelling[key] = remaining - 1
+            } else {
+                cancelling[key] = nil
+                if let pending = deferredWork.removeValue(forKey: key) {
+                    start(expected.id, pending.body, context: pending.context)
+                }
+            }
+        }
+        return try await persist(
+            record,
+            ifUnchangedFrom: expected,
+            maxRetries: Self.maximumTerminalCASRetries,
+            reapply: { Self.applyCancel(to: &$0) }
+        ) { manager, outcome in
+            switch outcome {
+            case .updated(let finalRecord):
+                manager.tearDownTerminal(key: key)
+                manager.active[key] = finalRecord
+                manager.retire(finalRecord.id)
+                manager.changed(finalRecord)
+                return finalRecord
+            case .terminal(let terminalRecord):
+                let wasActive = manager.active[key] != nil
+                manager.tearDownTerminal(key: key)
+                manager.active[key] = terminalRecord
+                manager.retire(terminalRecord.id)
+                if wasActive {
+                    manager.changed(terminalRecord)
+                }
+                return terminalRecord
+            case .missing:
+                manager.tearDownTerminal(key: key)
+                manager.active[key] = nil
+                manager.retire(expected.id)
+                return nil
+            case .conflict:
+                throw MCPError.internalError("The task changed concurrently and could not be updated")
+            case .failed(let error):
+                throw error
+            }
+        }
+    }
+
+    private static func applyCancel(to record: inout TaskRecord) {
         record.status = .cancelled
         record.statusMessage = record.statusMessage ?? "The task was cancelled"
         record.inputRequests = [:]
-        record.lastUpdatedAt = Date()
-        active[key] = record
-        let pending = exchanges.removeValue(forKey: key) ?? [:]
-        for exchange in pending.values { exchange.slot.resolve(.failure(CancellationError())) }
-        work.removeValue(forKey: key)?.cancel()
-        await persist(record)
-        retire(record.id)
-        changed(record)
-        return record
     }
 
     /// Calls `observer` after every change of a task, one change at a time
@@ -428,9 +793,9 @@ public actor TaskManager {
     /// Creates a task for a request; `nil` when the limits are reached.
     func create(
         context: Server.HandlerContext, method: String, protocolVersion: String,
-        requestedTTL: Int?, ttl: Duration?, pollInterval: Duration?
+        requestedTTL: Duration?, ttl: Duration?, pollInterval: Duration?
     ) async throws -> TaskRecord? {
-        let owner = owner(of: context)
+        let owner = await owner(of: context)
         // A caller without a principal shares tasks with no one.
         if bindsPrincipals, owner == nil { return nil }
         if !hasCapacity(for: owner) {
@@ -439,21 +804,25 @@ public actor TaskManager {
             guard hasCapacity(for: owner) else { return nil }
         }
 
-        var ttlMs = requestedTTL ?? (ttl ?? configuration.defaultTTL)?.wholeMilliseconds
-        if let maximum = configuration.maximumTTL?.wholeMilliseconds {
+        var ttlMs = (requestedTTL ?? ttl ?? configuration.defaultTimeToLive)?.wholeMilliseconds
+        if let maximum = configuration.maximumTimeToLive?.wholeMilliseconds {
             ttlMs = min(ttlMs ?? maximum, maximum)
         }
+        let pollMs = max(1, (pollInterval ?? configuration.pollInterval).wholeMilliseconds)
         let record = TaskRecord(
             id: TaskIdentifier.make(), owner: owner, protocolVersion: protocolVersion, method: method,
-            createdAt: Date(), ttlMs: ttlMs.map { max(1, $0) },
-            pollIntervalMs: max(1, (pollInterval ?? configuration.pollInterval).wholeMilliseconds))
+            createdAt: Date(),
+            timeToLive: ttlMs.map { Duration(wireMilliseconds: max(1, $0)) },
+            pollInterval: Duration(wireMilliseconds: pollMs))
         // Reserved before the first suspension, so the limits hold.
         let key = ExactString(record.id)
         active[key] = record
+        lifetimes[key] = RequestLifetime()
         do {
             try await store.insert(record)
         } catch {
             active[key] = nil
+            lifetimes[key] = nil
             throw error
         }
         creations += 1
@@ -461,13 +830,23 @@ public actor TaskManager {
         return record
     }
 
+    /// Returns the lifetime of an active task, or an already-finished one if it already terminated.
+    func lifetime(for id: String) -> RequestLifetime {
+        if let lifetime = lifetimes[ExactString(id)] {
+            return lifetime
+        }
+        let finished = RequestLifetime()
+        finished.finish()
+        return finished
+    }
+
     private func hasCapacity(for owner: String?) -> Bool {
-        guard active.count < configuration.maxActiveTasks else { return false }
+        guard active.count < configuration.maximumActiveTasks else { return false }
         // Without a principal hook every task has the same owner: only the overall limit applies.
         let exactOwner = owner.map(ExactString.init)
         return !bindsPrincipals
             || active.values.filter({ $0.owner.map(ExactString.init) == exactOwner }).count
-                < configuration.maxActiveTasksPerPrincipal
+                < configuration.maximumActiveTasksPerPrincipal
     }
 
     /// Runs the work of a created task.
@@ -477,17 +856,23 @@ public actor TaskManager {
         context: TaskContext
     ) {
         let key = ExactString(id)
-        guard active[key] != nil, work[key] == nil else { return }
-        work[key] = Task {
+        guard let record = active[key], !record.status.isTerminal, work[key] == nil, deferredWork[key] == nil else {
+            return
+        }
+        if cancelling[key] != nil {
+            deferredWork[key] = (body: body, context: context)
+            return
+        }
+        nextToken += 1
+        let workToken = nextToken
+        let task = Task {
             let outcome: Outcome
             do {
-                let result = try await Server.$currentHandlerContext.withValue(nil) {
-                    try await body(context)
-                }
+                let result = try await body(context)
                 if result.isInputRequired || result.task != nil {
                     outcome = .error(.internalError("Server bug: a task's work returned input requests or a task"))
                 } else {
-                    outcome = .result(try Value(result))
+                    outcome = .result(try Value(encoding: result))
                 }
             } catch is CancellationError {
                 outcome = .cancelled
@@ -496,20 +881,19 @@ public actor TaskManager {
             } catch {
                 outcome = .error(.internalError(error.localizedDescription))
             }
-            await self.finish(id, outcome)
+            try? await self.finish(
+                id, outcome, fromWorkToken: workToken, maxRetries: Self.maximumTerminalCASRetries)
         }
+        work[key] = (token: workToken, task: task)
     }
 
-    enum Outcome {
+    enum Outcome: Sendable {
         case result(Value)
         case error(MCPError)
         case cancelled
     }
 
-    private func finish(_ id: String, _ outcome: Outcome) async {
-        let key = ExactString(id)
-        work[key] = nil
-        guard var record = try? await current(id), !record.status.isTerminal else { return }
+    private static func applyOutcome(_ outcome: Outcome, to record: inout TaskRecord) {
         switch outcome {
         case .result(let value):
             record.status = .completed
@@ -522,19 +906,85 @@ public actor TaskManager {
             record.status = .cancelled
         }
         record.inputRequests = [:]
+    }
+
+    private func finish(
+        _ id: String,
+        _ outcome: Outcome,
+        fromWorkToken: Int?,
+        maxRetries: Int
+    ) async throws {
+        let key = ExactString(id)
+        if let fromWorkToken {
+            // If `complete`, `fail`, `cancel`, or `retire` already removed or replaced
+            // this work task, do not overwrite the task with `.cancelled`.
+            guard work[key]?.token == fromWorkToken else { return }
+            work[key] = nil
+        }
+        guard let expected = try await current(id), !expected.status.isTerminal else { return }
+        var record = expected
+        Self.applyOutcome(outcome, to: &record)
         record.lastUpdatedAt = Date()
-        active[key] = record
+        try await persist(
+            record,
+            ifUnchangedFrom: expected,
+            maxRetries: maxRetries,
+            reapply: { Self.applyOutcome(outcome, to: &$0) }
+        ) { manager, outcome in
+            switch outcome {
+            case .updated(let finalRecord):
+                manager.tearDownTerminal(key: key)
+                manager.active[key] = finalRecord
+                manager.retire(id)
+                manager.changed(finalRecord)
+            case .terminal(let terminalRecord):
+                let wasActive = manager.active[key] != nil
+                manager.tearDownTerminal(key: key)
+                manager.active[key] = terminalRecord
+                manager.retire(id)
+                if wasActive {
+                    manager.changed(terminalRecord)
+                }
+            case .missing:
+                manager.tearDownTerminal(key: key)
+                manager.active[key] = nil
+                manager.retire(id)
+            case .conflict:
+                if fromWorkToken != nil {
+                    // Background work already ended; release local resources so no active slot leaks.
+                    manager.tearDownTerminal(key: key)
+                    manager.active[key] = nil
+                    manager.retire(id)
+                }
+                throw MCPError.internalError("The task changed concurrently and could not be updated")
+            case .failed(let error):
+                if fromWorkToken != nil {
+                    manager.tearDownTerminal(key: key)
+                    manager.active[key] = nil
+                    manager.retire(id)
+                }
+                throw error
+            }
+        }
+    }
+
+    private func tearDownTerminal(key: ExactString) {
+        lifetimes.removeValue(forKey: key)?.finish()
+        deferredWork[key] = nil
+        work.removeValue(forKey: key)?.task.cancel()
         let pending = exchanges.removeValue(forKey: key) ?? [:]
         for exchange in pending.values { exchange.slot.resolve(.failure(CancellationError())) }
-        await persist(record)
-        retire(id)
-        changed(record)
+        _ = recordMutation(for: key)
     }
 
     /// Forgets the in-memory state of a finished task.
     private func retire(_ id: String) {
         let key = ExactString(id)
         if active[key]?.status.isTerminal == true { active[key] = nil }
+        deferredWork[key] = nil
+        mutations[key] = nil
+        pendingObserverNotification.remove(key)
+        lastPersistedStatusMessage[key] = nil
         exchanges[key] = nil
         usedInputKeys[key] = nil
         delivering[key] = nil
@@ -568,7 +1018,7 @@ public actor TaskManager {
     func lookup(_ id: String, context: Server.HandlerContext, generation: TaskGeneration) async throws
         -> TaskRecord?
     {
-        let owner = owner(of: context)
+        let owner = await owner(of: context)
         if bindsPrincipals, owner == nil { return nil }
         guard let record = try await current(id),
             record.owner.map(ExactString.init) == owner.map(ExactString.init),
@@ -577,17 +1027,67 @@ public actor TaskManager {
         return record
     }
 
-    /// The tasks of `context`'s caller of `generation`.
-    func list(context: Server.HandlerContext, generation: TaskGeneration) async throws -> [TaskRecord] {
-        let owner = owner(of: context)
-        if bindsPrincipals, owner == nil { return [] }
+    /// One page of `context`'s caller's tasks of `generation`, starting at `cursor` (included).
+    func listPage(
+        context: Server.HandlerContext,
+        generation: TaskGeneration,
+        cursor: String?,
+        limit: Int
+    ) async throws -> (tasks: [TaskRecord], nextCursor: String?) {
+        let owner = await owner(of: context)
+        if bindsPrincipals, owner == nil {
+            if cursor != nil { throw MCPError.invalidParams("Invalid cursor") }
+            return ([], nil)
+        }
         let exactOwner = owner.map(ExactString.init)
         let now = Date()
-        return try await store.records(owner: owner).compactMap { stored in
-            let record = active[ExactString(stored.id)] ?? stored
-            return record.owner.map(ExactString.init) == exactOwner
-                && record.generation == generation && !record.isExpired(at: now) ? record : nil
+        var visible: [TaskRecord] = []
+        var nextStoreCursor = cursor
+        var skipFirst = false
+        var checkedCursor = cursor == nil
+
+        while visible.count < limit + 1 {
+            let needed = (limit + 1) - visible.count
+            let requested = needed + (skipFirst ? 1 : 0)
+            let batch = try await store.records(owner: owner, startingAt: nextStoreCursor, limit: requested)
+            let slice = skipFirst ? batch.dropFirst() : batch[...]
+
+            if !checkedCursor {
+                checkedCursor = true
+                guard let first = slice.first,
+                    let candidate = visibleRecord(first, exactOwner: exactOwner, generation: generation, now: now),
+                    candidate.id.isExactly(cursor ?? "")
+                else {
+                    throw MCPError.invalidParams("Invalid cursor")
+                }
+            }
+
+            for stored in slice {
+                if let record = visibleRecord(stored, exactOwner: exactOwner, generation: generation, now: now) {
+                    visible.append(record)
+                    if visible.count == limit + 1 { break }
+                }
+            }
+
+            if batch.count < requested || slice.isEmpty { break }
+            nextStoreCursor = batch.last?.id
+            skipFirst = true
         }
+
+        let page = Array(visible.prefix(limit))
+        let next = visible.count > limit ? visible[limit].id : nil
+        return (page, next)
+    }
+
+    private func visibleRecord(
+        _ stored: TaskRecord, exactOwner: ExactString?, generation: TaskGeneration, now: Date
+    ) -> TaskRecord? {
+        let record = active[ExactString(stored.id)] ?? stored
+        guard record.owner.map(ExactString.init) == exactOwner,
+            record.generation == generation,
+            !record.isExpired(at: now)
+        else { return nil }
+        return record
     }
 
     /// Waits until the task is no longer `seen`, `timeout` passes, or the
@@ -619,7 +1119,7 @@ public actor TaskManager {
                 return
             }
             let intervalMs =
-                seen.pollIntervalMs.flatMap { $0 > 0 ? $0 : nil }
+                seen.pollInterval.flatMap { $0 > .zero ? $0.wholeMilliseconds : nil }
                 ?? max(1, configuration.pollInterval.wholeMilliseconds)
             let interval = Duration(wireMilliseconds: intervalMs)
             try await Task.sleep(for: min(timeout, interval))
@@ -670,9 +1170,11 @@ public actor TaskManager {
     func requestInput(_ id: String, _ requests: [String: InputRequest]) async throws -> [String: InputResponse] {
         guard !requests.isEmpty else { return [:] }
         let key = ExactString(id)
-        guard var record = active[key], !record.status.isTerminal else { throw CancellationError() }
+        guard let expected = active[key], !expected.status.isTerminal else { throw CancellationError() }
+        var record = expected
         var used = usedInputKeys[key] ?? []
         var wireKeys: [String: String] = [:]
+        var addedRequests: [String: InputRequest] = [:]
         for requestKey in requests.keys.sorted() {
             var wire = requestKey
             var suffix = 2
@@ -683,6 +1185,7 @@ public actor TaskManager {
             used.insert(wire)
             wireKeys[requestKey] = wire
             record.inputRequests[wire] = requests[requestKey]
+            addedRequests[wire] = requests[requestKey]
         }
         usedInputKeys[key] = used
         nextToken += 1
@@ -693,8 +1196,63 @@ public actor TaskManager {
         record.status = .inputRequired
         record.lastUpdatedAt = Date()
         active[key] = record
-        await persist(record)
-        changed(record)
+        let mutation = recordMutation(for: key)
+        let requestsToAdd = addedRequests
+        try await persist(record, ifUnchangedFrom: expected, reapply: {
+            for (wire, req) in requestsToAdd { $0.inputRequests[wire] = req }
+            $0.status = .inputRequired
+        }) { manager, outcome in
+            switch outcome {
+            case .updated(let finalRecord):
+                guard let current = manager.active[key], !current.status.isTerminal else {
+                    throw CancellationError()
+                }
+                manager.lastPersistedStatusMessage[key] = finalRecord.statusMessage
+                if manager.mutations[key] == mutation {
+                    manager.active[key] = finalRecord
+                    manager.changed(finalRecord)
+                } else {
+                    manager.pendingObserverNotification.insert(key)
+                    manager.wakeWaiters(finalRecord.id)
+                }
+            case .terminal(let terminalRecord):
+                manager.adoptTerminal(terminalRecord)
+                throw CancellationError()
+            case .missing:
+                manager.adoptMissing(id)
+                throw CancellationError()
+            case .conflict(let latest):
+                manager.exchanges[key]?[token] = nil
+                manager.delivering[key]?.subtract(requestsToAdd.keys)
+                slot.resolve(.failure(CancellationError()))
+                if let current = manager.active[key], !current.status.isTerminal {
+                    manager.lastPersistedStatusMessage[key] = latest.statusMessage
+                    if manager.mutations[key] == mutation {
+                        let reconciled = manager.reconciledWithExchanges(latest, key: key)
+                        manager.active[key] = reconciled
+                        manager.changed(reconciled)
+                    } else {
+                        var cleaned = current
+                        for wire in requestsToAdd.keys { cleaned.inputRequests[wire] = nil }
+                        manager.active[key] = manager.reconciledWithExchanges(cleaned, key: key)
+                        manager.pendingObserverNotification.insert(key)
+                        manager.wakeWaiters(latest.id)
+                    }
+                }
+                throw MCPError.internalError("The task changed concurrently and could not be updated")
+            case .failed(let error):
+                manager.exchanges[key]?[token] = nil
+                manager.delivering[key]?.subtract(requestsToAdd.keys)
+                slot.resolve(.failure(CancellationError()))
+                if let current = manager.active[key], !current.status.isTerminal {
+                    var cleaned = current
+                    for wire in requestsToAdd.keys { cleaned.inputRequests[wire] = nil }
+                    manager.active[key] = manager.reconciledWithExchanges(cleaned, key: key)
+                    manager.settleFailedMutation(key: key, id: id, mutation: mutation)
+                }
+                throw error
+            }
+        }
 
         return try await withTaskCancellationHandler {
             try await slot.value()
@@ -709,15 +1267,20 @@ public actor TaskManager {
     private func withdrawInput(_ id: String, _ token: Int) async {
         let key = ExactString(id)
         guard let exchange = exchanges[key]?.removeValue(forKey: token),
-            var record = active[key], !record.status.isTerminal
+            let expected = active[key], !expected.status.isTerminal
         else { return }
-        for requestKey in exchange.pending { record.inputRequests[requestKey] = nil }
-        delivering[key]?.subtract(exchange.pending)
+        var record = expected
+        let withdrawn = exchange.pending
+        for requestKey in withdrawn { record.inputRequests[requestKey] = nil }
+        delivering[key]?.subtract(withdrawn)
         if record.inputRequests.isEmpty { record.status = .working }
         record.lastUpdatedAt = Date()
         active[key] = record
-        await persist(record)
-        changed(record)
+        let mutation = recordMutation(for: key)
+        await persistNonTerminal(record, ifUnchangedFrom: expected, key: key, id: id, mutation: mutation) {
+            for requestKey in withdrawn { $0.inputRequests[requestKey] = nil }
+            if $0.inputRequests.isEmpty { $0.status = .working }
+        }
     }
 
     /// Takes the outstanding input requests no `tasks/result` is sending
@@ -742,18 +1305,28 @@ public actor TaskManager {
     func failInput(_ id: String, _ keys: Set<String>, _ error: MCPError) async {
         let key = ExactString(id)
         delivering[key]?.subtract(keys)
-        guard var record = active[key], !record.status.isTerminal else { return }
+        guard let expected = active[key], !expected.status.isTerminal else { return }
+        var record = expected
+        var removedKeys = keys
         for requestKey in keys { record.inputRequests[requestKey] = nil }
         for (token, exchange) in exchanges[key] ?? [:] where !exchange.pending.isDisjoint(with: keys) {
             exchanges[key]?[token] = nil
-            for requestKey in exchange.pending { record.inputRequests[requestKey] = nil }
+            for requestKey in exchange.pending {
+                record.inputRequests[requestKey] = nil
+                removedKeys.insert(requestKey)
+            }
             exchange.slot.resolve(.failure(error))
         }
+        delivering[key]?.subtract(removedKeys)
         if record.inputRequests.isEmpty { record.status = .working }
         record.lastUpdatedAt = Date()
         active[key] = record
-        await persist(record)
-        changed(record)
+        let mutation = recordMutation(for: key)
+        let keysToRemove = removedKeys
+        await persistNonTerminal(record, ifUnchangedFrom: expected, key: key, id: id, mutation: mutation) {
+            for requestKey in keysToRemove { $0.inputRequests[requestKey] = nil }
+            if $0.inputRequests.isEmpty { $0.status = .working }
+        }
     }
 
     /// Records the client's responses: keys the task does not wait for are
@@ -763,7 +1336,7 @@ public actor TaskManager {
     ///   an unfinished task that runs in another process.
     func submit(_ id: String, _ responses: [String: InputResponse]) async throws {
         let key = ExactString(id)
-        guard var record = active[key] else {
+        guard let expected = active[key] else {
             // Stored by another process: its work, and the calls that wait
             // for input, are not here.
             if let stored = try await store.record(id: id), stored.id.isExactly(id), !stored.status.isTerminal {
@@ -771,7 +1344,8 @@ public actor TaskManager {
             }
             return
         }
-        guard !record.status.isTerminal else { return }
+        guard !expected.status.isTerminal else { return }
+        var record = expected
         var accepted: [String: InputResponse] = [:]
         for (responseKey, response) in responses {
             // Only a key with the same code points answers a request.
@@ -779,29 +1353,86 @@ public actor TaskManager {
             accepted[responseKey] = try Self.response(response, fitting: request, key: responseKey)
         }
         guard !accepted.isEmpty else { return }
-        for responseKey in accepted.keys { record.inputRequests[responseKey] = nil }
-        delivering[key]?.subtract(accepted.keys)
-
-        var resumed: [(ResponseSlot<[String: InputResponse]>, [String: InputResponse])] = []
-        for (token, var exchange) in exchanges[key] ?? [:] {
-            for (callerKey, wire) in exchange.wireKeys {
-                guard let response = accepted[wire], exchange.pending.contains(wire) else { continue }
-                exchange.pending.remove(wire)
-                exchange.responses[callerKey] = response
-            }
-            if exchange.pending.isEmpty {
-                exchanges[key]?[token] = nil
-                resumed.append((exchange.slot, exchange.responses))
-            } else {
-                exchanges[key]?[token] = exchange
-            }
-        }
+        let acceptedKeys = Set(accepted.keys)
+        for responseKey in acceptedKeys { record.inputRequests[responseKey] = nil }
         if record.inputRequests.isEmpty { record.status = .working }
         record.lastUpdatedAt = Date()
         active[key] = record
-        await persist(record)
-        for (slot, responses) in resumed { slot.resolve(.success(responses)) }
-        changed(record)
+        let mutation = recordMutation(for: key)
+        let acceptedResponses = accepted
+        try await persist(record, ifUnchangedFrom: expected, reapply: {
+            for responseKey in acceptedKeys { $0.inputRequests[responseKey] = nil }
+            if $0.inputRequests.isEmpty { $0.status = .working }
+        }) { manager, outcome in
+            switch outcome {
+            case .updated(let finalRecord):
+                guard let current = manager.active[key], !current.status.isTerminal else {
+                    return
+                }
+                manager.delivering[key]?.subtract(acceptedKeys)
+                var resumed: [(ResponseSlot<[String: InputResponse]>, [String: InputResponse])] = []
+                for (token, var exchange) in manager.exchanges[key] ?? [:] {
+                    for (callerKey, wire) in exchange.wireKeys {
+                        guard let response = acceptedResponses[wire], exchange.pending.contains(wire) else { continue }
+                        exchange.pending.remove(wire)
+                        exchange.responses[callerKey] = response
+                    }
+                    if exchange.pending.isEmpty {
+                        manager.exchanges[key]?[token] = nil
+                        resumed.append((exchange.slot, exchange.responses))
+                    } else {
+                        manager.exchanges[key]?[token] = exchange
+                    }
+                }
+                manager.lastPersistedStatusMessage[key] = finalRecord.statusMessage
+                if manager.mutations[key] == mutation {
+                    manager.active[key] = finalRecord
+                    manager.changed(finalRecord)
+                } else {
+                    manager.pendingObserverNotification.insert(key)
+                    manager.wakeWaiters(finalRecord.id)
+                }
+                for (slot, responses) in resumed { slot.resolve(.success(responses)) }
+            case .terminal(let terminalRecord):
+                manager.adoptTerminal(terminalRecord)
+            case .missing:
+                manager.adoptMissing(id)
+            case .conflict(let latest):
+                if let current = manager.active[key], !current.status.isTerminal {
+                    manager.lastPersistedStatusMessage[key] = latest.statusMessage
+                    if manager.mutations[key] == mutation {
+                        let reconciled = manager.reconciledWithExchanges(latest, key: key)
+                        manager.active[key] = reconciled
+                        manager.changed(reconciled)
+                    } else {
+                        var restored = current
+                        let pending = manager.pendingExchangeKeys(for: key)
+                        for responseKey in acceptedKeys where pending.contains(responseKey) {
+                            if let request = latest.inputRequests[responseKey] {
+                                restored.inputRequests[responseKey] = request
+                            }
+                        }
+                        manager.active[key] = manager.reconciledWithExchanges(restored, key: key)
+                        manager.pendingObserverNotification.insert(key)
+                        manager.wakeWaiters(latest.id)
+                    }
+                }
+                throw MCPError.internalError("The task changed concurrently and could not be updated")
+            case .failed(let error):
+                if let current = manager.active[key], !current.status.isTerminal {
+                    var restored = current
+                    let pending = manager.pendingExchangeKeys(for: key)
+                    for responseKey in acceptedKeys where pending.contains(responseKey) {
+                        if let request = expected.inputRequests[responseKey] {
+                            restored.inputRequests[responseKey] = request
+                        }
+                    }
+                    manager.active[key] = manager.reconciledWithExchanges(restored, key: key)
+                    manager.settleFailedMutation(key: key, id: id, mutation: mutation)
+                }
+                throw error
+            }
+        }
     }
 
     /// A response read as the result of its request's method.
@@ -817,7 +1448,7 @@ public actor TaskManager {
         }
         if fits { return response }
         // Decoding by shape may have picked another kind: read it as a result of the request's method.
-        if let value = try? Value(response),
+        if let value = try? Value(encoding: response),
             let typed = try? InputResponse(method: request.method, result: value)
         {
             return typed
@@ -828,27 +1459,134 @@ public actor TaskManager {
     /// Sets the task's status message.
     func setStatusMessage(_ id: String, _ message: String?) async {
         let key = ExactString(id)
-        guard var record = active[key], !record.status.isTerminal else { return }
+        guard let expected = active[key], !expected.status.isTerminal else { return }
+        var record = expected
         record.statusMessage = message
         record.lastUpdatedAt = Date()
         active[key] = record
-        await persist(record)
-        changed(record)
+        let mutation = recordMutation(for: key)
+        await persistNonTerminal(record, ifUnchangedFrom: expected, key: key, id: id, mutation: mutation) {
+            $0.statusMessage = message
+        }
     }
 
     // MARK: Housekeeping
 
-    private func persist(_ record: TaskRecord) async {
-        let previous = persisting
-        let store = store
-        let write = Task {
-            await previous?.value
-            try? await store.update(record)
-        }
-        persisting = write
-        await write.value
+    private enum PersistOutcome: Sendable {
+        case updated(TaskRecord)
+        case terminal(TaskRecord)
+        case missing
+        case conflict(TaskRecord)
+        case failed(any Error)
     }
 
+    private static let maximumCASRetries = 8
+    private static let maximumTerminalCASRetries = 32
+
+    /// Persists `updated` conditionally against `expected`, retrying from a fresh
+    /// store read on conflict, then runs `settle` on the actor in FIFO order before
+    /// unblocking the next queued store write.
+    private func persist<T: Sendable>(
+        _ updated: TaskRecord,
+        ifUnchangedFrom expected: TaskRecord,
+        maxRetries: Int = maximumCASRetries,
+        reapply: @escaping @Sendable (inout TaskRecord) -> Void,
+        settle: @escaping @Sendable (isolated TaskManager, PersistOutcome) throws -> T
+    ) async throws -> T {
+        let previous = persisting
+        let store = store
+        let write = Task<Result<T, any Error>, Never> {
+            await previous?.value
+            let outcome = await Self.performPersist(
+                store: store,
+                updated: updated,
+                ifUnchangedFrom: expected,
+                maxRetries: maxRetries,
+                reapply: reapply
+            )
+            return Result { try settle(self, outcome) }
+        }
+        persisting = Task { _ = await write.value }
+        return try await write.value.get()
+    }
+
+    private func persistNonTerminal(
+        _ updated: TaskRecord,
+        ifUnchangedFrom expected: TaskRecord,
+        key: ExactString,
+        id: String,
+        mutation: UInt64,
+        reapply: @escaping @Sendable (inout TaskRecord) -> Void
+    ) async {
+        try? await persist(updated, ifUnchangedFrom: expected, reapply: reapply) { manager, outcome in
+            manager.settleNonTerminalUpdate(outcome, key: key, id: id, mutation: mutation)
+        }
+    }
+
+    private static func performPersist(
+        store: any TaskStore,
+        updated: TaskRecord,
+        ifUnchangedFrom expected: TaskRecord,
+        maxRetries: Int,
+        reapply: @Sendable (inout TaskRecord) -> Void
+    ) async -> PersistOutcome {
+        do {
+            if try await store.update(updated, ifUnchangedFrom: expected) {
+                return .updated(updated)
+            }
+            for attempt in 0..<maxRetries {
+                if attempt > 0 { await Task.yield() }
+                guard var fresh = try await store.record(id: updated.id), fresh.id.isExactly(updated.id) else {
+                    return .missing
+                }
+                if fresh.status.isTerminal {
+                    return .terminal(fresh)
+                }
+                let expectedFresh = fresh
+                reapply(&fresh)
+                fresh.lastUpdatedAt = Date()
+                if try await store.update(fresh, ifUnchangedFrom: expectedFresh) {
+                    return .updated(fresh)
+                }
+            }
+            if let latest = try await store.record(id: updated.id), latest.id.isExactly(updated.id) {
+                return latest.status.isTerminal ? .terminal(latest) : .conflict(latest)
+            }
+            return .missing
+        } catch {
+            return .failed(error)
+        }
+    }
+
+    /// Adopts a terminal record written by another manager on a shared store.
+    private func adoptTerminal(_ record: TaskRecord) {
+        let key = ExactString(record.id)
+        let wasActive = active[key] != nil
+        lifetimes.removeValue(forKey: key)?.finish()
+        deferredWork[key] = nil
+        work.removeValue(forKey: key)?.task.cancel()
+        let pending = exchanges.removeValue(forKey: key) ?? [:]
+        for exchange in pending.values { exchange.slot.resolve(.failure(CancellationError())) }
+        active[key] = record
+        retire(record.id)
+        if wasActive {
+            changed(record)
+        }
+    }
+
+    /// Cleans up local state for a task that disappeared from the store.
+    private func adoptMissing(_ id: String) {
+        let key = ExactString(id)
+        lifetimes.removeValue(forKey: key)?.finish()
+        deferredWork[key] = nil
+        work.removeValue(forKey: key)?.task.cancel()
+        let pending = exchanges.removeValue(forKey: key) ?? [:]
+        for exchange in pending.values { exchange.slot.resolve(.failure(CancellationError())) }
+        active[key] = nil
+        retire(id)
+    }
+
+    /// Removes expired tasks from the store and ends their work.
     private func sweep() async {
         guard let expired = try? await store.removeExpired(asOf: Date()) else { return }
         await expire(expired)
@@ -874,10 +1612,15 @@ public actor TaskManager {
     private func expire(_ ids: [String]) async {
         for id in ids {
             let key = ExactString(id)
-            work.removeValue(forKey: key)?.cancel()
+            lifetimes.removeValue(forKey: key)?.finish()
+            deferredWork[key] = nil
+            work.removeValue(forKey: key)?.task.cancel()
             let pending = exchanges.removeValue(forKey: key) ?? [:]
             for exchange in pending.values { exchange.slot.resolve(.failure(CancellationError())) }
             active[key] = nil
+            mutations[key] = nil
+            pendingObserverNotification.remove(key)
+            lastPersistedStatusMessage[key] = nil
             usedInputKeys[key] = nil
             delivering[key] = nil
             wakeWaiters(id)
@@ -892,6 +1635,7 @@ public actor TaskManager {
     }
 
     private func changed(_ record: TaskRecord) {
+        pendingObserverNotification.remove(ExactString(record.id))
         wakeWaiters(record.id)
         for observer in observers.values {
             observer.yield(record)
@@ -909,7 +1653,7 @@ public struct TaskContext: Sendable {
     /// The task's identifier; `nil` when the work runs inline.
     public let taskID: String?
     /// The context of the request that started the work.
-    public let request: Server.HandlerContext
+    public let handlerContext: Server.HandlerContext
 
     let manager: TaskManager?
     /// Sends input requests to the client directly (handshake connections).
@@ -918,11 +1662,11 @@ public struct TaskContext: Sendable {
     var progress: ProgressReporter?
 
     init(
-        taskID: String?, request: Server.HandlerContext, manager: TaskManager?, bridge: InputBridge?,
+        taskID: String?, handlerContext: Server.HandlerContext, manager: TaskManager?, bridge: InputBridge?,
         progress: ProgressReporter? = nil
     ) {
         self.taskID = taskID
-        self.request = request
+        self.handlerContext = handlerContext
         self.manager = manager
         self.bridge = bridge
         self.progress = progress
@@ -932,9 +1676,19 @@ public struct TaskContext: Sendable {
     public var isTask: Bool { taskID != nil }
 
     /// Reports progress for the request's progress token, if the client
-    /// sent one. At 2025-11-25 the token stays valid for the task's
-    /// lifetime; tasks at 2026-07-28 report no progress, so this does
-    /// nothing in them.
+    /// sent one.
+    ///
+    /// At 2025-11-25 the token stays valid until the task reaches a
+    /// terminal status, after which this throws ``MCPError/requestFinished``;
+    /// tasks at 2026-07-28 report no progress, so this does nothing in them.
+    ///
+    /// - Parameters:
+    ///   - progress: The progress so far.
+    ///   - total: The total amount of work, if known.
+    ///   - message: An optional human-readable status message.
+    /// - Throws: ``MCPError/requestFinished`` after the task or request finishes;
+    ///   `CancellationError` if cancelled; ``MCPError/notConnected`` when the
+    ///   server is disconnected; or a transport error.
     public func reportProgress(_ progress: Double, total: Double? = nil, message: String? = nil) async throws {
         try await self.progress?(progress, total, message)
     }
@@ -947,11 +1701,17 @@ public struct TaskContext: Sendable {
     /// inline at 2026-07-28 the work cannot ask for input: it throws -32021
     /// naming the tasks extension.
     ///
-    /// - Throws: -32021 when the client did not declare a capability the
-    ///   requests need; -32603 when a sampling request breaks the message
-    ///   rules for tools; `CancellationError` when the task is cancelled.
+    /// - Parameter requests: The input requests to send, keyed by caller-chosen identifiers.
+    /// - Returns: The client's responses, under the same keys.
+    /// - Throws: ``MCPError/missingRequiredClientCapabilities(_:message:)`` (-32021)
+    ///   when the client did not declare a capability the requests need;
+    ///   ``MCPError/internalError(_:)`` (-32603) when a sampling request breaks
+    ///   the message rules for tools; `CancellationError` when the task is cancelled.
     public func requestInput(_ requests: [String: InputRequest]) async throws -> [String: InputResponse] {
-        try Server.checkInputRequests(requests, method: request.method ?? CallTool.name, declared: request.clientCapabilities)
+        try Server.checkInputRequests(
+            requests,
+            method: handlerContext.method.isEmpty ? CallTool.name : handlerContext.method,
+            declared: handlerContext.clientCapabilities)
         if let taskID, let manager {
             return try await manager.requestInput(taskID, requests)
         }
@@ -964,11 +1724,62 @@ public struct TaskContext: Sendable {
     }
 
     /// Asks the user for input with a form elicitation.
-    public func elicit(
-        message: String, requestedSchema: Elicitation.RequestSchema = .init()
+    ///
+    /// - Parameters:
+    ///   - message: The message to display to the user.
+    ///   - requestedSchema: The JSON schema describing the expected response.
+    ///   - meta: Optional request metadata.
+    /// - Returns: The elicitation result containing the user's action and optional content.
+    /// - Throws: ``MCPError/missingRequiredClientCapabilities(_:message:)`` when
+    ///   the client did not declare form elicitation or tasks support;
+    ///   ``MCPError/internalError(_:)`` if the client returns no elicitation result;
+    ///   `CancellationError` when the task is cancelled; or any error from ``requestInput(_:)``.
+    public func requestElicitation(
+        message: String,
+        requestedSchema: Elicitation.RequestedSchema = .init(),
+        meta: Metadata? = nil
     ) async throws -> CreateElicitation.Result {
         let key = "elicitation"
-        let responses = try await requestInput([key: .elicitation(message: message, requestedSchema: requestedSchema)])
+        let responses = try await requestInput([
+            key: .elicitation(.form(.init(message: message, requestedSchema: requestedSchema, meta: meta)))
+        ])
+        guard let result = responses[key]?.elicitation else {
+            throw MCPError.internalError("The client returned no elicitation result")
+        }
+        return result
+    }
+
+    /// Directs the user to `url` with a URL-mode elicitation.
+    ///
+    /// - Parameters:
+    ///   - message: The message to display to the user.
+    ///   - url: The URL to direct the user to.
+    ///   - elicitationID: Unique identifier for this elicitation.
+    ///   - meta: Optional request metadata.
+    /// - Returns: The elicitation result containing the user's action.
+    /// - Throws: ``MCPError/missingRequiredClientCapabilities(_:message:)`` when
+    ///   the client did not declare URL elicitation or tasks support;
+    ///   ``MCPError/internalError(_:)`` if the client returns no elicitation result;
+    ///   `CancellationError` when the task is cancelled; or any error from ``requestInput(_:)``.
+    public func requestElicitation(
+        message: String,
+        url: URL,
+        elicitationID: String,
+        meta: Metadata? = nil
+    ) async throws -> CreateElicitation.Result {
+        let key = "elicitation"
+        let responses = try await requestInput([
+            key: .elicitation(
+                .url(
+                    .init(
+                        message: message,
+                        url: url.absoluteString,
+                        elicitationID: elicitationID,
+                        meta: meta
+                    )
+                )
+            )
+        ])
         guard let result = responses[key]?.elicitation else {
             throw MCPError.internalError("The client returned no elicitation result")
         }
@@ -976,17 +1787,24 @@ public struct TaskContext: Sendable {
     }
 
     /// Suspends until the task finishes, for work that hands the task to
-    /// another system, which finishes it with ``TaskManager/complete(_:with:)``
-    /// or ``TaskManager/fail(_:with:)``. Then throws `CancellationError`; the
-    /// task keeps the outcome it was given.
+    /// another system.
     ///
-    /// - Throws: -32603 when the work runs inline, where nothing can finish it.
-    public func untilFinished() async throws -> CallTool.Result {
+    /// The external system finishes the task with ``TaskManager/complete(id:with:)``
+    /// or ``TaskManager/fail(id:with:)``. When the task finishes, this method
+    /// throws `CancellationError` while the task keeps the outcome it was given.
+    ///
+    /// - Returns: This method never returns normally.
+    /// - Throws: ``MCPError/internalError(_:)`` (-32603) when the work runs inline,
+    ///   where nothing can finish it, or `CancellationError` when the task finishes
+    ///   or is cancelled.
+    public func waitUntilFinished() async throws -> Never {
         guard isTask else { throw MCPError.internalError("The work does not run as a task") }
         while true { try await Task.sleep(for: .seconds(3600)) }
     }
 
-    /// Sets the task's status message; does nothing inline.
+    /// Sets the task's status message; does nothing when running inline.
+    ///
+    /// - Parameter message: The human-readable status message, or `nil` to clear it.
     public func setStatusMessage(_ message: String?) async {
         guard let taskID, let manager else { return }
         await manager.setStatusMessage(taskID, message)
@@ -1005,7 +1823,7 @@ struct TaskRuntime: Sendable {
     /// the extension (2026-07-28) or augmented the request (2025-11-25).
     let accepted: Bool
     /// The lifetime the client asked for (2025-11-25).
-    let requestedTTL: Int?
+    let requestedTTL: Duration?
     /// The tool's declared support.
     let support: TaskSupport
     /// Called with each task created for the request.
@@ -1016,7 +1834,7 @@ extension Server.HandlerContext {
     /// Runs `body` as a task when the client can use one, and inline otherwise.
     ///
     /// Call it from a `tools/call` handler of a server set up with
-    /// ``Server/withTasks(_:)``, and return its result. A task is created
+    /// ``Server/serveTasks(with:)``, and return its result. A task is created
     /// when the client declared the `io.modelcontextprotocol/tasks` extension
     /// (2026-07-28) or asked for one with `task` (2025-11-25); the result
     /// then describes the task, and `body` runs on after the handler
@@ -1029,58 +1847,190 @@ extension Server.HandlerContext {
     /// cannot use tasks is refused before the handler runs.
     ///
     /// - Parameters:
-    ///   - ttl: The task's lifetime when the client asks for none; defaults
-    ///     to the manager's.
+    ///   - timeToLive: The task's lifetime when the client asks for none;
+    ///     defaults to the manager's.
     ///   - pollInterval: How long clients should wait between polls;
     ///     defaults to the manager's.
     ///   - body: The work. Its errors fail the task: an ``MCPError`` as is,
     ///     any other as -32603. Cancelling the task cancels it.
+    /// - Returns: A ``CallTool/Result`` describing the created task when running
+    ///   as a task, or the result returned by `body` when running inline.
+    /// - Throws: ``MCPError/internalError(_:)`` when task limits are reached for
+    ///   a required or 2025-11-25 task, any error thrown by the ``TaskStore``
+    ///   while creating the task, or any error thrown by `body` when running inline.
     public func runAsTask(
-        ttl: Duration? = nil,
+        timeToLive: Duration? = nil,
         pollInterval: Duration? = nil,
         _ body: @escaping @Sendable (TaskContext) async throws -> CallTool.Result
     ) async throws -> CallTool.Result {
         var plain = self
         plain.taskRuntime = nil
         plain.inputBridge = nil
-        plain.progressReporter = nil
+        let inlineContext = plain
+        let inlineProgress: ProgressReporter? =
+            server != nil
+            ? { @Sendable progress, total, message in
+                try await inlineContext.reportProgress(progress, total: total, message: message)
+            }
+            : nil
         guard let runtime = taskRuntime, runtime.accepted, let protocolVersion else {
             return try await body(
-                TaskContext(taskID: nil, request: plain, manager: nil, bridge: inputBridge, progress: progressReporter))
+                TaskContext(
+                    taskID: nil, handlerContext: inlineContext, manager: nil, bridge: inputBridge,
+                    progress: inlineProgress))
         }
         guard
             let record = try await runtime.manager.create(
-                context: self, method: method ?? CallTool.name, protocolVersion: protocolVersion,
-                requestedTTL: runtime.requestedTTL, ttl: ttl, pollInterval: pollInterval)
+                context: self,
+                method: method.isEmpty ? CallTool.name : method,
+                protocolVersion: protocolVersion,
+                requestedTTL: runtime.requestedTTL,
+                ttl: timeToLive,
+                pollInterval: pollInterval)
         else {
             if runtime.support == .required || runtime.generation == .v1 {
                 throw MCPError.internalError("Too many tasks are running; try again later")
             }
             return try await body(
-                TaskContext(taskID: nil, request: plain, manager: nil, bridge: inputBridge, progress: progressReporter))
+                TaskContext(
+                    taskID: nil, handlerContext: inlineContext, manager: nil, bridge: inputBridge,
+                    progress: inlineProgress))
         }
+        let taskLifetime = await runtime.manager.lifetime(for: record.id)
         await runtime.created?(record)
+        let taskProgress: ProgressReporter?
+        if runtime.generation == .v1 {
+            let token = meta?.progressToken
+            let serverRef = self.server
+            taskProgress = { [weak serverRef] progress, total, message in
+                try taskLifetime.check()
+                try Task.checkCancellation()
+                guard let token else { return }
+                guard let serverRef else { throw MCPError.notConnected }
+                try await serverRef.sendTaskProgress(
+                    token: token,
+                    progress: progress,
+                    total: total,
+                    message: message,
+                    lifetime: taskLifetime
+                )
+            }
+        } else {
+            taskProgress = nil
+        }
         let context = TaskContext(
-            taskID: record.id, request: plain, manager: runtime.manager, bridge: nil,
-            progress: runtime.generation == .v1 ? progressReporter : nil)
+            taskID: record.id, handlerContext: inlineContext, manager: runtime.manager, bridge: nil,
+            progress: taskProgress)
         await runtime.manager.start(record.id, body, context: context)
         return CallTool.Result.creating(record.snapshot(detailed: false))
     }
 }
 
-extension Server {
-    /// Runs `body` as a task when the current request can use one; see
-    /// ``HandlerContext/runAsTask(ttl:pollInterval:_:)``. Outside a handler,
-    /// `body` runs inline.
-    public static func runAsTask(
-        ttl: Duration? = nil,
-        pollInterval: Duration? = nil,
-        _ body: @escaping @Sendable (TaskContext) async throws -> CallTool.Result
-    ) async throws -> CallTool.Result {
-        guard let context = currentHandlerContext else {
-            return try await body(
-                TaskContext(taskID: nil, request: .init(id: .string(""), httpContext: nil), manager: nil, bridge: nil))
+// MARK: - Presets
+
+extension TaskManager.Configuration: ExpressibleByArrayLiteral {
+    /// The default task manager configuration.
+    public static let `default` = TaskManager.Configuration()
+
+    /// A single configuration option used to construct ``TaskManager/Configuration``
+    /// from an array or array literal.
+    ///
+    /// Open type: new static members can appear in minor releases.
+    public struct Option: Hashable, Sendable {
+        fileprivate enum Storage: Hashable, Sendable {
+            case defaultTimeToLive(Duration?)
+            case maximumTimeToLive(Duration?)
+            case pollInterval(Duration)
+            case maximumActiveTasks(Int)
+            case maximumActiveTasksPerPrincipal(Int)
+            case sendsStatusNotifications(Bool)
         }
-        return try await context.runAsTask(ttl: ttl, pollInterval: pollInterval, body)
+
+        fileprivate let storage: Storage
+
+        private init(_ storage: Storage) {
+            self.storage = storage
+        }
+
+        /// Sets the default lifetime of a task when the client asks for none (`nil` for no limit).
+        ///
+        /// - Parameter duration: See ``TaskManager/Configuration/defaultTimeToLive``.
+        /// - Returns: A configuration option setting ``TaskManager/Configuration/defaultTimeToLive``.
+        public static func defaultTimeToLive(_ duration: Duration?) -> Option {
+            Option(.defaultTimeToLive(duration))
+        }
+
+        /// Sets the longest lifetime a task may have (`nil` for no limit).
+        ///
+        /// - Parameter duration: See ``TaskManager/Configuration/maximumTimeToLive``.
+        /// - Returns: A configuration option setting ``TaskManager/Configuration/maximumTimeToLive``.
+        public static func maximumTimeToLive(_ duration: Duration?) -> Option {
+            Option(.maximumTimeToLive(duration))
+        }
+
+        /// Sets how long clients should wait between polls.
+        ///
+        /// - Parameter interval: See ``TaskManager/Configuration/pollInterval``.
+        /// - Returns: A configuration option setting ``TaskManager/Configuration/pollInterval``.
+        public static func pollInterval(_ interval: Duration) -> Option {
+            Option(.pollInterval(interval))
+        }
+
+        /// Sets the maximum number of tasks running at once.
+        ///
+        /// - Parameter limit: See ``TaskManager/Configuration/maximumActiveTasks``.
+        /// - Returns: A configuration option setting ``TaskManager/Configuration/maximumActiveTasks``.
+        public static func maximumActiveTasks(_ limit: Int) -> Option {
+            Option(.maximumActiveTasks(limit))
+        }
+
+        /// Sets the maximum number of tasks one principal may run at once.
+        ///
+        /// - Parameter limit: See ``TaskManager/Configuration/maximumActiveTasksPerPrincipal``.
+        /// - Returns: A configuration option setting
+        ///   ``TaskManager/Configuration/maximumActiveTasksPerPrincipal``.
+        public static func maximumActiveTasksPerPrincipal(_ limit: Int) -> Option {
+            Option(.maximumActiveTasksPerPrincipal(limit))
+        }
+
+        /// Sets whether the server sends `notifications/tasks/status` for 2025-11-25 tasks.
+        ///
+        /// - Parameter sends: See ``TaskManager/Configuration/sendsStatusNotifications``.
+        /// - Returns: A configuration option setting
+        ///   ``TaskManager/Configuration/sendsStatusNotifications``.
+        public static func sendsStatusNotifications(_ sends: Bool) -> Option {
+            Option(.sendsStatusNotifications(sends))
+        }
+    }
+
+    /// Creates a task manager configuration starting from ``default`` and applying
+    /// `options` in order (later options overwrite earlier ones for the same setting).
+    ///
+    /// - Parameter options: The configuration options to apply.
+    public init(_ options: [Option]) {
+        self.init()
+        for option in options {
+            switch option.storage {
+            case .defaultTimeToLive(let duration):
+                defaultTimeToLive = duration
+            case .maximumTimeToLive(let duration):
+                maximumTimeToLive = duration
+            case .pollInterval(let interval):
+                pollInterval = interval
+            case .maximumActiveTasks(let limit):
+                maximumActiveTasks = limit
+            case .maximumActiveTasksPerPrincipal(let limit):
+                maximumActiveTasksPerPrincipal = limit
+            case .sendsStatusNotifications(let sends):
+                sendsStatusNotifications = sends
+            }
+        }
+    }
+
+    /// Creates a task manager configuration from an array literal of options.
+    ///
+    /// - Parameter elements: The configuration options to apply.
+    public init(arrayLiteral elements: Option...) {
+        self.init(elements)
     }
 }

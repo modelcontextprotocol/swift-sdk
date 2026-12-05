@@ -17,9 +17,11 @@ import Yams
 /// that is a collection, or an alias of one, is refused before Yams composes
 /// the tree: Yams hashes every key to find duplicates, aliases expanded.
 /// Yams composes recursively, and 1000 levels overflow the 512 KiB stack of a
-/// secondary thread, so parsing runs on a thread of its own with a larger
-/// stack; ``parse(document:schema:)`` blocks until it is done,
-/// ``parseInBackground(document:schema:)`` suspends.
+/// secondary thread, so ``parse(document:schema:)`` and ``parse(_:schema:)``
+/// run on a thread of their own with a larger stack and suspend until it
+/// finishes. ``parseSynchronously(document:schema:)`` parses on the caller's
+/// thread with a smaller nesting limit (``maximumSynchronousDepth``) for
+/// synchronous server-side setup.
 enum SkillFrontmatter {
     /// How plain scalars resolve.
     enum Schema: Sendable {
@@ -126,46 +128,49 @@ enum SkillFrontmatter {
 
     // MARK: - Parsing
 
-    /// The frontmatter of `document` as a JSON object.
-    static func parse(document: String, schema: Schema = .core) throws -> [String: Value] {
+    /// The frontmatter of `document` as a JSON object, parsed on a thread with
+    /// a ``parsingStackSize`` stack without blocking the caller's thread.
+    static func parse(document: String, schema: Schema = .core) async throws -> [String: Value] {
         guard let block = block(in: document) else { throw Failure.missing }
-        return try parse(String(block), schema: schema)
+        return try await parse(String(block), schema: schema)
     }
 
-    /// `yaml`, a frontmatter block, as a JSON object.
-    static func parse(_ yaml: String, schema: Schema = .core) throws -> [String: Value] {
+    /// The deepest expanded nesting accepted by ``parse(_:schema:)`` and
+    /// ``parse(document:schema:)``, matching libyaml's syntactic nesting cap
+    /// even when YAML aliases chain collections.
+    static let maximumDepth = 1000
+
+    /// `yaml`, a frontmatter block, as a JSON object, parsed on a thread with
+    /// a ``parsingStackSize`` stack without blocking the caller's thread.
+    static func parse(_ yaml: String, schema: Schema = .core) async throws -> [String: Value] {
         guard yaml.utf8.count <= maximumSize else { throw Failure.tooLarge(yaml.utf8.count) }
-        return try onParsingThread { try compose(yaml, schema: schema) }
+        return try await withCheckedThrowingContinuation { continuation in
+            startParsingThread {
+                continuation.resume(with: Result { try compose(yaml, schema: schema, maximumDepth: maximumDepth) })
+            }
+        }
     }
 
-    /// The frontmatter of `document` as a JSON object, parsed without
-    /// blocking the caller's thread, which is free while the parsing thread
-    /// runs. For an actor, such as the client loading a skill.
-    static func parseInBackground(document: String, schema: Schema = .core) async throws -> [String: Value] {
+    /// The deepest nesting accepted by ``parseSynchronously(document:schema:)``,
+    /// chosen to stay well within a 512 KiB secondary-thread stack.
+    static let maximumSynchronousDepth = 128
+
+    /// The frontmatter of `document` as a JSON object, parsed synchronously on
+    /// the caller's thread.
+    ///
+    /// Used by ``SkillPackage``'s synchronous initializers. Refuses nesting
+    /// deeper than ``maximumSynchronousDepth`` before Yams recurses so a
+    /// secondary thread's stack cannot overflow.
+    static func parseSynchronously(document: String, schema: Schema = .core) throws -> [String: Value] {
         guard let block = block(in: document) else { throw Failure.missing }
         let yaml = String(block)
         guard yaml.utf8.count <= maximumSize else { throw Failure.tooLarge(yaml.utf8.count) }
-        return try await withCheckedThrowingContinuation { continuation in
-            startParsingThread { continuation.resume(with: Result { try compose(yaml, schema: schema) }) }
-        }
+        return try compose(yaml, schema: schema, maximumDepth: maximumSynchronousDepth)
     }
 
     /// The stack of the parsing thread: 1000 levels of Yams and of the
     /// converter, with room to spare.
     static let parsingStackSize = 16 << 20
-
-    /// Runs `body` on a new thread with a ``parsingStackSize`` stack and
-    /// returns its result.
-    private static func onParsingThread<T: Sendable>(_ body: @escaping @Sendable () throws -> T) throws -> T {
-        let outcome = Outcome<T>()
-        let done = DispatchSemaphore(value: 0)
-        startParsingThread {
-            outcome.set(Result { try body() })
-            done.signal()
-        }
-        done.wait()
-        return try outcome.get()
-    }
 
     /// Runs `body` on a new thread with a ``parsingStackSize`` stack.
     private static func startParsingThread(_ body: @escaping @Sendable () -> Void) {
@@ -174,24 +179,8 @@ enum SkillFrontmatter {
         thread.start()
     }
 
-    private final class Outcome<T: Sendable>: @unchecked Sendable {
-        private let lock = NSLock()
-        private var result: Result<T, any Error>?
-
-        func set(_ result: Result<T, any Error>) {
-            lock.withLock { self.result = result }
-        }
-
-        func get() throws -> T {
-            guard let result = lock.withLock({ self.result }) else {
-                throw Failure.syntax("the parser did not finish")
-            }
-            return try result.get()
-        }
-    }
-
-    private static func compose(_ yaml: String, schema: Schema) throws -> [String: Value] {
-        try checkKeys(yaml)
+    private static func compose(_ yaml: String, schema: Schema, maximumDepth: Int? = nil) throws -> [String: Value] {
+        try checkKeys(yaml, maximumDepth: maximumDepth)
         let root: Node?
         do {
             root = try Yams.compose(yaml: yaml, schema == .core ? coreResolver : .default)
@@ -204,37 +193,59 @@ enum SkillFrontmatter {
             throw Failure.syntax("\(error)")
         }
         guard let root, case .mapping = root else { throw Failure.notAMapping }
-        var converter = Converter(schema: schema)
+        var converter = Converter(schema: schema, maximumDepth: maximumDepth)
         guard case .object(let object) = try converter.value(of: root) else { throw Failure.notAMapping }
         return object
     }
 
-    /// Refuses a mapping key that is a collection or an alias of one, from
-    /// libyaml's events, before Yams composes: composing hashes each key to
-    /// find duplicates, and an alias-shared key hashes its expanded tree, of
-    /// any size. The converter refuses such keys too. A syntax error is left
-    /// to the composer to report.
-    private static func checkKeys(_ yaml: String) throws {
+    /// Refuses a mapping key that is a collection or an alias of one, and
+    /// refuses collection nesting deeper than `maximumDepth` (including depth
+    /// added by YAML alias chains), from libyaml's events before Yams composes:
+    /// composing hashes each key to find duplicates, and an alias-shared key
+    /// hashes its expanded tree, of any size. The converter enforces the same
+    /// limits on the composed tree. A syntax error is left to the composer to
+    /// report.
+    private static func checkKeys(_ yaml: String, maximumDepth: Int? = nil) throws {
+        struct OpenCollection {
+            /// `nil` for a sequence; for a mapping, whether its next node is a key.
+            var isMappingKey: Bool?
+            /// Anchor name on this collection, if any.
+            let anchor: String?
+            /// Tallest collection subtree height among completed children.
+            var childHeight: Int = 0
+        }
+
         var parser = yaml_parser_t()
         guard yaml_parser_initialize(&parser) == 1 else { throw Failure.syntax("libyaml did not start") }
         defer { yaml_parser_delete(&parser) }
         yaml_parser_set_encoding(&parser, YAML_UTF8_ENCODING)
         let bytes = Array(yaml.utf8)
-        // Per open collection: nil for a sequence; for a mapping, whether
-        // its next node is a key.
-        var open: [Bool?] = []
+        var open: [OpenCollection] = []
         // The anchors whose latest definition is a collection.
         var collections = Set<String>()
-        func anchor(_ name: UnsafeMutablePointer<yaml_char_t>?, collection: Bool) {
+        // Expanded collection height of each anchor (0 for scalars, >= 1 for collections).
+        var anchorHeights: [String: Int] = [:]
+        func anchorName(_ name: UnsafeMutablePointer<yaml_char_t>?) -> String? {
+            name.map { String(cString: $0) }
+        }
+        func setAnchor(_ name: String?, collection: Bool, height: Int) {
             guard let name else { return }
+            anchorHeights[name] = height
             if collection {
-                collections.insert(String(cString: name))
+                collections.insert(name)
             } else {
-                collections.remove(String(cString: name))
+                collections.remove(name)
             }
         }
-        func completed() {
-            if let last = open.last, let isKey = last { open[open.count - 1] = !isKey }
+        func completed(height: Int) {
+            guard !open.isEmpty else { return }
+            let lastIndex = open.count - 1
+            if height > open[lastIndex].childHeight {
+                open[lastIndex].childHeight = height
+            }
+            if let isKey = open[lastIndex].isMappingKey {
+                open[lastIndex].isMappingKey = !isKey
+            }
         }
         try bytes.withUnsafeBufferPointer { buffer in
             yaml_parser_set_input_string(&parser, buffer.baseAddress, buffer.count)
@@ -242,26 +253,38 @@ enum SkillFrontmatter {
                 var event = yaml_event_t()
                 guard yaml_parser_parse(&parser, &event) == 1 else { return }
                 defer { yaml_event_delete(&event) }
-                let isKey = open.last == true
+                let isKey = open.last?.isMappingKey == true
                 switch event.type {
                 case YAML_STREAM_END_EVENT:
                     return
                 case YAML_SCALAR_EVENT:
-                    anchor(event.data.scalar.anchor, collection: false)
-                    completed()
+                    setAnchor(anchorName(event.data.scalar.anchor), collection: false, height: 0)
+                    completed(height: 0)
                 case YAML_ALIAS_EVENT:
-                    if isKey, let name = event.data.alias.anchor, collections.contains(String(cString: name)) {
+                    let name = anchorName(event.data.alias.anchor)
+                    if isKey, let name, collections.contains(name) {
                         throw Failure.invalidKey("that is a collection")
                     }
-                    completed()
+                    let aliasHeight = name.flatMap { anchorHeights[$0] } ?? 0
+                    if let maximumDepth, open.count + aliasHeight > maximumDepth {
+                        throw Failure.syntax("exceeds maximum nesting depth of \(maximumDepth)")
+                    }
+                    completed(height: aliasHeight)
                 case YAML_SEQUENCE_START_EVENT, YAML_MAPPING_START_EVENT:
                     if isKey { throw Failure.invalidKey("that is a collection") }
+                    if let maximumDepth, open.count >= maximumDepth {
+                        throw Failure.syntax("exceeds maximum nesting depth of \(maximumDepth)")
+                    }
                     let isMapping = event.type == YAML_MAPPING_START_EVENT
-                    anchor(isMapping ? event.data.mapping_start.anchor : event.data.sequence_start.anchor, collection: true)
-                    open.append(isMapping ? true : nil)
+                    let name = anchorName(
+                        isMapping ? event.data.mapping_start.anchor : event.data.sequence_start.anchor)
+                    open.append(OpenCollection(isMappingKey: isMapping ? true : nil, anchor: name))
                 case YAML_SEQUENCE_END_EVENT, YAML_MAPPING_END_EVENT:
-                    open.removeLast()
-                    completed()
+                    let frame = open.removeLast()
+                    let height = min(frame.childHeight + 1, Int.max - 1)
+                    // Record the closing collection's anchor in post-order to match Yams's binding.
+                    setAnchor(frame.anchor, collection: true, height: height)
+                    completed(height: height)
                 default:
                     continue
                 }
@@ -281,7 +304,9 @@ enum SkillFrontmatter {
 
     private struct Converter {
         let schema: Schema
+        let maximumDepth: Int?
         var nodes = 0
+        var depth = 0
 
         /// Counts one more node of the expanded tree.
         private mutating func count() throws {
@@ -297,9 +322,19 @@ enum SkillFrontmatter {
                 return try value(of: scalar, tag: tag)
             case .sequence(let sequence):
                 guard tag == Tag.Name.seq.rawValue else { throw Failure.unsupportedTag(tag) }
+                if let maximumDepth, depth >= maximumDepth {
+                    throw Failure.syntax("exceeds maximum nesting depth of \(maximumDepth)")
+                }
+                depth += 1
+                defer { depth -= 1 }
                 return .array(try sequence.map { try value(of: $0) })
             case .mapping(let mapping):
                 guard tag == Tag.Name.map.rawValue else { throw Failure.unsupportedTag(tag) }
+                if let maximumDepth, depth >= maximumDepth {
+                    throw Failure.syntax("exceeds maximum nesting depth of \(maximumDepth)")
+                }
+                depth += 1
+                defer { depth -= 1 }
                 return .object(try object(of: mapping))
             case .alias:
                 throw Failure.syntax("unresolved alias")
@@ -331,8 +366,18 @@ enum SkillFrontmatter {
             try count()
             switch node {
             case .mapping(let mapping):
+                if let maximumDepth, depth >= maximumDepth {
+                    throw Failure.syntax("exceeds maximum nesting depth of \(maximumDepth)")
+                }
+                depth += 1
+                defer { depth -= 1 }
                 return try object(of: mapping).map { ($0.key, $0.value) }
             case .sequence(let sequence):
+                if let maximumDepth, depth >= maximumDepth {
+                    throw Failure.syntax("exceeds maximum nesting depth of \(maximumDepth)")
+                }
+                depth += 1
+                defer { depth -= 1 }
                 var entries: [(String, Value)] = []
                 var seen = Set<String>()
                 for element in sequence {
@@ -340,6 +385,11 @@ enum SkillFrontmatter {
                         throw Failure.invalidValue("a << value that is not a mapping")
                     }
                     try count()
+                    if let maximumDepth, depth >= maximumDepth {
+                        throw Failure.syntax("exceeds maximum nesting depth of \(maximumDepth)")
+                    }
+                    depth += 1
+                    defer { depth -= 1 }
                     for (key, value) in try object(of: mapping) where seen.insert(key).inserted {
                         entries.append((key, value))
                     }

@@ -56,8 +56,7 @@ actor ServerState {
 
 func createConformanceServer(state: ServerState, transport: any Transport) async -> Server {
     let server = Server(
-        name: "mcp-conformance-test-server",
-        version: "1.0.0",
+        info: .init(name: "mcp-conformance-test-server", version: "1.0.0"),
         capabilities: Server.Capabilities(
             completions: .init(),
             logging: .init(),
@@ -67,12 +66,12 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
         )
     )
 
-    await server.withTasks(conformanceTasks)
-    await server.withSkills(conformanceSkills)
-    await server.withAppResources(conformanceApps)
+    await server.serveTasks(with: conformanceTasks)
+    await server.serveSkills(from: conformanceSkills)
+    await server.serveAppResources(conformanceApps)
 
     // Tools
-    await server.withMethodHandler(ListTools.self) { _ in
+    await server.setHandler(for: ListTools.self) { _, _ in
         let dynamic = await state.dynamicToolListed
         let listed: [Tool] = [
             Tool(name: "test_simple_text", description: "Tests simple text content response", inputSchema: .object(["type": "object", "properties": [:]])),
@@ -132,154 +131,143 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
         return .init(tools: listed + inputRequiredTools + taskTools + appTools + (dynamic ? [Tool(name: "test_dynamic_tool", description: "Listed after test_trigger_tool_change", inputSchema: .object(["type": "object", "properties": [:]]))] : []))
     }
 
-    await server.withMethodHandler(CallTool.self) { [weak server, transport] params in
-        if let result = try callInputRequiredTool(params) { return result }
-        if let result = try await callTaskTool(params) { return result }
-        if let result = callAppTool(params) { return result }
+    await server.setHandler(for: CallTool.self) { [transport] params, context in
+        if let result = try callInputRequiredTool(params, context: context) { return result }
+        if let result = try await callTaskTool(params, context: context) { return result }
+        if let result = callAppTool(params, context: context) { return result }
         switch params.name {
         case "test_simple_text":
-            return .init(content: [.text(text: "This is a simple text response for testing.")], isError: false)
+            return .init(content: [.text("This is a simple text response for testing.")], isError: false)
         case "test_trigger_tool_change":
             await state.listDynamicTool()
-            try await server?.notify(ToolListChangedNotification.message())
-            return .init(content: [.text(text: "Tool list changed")], isError: false)
+            try await context.notify(ToolListChangedNotification.message())
+            return .init(content: [.text("Tool list changed")], isError: false)
         case "test_trigger_prompt_change":
             await state.listDynamicPrompt()
-            try await server?.notify(PromptListChangedNotification.message())
-            return .init(content: [.text(text: "Prompt list changed")], isError: false)
+            try await context.notify(PromptListChangedNotification.message())
+            return .init(content: [.text("Prompt list changed")], isError: false)
         case "test_dynamic_tool":
-            return .init(content: [.text(text: "Dynamic tool")], isError: false)
+            return .init(content: [.text("Dynamic tool")], isError: false)
         case "test_x_mcp_header":
             let region = params.arguments?["region"]?.stringValue ?? ""
-            return .init(content: [.text(text: "Region: \(region)")], isError: false)
+            return .init(content: [.text("Region: \(region)")], isError: false)
         case "test_image_content":
             return .init(content: [.image(testImageData, mimeType: "image/png")], isError: false)
         case "test_audio_content":
             return .init(content: [.audio(testAudioData, mimeType: "audio/wav")], isError: false)
         case "test_embedded_resource":
-            return .init(content: [.resource(resource: .text("This is an embedded resource content.", uri: "test://embedded-resource", mimeType: "text/plain"))], isError: false)
+            return .init(content: [.resource(.text("This is an embedded resource content.", uri: "test://embedded-resource", mimeType: "text/plain"))], isError: false)
         case "test_multiple_content_types":
             return .init(content: [
-                .text(text: "Multiple content types test:"),
+                .text("Multiple content types test:"),
                 .image(testImageData, mimeType: "image/png"),
-                .resource(resource: .text("{\"test\":\"data\",\"value\":123}", uri: "test://mixed-content-resource", mimeType: "application/json"))], isError: false)
+                .resource(.text("{\"test\":\"data\",\"value\":123}", uri: "test://mixed-content-resource", mimeType: "application/json"))], isError: false)
         case "test_error_handling":
-            return .init(content: [.text(text: "An error occurred during tool execution")], isError: true)
+            return .init(content: [.text("An error occurred during tool execution")], isError: true)
         case "test_logging":
-            return .init(content: [.text(text: "Logging test completed")], isError: false)
+            return .init(content: [.text("Logging test completed")], isError: false)
         case "test_progress":
             let duration = params.arguments?["duration_ms"]?.intValue ?? 1000
             try? await Task.sleep(for: .milliseconds(duration))
-            return .init(content: [.text(text: "Progress test completed")], isError: false)
+            return .init(content: [.text("Progress test completed")], isError: false)
         case "add_numbers":
             guard let a = params.arguments?["a"]?.intValue, let b = params.arguments?["b"]?.intValue else {
-                return .init(content: [.text(text: "Invalid arguments: expected numbers a and b")], isError: true)
+                return .init(content: [.text("Invalid arguments: expected numbers a and b")], isError: true)
             }
-            return .init(content: [.text(text: "\(a + b)")], isError: false)
+            return .init(content: [.text("\(a + b)")], isError: false)
         case "test_tool_with_progress":
-            if let token = params._meta?.progressToken {
-                let notification1 = ProgressNotification.message(
-                    .init(progressToken: token, progress: 0, total: 100)
-                )
-                try await server?.notify(notification1)
+            if params.meta?.progressToken != nil {
+                try await context.reportProgress(0, total: 100)
                 try await Task.sleep(for: .milliseconds(50))
 
-                let notification2 = ProgressNotification.message(
-                    .init(progressToken: token, progress: 50, total: 100)
-                )
-                try await server?.notify(notification2)
+                try await context.reportProgress(50, total: 100)
                 try await Task.sleep(for: .milliseconds(50))
 
-                let notification3 = ProgressNotification.message(
-                    .init(progressToken: token, progress: 100, total: 100)
-                )
-                try await server?.notify(notification3)
+                try await context.reportProgress(100, total: 100)
             }
 
-            return .init(content: [.text(text: "This is a simple text response for testing.")], isError: false)
+            return .init(content: [.text("This is a simple text response for testing.")], isError: false)
         case "json_schema_2020_12_tool":
-            return .init(content: [.text(text: "This is a simple text response for testing.")], isError: false)
+            return .init(content: [.text("This is a simple text response for testing.")], isError: false)
         case "test_tool_with_logging":
-            try await server?.log(level: .info, data: "Tool execution started")
+            try await context.log(level: .info, data: "Tool execution started")
             try await Task.sleep(for: .milliseconds(50))
-            try await server?.log(level: .info, data: "Tool processing data")
+            try await context.log(level: .info, data: "Tool processing data")
             try await Task.sleep(for: .milliseconds(50))
-            try await server?.log(level: .info, data: "Tool execution completed")
-            return .init(content: [.text(text: "Logging test completed")], isError: false)
+            try await context.log(level: .info, data: "Tool execution completed")
+            return .init(content: [.text("Logging test completed")], isError: false)
         case "test_missing_capability":
             // SEP-2575: a request must not rely on undeclared client capabilities.
-            guard Server.currentHandlerContext?.clientCapabilities?.sampling != nil else {
+            guard context.clientCapabilities?.sampling != nil else {
                 throw MCPError.missingRequiredClientCapabilities(
                     Client.Capabilities(sampling: .init()),
                     message: "sampling capability required but not declared by client")
             }
-            return .init(content: [.text(text: "Client declared the sampling capability; tool executed.")], isError: false)
+            return .init(content: [.text("Client declared the sampling capability; tool executed.")], isError: false)
         case "test_logging_tool":
             // Logged only when the request set _meta io.modelcontextprotocol/logLevel.
-            try await server?.log(level: .info, data: "test_logging_tool executed")
-            return .init(content: [.text(text: "Log attempted; the server gates on the request log level.")], isError: false)
+            try await context.log(level: .info, data: "test_logging_tool executed")
+            return .init(content: [.text("Log attempted; the server gates on the request log level.")], isError: false)
         case "test_streaming_elicitation":
             // The response stream carries no independent requests at 2026-07-28.
-            return .init(content: [.text(text: "stream observed: result frames only, no top-level requests")], isError: false)
+            return .init(content: [.text("stream observed: result frames only, no top-level requests")], isError: false)
         case "test_reconnection":
             // SEP-1699: Close the SSE stream mid-call to trigger client reconnection.
             // The client should reconnect via GET with Last-Event-ID and receive the
             // response on the new stream.
-            if let requestID = Server.currentHandlerContext?.id,
-                let stateful = transport as? StatefulHTTPServerTransport
-            {
-                await stateful.closeSSEStream(forRequestID: requestID)
+            if let stateful = transport as? StatefulHTTPServerTransport {
+                await stateful.closeSSEStream(forRequestID: context.requestID)
             }
             // Wait briefly for the client to reconnect before sending the response.
             try await Task.sleep(for: .milliseconds(100))
-            return .init(content: [.text(text: "Reconnection test completed successfully. If you received this, the client properly reconnected after stream closure.")], isError: false)
+            return .init(content: [.text("Reconnection test completed successfully. If you received this, the client properly reconnected after stream closure.")], isError: false)
         case "test_sampling":
             // Test LLM sampling - request sampling/createMessage from client
             guard let prompt = params.arguments?["prompt"]?.stringValue else {
-                return .init(content: [.text(text: "Missing required argument: prompt")], isError: true)
+                return .init(content: [.text("Missing required argument: prompt")], isError: true)
             }
 
-            let samplingResult = try await server?.requestSampling(
+            let samplingResult = try await context.requestSampling(
                 messages: [.user(.text(prompt))],
                 maxTokens: 100
             )
 
-            let responseText = samplingResult?.content.asArray
+            let responseText = samplingResult.content.blocks
                 .compactMap { block -> String? in
                     if case .text(let text) = block {
                         return text
                     }
                     return nil
                 }
-                .joined(separator: "\n") ?? "No response"
+                .joined(separator: "\n")
 
-            return .init(content: [.text(text: responseText)], isError: false)
+            return .init(content: [.text(responseText)], isError: false)
         case "test_elicitation":
             // Test elicitation - request user input for username and email
             guard let message = params.arguments?["message"]?.stringValue else {
-                return .init(content: [.text(text: "Missing required argument: message")], isError: true)
+                return .init(content: [.text("Missing required argument: message")], isError: true)
             }
 
-            let elicitationResult = try await server?.requestElicitation(
+            let elicitationResult = try await context.requestElicitation(
                 message: message,
-                requestedSchema: Elicitation.RequestSchema(
+                requestedSchema: Elicitation.RequestedSchema(
                     properties: [
                         "username": .object(["type": .string("string")]),
                         "email": .object(["type": .string("string")])
                     ],
-                    required: ["username", "email"]
+                    requiredProperties: ["username", "email"]
                 )
             )
 
             return .init(
-                content: [.text(text: "Elicitation completed: action=\(elicitationResult?.action.rawValue ?? "unknown"), content=\(elicitationResult?.content ?? [:])")],
+                content: [.text("Elicitation completed: action=\(elicitationResult.action.rawValue), content=\(elicitationResult.content ?? [:])")],
                 isError: false
             )
         case "test_elicitation_sep1034_defaults":
             // Test elicitation with default values (SEP-1034)
-            let elicitationResult = try await server?.requestElicitation(
+            let elicitationResult = try await context.requestElicitation(
                 message: "Please provide the following information:",
-                requestedSchema: Elicitation.RequestSchema(
+                requestedSchema: Elicitation.RequestedSchema(
                     properties: [
                         "name": .object([
                             "type": .string("string"),
@@ -307,14 +295,14 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             )
 
             return .init(
-                content: [.text(text: "Elicitation completed: action=\(elicitationResult?.action.rawValue ?? "unknown"), content=\(elicitationResult?.content ?? [:])")],
+                content: [.text("Elicitation completed: action=\(elicitationResult.action.rawValue), content=\(elicitationResult.content ?? [:])")],
                 isError: false
             )
         case "test_elicitation_sep1330_enums":
             // Test elicitation with enum variants (SEP-1330)
-            let elicitationResult = try await server?.requestElicitation(
+            let elicitationResult = try await context.requestElicitation(
                 message: "Select options for enum testing:",
-                requestedSchema: Elicitation.RequestSchema(
+                requestedSchema: Elicitation.RequestedSchema(
                     properties: [
                         // 1. Untitled single-select
                         "untitledSingle": .object([
@@ -360,14 +348,14 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             )
 
             return .init(
-                content: [.text(text: "Elicitation completed: action=\(elicitationResult?.action.rawValue ?? "unknown"), content=\(elicitationResult?.content ?? [:])")],
+                content: [.text("Elicitation completed: action=\(elicitationResult.action.rawValue), content=\(elicitationResult.content ?? [:])")],
                 isError: false
             )
         case "test_client_elicitation_defaults":
             // Tool for client-side elicitation defaults test
-            let elicitationResult = try await server?.requestElicitation(
+            let elicitationResult = try await context.requestElicitation(
                 message: "Please provide your information (defaults available):",
-                requestedSchema: Elicitation.RequestSchema(
+                requestedSchema: Elicitation.RequestedSchema(
                     properties: [
                         "name": .object([
                             "type": .string("string"),
@@ -395,30 +383,30 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             )
 
             // Verify the client applied defaults correctly
-            guard let content = elicitationResult?.content,
+            guard let content = elicitationResult.content,
                   let name = content["name"]?.stringValue,
                   let age = content["age"]?.intValue,
                   let score = content["score"]?.doubleValue,
                   let status = content["status"]?.stringValue,
                   let verified = content["verified"]?.boolValue else {
-                return .init(content: [.text(text: "Client did not provide all required fields with defaults")], isError: true)
+                return .init(content: [.text("Client did not provide all required fields with defaults")], isError: true)
             }
 
             guard name == "John Doe", age == 30, score == 95.5, status == "active", verified == true else {
-                return .init(content: [.text(text: "Client defaults do not match expected values")], isError: true)
+                return .init(content: [.text("Client defaults do not match expected values")], isError: true)
             }
 
             return .init(
-                content: [.text(text: "Client correctly applied all default values")],
+                content: [.text("Client correctly applied all default values")],
                 isError: false
             )
         default:
-            return .init(content: [.text(text: "Unknown tool: \(params.name)")], isError: true)
+            return .init(content: [.text("Unknown tool: \(params.name)")], isError: true)
         }
     }
 
     // Resources
-    await server.withMethodHandler(ListResources.self) { _ in
+    await server.setHandler(for: ListResources.self) { _, _ in
         .init(resources: [
             Resource(name: "Static Text Resource", uri: "test://static-text", description: "A simple static text resource", mimeType: "text/plain"),
             Resource(name: "Static Binary Resource", uri: "test://static-binary", description: "A simple static binary resource", mimeType: "application/octet-stream"),
@@ -426,13 +414,13 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
         ])
     }
 
-    await server.withMethodHandler(ListResourceTemplates.self) { _ in
+    await server.setHandler(for: ListResourceTemplates.self) { _, _ in
         .init(templates: [
             Resource.Template(uriTemplate: "test://template/{id}/data", name: "Template Resource", description: "A resource template with URI parameters", mimeType: "text/plain"),
         ])
     }
 
-    await server.withMethodHandler(ReadResource.self) { params in
+    await server.setHandler(for: ReadResource.self) { params, _ in
         switch params.uri {
         case "test://static-text":
             return .init(contents: [.text("This is static text content for testing.", uri: params.uri, mimeType: "text/plain")])
@@ -451,61 +439,61 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
         }
     }
 
-    await server.withMethodHandler(ResourceSubscribe.self) { params in
+    await server.setHandler(for: SubscribeToResource.self) { params, _ in
         await state.subscribe(to: params.uri)
         return Empty()
     }
 
-    await server.withMethodHandler(ResourceUnsubscribe.self) { params in
+    await server.setHandler(for: UnsubscribeFromResource.self) { params, _ in
         await state.unsubscribe(from: params.uri)
         return Empty()
     }
 
     // Prompts
-    await server.withMethodHandler(ListPrompts.self) { _ in
+    await server.setHandler(for: ListPrompts.self) { _, _ in
         let dynamic = await state.dynamicPromptListed
         let listed: [Prompt] = [
             Prompt(name: "test_simple_prompt", description: "A simple prompt without arguments"),
-            Prompt(name: "test_prompt_with_arguments", description: "A prompt that accepts arguments", arguments: [Prompt.Argument(name: "arg1", description: "First test argument", required: true), Prompt.Argument(name: "arg2", description: "Second test argument", required: true)]),
-            Prompt(name: "test_prompt_with_embedded_resource", description: "A prompt that includes embedded resources", arguments: [Prompt.Argument(name: "resourceUri", description: "URI of the resource to embed", required: true)]),
+            Prompt(name: "test_prompt_with_arguments", description: "A prompt that accepts arguments", arguments: [Prompt.Argument(name: "arg1", description: "First test argument", isRequired: true), Prompt.Argument(name: "arg2", description: "Second test argument", isRequired: true)]),
+            Prompt(name: "test_prompt_with_embedded_resource", description: "A prompt that includes embedded resources", arguments: [Prompt.Argument(name: "resourceUri", description: "URI of the resource to embed", isRequired: true)]),
             Prompt(name: "test_prompt_with_image", description: "A prompt with image content"),
         ]
         return .init(prompts: listed + [inputRequiredPrompt] + (dynamic ? [Prompt(name: "test_dynamic_prompt", description: "Listed after test_trigger_prompt_change")] : []))
     }
 
-    await server.withMethodHandler(GetPrompt.self) { params in
+    await server.setHandler(for: GetPrompt.self) { params, _ in
         switch params.name {
         case inputRequiredPrompt.name:
             return getInputRequiredPrompt(params)
         case "test_simple_prompt":
-            return .init(description: "Simple prompt response", messages: [.user(.text(text: "This is a simple prompt for testing."))])
+            return .init(messages: [.user(.text("This is a simple prompt for testing."))], description: "Simple prompt response")
         case "test_prompt_with_arguments":
             let arg1 = params.arguments?["arg1"] ?? "default1"
             let arg2 = params.arguments?["arg2"] ?? "default2"
-            return .init(description: "Prompt with arguments", messages: [.user(.text(text: "Prompt with arguments: arg1='\(arg1)', arg2='\(arg2)'"))])
+            return .init(messages: [.user(.text("Prompt with arguments: arg1='\(arg1)', arg2='\(arg2)'"))], description: "Prompt with arguments")
         case "test_prompt_with_embedded_resource":
             let resourceUri = params.arguments?["resourceUri"] ?? "test://default"
-            return .init(description: "Prompt with embedded resource", messages: [
-                .user(.resource(resource: .text("Embedded resource content for testing.", uri: resourceUri, mimeType: "text/plain"))),
-                .user(.text(text: "Please process the embedded resource above."))
-            ])
+            return .init(messages: [
+                .user(.resource(.text("Embedded resource content for testing.", uri: resourceUri, mimeType: "text/plain"))),
+                .user(.text("Please process the embedded resource above."))
+            ], description: "Prompt with embedded resource")
         case "test_prompt_with_image":
-            return .init(description: "Prompt with image", messages: [
+            return .init(messages: [
                 .user(.image(testImageData, mimeType: "image/png")),
-                .user(.text(text: "Please analyze the image above."))
-            ])
+                .user(.text("Please analyze the image above."))
+            ], description: "Prompt with image")
         default:
             throw MCPError.invalidParams("Unknown prompt: \(params.name)")
         }
     }
 
-    await server.withMethodHandler(SetLoggingLevel.self) { _ in
+    await server.setHandler(for: SetLoggingLevel.self) { _, _ in
         // Accept any logging level (debug, info, notice, warning, error, critical, alert, emergency)
         // For conformance testing, we just accept it without doing anything
         return Empty()
     }
 
-    await server.withMethodHandler(Complete.self) { _ in
+    await server.setHandler(for: Complete.self) { _, _ in
         return .init(completion: .init(values: []))
     }
 
@@ -525,7 +513,7 @@ struct MCPHTTPServer {
             let transport = StdioTransport()
             let server = await createConformanceServer(state: ServerState(), transport: transport)
             try await server.start(transport: transport)
-            try await server.waitUntilCompleted()
+            try await server.waitUntilFinished()
             return
         }
         var port = 3001
@@ -552,18 +540,18 @@ struct MCPHTTPServer {
                 host: "127.0.0.1",
                 port: port,
                 endpoint: "/mcp",
-                retryInterval: 1000
+                retryInterval: .milliseconds(1000)
             ),
             validators: [
                 OriginValidator.localhost(port: port),
-                AcceptHeaderValidator(mode: .sseRequired),
+                AcceptHeaderValidator(mode: .requiresEventStream),
                 ContentTypeValidator(),
                 ProtocolVersionValidator(),
                 SessionValidator(),
             ],
             statelessValidators: [
                 OriginValidator.localhost(port: port),
-                AcceptHeaderValidator(mode: .jsonOnly),
+                AcceptHeaderValidator(mode: .requiresJSON),
                 ContentTypeValidator(),
                 ProtocolVersionValidator(),
             ],

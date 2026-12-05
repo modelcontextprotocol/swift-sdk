@@ -1,22 +1,68 @@
 import Foundation
 
-/// Information about a required URL elicitation
-public struct URLElicitationInfo: Codable, Hashable, Sendable {
-    /// Elicitation mode (must be "url")
-    public var mode: String
-    /// Unique identifier for this elicitation
-    public var elicitationId: String
-    /// URL for the user to visit
+/// Information about a required URL elicitation.
+public struct URLElicitationInfo: Hashable, Sendable {
+    /// Unique identifier for this elicitation.
+    public var elicitationID: String
+    /// URL for the user to visit.
     public var url: String
-    /// Message describing the elicitation
+    /// Message describing the elicitation.
     public var message: String
 
     /// Creates the information for a required URL elicitation.
-    public init(mode: String = "url", elicitationId: String, url: String, message: String) {
-        self.mode = mode
-        self.elicitationId = elicitationId
+    ///
+    /// - Parameters:
+    ///   - elicitationID: See ``elicitationID``.
+    ///   - url: See ``url``.
+    ///   - message: See ``message``.
+    public init(elicitationID: String, url: String, message: String) {
+        self.elicitationID = elicitationID
         self.url = url
         self.message = message
+    }
+
+    /// Removed in 1.0: a URL elicitation's mode is always `"url"`.
+    @available(*, unavailable, message: "A URL elicitation's mode is always \"url\"")
+    public var mode: String { fatalError() }
+
+    /// Renamed to ``elicitationID``.
+    @available(*, unavailable, renamed: "elicitationID")
+    public var elicitationId: String { fatalError() }
+
+    /// Replaced by ``init(elicitationID:url:message:)``.
+    @available(*, unavailable, message: "Use init(elicitationID:url:message:)")
+    public init(mode: String = "url", elicitationId: String, url: String, message: String) {
+        fatalError()
+    }
+}
+
+extension URLElicitationInfo: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case mode
+        case elicitationID = "elicitationId"
+        case url
+        case message
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let mode = try container.decode(String.self, forKey: .mode)
+        guard mode == "url" else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .mode, in: container,
+                debugDescription: "Expected URL elicitation mode \"url\", got \"\(mode)\"")
+        }
+        self.elicitationID = try container.decode(String.self, forKey: .elicitationID)
+        self.url = try container.decode(String.self, forKey: .url)
+        self.message = try container.decode(String.self, forKey: .message)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode("url", forKey: .mode)
+        try container.encode(elicitationID, forKey: .elicitationID)
+        try container.encode(url, forKey: .url)
+        try container.encode(message, forKey: .message)
     }
 }
 
@@ -26,7 +72,7 @@ public struct URLElicitationInfo: Codable, Hashable, Sendable {
 /// including a code a later revision adds, is a ``serverError(code:message:data:)``.
 /// A received -32021 with unreadable capabilities or -32042 with data that
 /// cannot fit ``urlElicitationRequired(message:elicitations:)`` also uses
-/// `serverError`; ``errorCode`` and the constants of ``Code`` identify it.
+/// `serverError`; the constants of ``Code`` identify it.
 public enum MCPError: Swift.Error, Sendable {
     // Standard JSON-RPC 2.0 errors (-32700 to -32603). The string, if any,
     // is sent as `data.detail`.
@@ -44,7 +90,7 @@ public enum MCPError: Swift.Error, Sendable {
 
     /// An implementation-defined error, a received -32021 with unreadable
     /// capabilities, or a received -32042 whose data cannot fit its typed case.
-    case serverError(code: Int, message: String, data: Value? = nil)
+    case serverError(code: Code, message: String, data: Value? = nil)
 
     // MCP specific errors
 
@@ -68,26 +114,42 @@ public enum MCPError: Swift.Error, Sendable {
     /// The transport failed with this error: -32001, with its description as `data.error`.
     case transportError(Swift.Error)
 
-    /// The JSON-RPC 2.0 error code
-    public var code: Int {
+    // Local lifecycle errors (never decoded from the wire; wire code is -32603)
+
+    /// The client, server or transport is not connected: call `connect(transport:)` or
+    /// `start(transport:)` first, or again after `disconnect()`.
+    case notConnected
+    /// The transport or server is already connected or starting; a transport serves one connection.
+    case alreadyConnected
+    /// The request this value belongs to has finished: a handler context used after its handler
+    /// returned, or a batch used after `withBatch` returned.
+    case requestFinished
+
+    /// The JSON-RPC 2.0 error code.
+    public var code: Code {
         switch self {
-        case .parseError: return -32700
-        case .invalidRequest: return -32600
-        case .methodNotFound: return -32601
-        case .invalidParams: return -32602
-        case .internalError: return -32603
+        case .parseError: return .parseError
+        case .invalidRequest: return .invalidRequest
+        case .methodNotFound: return .methodNotFound
+        case .invalidParams: return .invalidParams
+        case .internalError: return .internalError
         case .serverError(let code, _, _): return code
-        case .resourceNotFound: return -32602
-        case .headerMismatch: return -32020
-        case .missingRequiredClientCapabilities: return -32021
-        case .unsupportedProtocolVersion: return -32022
-        case .urlElicitationRequired: return -32042
-        case .connectionClosed: return -32000
-        case .transportError: return -32001
+        case .resourceNotFound: return .invalidParams
+        case .headerMismatch: return .headerMismatch
+        case .missingRequiredClientCapabilities: return .missingRequiredClientCapabilities
+        case .unsupportedProtocolVersion: return .unsupportedProtocolVersion
+        case .urlElicitationRequired: return .urlElicitationRequired
+        case .connectionClosed: return .connectionClosed
+        case .transportError: return .transportError
+        case .notConnected, .alreadyConnected, .requestFinished: return .internalError
         }
     }
 
     /// The `data` member sent with the error, if any.
+    ///
+    /// - Complexity: Constructs the ``Value`` on each read, encoding associated
+    ///   values through JSON for ``missingRequiredClientCapabilities(_:message:)``
+    ///   and ``urlElicitationRequired(message:elicitations:)``.
     public var data: Value? {
         switch self {
         case .parseError(let detail),
@@ -102,15 +164,15 @@ public enum MCPError: Swift.Error, Sendable {
         case .resourceNotFound(let uri, _):
             return ["uri": .string(uri)]
         case .missingRequiredClientCapabilities(let capabilities, _):
-            return ["requiredCapabilities": (try? Value(capabilities)) ?? [:]]
+            return ["requiredCapabilities": (try? Value(encoding: capabilities)) ?? [:]]
         case .unsupportedProtocolVersion(let supported, let requested):
             var data: [String: Value] = ["supported": .array(supported.map { .string($0) })]
             if let requested { data["requested"] = .string(requested) }
             return .object(data)
         case .urlElicitationRequired(_, let elicitations):
-            let items = elicitations.map { (try? Value($0)) ?? .null }
+            let items = elicitations.map { (try? Value(encoding: $0)) ?? .null }
             return ["elicitations": .array(items)]
-        case .connectionClosed:
+        case .connectionClosed, .notConnected, .alreadyConnected, .requestFinished:
             return nil
         case .transportError(let error):
             return ["error": .string(error.localizedDescription)]
@@ -151,6 +213,12 @@ extension MCPError: LocalizedError {
             return "Connection closed"
         case .transportError(let error):
             return "Transport error: \(error.localizedDescription)"
+        case .notConnected:
+            return "Not connected"
+        case .alreadyConnected:
+            return "Already connected"
+        case .requestFinished:
+            return "Request finished"
         }
     }
 
@@ -182,6 +250,12 @@ extension MCPError: LocalizedError {
             return "The connection to the server was closed"
         case .transportError(let error):
             return (error as? LocalizedError)?.failureReason ?? error.localizedDescription
+        case .notConnected:
+            return "The client, server, or transport is not connected"
+        case .alreadyConnected:
+            return "The transport or server is already connected or starting"
+        case .requestFinished:
+            return "The request this value belongs to has already finished"
         }
     }
 
@@ -202,7 +276,7 @@ extension MCPError: LocalizedError {
                 return "Visit \(first.url) to complete the required authentication or input"
             }
             return "Complete the required URL-based elicitation"
-        case .serverError(let code, _, let data) where code == -32042:
+        case .serverError(let code, _, let data) where code == .urlElicitationRequired:
             let first = data?.objectValue?["elicitations"]?.arrayValue?.first {
                 $0.objectValue?["mode"]?.stringValue == "url"
                     && $0.objectValue?["elicitationId"]?.stringValue != nil
@@ -215,6 +289,12 @@ extension MCPError: LocalizedError {
             return "Complete the required URL-based elicitation"
         case .connectionClosed:
             return "Try reconnecting to the server"
+        case .notConnected:
+            return "Connect the client, server, or transport before sending messages"
+        case .alreadyConnected:
+            return "Disconnect first, or create a new transport for a new connection"
+        case .requestFinished:
+            return "Use the value only while its request or batch is in progress"
         default:
             return nil
         }
@@ -241,7 +321,11 @@ extension MCPError: CustomDebugStringConvertible {
 extension MCPError {
     /// A JSON-RPC error code. A later revision's codes are added as constants in a minor
     /// release, not as cases of ``MCPError``.
-    public struct Code: RawRepresentable, Hashable, Sendable, CustomStringConvertible,
+    ///
+    /// Comparable by `rawValue`, so a switch on ``MCPError/code`` can match a range such as
+    /// `-32099 ... -32000` (JSON-RPC 2.0 §5.1 reserves -32768 to -32000; -32099 to -32000 are
+    /// implementation-defined server errors). The only `Comparable` open type in the SDK.
+    public struct Code: RawRepresentable, Hashable, Comparable, Sendable, CustomStringConvertible,
         ExpressibleByIntegerLiteral
     {
         public let rawValue: Int
@@ -255,6 +339,17 @@ extension MCPError {
         }
 
         public var description: String { String(rawValue) }
+
+        /// Returns a Boolean value indicating whether the first code is less than the second
+        /// by numeric ``rawValue``.
+        ///
+        /// - Parameters:
+        ///   - lhs: A code to compare.
+        ///   - rhs: Another code to compare.
+        /// - Returns: `true` if `lhs.rawValue` is less than `rhs.rawValue`; otherwise, `false`.
+        public static func < (lhs: Code, rhs: Code) -> Bool {
+            lhs.rawValue < rhs.rawValue
+        }
 
         /// Invalid JSON: -32700.
         public static let parseError: Code = -32700
@@ -282,9 +377,6 @@ extension MCPError {
         public static let urlElicitationRequired: Code = -32042
     }
 
-    /// The error's ``code`` as a ``Code``.
-    public var errorCode: Code { Code(rawValue: code) }
-
     /// Removed in 1.0: transports handle `EAGAIN` internally.
     @available(*, unavailable, message: "Transports handle EAGAIN internally; Client and Server no longer retry receive() after it")
     public static func isResourceTemporarilyUnavailable(_ error: Swift.Error) -> Bool {
@@ -293,10 +385,16 @@ extension MCPError {
 }
 
 extension MCPError.Code {
-    /// Whether `error` is an ``MCPError`` with code `code`, so that
+    /// Returns whether `error` is an ``MCPError`` with code `code`, so that
     /// `catch MCPError.Code.unsupportedProtocolVersion` matches by code.
+    ///
+    /// - Parameters:
+    ///   - code: The error code to match.
+    ///   - error: The error to check.
+    /// - Returns: `true` if `error` is an ``MCPError`` whose ``MCPError/code`` equals `code`;
+    ///   otherwise, `false`.
     public static func ~= (code: Self, error: any Swift.Error) -> Bool {
-        (error as? MCPError)?.errorCode == code
+        (error as? MCPError)?.code == code
     }
 }
 
@@ -319,7 +417,7 @@ extension MCPError: Codable {
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(code, forKey: .code)
+        try container.encode(code.rawValue, forKey: .code)
         try container.encode(wireMessage, forKey: .message)
         try container.encodeIfPresent(data, forKey: .data)
     }
@@ -361,7 +459,7 @@ extension MCPError: Codable {
             } else if code == -32602 {
                 self = .invalidParams(detailOrMessage("Invalid params"))
             } else {
-                self = .serverError(code: code, message: message, data: data)
+                self = .serverError(code: Code(rawValue: code), message: message, data: data)
             }
         case -32603:
             self = .internalError(detailOrMessage("Internal error"))
@@ -376,7 +474,7 @@ extension MCPError: Codable {
                 self = .missingRequiredClientCapabilities(
                     required, message: customMessage("Missing required client capabilities"))
             } else {
-                self = .serverError(code: code, message: message, data: data)
+                self = .serverError(code: Code(rawValue: code), message: message, data: data)
             }
         case -32022:
             let supported = fields?["supported"]?.arrayValue?.compactMap(\.stringValue) ?? []
@@ -390,18 +488,17 @@ extension MCPError: Codable {
                 let original = try? encoder.encode(items),
                 let elicitations = try? JSONDecoder().decode(
                     [URLElicitationInfo].self, from: original),
-                elicitations.allSatisfy({ $0.mode == "url" }),
                 let roundTrip = try? encoder.encode(elicitations),
                 roundTrip == original
             {
                 self = .urlElicitationRequired(message: message, elicitations: elicitations)
             } else {
-                self = .serverError(code: code, message: message, data: data)
+                self = .serverError(code: Code(rawValue: code), message: message, data: data)
             }
         default:
             // -32000 and -32001 are used by the SDK for local transport errors
             // only; on the wire they are implementation-defined server errors.
-            self = .serverError(code: code, message: message, data: data)
+            self = .serverError(code: Code(rawValue: code), message: message, data: data)
         }
     }
 }
@@ -431,6 +528,9 @@ extension MCPError: Equatable {
         case (.connectionClosed, .connectionClosed): return true
         case (.transportError(let a), .transportError(let b)):
             return a.localizedDescription == b.localizedDescription
+        case (.notConnected, .notConnected): return true
+        case (.alreadyConnected, .alreadyConnected): return true
+        case (.requestFinished, .requestFinished): return true
         default: return false
         }
     }
@@ -473,6 +573,65 @@ extension MCPError: Hashable {
             break
         case .transportError(let error):
             hasher.combine(error.localizedDescription)
+        case .notConnected:
+            hasher.combine(1 as UInt8)
+        case .alreadyConnected:
+            hasher.combine(2 as UInt8)
+        case .requestFinished:
+            hasher.combine(3 as UInt8)
         }
+    }
+}
+
+/// A peer response could not be decoded as the result type of a request.
+public struct ResultDecodingError: LocalizedError, Sendable, CustomStringConvertible {
+    /// The name of the result type the request expected.
+    public let expectedTypeName: String
+    /// The result received from the peer.
+    public let rawResult: Value
+    /// The error raised while decoding the result.
+    public let underlyingError: any Swift.Error
+
+    /// Creates the error for a result that did not decode as `expectedTypeName`.
+    ///
+    /// - Parameters:
+    ///   - expectedTypeName: See ``expectedTypeName``.
+    ///   - rawResult: See ``rawResult``.
+    ///   - underlyingError: See ``underlyingError``.
+    public init(expectedTypeName: String, rawResult: Value, underlyingError: any Swift.Error) {
+        self.expectedTypeName = expectedTypeName
+        self.rawResult = rawResult
+        self.underlyingError = underlyingError
+    }
+
+    /// The expected type and the decoding error, without the result.
+    public var description: String {
+        "Could not decode the result as \(expectedTypeName): \(Self.summary(of: underlyingError))"
+    }
+
+    /// The same summary for `localizedDescription`.
+    public var errorDescription: String? { description }
+
+    /// A `DecodingError` as its coding path and debug description, such as
+    /// `content[0].text: Expected to decode String but found a number instead.`;
+    /// any other error as it prints.
+    private static func summary(of error: any Swift.Error) -> String {
+        guard let error = error as? DecodingError else { return "\(error)" }
+        let context: DecodingError.Context
+        switch error {
+        case .typeMismatch(_, let c), .valueNotFound(_, let c), .keyNotFound(_, let c), .dataCorrupted(let c):
+            context = c
+        @unknown default:
+            return "\(error)"
+        }
+        var path = ""
+        for key in context.codingPath {
+            if let index = key.intValue {
+                path += "[\(index)]"
+            } else {
+                path += path.isEmpty ? key.stringValue : ".\(key.stringValue)"
+            }
+        }
+        return path.isEmpty ? context.debugDescription : "\(path): \(context.debugDescription)"
     }
 }

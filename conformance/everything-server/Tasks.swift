@@ -6,9 +6,11 @@ import MCP
 /// session that created them, when there is one, which also lets
 /// 2025-11-25 clients list their tasks. Callers without a session (stdio,
 /// 2026-07-28) share one principal: a caller without one gets no tasks.
-let conformanceTasks = TaskManager(configuration: .init(pollInterval: .milliseconds(500))) { context in
-    context.httpContext?.header(HTTPHeaderName.sessionID) ?? "sessionless"
-}
+let conformanceTasks = TaskManager(
+    configuration: .init(pollInterval: .milliseconds(500)),
+    principal: PrincipalResolver { context in
+        context.httpRequest?.value(forHeader: HTTPHeaderName.sessionID) ?? "sessionless"
+    })
 
 private func schema(_ properties: [String: Value] = [:]) -> Value {
     ["type": "object", "properties": .object(properties)]
@@ -36,15 +38,15 @@ let taskTools: [Tool] = [
 ]
 
 private func text(_ value: String, isError: Bool = false) -> CallTool.Result {
-    .init(content: [.text(text: value)], isError: isError)
+    .init(content: [.text(value)], isError: isError)
 }
 
-private let confirmSchema = Elicitation.RequestSchema(
-    properties: ["confirm": ["type": "boolean"]], required: ["confirm"])
-private let nameSchema = Elicitation.RequestSchema(properties: ["name": ["type": "string"]], required: ["name"])
+private let confirmSchema = Elicitation.RequestedSchema(
+    properties: ["confirm": ["type": "boolean"]], requiredProperties: ["confirm"])
+private let nameSchema = Elicitation.RequestedSchema(properties: ["name": ["type": "string"]], requiredProperties: ["name"])
 
 /// Handles the tasks tools; `nil` for any other tool.
-func callTaskTool(_ params: CallTool.Parameters) async throws -> CallTool.Result? {
+func callTaskTool(_ params: CallTool.Parameters, context: Server.HandlerContext) async throws -> CallTool.Result? {
     let arguments = params.arguments ?? [:]
     switch params.name {
     case "greet":
@@ -53,32 +55,32 @@ func callTaskTool(_ params: CallTool.Parameters) async throws -> CallTool.Result
     case "slow_compute":
         let seconds = arguments["seconds"]?.numberValue ?? 0
         let label = arguments["label"]?.stringValue ?? "task"
-        return try await Server.runAsTask { _ in
+        return try await context.runAsTask { _ in
             if seconds > 0 { try await Task.sleep(for: .milliseconds(Int(seconds * 1000))) }
             return text("Computed \(label) in \(seconds)s")
         }
 
     case "failing_job":
-        return try await Server.runAsTask { _ in
+        return try await context.runAsTask { _ in
             try await Task.sleep(for: .seconds(1))
             return text("The job failed", isError: true)
         }
 
     case "protocol_error_job":
-        return try await Server.runAsTask { _ in
+        return try await context.runAsTask { _ in
             throw MCPError.internalError("The job crashed")
         }
 
     case "confirm_delete":
         let filename = arguments["filename"]?.stringValue ?? "the file"
-        return try await Server.runAsTask { task in
-            let answer = try await task.elicit(message: "Delete \(filename)?", requestedSchema: confirmSchema)
+        return try await context.runAsTask { task in
+            let answer = try await task.requestElicitation(message: "Delete \(filename)?", requestedSchema: confirmSchema)
             let confirmed = answer.action == .accept && answer.content?["confirm"]?.boolValue == true
             return text(confirmed ? "Deleted \(filename)" : "Kept \(filename)")
         }
 
     case "multi_input":
-        return try await Server.runAsTask { task in
+        return try await context.runAsTask { task in
             async let first = task.requestInput(["first": .elicitation(message: "First name?", requestedSchema: nameSchema)])
             async let second = task.requestInput(["second": .elicitation(message: "Second name?", requestedSchema: nameSchema)])
             let names = try await [first["first"], second["second"]].map {
@@ -89,9 +91,9 @@ func callTaskTool(_ params: CallTool.Parameters) async throws -> CallTool.Result
 
     case "test_tool_with_task":
         guard let name = params.inputResponses?["user_name"]?.elicitation?.content?["name"]?.stringValue else {
-            return .inputRequired(["user_name": .elicitation(message: "What is your name?", requestedSchema: nameSchema)])
+            return .inputRequired(.requests(["user_name": .elicitation(message: "What is your name?", requestedSchema: nameSchema)]))
         }
-        return try await Server.runAsTask { _ in text("Hello, \(name)!") }
+        return try await context.runAsTask { _ in text("Hello, \(name)!") }
 
     default:
         return nil

@@ -61,14 +61,14 @@ struct UnknownKindTests {
 
     @Test("A tool can return an unknown block, and the client receives it")
     func endToEnd() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         let body: Value = ["type": "hologram", "uri": "holo://1"]
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             .init(content: [.unknown(type: "hologram", body)])
         }
         try await server.start(transport: serverTransport)
-        let client = Client(name: "c", version: "1")
+        let client = Client(info: .init(name: "c", version: "1"))
         try await client.connect(transport: clientTransport)
         let content = try await client.callTool(name: "show").content
         #expect(content == [.unknown(type: "hologram", body)])
@@ -158,14 +158,14 @@ struct UnknownKindTests {
 
     @Test("A tool's unknown block with a data: URL string reaches the client as written")
     func unknownBlockDataURLEndToEnd() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         let body: Value = ["type": "hologram", "src": "data:,hi"]
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             .init(content: [.unknown(type: "hologram", body)])
         }
         try await server.start(transport: serverTransport)
-        let client = Client(name: "c", version: "1")
+        let client = Client(info: .init(name: "c", version: "1"))
         try await client.connect(transport: clientTransport)
         let content = try await client.callTool(name: "show").content
         #expect(content == [.unknown(type: "hologram", body)])
@@ -206,7 +206,7 @@ struct UnknownKindTests {
         let returned = try InputResponse(
             method: CreateElicitation.name, result: ["action": "accept", "content": ["x": "data:,hi"]])
         #expect(returned.elicitation?.content?["x"] == .string("data:,hi"))
-        #expect(try Value(returned) == ["action": "accept", "content": ["x": "data:,hi"]])
+        #expect(try Value(encoding: returned) == ["action": "accept", "content": ["x": "data:,hi"]])
     }
 
     @Test("Elicitation parameters of an unknown mode are kept")
@@ -226,7 +226,7 @@ struct UnknownKindTests {
         var missing = Client.Capabilities()
         request.require(in: &missing)
         #expect(missing.elicitation == .init(form: nil, url: nil))
-        #expect(try Value(missing) == ["elicitation": [:]])
+        #expect(try Value(encoding: missing) == ["elicitation": [:]])
         let (form, _) = try roundTrip(
             CreateElicitation.Parameters.self, #"{"message":"m","requestedSchema":{"type":"object","properties":{}}}"#)
         guard case .form = form else {
@@ -240,11 +240,31 @@ struct UnknownKindTests {
 struct MCPErrorCodeTests {
     @Test("Every error has its code")
     func codes() {
-        #expect(MCPError.invalidParams(nil).errorCode == .invalidParams)
-        #expect(MCPError.resourceNotFound(uri: "a").errorCode == .invalidParams)
-        #expect(MCPError.unsupportedProtocolVersion(supported: []).errorCode == .unsupportedProtocolVersion)
-        #expect(MCPError.serverError(code: -32050, message: "m").errorCode == -32050)
+        #expect(MCPError.invalidParams(nil).code == .invalidParams)
+        #expect(MCPError.resourceNotFound(uri: "a").code == .invalidParams)
+        #expect(MCPError.unsupportedProtocolVersion(supported: []).code == .unsupportedProtocolVersion)
+        #expect(MCPError.serverError(code: -32050, message: "m").code == -32050)
         #expect(MCPError.Code.urlElicitationRequired.rawValue == -32042)
+    }
+
+    @Test("Switching on error.code matches named codes, integer literals, and ranges")
+    func switchCode() {
+        func branch(for error: MCPError) -> String {
+            switch error.code {
+            case .invalidRequest:
+                return "invalidRequest"
+            case -32602:
+                return "invalidParams"
+            case -32099 ... -32000:
+                return "serverError"
+            default:
+                return "default"
+            }
+        }
+        #expect(branch(for: .invalidRequest(nil)) == "invalidRequest")
+        #expect(branch(for: .invalidParams(nil)) == "invalidParams")
+        #expect(branch(for: .serverError(code: -32050, message: "m")) == "serverError")
+        #expect(branch(for: .serverError(code: -31000, message: "m")) == "default")
     }
 
     @Test("A code matches in a catch clause")
@@ -259,11 +279,24 @@ struct MCPErrorCodeTests {
         }
     }
 
+    @Test("A named code matches a thrown MCPError in a catch clause")
+    func catchByNamedCode() {
+        var matched = false
+        do {
+            throw MCPError.unsupportedProtocolVersion(supported: ["2026-07-28"], requested: "2099-01-01")
+        } catch MCPError.Code.unsupportedProtocolVersion {
+            matched = true
+        } catch {
+            Issue.record("Unexpected error \(error)")
+        }
+        #expect(matched)
+    }
+
     @Test("A code without a case decodes as a server error")
     func unknownCode() throws {
         let error = try JSONDecoder().decode(
             MCPError.self, from: Data(#"{"code":-32077,"message":"New","data":{"a":1}}"#.utf8))
         #expect(error == .serverError(code: -32077, message: "New", data: ["a": 1]))
-        #expect(error.errorCode == -32077)
+        #expect(error.code == -32077)
     }
 }

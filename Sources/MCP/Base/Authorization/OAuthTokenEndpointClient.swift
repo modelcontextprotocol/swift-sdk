@@ -9,6 +9,7 @@ protocol OAuthTokenRequesting: Sendable {
     func request(
         parameters: inout [String: String],
         endpoint: URL,
+        issuer: String?,
         authentication: OAuthConfiguration.TokenEndpointAuthentication,
         dpop: DPoPProofSigner?,
         session: URLSession
@@ -19,9 +20,9 @@ protocol OAuthTokenRequesting: Sendable {
 ///
 /// Handles the low-level HTTP mechanics of making token requests.
 struct OAuthTokenEndpointClient: Sendable {
-    let urlValidator: OAuthURLValidator
+    let urlValidator: OAuthURLPolicy
 
-    init(urlValidator: OAuthURLValidator) {
+    init(urlValidator: OAuthURLPolicy) {
         self.urlValidator = urlValidator
     }
 
@@ -33,6 +34,7 @@ struct OAuthTokenEndpointClient: Sendable {
     func request(
         parameters: inout [String: String],
         endpoint: URL,
+        issuer: String? = nil,
         authentication: OAuthConfiguration.TokenEndpointAuthentication,
         dpop: DPoPProofSigner? = nil,
         session: URLSession
@@ -47,7 +49,8 @@ struct OAuthTokenEndpointClient: Sendable {
             try await authentication.apply(
                 to: &urlRequest,
                 bodyParameters: &parameters,
-                tokenEndpoint: endpoint
+                tokenEndpoint: endpoint,
+                issuer: issuer
             )
             urlRequest.httpBody = OAuthFormEncoding.encode(parameters)
             if let dpop {
@@ -75,7 +78,7 @@ struct OAuthTokenEndpointClient: Sendable {
                     retriedWithNonce = true
                     continue
                 }
-                throw OAuthAuthorizationError.tokenRequestFailed(
+                throw OAuthAuthorizationError.makeTokenRequestFailed(
                     statusCode: httpResponse.statusCode,
                     oauthError: oauthError
                 )

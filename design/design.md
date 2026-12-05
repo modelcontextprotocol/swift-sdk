@@ -2,7 +2,7 @@
 
 This document records the design of the `MCP` Swift package and the reasons behind it. It covers
 1.x, which adds the 2026-07-28 revision of the
-[Model Context Protocol](https://modelcontextprotocol.io) next to the `initialize`-based revisions
+[Model Context Protocol](https://modelcontextprotocol.io/docs/2026-07-28/getting-started/intro) next to the `initialize`-based revisions
 (2025-11-25 and earlier). The base of 1.0.0 is `main` at `234e412` (the 0.12 line).
 
 Feature notes go deeper on single topics:
@@ -44,7 +44,8 @@ Defaults:
 - **Swift concurrency first.** Clients, servers and transports are actors. Handlers are `async`
   closures. Cancellation uses task cancellation.
 - **Spec-shaped types.** Each JSON-RPC method is a Swift type whose parameters and result mirror
-  the schema. Wire names stay visible (`_meta`, `ttlMs`, `inputRequests`).
+  the schema. Swift names follow the API Design Guidelines; wire names (`_meta`, `ttlMs`) stay in
+  `CodingKeys`.
 - **Framework-agnostic HTTP.** Server transports take and return plain `HTTPRequest` and
   `HTTPResponse` values. No HTTP server framework is a dependency of the library.
 - **Small dependency set.** See [DEPENDENCY_POLICY.md](../DEPENDENCY_POLICY.md).
@@ -83,11 +84,11 @@ The fixtures and examples build with the package, so `swift build` compiles ever
 
 | Directory | Contents |
 |---|---|
-| `Base/` | JSON-RPC envelope (`Messages.swift`), `Value`, `ID`, `MCPError`, `Version` and `ProtocolProfile`, `MetaKey`, `ResultType` and cache types, `ServerDiscover`, `SubscriptionsListen`, MRTR wire types, `Initialize` |
+| `Base/` | JSON-RPC envelope (`Messages.swift`), `Value`, `ID`, `MCPError`, `Version` and `ProtocolProfile`, `MetaKey`, `ResultType` and cache types, `DiscoverServer`, `OpenSubscriptionStream`, MRTR wire types, `Initialize` |
 | `Base/Transports/` | `Transport` implementations: `StdioTransport`, `HTTPClientTransport`, `InMemoryTransport`, `NetworkTransport` (Network.framework), `MCPRequestHeaders` |
 | `Base/Transports/HTTPServer/` | `StatefulHTTPServerTransport`, `StatelessHTTPServerTransport`, `HTTPRequest`/`HTTPResponse`, the validation pipeline (origin, accept, content type, protocol version, session, bearer token, protected resource metadata) |
 | `Base/Authorization/` | OAuth 2.1 client: `OAuthAuthorizer` and its components |
-| `Base/Utilities/` | Cancellation, progress, ping, `Metadata`, `RequestContext` |
+| `Base/Utilities/` | Cancellation, progress, ping, `Metadata`, `RequestHandle` |
 | `Client/` | `Client` actor; client feature types (roots, sampling, elicitation) |
 | `Server/` | `Server` actor; server feature method types (tools, resources, prompts, completion, logging); `StatelessRequests`; `RequestState` |
 | `FoundationModels/` | Optional bridge to Apple's FoundationModels framework (`canImport(FoundationModels)`): `Generable` tool schemas, arguments and results, `GenerationSchema(jsonSchema:name:)`, `Client.LanguageModelTool` |
@@ -125,12 +126,12 @@ Message dispatch:
 | Side | Requests | Notifications | Responses |
 |---|---|---|---|
 | `Server` | one unstructured `Task` per request; stored in `pendingRequestTasks` for cancellation; a duplicate in-flight id gets -32600; a cancelled request gets no response | handled in the receive loop, in order | resume the pending continuation |
-| `Client` | one unstructured `Task` per request, at most `maxConcurrentServerRequests` at once (64 more wait, then -32603); a duplicate id gets -32600; at 2026-07-28 -32601; cancelled by `notifications/cancelled` | one at a time, in order, on an inbound queue outside the receive loop | at once, except after the queued progress notifications of the same request; never waiting for requests sent from a notification handler |
+| `Client` | one unstructured `Task` per request, at most `maximumConcurrentServerRequests` at once (64 more wait, then -32603); a duplicate id gets -32600; at 2026-07-28 -32601; cancelled by `notifications/cancelled` | one at a time, in order, on an inbound queue outside the receive loop | at once, except after the queued progress notifications of the same request; never waiting for requests sent from a notification handler |
 
 Client requests are registered (`ResponseSlot`) before `send(_:)` returns and handed to the
 transport by a separate task, so a `cancelRequest` always finds them. A request cancelled before
 that task runs is never sent, and no `notifications/cancelled` is sent for it. Cancelling the
-task that awaits `RequestContext.value` cancels the request the same way.
+task that awaits `RequestHandle.value` cancels the request the same way.
 
 Responses do not wait for notification handlers, so a handler may await any request. A request
 that carries a progress token, while progress handlers are registered, is an exception: its
@@ -144,43 +145,43 @@ The client's own handling of `notifications/cancelled` and
 `notifications/subscriptions/acknowledged` runs in the receive loop: it only updates client
 state. Handlers registered for them run on the inbound queue like any other.
 
-`OAuthAuthorizer` is a `final class` marked `@unchecked Sendable`. Concurrent requests reach it
-from several tasks: its state is behind a lock, and challenges and proactive refreshes run one at
+`OAuthAuthorizer` is a `final class` (checked `Sendable`). Concurrent requests reach it
+from several tasks: its state is behind a `Mutex`, and challenges and proactive refreshes run one at
 a time. One authorizer serves one resource.
 
 ### Handler context
 
 ```swift
-@TaskLocal public static var currentHandlerContext: HandlerContext? = nil
-
 public struct HandlerContext: Sendable {
-    package let id: ID                         // JSON-RPC id seen by the server
-    public let httpContext: HTTPRequest?
+    public let requestID: ID
+    public let method: String
+    public let meta: Metadata?
+    public let httpRequest: HTTPRequest?
     public let protocolVersion: String?
     public let clientCapabilities: Client.Capabilities?
-    public let clientInfo: Client.Info?
+    public let clientInfo: Implementation?
     public let logLevel: LogLevel?
     public let isStateless: Bool
     public var profile: ProtocolProfile? { get }
 }
 ```
 
-`Server.handleRequest` builds the context and starts the handler task inside
-`Server.$currentHandlerContext.withValue(_:)`. For a handshake request the fields come from
-`initialize`; for a stateless request they come from the request's `_meta`.
+`Server.handleRequest` builds the context and passes it as the second parameter of every handler
+registered with `setHandler(for:_:)`. For a handshake request the fields come from `initialize`;
+for a stateless request they come from the request's `_meta`.
 
-Why a task-local:
+Request-scoped operations (`notify`, `reportProgress`, `log`, `requestInput`,
+`requestElicitation`, `requestSampling`, `runAsTask`) live on `HandlerContext`. Every copy of a
+context shares a `Mutex`-guarded `RequestLifetime`. The dispatcher finishes the lifetime on the
+server actor before sending the response (and cancels it on `notifications/cancelled` or
+`stop()`), and drains in-flight context sends before writing the response so no notification or
+progress frame follows a response. After the handler returns, data properties stay readable while
+operations throw `MCPError.requestFinished` (or `CancellationError` if cancelled). Server-level
+methods (`Server.notify`, `Server.log`, `Server.requestElicitation`, `Server.requestSampling`,
+`Server.listRoots`) never attach to a request.
 
-- The handler signature stays `(M.Parameters) async throws -> M.Result`. Per-request data was
-  added in 1.0.0 without changing `withMethodHandler`.
-- The SDK reads the same value: `Server.notify` and server-to-client requests pass
-  `currentHandlerContext?.id` as `relatedRequestID`, `Server.log` gates on `logLevel`, the MRTR
-  wrapper reads `isStateless` and `clientCapabilities`, and `RequestStateProtection.principal`
-  receives the context.
-- Child tasks created with `Task { }` inherit it. `Task.detached` does not; capture the value first.
-
-`id` is `package`: the SDK uses it to route messages and to cancel requests. Under
-`StatelessHTTPServerTransport` it is an internal id (`mcp-http-<uuid>`), not the client's id.
+Under `StatelessHTTPServerTransport`, `requestID` is the internal routing ID assigned by the
+transport (`mcp-http-<uuid>`), not the client's raw JSON-RPC ID.
 
 ## Transports
 
@@ -206,17 +207,18 @@ public protocol Transport: Actor {
 
 - A transport moves whole JSON-RPC messages as `Data`. Framing (newline-delimited stdio, HTTP
   bodies, SSE events) is the transport's job; parsing is the client's or server's job.
-- The contract: `connect()` throws when already connected and after `disconnect()`;
-  `disconnect()` can be called any number of times, also before `connect()`, and finishes the
-  stream; a send after `disconnect()`, or once the transport knows the peer can no longer read,
-  throws `connectionClosed`; `receive()` returns the same stream on every call, to be iterated
+- The contract: `connect()` throws `alreadyConnected` when already connected and `connectionClosed`
+  after `disconnect()`; `disconnect()` can be called any number of times, also before `connect()`,
+  and finishes the stream; a send before `connect()` throws `notConnected`, and a send after
+  `disconnect()`, or once the transport knows the peer can no longer read, throws
+  `connectionClosed`; `receive()` returns the same stream on every call, to be iterated
   from one task; its end means the peer sends nothing more, though a transport may still send
   (stdio after the end of its input).
 - `TransportSendOptions` carries what a message needs besides its bytes: `relatedRequestID`,
   which transports with per-request streams use to deliver progress, log and server-to-client
   messages on the stream of the request that produced them (SEP-1699 behavior at 2025-11-25),
-  and `headers`, the `Mcp-Param-*` headers of a 2026-07-28 `tools/call`. `send(_:)` is a
-  convenience in an extension.
+  and `headers`, the SEP-2243 request headers (`Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*`)
+  computed by `Client` at 2026-07-28. `send(_:)` is a convenience in an extension.
 - `Client` and `Server` call each hook on every transport, never a concrete transport type.
   Every hook is a protocol requirement: a method declared only in an extension is dispatched
   statically, so a call through `any Transport` would never reach a wrapper's version.
@@ -229,12 +231,12 @@ public protocol Transport: Actor {
 
 The server transports are not HTTP servers. An adapter in the application's HTTP framework
 converts its request to `HTTPRequest` (method, headers, body, path), calls
-`handleRequest(_:) async -> HTTPResponse`, and writes the response. `HTTPResponse.stream` carries
+`handleRequest(_:) async -> HTTPResponse`, and writes the response. `HTTPResponse.Body.stream` carries
 an SSE body as `AsyncThrowingStream<Data, Error>`. `conformance/everything-server/HTTPApp.swift`
 and `Examples/http-server` are SwiftNIO adapters.
 
 Both server transports implement the `httpRequest(for:)` hook. `Server` asks for the
-`HTTPRequest` of each request id and puts it in `HandlerContext.httpContext`. Handlers read
+`HTTPRequest` of each request id and puts it in `HandlerContext.httpRequest`. Handlers read
 headers and authentication data there. The stateless transport also implements
 `prepare(servingProtocolVersions:)`, for the versions its validators accept, and
 `isSessionless`, which makes `Server` serve each handshake request without `initialize`.
@@ -264,7 +266,7 @@ one happened meanwhile, up to three runs and then 503; both transports check for
 before acting on a request. `StandardValidationPipeline` groups validators into one.
 Defaults (`defaultValidators`): localhost `OriginValidator`, `AcceptHeaderValidator`, `ContentTypeValidator`,
 `ProtocolVersionValidator`, and on the stateful transport `SessionValidator`. Applications add
-`BearerTokenValidator` and `ProtectedResourceMetadataValidator` for authorization.
+`BearerTokenValidator` and `ProtectedResourceMetadataResponder` for authorization.
 
 ### HTTP client transport
 
@@ -276,9 +278,9 @@ Defaults (`defaultValidators`): localhost `OriginValidator`, `AcceptHeaderValida
 - `didNegotiate(protocolVersion:)` sets the version header. At a revision without sessions it
   also drops the session id and the GET stream. `Client` calls it after `initialize` and after a
   successful `server/discover`.
-- When the version's profile has `usesStandardHeaders`, every POST carries `Mcp-Method` and, for
-  `tools/call`, `prompts/get` and `resources/read`, `Mcp-Name`.
-- `options.headers` of `send(_:options:)` carry `Mcp-Param-*` headers.
+- `options.headers` of `send(_:options:)` carry the SEP-2243 request headers (`Mcp-Method`,
+  `Mcp-Name`, and `Mcp-Param-*`) that `Client` computes when `usesStandardHeaders` is true;
+  `HTTPClientTransport` sends them on the request's POST.
 - Each POST of a message with a JSON-RPC id runs in a task keyed by that id.
   `abandonRequest(_:)` cancels it, which closes the response stream. At 2026-07-28 this is how a
   request is cancelled, so it returns `true` there and `Client` sends no `notifications/cancelled`.
@@ -305,25 +307,26 @@ public struct Request<M: Method>: Hashable, Identifiable, Codable, Sendable {
     public let id: ID
     public let method: String
     public let params: M.Parameters
-    public var _meta: Metadata?
+    public var meta: Metadata?
 }
 
 public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
-    public let id: ID
+    public let id: ID?
     public let result: Swift.Result<M.Result, MCPError>
 }
 ```
 
 - A new MCP method is a new `Method` type. The envelope types do not change.
-- `M.request(_:_meta:)` and `M.response(id:result:)` build envelopes. Parameters that conform to
+- `M.request(_:id:meta:)` and `M.response(id:result:)` build envelopes. Parameters that conform to
   `NotRequired` decode from a missing `params`.
 - Notifications are `Notification` types sent as `Message<N>`, with the same `_meta` support.
 - `ID` is a string or an integer. `ID.random` is the default for new requests.
 
 Type erasure: `AnyMethod` has `Value` parameters and result. `AnyRequest`, `AnyResponse` and
-`AnyMessage` are the erased envelopes. `TypedRequestHandler<M>` re-encodes an `AnyRequest` and
-decodes it as `Request<M>`. A decode failure becomes -32602 `Invalid params for <method>`. The
-round trip through JSON costs time; it keeps the handler table a plain `[String: RequestHandlerBox]`.
+`AnyMessage` are the erased envelopes. `RequestHandlerBox<Context>` re-encodes an `AnyRequest` and
+decodes `Request<M>`, then encodes the result back into `Value`. On a rare control-plane call the
+round trip through JSON costs time; it keeps the handler table a plain
+`[ExactString: RequestHandlerBox<Context>]`.
 
 Batches: the server accepts JSON-RPC batch arrays on stream transports and answers with one
 array; the HTTP server transports answer an array with 400. The client sends batches with
@@ -358,7 +361,7 @@ large or very precise number can change value through `Value`.
 
 `progressToken` has its own accessor. Invalid or absent values read as `nil`.
 
-Merging rule: `Request._meta` and `Message._meta` are envelope-level. On encode they are merged
+Merging rule: `Request.meta` and `Message.meta` are envelope-level. On encode they are merged
 into `params._meta`. When the parameters encode their own `_meta` (for example
 `CallTool.Parameters(meta:)`), keys from the parameters win. On decode, `_meta` is read back from
 `params._meta`. Parameters with `_meta` must encode as a JSON object; otherwise encoding throws.
@@ -437,7 +440,7 @@ The client chooses its era once per connection with `Client.ProtocolMode`:
 |---|---|
 | `.handshake` | `initialize` |
 | `.automatic` (default) | `server/discover` at `Version.stateless[0]`; retry once on -32022 with a stateless version from `data.supported`; fall back to `initialize` on other JSON-RPC errors, an HTTP 400/404/405 refusal, no answer within `discoveryTimeout`, when the discover result lists no stateless revision, or on a -32022 whose `data.supported` is empty or lists a handshake revision; rethrow other transport errors |
-| `.stateless(v)` | `server/discover` at `v`; no retry, no fallback |
+| `.stateless(version: v)` | `server/discover` at `v`; no retry, no fallback |
 
 `connect(transport:)` returns a `Client.ConnectionInfo` in every mode: `protocolVersion`,
 `capabilities`, `serverInfo`, `instructions` and `isStateless`. After `server/discover` the client
@@ -463,6 +466,9 @@ no response.
 | `missingRequiredClientCapabilities(_:message:)` | -32021 | `{requiredCapabilities}` |
 | `unsupportedProtocolVersion(supported:requested:)` | -32022 | `{supported, requested?}` |
 | `urlElicitationRequired(message:elicitations:)` | -32042 | `{elicitations}` |
+| `notConnected` | -32603 | none |
+| `alreadyConnected` | -32603 | none |
+| `requestFinished` | -32603 | none |
 | `connectionClosed` | -32000 | none |
 | `transportError(Error)` | -32001 | `{error}` |
 
@@ -489,25 +495,31 @@ responses.
 ## Handler registration
 
 ```swift
-await server.withMethodHandler(ListTools.self) { _ in
+await server.setHandler(for: ListTools.self) { _, _ in
     ListTools.Result(tools: [Tool(name: "greet", description: "Greets", inputSchema: ["type": "object"])])
 }
-await server.onNotification(RootsListChangedNotification.self) { _ in }
+let registration = await server.addNotificationHandler(for: RootsListChangedNotification.self) { _ in }
 ```
 
-- `withMethodHandler(_:handler:)` stores one handler per method name. A second registration
-  replaces the first. It returns `Self` for chaining.
-- `onNotification(_:handler:)` appends. Every handler for a method runs, in order. Errors are
-  logged.
-- `start(transport:initializeHook:statelessRequestHook:)` registers the built-in handlers for
-  `initialize`, `ping`, `subscriptions/listen` and `server/discover`. They replace handlers
-  registered for those methods before `start`.
-- For `tools/call`, `prompts/get` and `resources/read`, `withMethodHandler` wraps the handler in
-  the MRTR boundary ([mrtr.md](mrtr.md)).
-- The client registers handlers for server-to-client requests the same way:
-  `withSamplingHandler`, `withElicitationHandler`, `withRootsHandler` are shorthands for
-  `withMethodHandler`. The MRTR client loop uses the same handlers.
-- A client's list-changed `onNotification` registration can open a listen stream at 2026-07-28
+- `setHandler(for:_:)` stores one handler per method name, taking `(M.Parameters, HandlerContext)`
+  and returning `Void`. A second registration replaces the first, including any SDK default.
+- `addNotificationHandler(for:_:)` appends and returns a `NotificationHandlerRegistration` whose
+  `remove()` unregisters the handler. Every handler for a method runs, in order. Errors are logged.
+- Built-in feature registration uses `serveTasks(with:)`, `serveSkills(from:listsInResources:)`,
+  `serveAppResources(_:listsInResources:)`, and `setSubscriptionAuthorizer(_:)`. `serveTasks` and
+  `serveSkills` are called before `start`; `serveAppResources` can be called again to replace views.
+- `start(transport:)` registers the built-in default handlers for
+  `initialize`, `ping`, `logging/setLevel`, `subscriptions/listen`, and `server/discover` only when
+  no application handler is registered for that method; a later `setHandler(for:_:)` replaces them.
+- For `tools/call`, `prompts/get` and `resources/read`, `setHandler(for:_:)` wraps the handler in
+  the MRTR boundary ([mrtr.md](mrtr.md)), passing the request's `HandlerContext` on each round.
+- The client registers handlers for server-to-client requests with `setHandler(for:_:)` (passing
+  `(M.Parameters, Client.HandlerContext)`) and `setElicitationHandler(_:)`, plus the spec-deprecated
+  `withSamplingHandler` and `withRootsHandler` shorthands, and notification handlers with
+  `addNotificationHandler(for:_:)` (returning a `NotificationHandlerRegistration`). The MRTR client
+  loop and task input loop use the same request handlers, passing `Client.HandlerContext.origin`
+  (`.request`, `.inputRequest`, or `.taskInput`).
+- A client's list-changed notification registration can open a listen stream at 2026-07-28
   ([subscriptions.md](subscriptions.md)).
 
 Registration is by method, not by tool. There is no tool registry, so a feature that needs a
@@ -530,22 +542,22 @@ Each change and the reason for it. [docs/migration.md](../docs/migration.md) has
 | `Server.Configuration` gains `protocolVersions`, `cacheHints`, `defaultCacheHint` | Per-server control of the served revisions and SEP-2549 hints. |
 | `Server.init` gains `requestStateProtection:`, default `.ephemeral()` | `requestState` is client-held input; sealing is on by default ([mrtr.md](mrtr.md)). |
 | `CallTool`, `GetPrompt`, `ReadResource` parameters and results gain MRTR fields; results have custom `Codable` | SEP-2322. An input-required result encodes without content. |
-| List and read results conform to `CacheableResult` (`ttlMs`, `cacheScope`) | SEP-2549. |
+| List and read results conform to `CacheableResult` (`timeToLive`, `cacheScope`) | SEP-2549. |
 | `Transport.send(_:options:)` replaces `send(_:)` as the requirement; `send(_:)` is a convenience | Per-request streams and HTTP headers in one call. A 0.12 conformer fails to compile until it implements it. |
 | `Transport` hooks with no-op defaults; `TransportWrapper` | `Client` and `Server` stop downcasting to the SDK's transports; wrappers keep the wrapped behavior. |
 | `Transport.logger` is `nonisolated`; `receive()` is `async` | No `await` to log; a wrapper can await the wrapped stream. |
-| `Request._meta`, `Message._meta`; `Message.init(method:params:_meta:)` | The stateless envelope on any request. |
+| `Request.meta`, `Message.meta`; `Message.init(_:meta:)` | The stateless envelope on any request. |
 | `Client.Configuration` gains `protocolMode`, `logLevel`, `multiRoundTrip` | 2026-07-28 client. All defaulted. |
 | List-changed and resource-updated notifications are not sent on a connection without `initialize` | At 2026-07-28 they go only to listen streams. |
 | The stateful HTTP transport answers 2026-07-28 requests with 400 -32022 | Lets `.automatic` clients fall back. |
 | OAuth: authorization server metadata whose `issuer` differs from the candidate is rejected; new `OAuthAuthorizationError` codes; DCR sends `application_type` | RFC 8414 §3.3, RFC 9207, SEP-2468, SEP-837 ([auth.md](auth.md)). |
-| `OAuthAuthorizationError`, `GrantType`, `TokenEndpointAuthentication`, `PrivateKeyJWTSigningAlgorithm`, `BearerTokenValidationResult`, `Elicitation.Mode`, `ToolChoice.Mode` become structs | Their sets grew during 0.x or have registries; as structs, 1.x minors can add values. Static members keep construction and catch patterns compiling. The policy is in `VERSIONING.md` (Enums and open types). |
+| `OAuthAuthorizationError`, `GrantType`, `TokenEndpointAuthentication`, `BearerTokenValidator.Result`, `Elicitation.Mode`, `ToolChoice.Mode` become structs | Their sets grew during 0.x or have registries; as structs, 1.x minors can add values. Static members keep construction and catch patterns compiling. The policy is in `VERSIONING.md` (Enums and open types). |
 | Content blocks, `InputRequest`, `InputResponse`, `CreateElicitation.Parameters` gain `.unknown`; `MCPError.Code` | A peer on a later revision sent a block or request the SDK could not decode, and the whole result failed. Users match these with associated values, so they stay enums, frozen apart from the catch-all. |
 | `HTTPClientTransport` throws `transportError(HTTPStatusError)` and `transportError(OAuthAuthorizationError)` | Callers matched message strings to tell a session expiry from a rate limit, and could not read the OAuth error at all. |
-| `Client` convenience methods return result types; `startToolCall` replaces the `RequestContext` overload of `callTool`; `Client.initialize()` is removed | Tuples dropped `structuredContent`, `_meta` and the cache hints, and two `callTool` overloads differed only in return type. |
+| `Client` convenience methods return result types; `startToolCall` replaces the `RequestHandle` overload of `callTool`; `Client.initialize()` is removed | Tuples dropped `structuredContent`, `meta` and the cache hints, and two `callTool` overloads differed only in return type. |
 | `Client.connect(transport:)` returns `Client.ConnectionInfo`, with an optional `serverInfo` | At 2026-07-28 `serverInfo` is optional; the client used to invent an empty one. |
 | `Version.latest` is renamed `Version.latestHandshake` | It is the newest revision `initialize` requests, not the newest supported one. |
-| `Tool.Content` cases have defaults for `annotations` and `_meta`; the deprecated short forms are removed | One spelling per block. |
+| `ContentBlock` (`Tool.Content` typealias) cases have defaults for `annotations` and `meta`; the deprecated short forms are removed | One spelling per block. |
 | `Server.start(transport:)` keeps handlers registered before it; built-in `logging/setLevel` | `start` replaced the application's handlers, and a server with `logging` answered -32601. |
 | Swift 6.1 tools; `Package@swift-6.0.swift` is removed | No CI job used Swift 6.0, and the 2026-07-28 work no longer compiled with it. |
 
@@ -561,11 +573,14 @@ and Go SDKs:
 - **Version string comparisons at call sites.** Replaced by `ProtocolProfile` flags, so a new
   revision changes one initializer.
 - **`Version.latestHandshake = supported.max()`.** The base code did this. It would have switched every
-  `initialize` to 2026-07-28 when that revision was added to `supported`. `latest` is now a
+  `initialize` to 2026-07-28 when that revision was added to `supported`. `latestHandshake` is now a
   constant, and stateless revisions live in their own list.
-- **Extending the task-local instead of the handler signature.** `HandlerContext` already carried
-  `httpContext`; the per-request protocol fields were added there, so `withMethodHandler` did not
-  change.
+- **Passing the request context via a `@TaskLocal` (`Server.currentHandlerContext`).** Rejected
+  for 1.0: a task-local is invisible in the handler signature, silently drops to `nil` across
+  `Task.detached`, cannot enforce a per-request finished lifetime on `Server`-level operations,
+  and makes unit-testing handlers awkward without `withValue`. Passing `HandlerContext` as an
+  explicit parameter makes request-scoped data and operations discoverable, safe across detached
+  tasks, and directly testable.
 - **A union result type for input-required results**, as in the Python SDK. Rejected because
   `Method.Result` is one associated type ([mrtr.md](mrtr.md)).
 - **Answering -32603 to handshake clients for input-required results**, as the Python SDK does.

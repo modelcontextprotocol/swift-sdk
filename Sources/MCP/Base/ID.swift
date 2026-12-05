@@ -20,7 +20,7 @@ public enum ID: Hashable, Sendable {
     /// A number ID.
     case number(Int)
 
-    /// Generates a random string ID.
+    /// A random string ID generated from a UUID.
     public static var random: ID {
         return .string(UUID().uuidString)
     }
@@ -32,6 +32,11 @@ extension ID {
     /// Returns whether two IDs are the same JSON-RPC id: numbers that are
     /// equal, or strings with the same Unicode scalars.
     ///
+    /// - Parameters:
+    ///   - lhs: An ID to compare.
+    ///   - rhs: Another ID to compare.
+    /// - Returns: `true` if both IDs are equal numbers or strings with the
+    ///   same Unicode scalars; otherwise, `false`.
     /// - Complexity: O(*n*), where *n* is the length of the strings in UTF-8.
     public static func == (lhs: ID, rhs: ID) -> Bool {
         switch (lhs, rhs) {
@@ -46,6 +51,8 @@ extension ID {
 
     /// Hashes the case and the number, or the string's UTF-8 bytes, so IDs
     /// that are equal hash alike.
+    ///
+    /// - Parameter hasher: The hasher to use when combining the components of this ID.
     public func hash(into hasher: inout Hasher) {
         switch self {
         case .number(let number):
@@ -94,9 +101,6 @@ extension ID: Codable {
             self = .string(string)
         } else if let number = try? container.decode(Int.self) {
             self = .number(number)
-        } else if container.decodeNil() {
-            // Handle unspecified/null IDs as empty string
-            self = .string("")
         } else {
             throw DecodingError.dataCorruptedError(
                 in: container, debugDescription: "ID must be string or number")

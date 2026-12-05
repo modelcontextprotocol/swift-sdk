@@ -12,7 +12,7 @@ import Testing
     @Suite("OAuthDiscoveryClient", .serialized)
     struct OAuthDiscoveryClientTests {
 
-        let urlValidator = OAuthURLValidator(allowLoopbackHTTPForAuthorizationServer: true)
+        let urlValidator = OAuthURLPolicy(allowLoopbackHTTPForAuthorizationServer: true)
         let metadataDiscovery = DefaultOAuthMetadataDiscovery()
 
         func makeClient() -> OAuthDiscoveryClient {
@@ -52,7 +52,7 @@ import Testing
                 fallbackIssuer: nil,
                 session: session
             )
-            let expected = OAuthProtectedResourceMetadata(
+            let expected = DiscoveredProtectedResourceMetadata(
                 resource: nil,
                 authorizationServers: [URL(string: "https://auth.example.com")!],
                 scopesSupported: nil)
@@ -80,7 +80,7 @@ import Testing
                 fallbackIssuer: nil,
                 session: session
             )
-            let expected = OAuthProtectedResourceMetadata(
+            let expected = DiscoveredProtectedResourceMetadata(
                 resource: nil,
                 authorizationServers: [URL(string: "https://auth.example.com")!],
                 scopesSupported: nil)
@@ -108,14 +108,14 @@ import Testing
                 fallbackIssuer: nil,
                 session: session
             )
-            let expected = OAuthProtectedResourceMetadata(
+            let expected = DiscoveredProtectedResourceMetadata(
                 resource: nil,
                 authorizationServers: [URL(string: "https://auth.example.com")!],
                 scopesSupported: nil)
             #expect(metadata == expected)
         }
 
-        @Test("Throws metadataDiscoveryFailed when all candidates fail and no fallback issuer")
+        @Test("Throws protectedResourceMetadataDiscoveryFailed when all candidates fail and no fallback issuer")
         func testFetchProtectedResourceMetadataThrowsWhenAllFail() async throws {
             let (session, key) = makeIsolatedSession()
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
@@ -150,7 +150,7 @@ import Testing
                 fallbackIssuer: fallback,
                 session: session
             )
-            let expected = OAuthProtectedResourceMetadata(
+            let expected = DiscoveredProtectedResourceMetadata(
                 resource: nil,
                 authorizationServers: [fallback],
                 scopesSupported: nil,
@@ -209,7 +209,7 @@ import Testing
             } catch let error as OAuthAuthorizationError {
                 #expect(
                     error
-                        == .authorizationServerIssuerMismatch(
+                        == .makeAuthorizationServerIssuerMismatch(
                             expected: "https://auth.example.com", actual: "https://other.example.com"))
             }
         }
@@ -286,7 +286,7 @@ import Testing
                     candidates: [insecure, privateIP], session: session)
             } throws: { error in
                 (error as? OAuthAuthorizationError)?.errorDescription
-                    == OAuthAuthorizationError.insecureAuthorizationServerEndpoint(
+                    == OAuthAuthorizationError.makeInsecureAuthorizationServerEndpoint(
                         context: "Authorization server issuer", url: insecure.absoluteString
                     ).errorDescription
             }
@@ -295,7 +295,7 @@ import Testing
                     candidates: [privateIP, insecure], session: session)
             } throws: { error in
                 (error as? OAuthAuthorizationError)?.errorDescription
-                    == OAuthAuthorizationError.privateIPAddressBlocked(
+                    == OAuthAuthorizationError.makePrivateIPAddressBlocked(
                         context: "Authorization server issuer", url: privateIP.absoluteString
                     ).errorDescription
             }
@@ -319,12 +319,12 @@ import Testing
                 return (HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
             }
             let storage = InMemoryOAuthTokenStorage()
+            var config = OAuthConfiguration.clientCredentials(
+                authentication: .clientSecretPost(clientID: "c", clientSecret: "s")
+            )
+            config.endpointOverrides = .init(tokenEndpoint: tokenEndpoint)
             let authorizer = OAuthAuthorizer(
-                configuration: OAuthConfiguration(
-                    grantType: .clientCredentials,
-                    authentication: .clientSecretPost(clientID: "c", clientSecret: "s"),
-                    endpointOverrides: .init(tokenEndpoint: tokenEndpoint)
-                ),
+                configuration: config,
                 tokenStorage: storage
             )
             let mcpEndpoint = URL(string: "http://127.0.0.1:8080/mcp")!
@@ -348,7 +348,7 @@ import Testing
                     session: session)
             } throws: { error in
                 (error as? OAuthAuthorizationError)?.errorDescription
-                    == OAuthAuthorizationError.privateIPAddressBlocked(
+                    == OAuthAuthorizationError.makePrivateIPAddressBlocked(
                         context: "Authorization server issuer", url: loopback.absoluteString
                     ).errorDescription
             }
@@ -396,8 +396,8 @@ import Testing
                 )
             }
             let authorizer = OAuthAuthorizer(
-                configuration: OAuthConfiguration(
-                    grantType: .clientCredentials, authentication: .clientSecretPost(clientID: "c", clientSecret: "s")))
+                configuration: .clientCredentials(
+                    authentication: .clientSecretPost(clientID: "c", clientSecret: "s")))
 
             await #expect {
                 try await authorizer.handleChallenge(
@@ -406,13 +406,13 @@ import Testing
                     endpoint: URL(string: "https://mcp.example.com/mcp")!, session: session)
             } throws: { error in
                 (error as? OAuthAuthorizationError)?.errorDescription
-                    == OAuthAuthorizationError.privateIPAddressBlocked(
+                    == OAuthAuthorizationError.makePrivateIPAddressBlocked(
                         context: "Token endpoint", url: "https://localhost:9443/token"
                     ).errorDescription
             }
             let urls = await requested.urls
             #expect(urls.contains(asMetadataURL))
-            #expect(!urls.contains { OAuthURLValidator.isLoopback($0) })
+            #expect(!urls.contains { OAuthURLPolicy.isLoopback($0) })
         }
 
         @Test("Throws discovery failed when every candidate answers 404")

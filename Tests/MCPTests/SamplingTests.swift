@@ -127,7 +127,7 @@ struct SamplingTests {
             temperature: 0.7,
             maxTokens: 150,
             stopSequences: ["END", "STOP"],
-            _meta: Metadata(additionalFields: ["provider": "test"])
+            meta: Metadata(fields: ["provider": "test"])
         )
 
         let data = try encoder.encode(parameters)
@@ -142,7 +142,7 @@ struct SamplingTests {
         #expect(decoded.stopSequences?.count == 2)
         #expect(decoded.stopSequences?[0] == "END")
         #expect(decoded.stopSequences?[1] == "STOP")
-        #expect(decoded._meta?["provider"]?.stringValue == "test")
+        #expect(decoded.meta?["provider"]?.stringValue == "test")
     }
 
     @Test("CreateMessage result")
@@ -209,7 +209,7 @@ struct SamplingTests {
     @Test("Client sampling handler registration")
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testClientSamplingHandlerRegistration() async throws {
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         // Test that sampling handler can be registered
         let handlerClient = await client.withSamplingHandler { parameters in
@@ -494,16 +494,14 @@ struct SamplingIntegrationTests {
     @Test
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testSamplingHandlerRegistration() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "SamplingHandlerTestServer",
-            version: "1.0"
+            info: .init(name: "SamplingHandlerTestServer", version: "1.0")
         )
 
         let client = Client(
-            name: "SamplingHandlerTestClient",
-            version: "1.0",
+            info: .init(name: "SamplingHandlerTestClient", version: "1.0"),
             configuration: .handshake
         )
 
@@ -541,17 +539,15 @@ struct SamplingIntegrationTests {
     @Test
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testServerSamplingRequestAPI() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "SamplingRequestTestServer",
-            version: "1.0"
+            info: .init(name: "SamplingRequestTestServer", version: "1.0")
         )
 
         let client = Client(
-            name: "SamplingTestClient",
-            version: "1.0",
-            configuration: .init(protocolMode: .handshake, maxContextInclusion: allServers)
+            info: .init(name: "SamplingTestClient", version: "1.0"),
+            configuration: .init(protocolMode: .handshake, maximumContextInclusion: allServers)
         )
 
         // Register sampling handler on client to respond to server's request
@@ -564,7 +560,7 @@ struct SamplingIntegrationTests {
             #expect(parameters.temperature == 0.7)
             #expect(parameters.maxTokens == 500)
             #expect(parameters.stopSequences?.count == 2)
-            #expect(parameters._meta?["requestId"]?.stringValue == "test-123")
+            #expect(parameters.meta?["requestId"]?.stringValue == "test-123")
 
             // Return mock LLM response
             return CreateSamplingMessage.Result(
@@ -604,7 +600,7 @@ struct SamplingIntegrationTests {
             temperature: 0.7,
             maxTokens: 500,
             stopSequences: ["END_ANALYSIS", "\n\n---"],
-            _meta: Metadata(additionalFields: [
+            meta: Metadata(fields: [
                 "requestId": "test-123",
                 "priority": "high",
                 "department": "analytics",
@@ -712,17 +708,15 @@ struct SamplingIntegrationTests {
     @Test
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testSamplingErrorHandling() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "ErrorTestServer",
-            version: "1.0"
+            info: .init(name: "ErrorTestServer", version: "1.0")
         )
 
         // Client WITHOUT sampling capability
         let client = Client(
-            name: "ErrorTestClient",
-            version: "1.0",
+            info: .init(name: "ErrorTestClient", version: "1.0"),
             configuration: .handshake
         )
 
@@ -748,17 +742,15 @@ struct SamplingIntegrationTests {
     @Test("Strict mode succeeds when client declares sampling capability")
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testSamplingStrictCapabilitiesSuccess() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "StrictTestServer",
-            version: "1.0",
+            info: .init(name: "StrictTestServer", version: "1.0"),
             configuration: .strict
         )
 
         let client = Client(
-            name: "StrictTestClient",
-            version: "1.0",
+            info: .init(name: "StrictTestClient", version: "1.0"),
             capabilities: .init(sampling: .init()),
             configuration: .strictHandshake
         )
@@ -797,18 +789,16 @@ struct SamplingIntegrationTests {
     @Test("Strict mode fails when client doesn't declare sampling capability")
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testSamplingStrictCapabilitiesError() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "StrictTestServer",
-            version: "1.0",
+            info: .init(name: "StrictTestServer", version: "1.0"),
             configuration: .strict
         )
 
         // Client WITHOUT sampling capability in strict mode
         let client = Client(
-            name: "StrictTestClient",
-            version: "1.0",
+            info: .init(name: "StrictTestClient", version: "1.0"),
             capabilities: .init(),
             configuration: .strictHandshake
         )
@@ -831,18 +821,16 @@ struct SamplingIntegrationTests {
     @Test("Non-strict mode succeeds even without client capability declaration")
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testSamplingNonStrictCapabilities() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "NonStrictTestServer",
-            version: "1.0",
+            info: .init(name: "NonStrictTestServer", version: "1.0"),
             configuration: .default  // Non-strict mode
         )
 
         // Client WITHOUT sampling capability in non-strict mode
         let client = Client(
-            name: "NonStrictTestClient",
-            version: "1.0",
+            info: .init(name: "NonStrictTestClient", version: "1.0"),
             capabilities: .init(),
             configuration: .handshake
         )
@@ -906,7 +894,7 @@ struct SamplingIntegrationTests {
             temperature: 0.7,
             maxTokens: 500,
             stopSequences: ["STOP", "END"],
-            _meta: Metadata(additionalFields: [
+            meta: Metadata(fields: [
                 "sessionId": "test-session-123",
                 "userId": "user-456",
             ])
@@ -919,7 +907,7 @@ struct SamplingIntegrationTests {
         #expect(comprehensiveParams.temperature == 0.7)
         #expect(comprehensiveParams.maxTokens == 500)
         #expect(comprehensiveParams.stopSequences?.count == 2)
-        #expect(comprehensiveParams._meta?.fields.count == 2)
+        #expect(comprehensiveParams.meta?.fields.count == 2)
 
         // Test encoding/decoding of comprehensive parameters
         let encoder = JSONEncoder()
@@ -960,7 +948,7 @@ struct SamplingIntegrationTests {
             temperature: 0.3,  // Lower temperature for analytical tasks
             maxTokens: 400,
             stopSequences: ["---END---"],
-            _meta: Metadata(additionalFields: ["analysisType": "customer-feedback"])
+            meta: Metadata(fields: ["analysisType": "customer-feedback"])
         )
 
         // Scenario 2: Creative Content Generation
@@ -980,7 +968,7 @@ struct SamplingIntegrationTests {
             systemPrompt: "You are a creative marketing copywriter.",
             temperature: 0.8,  // Higher temperature for creativity
             maxTokens: 200,
-            _meta: Metadata(additionalFields: ["contentType": "marketing-copy"])
+            meta: Metadata(fields: ["contentType": "marketing-copy"])
         )
 
         // Test parameter encoding for both scenarios
@@ -1003,10 +991,10 @@ struct SamplingIntegrationTests {
     @Test("Cancelling the task awaiting requestSampling withdraws the request", .timeLimit(.minutes(1)))
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testCancellingRequestSamplingWithdrawsRequest() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
-        let server = Server(name: "SamplingCancelServer", version: "1.0")
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let server = Server(info: .init(name: "SamplingCancelServer", version: "1.0"))
         let client = Client(
-            name: "SamplingCancelClient", version: "1.0",
+            info: .init(name: "SamplingCancelClient", version: "1.0"),
             capabilities: .init(sampling: .init()), configuration: .handshake)
         let started = Flag()
         let handlerCancelled = Flag()
@@ -1040,8 +1028,8 @@ struct SamplingIntegrationTests {
     @Test("Cancelling requestSampling sends notifications/cancelled for its request", .timeLimit(.minutes(1)))
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testCancellingRequestSamplingSendsCancelledNotification() async throws {
-        let server = Server(name: "SamplingCancelServer", version: "1.0")
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let server = Server(info: .init(name: "SamplingCancelServer", version: "1.0"))
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let peer = RawPeer(clientEnd)
         try await peer.start()
@@ -1067,8 +1055,8 @@ struct SamplingIntegrationTests {
     @Test("A request cancelled before it is sent is not sent", .timeLimit(.minutes(1)))
     @available(*, deprecated, message: "Tests the deprecated sampling API (SEP-2577)")
     func testCancelledRequestSamplingIsNotSent() async throws {
-        let server = Server(name: "SamplingCancelServer", version: "1.0")
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let server = Server(info: .init(name: "SamplingCancelServer", version: "1.0"))
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         let peer = RawPeer(clientEnd)
         try await peer.start()
@@ -1107,23 +1095,24 @@ struct SamplingContextInclusionCapTests {
         configuration: Client.Configuration, requested: Sampling.ContextInclusion?
     ) async throws -> [Sampling.ContextInclusion?] {
         let handshake = configuration.protocolMode == .handshake
-        let server = Server(name: "CapTestServer", version: "1.0", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { [weak server] params in
+        let server = Server(info: .init(name: "CapTestServer", version: "1.0"), capabilities: .init(tools: .init()))
+        await server.setHandler(for: CallTool.self) { params, context in
             if handshake {
-                guard let server else { throw MCPError.internalError("gone") }
-                _ = try await server.requestSampling(
+                _ = try await context.requestSampling(
                     messages: [.user("hi")], includeContext: requested, maxTokens: 10)
             } else if params.inputResponses?["model"] == nil {
                 return .inputRequired(
-                    ["model": .sampling(.init(messages: [.user("hi")], includeContext: requested, maxTokens: 10))])
+                    .requests([
+                        "model": .sampling(.init(messages: [.user("hi")], includeContext: requested, maxTokens: 10))
+                    ]))
             }
-            return .init(content: [.text(text: "done")])
+            return .init(content: [.text("done")])
         }
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
 
         let client = Client(
-            name: "CapTestClient", version: "1.0",
+            info: .init(name: "CapTestClient", version: "1.0"),
             capabilities: .init(sampling: .init(context: .init())), configuration: configuration)
         let seen = Seen()
         await client.withSamplingHandler { parameters in
@@ -1151,21 +1140,21 @@ struct SamplingContextInclusionCapTests {
 
     @Test("The default cap is none")
     func defaultCap() {
-        #expect(Client.Configuration().maxContextInclusion == Sampling.ContextInclusion.none)
-        #expect(Client.Configuration.default.maxContextInclusion == Sampling.ContextInclusion.none)
-        #expect(Client.Configuration.strict.maxContextInclusion == Sampling.ContextInclusion.none)
+        #expect(Client.Configuration().maximumContextInclusion == Sampling.ContextInclusion.none)
+        #expect(Client.Configuration.default.maximumContextInclusion == Sampling.ContextInclusion.none)
+        #expect(Client.Configuration.strict.maximumContextInclusion == Sampling.ContextInclusion.none)
     }
 
     @Test("The cap is saved with the configuration, and a missing key is none")
     func configurationCoding() throws {
-        let configuration = Client.Configuration(maxContextInclusion: thisServer)
+        let configuration = Client.Configuration(maximumContextInclusion: thisServer)
         let json = try #require(
             JSONSerialization.jsonObject(with: JSONEncoder().encode(configuration)) as? [String: Any])
         #expect(json["maxContextInclusion"] as? String == "thisServer")
         #expect(try JSONDecoder().decode(Client.Configuration.self, from: JSONEncoder().encode(configuration)) == configuration)
 
         let saved = try JSONDecoder().decode(Client.Configuration.self, from: Data(#"{"strict":true}"#.utf8))
-        #expect(saved.maxContextInclusion == Sampling.ContextInclusion.none)
+        #expect(saved.maximumContextInclusion == Sampling.ContextInclusion.none)
     }
 
     @Test(
@@ -1189,7 +1178,7 @@ struct SamplingContextInclusionCapTests {
         row: (cap: Sampling.ContextInclusion?, requested: Sampling.ContextInclusion, expected: Sampling.ContextInclusion)
     ) async throws {
         var configuration = Client.Configuration(protocolMode: mode)
-        if let cap = row.cap { configuration.maxContextInclusion = cap }
+        if let cap = row.cap { configuration.maximumContextInclusion = cap }
         let seen = try await seenByHandler(configuration: configuration, requested: row.requested)
         #expect(seen == [row.expected])
     }
@@ -1213,7 +1202,7 @@ struct SamplingContextInclusionCapTests {
             temperature: 0.5,
             maxTokens: 10,
             stopSequences: ["END"],
-            _meta: Metadata(additionalFields: ["vendor.example/key": .string("value")]),
+            meta: Metadata(fields: ["vendor.example/key": .string("value")]),
             metadata: ["k": .string("v")]
         )
         let capped = params.capping(includeContext: Sampling.ContextInclusion.none)
@@ -1223,7 +1212,7 @@ struct SamplingContextInclusionCapTests {
                 messages: params.messages, modelPreferences: params.modelPreferences,
                 systemPrompt: params.systemPrompt, includeContext: Sampling.ContextInclusion.none,
                 temperature: params.temperature, maxTokens: params.maxTokens,
-                stopSequences: params.stopSequences, _meta: params._meta, metadata: params.metadata) == capped)
+                stopSequences: params.stopSequences, meta: params.meta, metadata: params.metadata) == capped)
         #expect(params.capping(includeContext: allServers) == params)
     }
 }
@@ -1362,7 +1351,7 @@ struct SamplingBinaryContentTests {
     @Test("A tool_result block carries image bytes as base64")
     func toolResult() throws {
         let result = Sampling.ToolResultContent(
-            toolUseId: "u1", content: [.image(png, mimeType: "image/png"), .audio(Data("RIFF".utf8), mimeType: "audio/wav")])
+            toolUseID: "u1", content: [.image(png, mimeType: "image/png"), .audio(Data("RIFF".utf8), mimeType: "audio/wav")])
         let block = Sampling.Message.Content.ContentBlock.toolResult(result)
         let audioBlock = #"{"data":"UklGRg==","mimeType":"audio/wav","type":"audio"}"#
         #expect(

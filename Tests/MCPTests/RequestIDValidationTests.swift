@@ -37,8 +37,8 @@ private let invalidVersions = [
 ]
 
 private func makeServer() async -> Server {
-    let server = Server(name: "ids", version: "1.0", capabilities: .init(tools: .init()))
-    await server.withMethodHandler(ListTools.self) { _ in .init(tools: []) }
+    let server = Server(info: .init(name: "ids", version: "1.0"), capabilities: .init(tools: .init()))
+    await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
     return server
 }
 
@@ -59,7 +59,7 @@ struct StreamRequestIDTests {
     /// sends itself precedes the ping's.
     private func replies(to line: String, expected: Int = 1) async throws -> [Value] {
         let server = await makeServer()
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         try await clientEnd.connect()
         let stream = await clientEnd.receive()
@@ -205,7 +205,7 @@ struct StreamRequestIDTests {
     @available(*, deprecated, message: "listRoots is deprecated by SEP-2577")
     func batchedResponseResumesRequest(withMethod: Bool) async throws {
         let server = await makeServer()
-        let (peer, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (peer, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         try await peer.connect()
         var messages = await peer.receive().makeAsyncIterator()
@@ -262,7 +262,7 @@ struct StreamRequestIDTests {
     @available(*, deprecated, message: "listRoots is deprecated by SEP-2577")
     func unreadableAnswerFailsRequest(_ template: String, batched: Bool) async throws {
         let server = await makeServer()
-        let (peer, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (peer, serverEnd) = InMemoryTransport.makePair()
         try await server.start(transport: serverEnd)
         try await peer.connect()
         var messages = await peer.receive().makeAsyncIterator()
@@ -643,7 +643,7 @@ struct StatefulHTTPRequestIDTests {
 struct ClientRequestIDTests {
     /// A handshake client connected to `transport`, whose server has tools.
     private func connect(_ transport: MockTransport) async throws -> Client {
-        let client = Client(name: "c", version: "1", configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
         let answer = Task {
             try await transport.waitForSentMessages()
             let data = try #require(await transport.sentMessages.last?.data(using: .utf8))
@@ -664,8 +664,8 @@ struct ClientRequestIDTests {
     func canonicallyEquivalentIDs() async throws {
         let transport = MockTransport()
         let client = try await connect(transport)
-        let precomposed = try await client.send(ListTools.request(id: .string("\u{E9}"), .init()))
-        let decomposed = try await client.send(ListTools.request(id: .string("e\u{301}"), .init()))
+        let precomposed = try await client.send(ListTools.request(.init(), id: .string("\u{E9}")))
+        let decomposed = try await client.send(ListTools.request(.init(), id: .string("e\u{301}")))
 
         // Answered in the other order, each naming its request by its scalars.
         for (id, name) in [("e\\u0301", "decomposed"), ("\\u00e9", "precomposed")] {

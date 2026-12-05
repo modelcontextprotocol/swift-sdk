@@ -95,8 +95,17 @@ struct MCPErrorWireTests {
     func testImplementationDefinedCodes() throws {
         for code in [-32000, -32001] {
             let decoded = try decode(MCPError.self, ["code": code, "message": "custom"])
-            #expect(decoded == .serverError(code: code, message: "custom"))
+            #expect(decoded == .serverError(code: MCPError.Code(rawValue: code), message: "custom"))
         }
+    }
+
+    @Test("An unknown error code round-trips byte for byte")
+    func testUnknownCodeRoundTrip() throws {
+        let wire = #"{"code":-31999,"message":"x"}"#
+        let decoded = try JSONDecoder().decode(MCPError.self, from: Data(wire.utf8))
+        #expect(decoded == .serverError(code: -31999, message: "x"))
+        #expect(decoded.code == -31999)
+        #expect(try wireString(decoded) == wire)
     }
 
     @Test("-32021 without readable requiredCapabilities keeps its data")
@@ -122,12 +131,22 @@ struct MCPErrorWireTests {
     func testURLElicitationRequired() throws {
         let error = MCPError.urlElicitationRequired(
             message: "Sign in",
-            elicitations: [.init(elicitationId: "e1", url: "https://example.com", message: "m")])
+            elicitations: [.init(elicitationID: "e1", url: "https://example.com", message: "m")])
         #expect(try decode(MCPError.self, json(error)) == error)
 
         let empty = try decode(
             MCPError.self, ["code": -32042, "message": "Sign in", "data": ["elicitations": [Any]()]])
         #expect(empty == .urlElicitationRequired(message: "Sign in", elicitations: []))
+    }
+
+    @Test("URLElicitationInfo encodes wire keys with mode url and round-trips")
+    func testURLElicitationInfoWireGolden() throws {
+        let info = URLElicitationInfo(elicitationID: "e", url: "u", message: "m")
+        let wire = try wireString(info)
+        #expect(wire == #"{"elicitationId":"e","message":"m","mode":"url","url":"u"}"#)
+        let decoded = try JSONDecoder().decode(URLElicitationInfo.self, from: Data(wire.utf8))
+        #expect(decoded == info)
+        #expect(decoded.elicitationID == "e")
     }
 
     @Test("-32042 without an elicitations array keeps its data")
@@ -211,7 +230,7 @@ struct MCPErrorWireTests {
                 "code": -32042, "message": "Sign in", "data": try json(data),
             ])
             #expect(error == .serverError(code: -32042, message: "Sign in", data: data))
-            #expect(error.errorCode == .urlElicitationRequired)
+            #expect(error.code == .urlElicitationRequired)
             #expect(error.recoverySuggestion == "Visit https://example.com/connect to complete the required authentication or input")
             let encoded = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(error))
             expectWire(encoded, matches: ["code": -32042, "message": "Sign in", "data": data])
@@ -226,7 +245,9 @@ struct MCPErrorWireTests {
         let error = try decode(MCPError.self, [
             "code": -32042, "message": "Sign in", "data": try json(data),
         ])
-        #expect(error == .serverError(code: -32042, message: "Sign in", data: data))
+        #expect(error == .serverError(code: .urlElicitationRequired, message: "Sign in", data: data))
+        #expect(error.code == .urlElicitationRequired)
+        #expect(error.data == data)
         #expect(error.recoverySuggestion == "Complete the required URL-based elicitation")
         let encoded = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(error))
         expectWire(encoded, matches: ["code": -32042, "message": "Sign in", "data": data])
@@ -276,7 +297,7 @@ struct MCPErrorWireTests {
         #expect((required["experimental"] as? [String: Any])?["x"] as? String == uri)
 
         let elicitation = MCPError.urlElicitationRequired(
-            message: "m", elicitations: [.init(elicitationId: "e", url: uri, message: "m")])
+            message: "m", elicitations: [.init(elicitationID: "e", url: uri, message: "m")])
         let items = try #require(
             (json(elicitation)["data"] as? [String: Any])?["elicitations"] as? [[String: Any]])
         #expect(items.first?["url"] as? String == uri)
@@ -291,6 +312,46 @@ struct MCPErrorWireTests {
         #expect(error.data == ["u": .string("data:,hi")])
         #expect(try wireString(error) == #"{"code":-32010,"data":{"u":"data:,hi"},"message":"m"}"#)
     }
+
+    @Test("Lifecycle error cases have code -32603, nil data, descriptions, distinctness, and match Code.internalError")
+    func testLifecycleErrorCases() {
+        let cases: [MCPError] = [.notConnected, .alreadyConnected, .requestFinished]
+
+        for error in cases {
+            #expect(error.code == .internalError)
+            #expect(error.code == -32603)
+            #expect(error.data == nil)
+            #expect(error.errorDescription?.isEmpty == false)
+
+            var matched = false
+            do {
+                throw error
+            } catch MCPError.Code.internalError {
+                matched = true
+            } catch {
+                Issue.record("Expected MCPError.Code.internalError to match \(error)")
+            }
+            #expect(matched)
+        }
+
+        #expect(MCPError.notConnected == .notConnected)
+        #expect(MCPError.alreadyConnected == .alreadyConnected)
+        #expect(MCPError.requestFinished == .requestFinished)
+
+        let distinct: [MCPError] = [
+            .notConnected,
+            .alreadyConnected,
+            .requestFinished,
+            .internalError(nil),
+            .connectionClosed,
+        ]
+        #expect(Set(distinct).count == distinct.count)
+        for i in distinct.indices {
+            for j in distinct.indices where i != j {
+                #expect(distinct[i] != distinct[j])
+            }
+        }
+    }
 }
 
 @Suite("Envelope _meta Tests")
@@ -299,7 +360,7 @@ struct EnvelopeMetaTests {
     func testRequestMetaEncoded() throws {
         var meta = Metadata()
         meta.protocolVersion = Version.v2026_07_28
-        let request = ListTools.request(.init(), _meta: meta)
+        let request = ListTools.request(.init(), meta: meta)
 
         let params = try #require(try json(request)["params"] as? [String: Any])
         let encodedMeta = try #require(params["_meta"] as? [String: Any])
@@ -308,7 +369,7 @@ struct EnvelopeMetaTests {
 
     @Test("Empty parameters with _meta encode as an object")
     func testEmptyParamsWithMeta() throws {
-        let request = Ping.request(_meta: Metadata(additionalFields: ["k": "v"]))
+        let request = Ping.request(meta: Metadata(fields: ["k": "v"]))
         let params = try #require(try json(request)["params"] as? [String: Any])
         #expect((params["_meta"] as? [String: Any])?["k"] as? String == "v")
     }
@@ -316,9 +377,9 @@ struct EnvelopeMetaTests {
     @Test("Parameter-level _meta wins on conflict and keys are merged")
     func testMetaMerge() throws {
         let params = CallTool.Parameters(
-            name: "t", meta: Metadata(additionalFields: ["shared": "params", "own": 1]))
+            name: "t", meta: Metadata(fields: ["shared": "params", "own": 1]))
         let request = CallTool.request(
-            params, _meta: Metadata(additionalFields: ["shared": "request", "extra": true]))
+            params, meta: Metadata(fields: ["shared": "request", "extra": true]))
 
         let encoded = try #require(try json(request)["params"] as? [String: Any])
         let meta = try #require(encoded["_meta"] as? [String: Any])
@@ -335,30 +396,30 @@ struct EnvelopeMetaTests {
                 "jsonrpc": "2.0", "id": 1, "method": "tools/list",
                 "params": ["_meta": [MetaKey.logLevel: "warning"]],
             ])
-        #expect(decoded._meta?.logLevel == .warning)
+        #expect(decoded.meta?.logLevel == .warning)
 
         let bare = try decode(
             Request<ListTools>.self, ["jsonrpc": "2.0", "id": 2, "method": "tools/list"])
-        #expect(bare._meta == nil)
+        #expect(bare.meta == nil)
     }
 
     @Test("Notification _meta round-trips")
     func testNotificationMeta() throws {
         var message = ToolListChangedNotification.message()
-        message._meta = Metadata(additionalFields: [MetaKey.subscriptionID: 7])
+        message.meta = Metadata(fields: [MetaKey.subscriptionID: 7])
         let params = try #require(try json(message)["params"] as? [String: Any])
         #expect((params["_meta"] as? [String: Any])?[MetaKey.subscriptionID] as? Int == 7)
 
         let decoded = try JSONDecoder().decode(
             Message<ToolListChangedNotification>.self, from: JSONEncoder().encode(message))
-        #expect(decoded._meta?[MetaKey.subscriptionID] == 7)
+        #expect(decoded.meta?[MetaKey.subscriptionID] == 7)
     }
 
     @Test("Strings that look like data URLs are sent as given when _meta is merged")
     func testDataURLStringsSurviveMetaMerge() throws {
         let uri = "data:text/plain,hello%20world"
         let request = ReadResource.request(
-            .init(uri: uri), _meta: Metadata(additionalFields: [MetaKey.protocolVersion: "2026-07-28"]))
+            .init(uri: uri), meta: Metadata(fields: [MetaKey.protocolVersion: "2026-07-28"]))
         let params = try #require(try json(request)["params"] as? [String: Any])
         #expect(params["uri"] as? String == uri)
         #expect((params["_meta"] as? [String: Any])?[MetaKey.protocolVersion] as? String == "2026-07-28")
@@ -366,7 +427,7 @@ struct EnvelopeMetaTests {
         let base64 = "data:image/png;base64,iVBORw0KGgo="
         let call = CallTool.request(
             .init(name: "t", arguments: ["image": .string(base64)]),
-            _meta: Metadata(additionalFields: ["k": "v"]))
+            meta: Metadata(fields: ["k": "v"]))
         let callParams = try #require(try json(call)["params"] as? [String: Any])
         #expect((callParams["arguments"] as? [String: Any])?["image"] as? String == base64)
     }
@@ -378,7 +439,7 @@ struct EnvelopeMetaTests {
         #expect((try json(request)["params"] as? [String: Any])?["uri"] as? String == uri)
 
         let response = try AnyResponse(
-            CallTool.response(id: 1, result: .init(content: [.text(text: "data:,hello")])))
+            CallTool.response(id: 1, result: .init(content: [.text("data:,hello")])))
         let content = (try json(response)["result"] as? [String: Any])?["content"] as? [[String: Any]]
         #expect(content?.first?["text"] as? String == "data:,hello")
     }
@@ -396,8 +457,8 @@ struct EnvelopeMetaTests {
     func testMetaAccessors() throws {
         var meta = Metadata()
         meta.clientCapabilities = Client.Capabilities(roots: .init(listChanged: true))
-        meta.clientInfo = Client.Info(name: "c", version: "1")
-        meta.serverInfo = Server.Info(name: "s", version: "2")
+        meta.clientInfo = Implementation(name: "c", version: "1")
+        meta.serverInfo = Implementation(name: "s", version: "2")
         meta.logLevel = .error
 
         let decoded = try JSONDecoder().decode(Metadata.self, from: JSONEncoder().encode(meta))
@@ -406,13 +467,13 @@ struct EnvelopeMetaTests {
         #expect(decoded.serverInfo?.version == "2")
         #expect(decoded.logLevel == .error)
 
-        meta.clientInfo = Client.Info(name: "c", version: "1", icons: [Icon(src: "data:,abc")])
+        meta.clientInfo = Implementation(name: "c", version: "1", icons: [Icon(src: "data:,abc")])
         let info = try #require(json(meta)[MetaKey.clientInfo] as? [String: Any])
         #expect((info["icons"] as? [[String: Any]])?.first?["src"] as? String == "data:,abc")
 
         meta.clientInfo = nil
         #expect(meta[MetaKey.clientInfo] == nil)
-        #expect(Metadata(additionalFields: [MetaKey.clientCapabilities: "bad"]).clientCapabilities == nil)
+        #expect(Metadata(fields: [MetaKey.clientCapabilities: "bad"]).clientCapabilities == nil)
     }
 }
 
@@ -450,21 +511,21 @@ struct ResultTypeAndCacheTests {
 
     @Test("Cache hints round-trip on every cacheable result")
     func testCacheHintsRoundTrip() throws {
-        let tools = ListTools.Result(tools: [], ttlMs: 60_000, cacheScope: .public)
+        let tools = ListTools.Result(tools: [], timeToLive: .seconds(60), cacheScope: .public)
         #expect(try JSONDecoder().decode(ListTools.Result.self, from: JSONEncoder().encode(tools)) == tools)
         let object = try json(tools)
         #expect(object["ttlMs"] as? Int == 60_000)
         #expect(object["cacheScope"] as? String == "public")
 
-        let prompts = ListPrompts.Result(prompts: [], ttlMs: 0, cacheScope: .private)
+        let prompts = ListPrompts.Result(prompts: [], timeToLive: .zero, cacheScope: .private)
         #expect(try JSONDecoder().decode(ListPrompts.Result.self, from: JSONEncoder().encode(prompts)) == prompts)
-        let resources = ListResources.Result(resources: [], ttlMs: 1, cacheScope: .private)
+        let resources = ListResources.Result(resources: [], timeToLive: .milliseconds(1), cacheScope: .private)
         #expect(try JSONDecoder().decode(ListResources.Result.self, from: JSONEncoder().encode(resources)) == resources)
-        let templates = ListResourceTemplates.Result(templates: [], ttlMs: 2, cacheScope: .public)
+        let templates = ListResourceTemplates.Result(templates: [], timeToLive: .milliseconds(2), cacheScope: .public)
         #expect(
             try JSONDecoder().decode(ListResourceTemplates.Result.self, from: JSONEncoder().encode(templates))
                 == templates)
-        let read = ReadResource.Result(contents: [], ttlMs: 3, cacheScope: .private)
+        let read = ReadResource.Result(contents: [], timeToLive: .milliseconds(3), cacheScope: .private)
         #expect(try JSONDecoder().decode(ReadResource.Result.self, from: JSONEncoder().encode(read)) == read)
     }
 
@@ -472,11 +533,11 @@ struct ResultTypeAndCacheTests {
     func testLenientCacheHints() throws {
         let unknown = try decode(ListTools.Result.self, ["tools": [], "cacheScope": "team", "ttlMs": 1500.9])
         #expect(unknown.cacheScope == CacheScope(rawValue: "team"))
-        #expect(unknown.ttlMs == 1500)
+        #expect(unknown.timeToLive == .milliseconds(1500))
 
         for bad: Any in [-5, "soon", 1e300, ["x": 1]] {
             let result = try decode(ListTools.Result.self, ["tools": [], "ttlMs": bad, "cacheScope": 3])
-            #expect(result.ttlMs == nil)
+            #expect(result.timeToLive == nil)
             #expect(result.cacheScope == nil)
         }
         #expect(CacheScope.public.rawValue == "public")
@@ -501,12 +562,13 @@ struct ResultTypeAndCacheTests {
             ListResources.Result(resources: []),
             ListResourceTemplates.Result(templates: []),
             ReadResource.Result(contents: []),
-            ServerDiscover.Result(supportedVersions: [Version.v2026_07_28], capabilities: .init()),
+            DiscoverServer.Result(supportedVersions: [Version.v2026_07_28], capabilities: .init()),
             ListSkills.Result(skills: [skill]),
             GetSkill.Result(skill: skill),
         ]
+        let expectedDuration = expected.map { Duration.milliseconds($0) }
         for result in results {
-            #expect(try cacheTTL(of: result, member: #""ttlMs":\#(literal)"#) == expected, "\(type(of: result))")
+            #expect(try cacheTTL(of: result, member: #""ttlMs":\#(literal)"#) == expectedDuration, "\(type(of: result))")
             #expect(try cacheTTL(of: result, member: nil) == nil, "\(type(of: result))")
         }
     }
@@ -514,22 +576,31 @@ struct ResultTypeAndCacheTests {
     @Test("Cache hints encode as integers")
     func testCacheHintsEncodeAsIntegers() throws {
         #expect(
-            try wireString(ListTools.Result(tools: [], ttlMs: 0, cacheScope: .private))
+            try wireString(ListTools.Result(tools: [], timeToLive: .zero, cacheScope: .private))
                 == #"{"cacheScope":"private","tools":[],"ttlMs":0}"#)
         #expect(
-            try wireString(ListTools.Result(tools: [], ttlMs: 60_000, cacheScope: .public))
+            try wireString(ListTools.Result(tools: [], timeToLive: .seconds(60), cacheScope: .public))
                 == #"{"cacheScope":"public","tools":[],"ttlMs":60000}"#)
+        #expect(
+            try wireString(ListTools.Result(tools: [], timeToLive: .microseconds(500)))
+                == #"{"tools":[],"ttlMs":1}"#)
         #expect(try wireString(ListTools.Result(tools: [])) == #"{"tools":[]}"#)
+        let negative = try JSONDecoder().decode(ListTools.Result.self, from: Data(#"{"tools":[],"ttlMs":-5}"#.utf8))
+        #expect(negative.timeToLive == nil)
+        #expect(try wireString(TaskMetadata(timeToLive: .milliseconds(1500))) == #"{"ttl":1500}"#)
     }
 
     @Test("A configured cache hint keeps its keys")
     func testConfiguredCacheHintKeys() throws {
-        #expect(try wireString(CacheHint(ttlMs: 60_000, scope: .public)) == #"{"scope":"public","ttlMs":60000}"#)
+        #expect(try wireString(CacheHint(timeToLive: .seconds(60), scope: .public)) == #"{"scope":"public","ttlMs":60000}"#)
         let saved = #"{"strict":false,"cacheHints":{"tools/list":{"ttlMs":1500,"scope":"public"}}}"#
         let configuration = try JSONDecoder().decode(Server.Configuration.self, from: Data(saved.utf8))
-        #expect(configuration.cacheHints == [ListTools.name: CacheHint(ttlMs: 1500, scope: .public)])
+        #expect(configuration.cacheHints == [ListTools.name: CacheHint(timeToLive: .milliseconds(1500), scope: .public)])
         #expect(try wireString(configuration).contains(#""cacheHints":{"tools/list":{"scope":"public","ttlMs":1500}}"#))
         #expect(try wireString(configuration).contains(#""defaultCacheHint":{"scope":"private","ttlMs":0}"#))
+
+        let customDefault = Server.Configuration(defaultCacheHint: .init(timeToLive: .seconds(30), scope: .public))
+        #expect(try wireString(customDefault).contains(#""defaultCacheHint":{"scope":"public","ttlMs":30000}"#))
     }
 
     @Test(
@@ -595,12 +666,12 @@ let millisecondCases: [(String, Int?)] = [
     (String(UInt64(Int64.max) + 1), nil), (#""5""#, nil), ("null", nil), ("true", nil), ("{}", nil),
 ]
 
-/// The `ttlMs` that `result` decodes to with `member` added to its JSON, or
+/// The `timeToLive` that `result` decodes to with `member` added to its JSON, or
 /// with no `ttlMs` when `member` is `nil`.
-private func cacheTTL<Result: Codable & CacheableResult>(of result: Result, member: String?) throws -> Int? {
+private func cacheTTL<Result: Codable & CacheableResult>(of result: Result, member: String?) throws -> Duration? {
     var json = try wireString(result)
     if let member { json = "{\(member)," + json.dropFirst() }
-    return try JSONDecoder().decode(Result.self, from: Data(json.utf8)).ttlMs
+    return try JSONDecoder().decode(Result.self, from: Data(json.utf8)).timeToLive
 }
 
 /// Milliseconds under `t` read as an `Int32`, as `Int` reads on 32-bit platforms.
@@ -683,8 +754,105 @@ struct IconTests {
     func encodesTheme() throws {
         let icon = Icon(src: "https://example.com/i.png", mimeType: "image/png", theme: .dark)
         expectWire(
-            try Value(icon),
+            try Value(encoding: icon),
             matches: ["src": "https://example.com/i.png", "mimeType": "image/png", "theme": "dark"])
-        expectWireLacks(try Value(Icon(src: "https://example.com/i.png")), "theme", "mimeType", "sizes")
+        expectWireLacks(try Value(encoding: Icon(src: "https://example.com/i.png")), "theme", "mimeType", "sizes")
+    }
+}
+
+private enum QualifiedPing: MCP.Method {
+    static let name = "test/qualifiedPing"
+}
+
+private enum QualifiedNote: MCP.Notification {
+    static let name = "notifications/test/qualified"
+}
+
+@Suite("Qualified Protocol Names")
+struct QualifiedProtocolNamesTests {
+    @Test("Qualified MCP names compile next to Foundation")
+    func qualifiedNamesCompileNextToFoundation() throws {
+        let request = QualifiedPing.request(id: .string("1"))
+        let requestWire = try wireString(request)
+        #expect(requestWire == #"{"id":"1","jsonrpc":"2.0","method":"test/qualifiedPing","params":{}}"#)
+        let decodedRequest = try JSONDecoder().decode(Request<QualifiedPing>.self, from: Data(requestWire.utf8))
+        #expect(decodedRequest == request)
+
+        let message = QualifiedNote.message()
+        let messageWire = try wireString(message)
+        #expect(messageWire == #"{"jsonrpc":"2.0","method":"notifications/test/qualified"}"#)
+        let decodedMessage = try JSONDecoder().decode(Message<QualifiedNote>.self, from: Data(messageWire.utf8))
+        #expect(decodedMessage == message)
+
+        #expect(Foundation.Notification(name: .init("x")).name.rawValue == "x")
+    }
+
+    @Test("DiscoverServer request encodes empty params and decodes without params")
+    func serverDiscoverEmptyParams() throws {
+        let request = DiscoverServer.request(.init(), id: .string("1"))
+        let wire = try wireString(request)
+        #expect(wire == #"{"id":"1","jsonrpc":"2.0","method":"server/discover","params":{}}"#)
+
+        let withoutParams = Data(#"{"jsonrpc":"2.0","id":"1","method":"server/discover"}"#.utf8)
+        let decoded = try JSONDecoder().decode(Request<DiscoverServer>.self, from: withoutParams)
+        #expect(decoded == request)
+    }
+}
+
+@Suite("Acronym Wire Key Goldens")
+struct AcronymWireKeyGoldenTests {
+    @Test("Renamed acronym properties keep their wire JSON keys")
+    func renamedAcronymPropertiesKeepWireKeys() throws {
+        let implementation = Implementation(name: "c", version: "1", websiteURL: "https://example.com")
+        let implementationWire = try wireString(implementation)
+        #expect(implementationWire == #"{"name":"c","version":"1","websiteUrl":"https://example.com"}"#)
+        #expect(try JSONDecoder().decode(Implementation.self, from: Data(implementationWire.utf8)) == implementation)
+
+        let toolResult = Sampling.ToolResultContent(toolUseID: "tu-1", content: [])
+        let toolResultWire = try wireString(toolResult)
+        #expect(toolResultWire == #"{"content":[],"toolUseId":"tu-1"}"#)
+        #expect(try JSONDecoder().decode(Sampling.ToolResultContent.self, from: Data(toolResultWire.utf8)) == toolResult)
+
+        let urlParams = CreateElicitation.Parameters.URLMode(
+            message: "m", url: "https://example.com", elicitationID: "e-1")
+        let urlParamsWire = try wireString(urlParams)
+        #expect(urlParamsWire == #"{"elicitationId":"e-1","message":"m","mode":"url","url":"https://example.com"}"#)
+        #expect(
+            try JSONDecoder().decode(CreateElicitation.Parameters.URLMode.self, from: Data(urlParamsWire.utf8))
+                == urlParams)
+
+        let complete = ElicitationCompleteNotification.Parameters(elicitationID: "e-1")
+        let completeWire = try wireString(complete)
+        #expect(completeWire == #"{"elicitationId":"e-1"}"#)
+        #expect(
+            try JSONDecoder().decode(
+                ElicitationCompleteNotification.Parameters.self, from: Data(completeWire.utf8)) == complete)
+
+        let cancelled = CancelledNotification.Parameters(requestID: .string("r-1"))
+        let cancelledWire = try wireString(cancelled)
+        #expect(cancelledWire == #"{"requestId":"r-1"}"#)
+        #expect(
+            try JSONDecoder().decode(CancelledNotification.Parameters.self, from: Data(cancelledWire.utf8))
+                == cancelled)
+
+        let getTask = GetTask.Parameters(taskID: "t-1")
+        let getTaskWire = try wireString(getTask)
+        #expect(getTaskWire == #"{"taskId":"t-1"}"#)
+        #expect(try JSONDecoder().decode(GetTask.Parameters.self, from: Data(getTaskWire.utf8)) == getTask)
+
+        let filter = SubscriptionFilter(taskIDs: ["t-1"])
+        let filterWire = try wireString(filter)
+        #expect(filterWire == #"{"taskIds":["t-1"]}"#)
+        #expect(try JSONDecoder().decode(SubscriptionFilter.self, from: Data(filterWire.utf8)) == filter)
+
+        let toolUI = UIToolMetadata(resourceURI: "ui://v")
+        let toolUIWire = try wireString(toolUI)
+        #expect(toolUIWire == #"{"resourceUri":"ui://v"}"#)
+        #expect(try JSONDecoder().decode(UIToolMetadata.self, from: Data(toolUIWire.utf8)) == toolUI)
+
+        let csp = UIResourceMetadata.CSP(baseURIDomains: ["https://example.com"])
+        let cspWire = try wireString(csp)
+        #expect(cspWire == #"{"baseUriDomains":["https://example.com"]}"#)
+        #expect(try JSONDecoder().decode(UIResourceMetadata.CSP.self, from: Data(cspWire.utf8)) == csp)
     }
 }

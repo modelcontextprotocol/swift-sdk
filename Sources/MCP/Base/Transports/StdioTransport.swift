@@ -7,6 +7,8 @@ import Synchronization
 #if canImport(System)
     import System
 #else
+    // swift-system does not declare `Sendable` for `FileDescriptor` through 1.9.0
+    // (apple/swift-system#112), and the package manifest allows `from: "1.0.0"`.
     @preconcurrency import SystemPackage
 #endif
 
@@ -50,7 +52,7 @@ import Synchronization
     /// The end of the input finishes the receive stream normally. A read that fails, for
     /// example with `EIO`, finishes it by throwing ``MCPError/transportError(_:)`` with the
     /// error, so a ``Client`` fails its pending requests with that error instead of
-    /// ``MCPError/connectionClosed``, and ``Server/waitUntilCompleted()`` throws it.
+    /// ``MCPError/connectionClosed``, and ``Server/waitUntilFinished()`` throws it.
     ///
     /// - Important: This transport is available on Apple platforms, Linux distributions with
     ///   glibc (Ubuntu, Debian, Fedora, CentOS, RHEL), and the static Linux SDK (musl).
@@ -129,12 +131,12 @@ import Synchronization
         /// the actor run, such as ``disconnect()`` or the other direction.
         static let bytesBetweenYields = 64 * 1024
 
-        /// Creates a new stdio transport with the specified file descriptors
+        /// Creates a new stdio transport with the specified file descriptors.
         ///
         /// - Parameters:
-        ///   - input: File descriptor for reading (defaults to standard input)
-        ///   - output: File descriptor for writing (defaults to standard output)
-        ///   - logger: Optional logger instance for transport events
+        ///   - input: File descriptor for reading (defaults to standard input).
+        ///   - output: File descriptor for writing (defaults to standard output).
+        ///   - logger: Optional logger instance for transport events.
         public init(
             input: FileDescriptor = FileDescriptor.standardInput,
             output: FileDescriptor = FileDescriptor.standardOutput,
@@ -154,20 +156,20 @@ import Synchronization
             self.messageContinuation = continuation
         }
 
-        /// Establishes connection with the transport
+        /// Establishes connection with the transport.
         ///
         /// This method checks both file descriptors and starts the background message
         /// reading loop. It doesn't change the descriptors' flags.
         ///
-        /// - Throws: ``MCPError/transportError(_:)`` when a descriptor is not open, and
-        ///   `MCPError.internalError` when the transport is already connected or
-        ///   was disconnected.
+        /// - Throws: ``MCPError/transportError(_:)`` when a descriptor is not open,
+        ///   ``MCPError/alreadyConnected`` when the transport is already connected, and
+        ///   ``MCPError/connectionClosed`` after ``disconnect()``.
         public func connect() async throws {
             guard !isConnected else {
-                throw MCPError.internalError("Transport already connected")
+                throw MCPError.alreadyConnected
             }
             guard !isClosed else {
-                throw MCPError.internalError("Transport disconnected; create a new transport to reconnect")
+                throw MCPError.connectionClosed
             }
 
             let readable = try DescriptorReadiness(input, for: .read, queue: queue)
@@ -311,7 +313,7 @@ import Synchronization
             }
         }
 
-        /// Disconnects from the transport
+        /// Disconnects from the transport.
         ///
         /// This stops the message reading loop, ends the sends in progress, releases
         /// associated resources and finishes the stream ``receive()`` returns. It leaves
@@ -374,7 +376,7 @@ import Synchronization
         ///   - message: The message data to send (without a trailing newline)
         ///   - options: Ignored: stdio has no streams per request and no headers.
         /// - Throws: ``MCPError/connectionClosed`` after ``disconnect()``,
-        ///   ``MCPError/transportError(_:)`` (`ENOTCONN`) before ``connect()``,
+        ///   ``MCPError/notConnected`` before ``connect()``,
         ///   `CancellationError` if the task is
         ///   cancelled while the message waits for an earlier one or for room in the output,
         ///   before any of it is written, or the error of the write.
@@ -383,7 +385,7 @@ import Synchronization
                 throw MCPError.connectionClosed
             }
             guard isConnected, let writable else {
-                throw MCPError.transportError(Errno(rawValue: ENOTCONN))
+                throw MCPError.notConnected
             }
             activeSends += 1
             defer {

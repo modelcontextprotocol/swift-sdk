@@ -7,10 +7,14 @@ private let jsonrpc = "2.0"
 ///
 /// A message that omits `params` decodes with the value of ``init()``.
 public protocol NotRequired {
+    /// Creates the default parameters value used when `params` is omitted.
     init()
 }
 
 /// Parameters or a result with no members.
+///
+/// Outside this module, in a file that imports Combine, write `MCP.Empty`:
+/// Combine declares an `Empty` publisher too. See <doc:MCP#Name-Collisions>.
 public struct Empty: NotRequired, Hashable, Codable, Sendable {
     /// Creates an empty value.
     public init() {}
@@ -30,6 +34,10 @@ extension Value: NotRequired {
 /// `Parameters` must encode as a JSON object. When the request carries
 /// `_meta`, the parameters are re-encoded through ``Value`` to merge it, so
 /// their numbers must fit `Int` or `Double`.
+///
+/// Outside this module on Apple platforms, in a file that imports Foundation
+/// or SwiftUI, write `MCP.Method`: the Objective-C runtime declares a `Method`
+/// typealias too. See <doc:MCP#Name-Collisions>.
 public protocol Method: Sendable {
     /// The parameters of the method.
     associatedtype Parameters: Codable, Hashable, Sendable = Empty
@@ -46,34 +54,61 @@ struct AnyMethod: Method, Sendable {
     typealias Result = Value
 }
 
-extension Method where Parameters == Empty {
-    /// Create a request for a method that takes no parameters.
+extension Method where Parameters: NotRequired {
+    /// Creates a request for a method whose parameters are optional or empty.
+    ///
+    /// - Parameters:
+    ///   - id: The JSON-RPC request ID. Defaults to a random ID.
+    ///   - meta: Optional request-level metadata, sent as `params._meta`.
+    /// - Returns: A request with default parameters.
     public static func request(
         id: ID = .random,
-        _meta: Metadata? = nil
+        meta: Metadata? = nil
     ) -> Request<Self> {
-        Request(id: id, method: name, params: Empty(), _meta: _meta)
+        Request(id: id, method: name, params: Parameters(), meta: meta)
     }
 }
 
 extension Method where Result == Empty {
-    /// Create an empty success response for a method that returns no result.
+    /// Creates an empty success response for a method that returns no result.
+    ///
+    /// - Parameter id: The ID of the request being answered.
+    /// - Returns: A success response with an ``Empty`` result.
     public static func response(id: ID) -> Response<Self> {
         Response(id: id, result: Empty())
     }
 }
 
 extension Method {
-    /// Create a request with the given parameters.
+    /// Creates a request with the given parameters.
+    ///
+    /// - Parameters:
+    ///   - parameters: The request parameters.
+    ///   - id: The JSON-RPC request ID. Defaults to a random ID.
+    ///   - meta: Optional request-level metadata, sent as `params._meta`.
+    /// - Returns: A request carrying `parameters`.
+    public static func request(
+        _ parameters: Self.Parameters,
+        id: ID = .random,
+        meta: Metadata? = nil
+    ) -> Request<Self> {
+        Request(id: id, method: name, params: parameters, meta: meta)
+    }
+
+    /// Replaced by ``request(_:id:meta:)``.
+    @available(*, unavailable, message: "Use request(_:id:meta:)")
     public static func request(
         id: ID = .random,
         _ parameters: Self.Parameters,
         _meta: Metadata? = nil
-    ) -> Request<Self> {
-        Request(id: id, method: name, params: parameters, _meta: _meta)
-    }
+    ) -> Request<Self> { fatalError() }
 
-    /// Create a response with the given result.
+    /// Creates a response with the given result.
+    ///
+    /// - Parameters:
+    ///   - id: The ID of the request being answered.
+    ///   - result: The successful result of the method.
+    /// - Returns: A success response carrying `result`.
     public static func response(
         id: ID,
         result: Self.Result
@@ -81,9 +116,15 @@ extension Method {
         Response(id: id, result: result)
     }
 
-    /// Create a response with the given error.
+    /// Creates a response with the given error.
+    ///
+    /// - Parameters:
+    ///   - id: The ID of the request being answered, or `nil` for an unattributed
+    ///     JSON-RPC error response.
+    ///   - error: The error to report.
+    /// - Returns: An error response carrying `error`.
     public static func response(
-        id: ID,
+        id: ID?,
         error: MCPError
     ) -> Response<Self> {
         Response(id: id, error: error)
@@ -99,29 +140,29 @@ public struct Request<M: Method>: Hashable, Identifiable, Codable, Sendable {
     /// The method name.
     public let method: String
     /// The request parameters.
-    public let params: M.Parameters
+    public var params: M.Parameters
     /// Request-level metadata, sent as `params._meta`.
     ///
     /// Merged with any `_meta` the parameters encode themselves; on a key
     /// conflict the parameters win. Decoding fills it from `params._meta`,
     /// so a decoded request whose parameters model `_meta` holds the same
-    /// keys twice: equality with a request built without `_meta` fails, and
+    /// keys twice: equality with a request built without `meta` fails, and
     /// a key is removed from the wire only by clearing it in both.
     ///
     /// When it is set, the parameters are re-encoded through ``Value``, so
     /// an integer beyond `Int` or a decimal beyond `Double` loses precision.
-    public var _meta: Metadata?
+    public var meta: Metadata?
 
     init(
         id: ID = .random,
         method: String,
         params: M.Parameters,
-        _meta: Metadata? = nil
+        meta: Metadata? = nil
     ) {
         self.id = id
         self.method = method
         self.params = params
-        self._meta = _meta
+        self.meta = meta
     }
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
@@ -133,7 +174,7 @@ public struct Request<M: Method>: Hashable, Identifiable, Codable, Sendable {
         try container.encode(jsonrpc, forKey: .jsonrpc)
         try container.encode(id, forKey: .id)
         try container.encode(method, forKey: .method)
-        if let meta = _meta, !meta.fields.isEmpty {
+        if let meta, !meta.fields.isEmpty {
             try container.encode(try mergingMeta(meta, into: params), forKey: .params)
         } else {
             try container.encode(params, forKey: .params)
@@ -143,14 +184,18 @@ public struct Request<M: Method>: Hashable, Identifiable, Codable, Sendable {
 
 /// Decodes only `_meta` from a parameters object.
 private struct MetaProbe: Decodable {
-    let _meta: Metadata?
+    let meta: Metadata?
+
+    private enum CodingKeys: String, CodingKey {
+        case meta = "_meta"
+    }
 }
 
 /// Encodes `params` as a JSON object with `meta` merged into its `_meta`;
 /// keys already present in the encoded `_meta` win.
 private func mergingMeta<P: Codable>(_ meta: Metadata, into params: P) throws -> Value {
     var object: [String: Value]
-    switch try Value(params) {
+    switch try Value(encoding: params) {
     case .object(let fields): object = fields
     case .null: object = [:]
     default:
@@ -175,15 +220,14 @@ extension Request {
             throw DecodingError.dataCorruptedError(
                 forKey: .jsonrpc, in: container, debugDescription: "Invalid JSON-RPC version")
         }
-        // `ID` reads `null` as `""` for error responses; a request's id
-        // must not be null, and `""` is a valid string id.
+        // A request's id must be a string or number, never null; `""` is a valid string id.
         if try container.decodeNil(forKey: .id) {
             throw DecodingError.dataCorruptedError(
                 forKey: .id, in: container, debugDescription: "Request id must not be null")
         }
         id = try container.decode(ID.self, forKey: .id)
         method = try container.decode(String.self, forKey: .method)
-        _meta = (try? container.decodeIfPresent(MetaProbe.self, forKey: .params))??._meta
+        meta = (try? container.decodeIfPresent(MetaProbe.self, forKey: .params))??.meta
 
         if M.Parameters.self is NotRequired.Type {
             // For NotRequired parameters, use decodeIfPresent or init()
@@ -230,16 +274,10 @@ extension AnyRequest {
     }
 }
 
-/// A box for request handlers that can be type-erased
-class RequestHandlerBox: @unchecked Sendable {
-    func callAsFunction(_ request: AnyRequest) async throws -> AnyResponse {
-        fatalError("Must override")
-    }
-}
-
-/// A typed request handler that can be used to handle requests of a specific type
-final class TypedRequestHandler<M: Method>: RequestHandlerBox, @unchecked Sendable {
-    private let _handle: @Sendable (Request<M>) async throws -> Response<M>
+/// A type-erased request handler that decodes a concrete method request, invokes the handler
+/// with its context, and encodes the response back to ``AnyResponse``.
+struct RequestHandlerBox<Context: Sendable>: Sendable {
+    private let _call: @Sendable (AnyRequest, Context) async throws -> AnyResponse
 
     /// Where decoding failed, without Swift type names or debug text: the
     /// peer sees the path of the member and the kind of problem only.
@@ -264,34 +302,37 @@ final class TypedRequestHandler<M: Method>: RequestHandlerBox, @unchecked Sendab
         }
     }
 
-    init(_ handler: @escaping @Sendable (Request<M>) async throws -> Response<M>) {
-        self._handle = handler
-        super.init()
+    init<M: Method>(
+        _ handler: @escaping @Sendable (Request<M>, Context) async throws -> Response<M>
+    ) {
+        self._call = { request, context in
+            let encoder = JSONEncoder()
+            let decoder = JSONDecoder()
+
+            // Create a concrete request from the type-erased one.
+            let data = try encoder.encode(request)
+            let typedRequest: Request<M>
+            do {
+                typedRequest = try decoder.decode(Request<M>.self, from: data)
+            } catch {
+                throw MCPError.invalidParams("Invalid params for \(M.name)\(Self.problem(in: error))")
+            }
+
+            // Handle with concrete type
+            let response = try await handler(typedRequest, context)
+
+            // Convert result to AnyMethod response
+            switch response.result {
+            case .success(let result):
+                return Response(id: response.id, result: Swift.Result.success(try Value(encoding: result)))
+            case .failure(let error):
+                return Response(id: response.id, error: error)
+            }
+        }
     }
 
-    override func callAsFunction(_ request: AnyRequest) async throws -> AnyResponse {
-        let encoder = JSONEncoder()
-        let decoder = JSONDecoder()
-
-        // Create a concrete request from the type-erased one.
-        let data = try encoder.encode(request)
-        let request: Request<M>
-        do {
-            request = try decoder.decode(Request<M>.self, from: data)
-        } catch {
-            throw MCPError.invalidParams("Invalid params for \(M.name)\(Self.problem(in: error))")
-        }
-
-        // Handle with concrete type
-        let response = try await _handle(request)
-
-        // Convert result to AnyMethod response
-        switch response.result {
-        case .success(let result):
-            return Response(id: response.id, result: try Value(result))
-        case .failure(let error):
-            return Response(id: response.id, error: error)
-        }
+    func callAsFunction(_ request: AnyRequest, context: Context) async throws -> AnyResponse {
+        try await _call(request, context)
     }
 }
 
@@ -299,14 +340,19 @@ final class TypedRequestHandler<M: Method>: RequestHandlerBox, @unchecked Sendab
 
 /// A response message.
 public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
-    /// The response ID.
-    public let id: ID
+    /// The response ID, or `nil` for a JSON-RPC `null` ID on an unattributed error response
+    /// (JSON-RPC 2.0 §5).
+    public let id: ID?
     /// The response result.
-    public let result: Swift.Result<M.Result, MCPError>
+    public var result: Swift.Result<M.Result, MCPError>
 
     /// Creates a response with a result or an error.
+    ///
+    /// - Parameters:
+    ///   - id: See ``id``.
+    ///   - result: See ``result``.
     public init(
-        id: ID,
+        id: ID?,
         result: Swift.Result<M.Result, MCPError>
     ) {
         self.id = id
@@ -314,6 +360,10 @@ public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
     }
 
     /// Creates a success response.
+    ///
+    /// - Parameters:
+    ///   - id: The JSON-RPC request identifier this response answers.
+    ///   - result: The successful result of the method.
     public init(
         id: ID,
         result: M.Result
@@ -322,8 +372,12 @@ public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
     }
 
     /// Creates an error response.
+    ///
+    /// - Parameters:
+    ///   - id: See ``id``.
+    ///   - error: The error to report.
     public init(
-        id: ID,
+        id: ID?,
         error: MCPError
     ) {
         self.init(id: id, result: .failure(error))
@@ -336,7 +390,18 @@ public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(jsonrpc, forKey: .jsonrpc)
-        try container.encode(id, forKey: .id)
+        if let id {
+            try container.encode(id, forKey: .id)
+        } else {
+            if case .success = result {
+                throw EncodingError.invalidValue(
+                    self,
+                    EncodingError.Context(
+                        codingPath: container.codingPath + [CodingKeys.id],
+                        debugDescription: "A success response cannot have a null ID"))
+            }
+            try container.encodeNil(forKey: .id)
+        }
 
         switch result {
         case .success(let result):
@@ -353,14 +418,35 @@ public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
             throw DecodingError.dataCorruptedError(
                 forKey: .jsonrpc, in: container, debugDescription: "Invalid JSON-RPC version")
         }
-        id = try container.decode(ID.self, forKey: .id)
+        guard container.contains(.id) else {
+            throw DecodingError.keyNotFound(
+                CodingKeys.id,
+                DecodingError.Context(
+                    codingPath: container.codingPath,
+                    debugDescription: "Missing required 'id' field"))
+        }
+        if try container.decodeNil(forKey: .id) {
+            id = nil
+        } else {
+            id = try container.decode(ID.self, forKey: .id)
+        }
         if let result = try? container.decode(M.Result.self, forKey: .result) {
+            guard id != nil else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .id, in: container,
+                    debugDescription: "A success response cannot have a null ID")
+            }
             self.result = .success(result)
         } else if let error = try? container.decode(MCPError.self, forKey: .error) {
             self.result = .failure(error)
         } else {
             // Decode again to report where the result or the error is wrong.
             if container.contains(.result) {
+                if id == nil {
+                    throw DecodingError.dataCorruptedError(
+                        forKey: .id, in: container,
+                        debugDescription: "A success response cannot have a null ID")
+                }
                 _ = try container.decode(M.Result.self, forKey: .result)
             } else if container.contains(.error) {
                 _ = try container.decode(MCPError.self, forKey: .error)
@@ -382,7 +468,7 @@ extension AnyResponse {
         case .success(let result):
             self = Response<AnyMethod>(
                 id: response.id,
-                result: .success(try Value(result))
+                result: .success(try Value(encoding: result))
             )
         case .failure(let error):
             self = Response<AnyMethod>(
@@ -395,28 +481,23 @@ extension AnyResponse {
 
 // MARK: -
 
-/// A notification message.
-public protocol Notification: Hashable, Codable, Sendable {
+/// A notification method: its name and the type of its parameters.
+///
+/// Conform a caseless `enum` to define a notification; ``Message`` carries
+/// an instance on the wire. Outside this module, in a file that imports
+/// Foundation, write `MCP.Notification`: Foundation declares a
+/// `Notification` type too. See <doc:MCP#Name-Collisions>.
+public protocol Notification: Sendable {
     /// The parameters of the notification.
     associatedtype Parameters: Hashable, Codable, Sendable = Empty
-    /// The name of the notification.
+    /// The name of the notification, for example `notifications/tools/list_changed`.
     static var name: String { get }
 }
 
 /// A type-erased notification for message handling
-struct AnyNotification: Notification, Sendable {
+enum AnyNotification: Notification, Sendable {
     static var name: String { "" }
     typealias Parameters = Value
-}
-
-extension AnyNotification {
-    init(_ notification: some Notification) throws {
-        let encoder = JSONEncoder()
-        let decoder = JSONDecoder()
-
-        let data = try encoder.encode(notification)
-        self = try decoder.decode(AnyNotification.self, from: data)
-    }
 }
 
 /// A message that can be used to send notifications.
@@ -424,25 +505,40 @@ public struct Message<N: Notification>: Hashable, Codable, Sendable {
     /// The method name.
     public let method: String
     /// The notification parameters.
-    public let params: N.Parameters
+    public var params: N.Parameters
     /// Notification-level metadata, sent as `params._meta`.
     ///
     /// Merged with any `_meta` the parameters encode themselves; on a key
     /// conflict the parameters win. Decoding fills it from `params._meta`,
     /// so a decoded notification whose parameters model `_meta` holds the
-    /// same keys twice: equality with a message built without `_meta` fails,
+    /// same keys twice: equality with a message built without `meta` fails,
     /// and a key is removed from the wire only by clearing it in both.
     ///
     /// When it is set, the parameters are re-encoded through ``Value``, so
     /// an integer beyond `Int` or a decimal beyond `Double` loses precision.
-    public var _meta: Metadata?
+    public var meta: Metadata?
 
     /// Creates a notification message.
-    public init(method: String, params: N.Parameters, _meta: Metadata? = nil) {
+    ///
+    /// - Parameters:
+    ///   - params: See ``params``.
+    ///   - meta: See ``meta``.
+    public init(_ params: N.Parameters, meta: Metadata? = nil) {
+        self.method = N.name
+        self.params = params
+        self.meta = meta
+    }
+
+    /// Creates a type-erased notification message with an explicit method name.
+    internal init(method: String, params: N.Parameters, meta: Metadata? = nil) {
         self.method = method
         self.params = params
-        self._meta = _meta
+        self.meta = meta
     }
+
+    /// Replaced by ``init(_:meta:)``.
+    @available(*, unavailable, message: "Use Message(_:meta:) or N.message(_:); the method name comes from N.name")
+    public init(method: String, params: N.Parameters, _meta: Metadata? = nil) { fatalError() }
 
     private enum CodingKeys: String, CodingKey {
         case jsonrpc, method, params
@@ -457,7 +553,7 @@ public struct Message<N: Notification>: Hashable, Codable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(jsonrpc, forKey: .jsonrpc)
         try container.encode(method, forKey: .method)
-        if let meta = _meta, !meta.fields.isEmpty {
+        if let meta, !meta.fields.isEmpty {
             try container.encode(try mergingMeta(meta, into: params), forKey: .params)
         } else if N.Parameters.self != Empty.self {
             try container.encode(params, forKey: .params)
@@ -479,7 +575,7 @@ public struct Message<N: Notification>: Hashable, Codable, Sendable {
                 forKey: .id, in: requestKeys, debugDescription: "A notification must not have an id")
         }
         method = try container.decode(String.self, forKey: .method)
-        _meta = (try? container.decodeIfPresent(MetaProbe.self, forKey: .params))??._meta
+        meta = (try? container.decodeIfPresent(MetaProbe.self, forKey: .params))??.meta
 
         if N.Parameters.self is NotRequired.Type {
             // For NotRequired parameters, use decodeIfPresent or init()
@@ -517,40 +613,55 @@ public struct Message<N: Notification>: Hashable, Codable, Sendable {
 typealias AnyMessage = Message<AnyNotification>
 
 extension Notification where Parameters == Empty {
-    /// Create a message with empty parameters.
+    /// Creates a message with empty parameters.
+    ///
+    /// - Returns: A notification message with ``Empty`` parameters.
     public static func message() -> Message<Self> {
-        Message(method: name, params: Empty())
+        Message(Empty())
     }
 }
 
 extension Notification {
-    /// Create a message with the given parameters.
+    /// Creates a message with the given parameters.
+    ///
+    /// - Parameter parameters: The notification parameters.
+    /// - Returns: A notification message carrying `parameters`.
     public static func message(_ parameters: Parameters) -> Message<Self> {
-        Message(method: name, params: parameters)
+        Message(parameters)
     }
 }
 
-/// A box for notification handlers that can be type-erased
-class NotificationHandlerBox: @unchecked Sendable {
-    func callAsFunction(_ notification: Message<AnyNotification>) async throws {}
-}
+/// A notification handler added with ``Server/addNotificationHandler(for:_:)``.
+public struct NotificationHandlerRegistration: Sendable {
+    private let _remove: @Sendable () async -> Void
 
-/// A typed notification handler that can be used to handle notifications of a specific type
-final class TypedNotificationHandler<N: Notification>: NotificationHandlerBox,
-    @unchecked Sendable
-{
-    private let _handle: @Sendable (Message<N>) async throws -> Void
-
-    init(_ handler: @escaping @Sendable (Message<N>) async throws -> Void) {
-        self._handle = handler
-        super.init()
+    init(remove: @escaping @Sendable () async -> Void) {
+        self._remove = remove
     }
 
-    override func callAsFunction(_ notification: Message<AnyNotification>) async throws {
-        // Create a concrete notification from the type-erased one
-        let data = try JSONEncoder().encode(notification)
-        let typedNotification = try JSONDecoder().decode(Message<N>.self, from: data)
+    /// Removes the handler; later notifications no longer reach it. Removing twice does nothing.
+    public func remove() async {
+        await _remove()
+    }
+}
 
-        try await _handle(typedNotification)
+/// A type-erased notification handler.
+struct NotificationHandlerBox: Sendable {
+    private let _call: @Sendable (Message<AnyNotification>) async throws -> Void
+
+    init<N: Notification>(
+        _ handler: @escaping @Sendable (Message<N>) async throws -> Void
+    ) {
+        self._call = { notification in
+            // Create a concrete notification from the type-erased one
+            let data = try JSONEncoder().encode(notification)
+            let typedNotification = try JSONDecoder().decode(Message<N>.self, from: data)
+
+            try await handler(typedNotification)
+        }
+    }
+
+    func callAsFunction(_ notification: Message<AnyNotification>) async throws {
+        try await _call(notification)
     }
 }

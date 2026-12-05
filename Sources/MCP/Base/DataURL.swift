@@ -123,7 +123,8 @@ public struct DataURL: Hashable, Sendable {
 // MARK: - Parsing
 
 extension DataURL: CustomStringConvertible {
-    /// Parses a `data:` URL; `nil` when `description` is not one.
+    /// Creates a `data:` URL by parsing `description`, or returns `nil` when
+    /// `description` is not a valid `data:` URL.
     ///
     /// The type's documentation gives the grammar and the MIME type rules.
     ///
@@ -149,6 +150,9 @@ extension DataURL: CustomStringConvertible {
     /// payload is always base64, so `data:TEXT/Plain,hi` is `data:text/plain;base64,aGk=`.
     /// The media type is written as it is, so one that the grammar can't carry doesn't parse
     /// back to this value (see the type's documentation).
+    ///
+    /// - Complexity: O(*n*), where *n* is the byte count of ``data``; base64-encodes
+    ///   ``data`` on each read.
     public var description: String {
         "data:\(mimeType);base64,\(data.base64EncodedString())"
     }
@@ -229,6 +233,7 @@ extension DataURL: CustomStringConvertible {
 extension DataURL: Codable {
     /// Decodes a `data:` URL from a JSON string.
     ///
+    /// - Parameter decoder: The decoder to read data from.
     /// - Throws: `DecodingError.typeMismatch` when the value is not a string, and
     ///   `DecodingError.dataCorrupted` when the string is not a `data:` URL.
     public init(from decoder: any Decoder) throws {
@@ -241,6 +246,7 @@ extension DataURL: Codable {
 
     /// Encodes the URL as a JSON string, its ``description``.
     ///
+    /// - Parameter encoder: The encoder to write data to.
     /// - Throws: `EncodingError.invalidValue` when ``init(_:)`` can't read the media type
     ///   back from ``description`` (see the type's documentation), so that decoding never
     ///   gives another value. The error holds the media type, not the bytes.

@@ -209,7 +209,7 @@ import Testing
             let tool = try MCP.Tool(
                 name: "get_weather", description: "Forecast for a city", arguments: FMWeatherQuery.self)
             expectWire(
-                try Value(tool),
+                try Value(encoding: tool),
                 matches: [
                     "name": "get_weather",
                     "description": "Forecast for a city",
@@ -398,9 +398,9 @@ import Testing
         @Test("A structure result has structured content, JSON text, metadata, and throws on NaN")
         @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
         func resultFromStructure() throws {
-            let meta = Metadata(additionalFields: ["trace": "1"])
+            let meta = Metadata(fields: ["trace": "1"])
             let result = try CallTool.Result(
-                FMForecast(city: "Zürich", high: 21.5), isError: false, _meta: meta)
+                FMForecast(city: "Zürich", high: 21.5), isError: false, meta: meta)
             #expect(result.structuredContent == ["city": "Zürich", "high": 21.5])
             guard case .text(let text, _, _) = try #require(result.content.first) else {
                 Issue.record("Expected text content")
@@ -408,7 +408,7 @@ import Testing
             }
             #expect(try wireJSON(text) == ["city": "Zürich", "high": 21.5])
             #expect(result.isError == false)
-            #expect(result._meta == meta)
+            #expect(result.meta == meta)
 
             // Non-finite numbers throw EncodingError instead of trapping inside FoundationModels.
             #expect(throws: EncodingError.self) {
@@ -447,27 +447,27 @@ import Testing
             #expect(macroNil.structuredContent == ["city": "Zürich"])
 
             let nestedNil = try CallTool.Result([FMManualForecast(city: "Bern", advisory: nil)])
-            #expect(nestedNil.content == [.text(text: #"[{"city":"Bern"}]"#)])
+            #expect(nestedNil.content == [.text(#"[{"city":"Bern"}]"#)])
         }
 
         @Test("A string result is text, another value its JSON")
         @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
         func resultFromScalars() throws {
-            let meta = Metadata(additionalFields: ["k": "v"])
-            let text = try CallTool.Result("Sunny", isError: true, _meta: meta)
-            #expect(text.content == [.text(text: "Sunny")])
+            let meta = Metadata(fields: ["k": "v"])
+            let text = try CallTool.Result("Sunny", isError: true, meta: meta)
+            #expect(text.content == [.text("Sunny")])
             #expect(text.structuredContent == nil)
             #expect(text.isError == true)
-            #expect(text._meta == meta)
+            #expect(text.meta == meta)
 
-            let number = try CallTool.Result(42, isError: false, _meta: meta)
-            #expect(number.content == [.text(text: "42")])
+            let number = try CallTool.Result(42, isError: false, meta: meta)
+            #expect(number.content == [.text("42")])
             #expect(number.structuredContent == nil)
             #expect(number.isError == false)
-            #expect(number._meta == meta)
+            #expect(number.meta == meta)
 
             let list = try CallTool.Result(["a", "b"])
-            #expect(list.content == [.text(text: #"["a","b"]"#)])
+            #expect(list.content == [.text(#"["a","b"]"#)])
         }
 
         @Test("A FoundationModels tool serves tools/call")
@@ -477,7 +477,7 @@ import Testing
             let result = try await tool.call(
                 CallTool.Parameters(name: tool.name, arguments: ["city": "Zürich", "units": "metric"]))
             #expect(result.structuredContent == ["city": "Zürich", "high": 21.5])
-            #expect(result.isError == nil)
+            #expect(result.isError == false)
         }
 
         @Test("Tool errors use localizedDescription without leaking internals; MCPError and cancellation throw")
@@ -491,14 +491,14 @@ import Testing
 
             let failed = try await call("Nowhere")
             #expect(failed.isError == true)
-            #expect(failed.content == [.text(text: "No such city")])
+            #expect(failed.content == [.text("No such city")])
             #expect(failed.structuredContent == nil)
 
             // A non-LocalizedError sends neither its stored properties nor the module and type
             // names that the bridged `localizedDescription` contains.
             let internalErr = try await call("SecretDB")
             #expect(internalErr.isError == true)
-            #expect(internalErr.content == [.text(text: "The tool failed.")])
+            #expect(internalErr.content == [.text("The tool failed.")])
 
             // Non-finite output becomes an isError result rather than crashing the server.
             let nanResult = try await call("NaNCity")
@@ -520,7 +520,7 @@ import Testing
         /// ``normalized(_:)``.
         @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
         private func converted(_ schema: Value, name: String = "t") throws -> Value {
-            normalized(try Value(GenerationSchema(jsonSchema: schema, name: name)))
+            normalized(try Value(encoding: GenerationSchema(jsonSchema: schema, name: name)))
         }
 
         /// The encoding of a generation schema without what changes between OS releases.
@@ -1386,7 +1386,7 @@ import Testing
         @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
         func generableRoundTrip(name: String) throws {
             let original = name == "FMNode" ? FMNode.generationSchema : FMWeatherQuery.generationSchema
-            let value = try Value(original)
+            let value = try Value(encoding: original)
             #expect(try converted(value, name: name) == normalized(value))
         }
 
@@ -1396,11 +1396,11 @@ import Testing
         @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
         func resultTextAndDescriptions() throws {
             let result = CallTool.Result(content: [
-                .text(text: "First"),
+                .text("First"),
                 .image(Data("hi".utf8), mimeType: "image/png"),
-                .resource(resource: .text("Second", uri: "file:///a.txt")),
-                .resource(resource: .binary(Data("hi".utf8), uri: "file:///b.bin")),
-                .resourceLink(uri: "file:///c.txt", name: "c"),
+                .resource(.text("Second", uri: "file:///a.txt")),
+                .resource(.binary(Data("hi".utf8), uri: "file:///b.bin")),
+                .resourceLink(Resource(name: "c", uri: "file:///c.txt")),
                 .audio(Data("hi".utf8), mimeType: "audio/wav"),
                 .unknown(type: "custom", .object([:])),
             ])
@@ -1414,20 +1414,20 @@ import Testing
 
             // When text is present, structuredContent is not duplicated.
             let both = CallTool.Result(
-                content: [.text(text: "Human text")],
+                content: [.text("Human text")],
                 structuredContent: Value?.some(["city": "Zürich"]))
             #expect(Client.LanguageModelTool.text(of: both) == "Human text")
 
             // Error results are prefixed with "Error: ", with a non-empty fallback when empty.
-            let errWithText = CallTool.Result(content: [.text(text: "Bad city")], isError: true)
+            let errWithText = CallTool.Result(content: [.text("Bad city")], isError: true)
             #expect(Client.LanguageModelTool.text(of: errWithText) == "Error: Bad city")
             let emptyErr = CallTool.Result(content: [], isError: true)
             #expect(Client.LanguageModelTool.text(of: emptyErr) == "Error: Tool call failed.")
 
             // Description fallback chain and visibility check on LanguageModelTool.init.
-            let client = Client(name: "test", version: "1.0")
+            let client = Client(info: .init(name: "test", version: "1.0"))
             let schema: Value = ["type": "object"]
-            let titleTool = MCP.Tool(name: "t1", title: "Title 1", description: nil, inputSchema: schema)
+            let titleTool = MCP.Tool(name: "t1", description: nil, inputSchema: schema, title: "Title 1")
             #expect(try Client.LanguageModelTool(titleTool, client: client).description == "Title 1")
             let annotatedTool = MCP.Tool(
                 name: "t2", description: nil, inputSchema: schema, annotations: .init(title: "Annotated"))
@@ -1436,7 +1436,7 @@ import Testing
             #expect(try Client.LanguageModelTool(emptyDescTool, client: client).description == "")
 
             var appOnly = MCP.Tool(name: "app_only", description: "App", inputSchema: schema)
-            appOnly.ui = ToolUIMeta(resourceUri: "ui://app", visibility: [.app])
+            appOnly.ui = UIToolMetadata(resourceURI: "ui://app", visibility: [.app])
             let visibilityError = #expect(throws: MCPError.self) {
                 try Client.LanguageModelTool(appOnly, client: client)
             }
@@ -1450,7 +1450,7 @@ import Testing
         func endToEnd(configuration: Client.Configuration) async throws {
             let weather = FMWeatherTool()
             var viewOnly = try MCP.Tool(FMEchoTool())
-            viewOnly.ui = ToolUIMeta(resourceUri: "ui://echo", visibility: [.app])
+            viewOnly.ui = UIToolMetadata(resourceURI: "ui://echo", visibility: [.app])
             let unsupported = MCP.Tool(
                 name: "unsupported", description: nil,
                 inputSchema: ["type": "object", "properties": ["a": ["allOf": [["type": "string"], ["minLength": 1]]]]])
@@ -1480,23 +1480,23 @@ import Testing
             let tools = [try MCP.Tool(weather), viewOnly, unsupported, nullableSearch]
             let recorder = ArgumentRecorder()
 
-            let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
-            let server = Server(name: "test", version: "1.0", capabilities: .init(tools: .init()))
-            await server.withMethodHandler(ListTools.self) { _ in .init(tools: tools) }
-            await server.withMethodHandler(CallTool.self) { params in
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+            let server = Server(info: .init(name: "test", version: "1.0"), capabilities: .init(tools: .init()))
+            await server.setHandler(for: ListTools.self) { _, _ in .init(tools: tools) }
+            await server.setHandler(for: CallTool.self) { params, _ in
                 switch params.name {
                 case weather.name:
                     return try await weather.call(params)
                 case "search":
                     await recorder.record(params.arguments ?? [:])
-                    return CallTool.Result(content: [.text(text: "ok")])
+                    return CallTool.Result(content: [.text("ok")])
                 default:
                     throw MCPError.invalidParams("Unknown tool")
                 }
             }
             try await server.start(transport: serverTransport)
 
-            let client = Client(name: "test", version: "1.0", configuration: configuration)
+            let client = Client(info: .init(name: "test", version: "1.0"), configuration: configuration)
             _ = try await client.connect(transport: clientTransport)
 
             let offered = try await client.languageModelTools { tool, args in
@@ -1551,9 +1551,9 @@ import Testing
             // 1. Multi-page listing ending with an empty cursor.
             do {
                 let counter = PageCounter()
-                let (ct, st) = await InMemoryTransport.createConnectedPair()
-                let server = Server(name: "test", version: "1.0", capabilities: .init(tools: .init()))
-                await server.withMethodHandler(ListTools.self) { params in
+                let (ct, st) = InMemoryTransport.makePair()
+                let server = Server(info: .init(name: "test", version: "1.0"), capabilities: .init(tools: .init()))
+                await server.setHandler(for: ListTools.self) { params, _ in
                     _ = await counter.record(params.cursor)
                     if params.cursor == nil {
                         return .init(tools: [toolA], nextCursor: "page2")
@@ -1561,7 +1561,7 @@ import Testing
                     return .init(tools: [toolB], nextCursor: "")
                 }
                 try await server.start(transport: st)
-                let client = Client(name: "test", version: "1.0")
+                let client = Client(info: .init(name: "test", version: "1.0"))
                 _ = try await client.connect(transport: ct)
                 let listed = try await client.languageModelTools()
                 #expect(listed.map(\.name) == ["a", "b"])
@@ -1573,14 +1573,14 @@ import Testing
             // 2. Repeated cursor stops immediately without duplicating tools.
             do {
                 let counter = PageCounter()
-                let (ct, st) = await InMemoryTransport.createConnectedPair()
-                let server = Server(name: "test", version: "1.0", capabilities: .init(tools: .init()))
-                await server.withMethodHandler(ListTools.self) { params in
+                let (ct, st) = InMemoryTransport.makePair()
+                let server = Server(info: .init(name: "test", version: "1.0"), capabilities: .init(tools: .init()))
+                await server.setHandler(for: ListTools.self) { params, _ in
                     _ = await counter.record(params.cursor)
                     return .init(tools: [toolA], nextCursor: "same")
                 }
                 try await server.start(transport: st)
-                let client = Client(name: "test", version: "1.0")
+                let client = Client(info: .init(name: "test", version: "1.0"))
                 _ = try await client.connect(transport: ct)
                 let listed = try await client.languageModelTools()
                 #expect(listed.map(\.name) == ["a"])
@@ -1592,14 +1592,14 @@ import Testing
             // 3. Unique cursors stop at `Client.maxListingPages` (100).
             do {
                 let counter = PageCounter()
-                let (ct, st) = await InMemoryTransport.createConnectedPair()
-                let server = Server(name: "test", version: "1.0", capabilities: .init(tools: .init()))
-                await server.withMethodHandler(ListTools.self) { params in
+                let (ct, st) = InMemoryTransport.makePair()
+                let server = Server(info: .init(name: "test", version: "1.0"), capabilities: .init(tools: .init()))
+                await server.setHandler(for: ListTools.self) { params, _ in
                     let n = await counter.record(params.cursor)
                     return .init(tools: [MCP.Tool(name: "t\(n)", description: nil, inputSchema: schema)], nextCursor: "c\(n)")
                 }
                 try await server.start(transport: st)
-                let client = Client(name: "test", version: "1.0")
+                let client = Client(info: .init(name: "test", version: "1.0"))
                 _ = try await client.connect(transport: ct)
                 let listed = try await client.languageModelTools()
                 #expect(listed.count == 100)

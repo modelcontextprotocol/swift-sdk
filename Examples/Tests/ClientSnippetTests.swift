@@ -48,11 +48,11 @@ private let demoTools: [Tool] = [
     Tool(name: "index", description: "Reports progress", inputSchema: ["type": "object"]),
 ]
 
-private func text(_ string: String) -> Tool.Content {
-    .text(text: string)
+private func text(_ string: String) -> ContentBlock {
+    .text(string)
 }
 
-private func texts(_ content: [Tool.Content]) -> [String] {
+private func texts(_ content: [ContentBlock]) -> [String] {
     content.compactMap {
         if case .text(let text, _, _) = $0 { return text }
         return nil
@@ -67,15 +67,15 @@ private func makeDemoServer(
     configuration: Server.Configuration = .default
 ) async -> Server {
     let server = Server(
-        name: "demo", version: "1.0", capabilities: capabilities, configuration: configuration)
+        info: .init(name: "demo", version: "1.0"), capabilities: capabilities, configuration: configuration)
 
     // Two pages of tools.
-    await server.withMethodHandler(ListTools.self) { params in
+    await server.setHandler(for: ListTools.self) { params, _ in
         params.cursor == nil
             ? .init(tools: Array(demoTools.prefix(4)), nextCursor: "page-2")
             : .init(tools: Array(demoTools.dropFirst(4)))
     }
-    await server.withMethodHandler(CallTool.self) { [server] params in
+    await server.setHandler(for: CallTool.self) { params, context in
         let responses = params.inputResponses ?? [:]
         switch params.name {
         case "echo":
@@ -87,35 +87,38 @@ private func makeDemoServer(
         case "deploy":
             guard let answer = responses["confirm"]?.elicitation else {
                 return .inputRequired(
-                    [
-                        "confirm": .elicitation(
-                            message: "Deploy to prod?",
-                            requestedSchema: .init(properties: ["confirm": ["type": "boolean"]]))
-                    ],
-                    requestState: "deploy")
+                    .requests(
+                        [
+                            "confirm": .elicitation(
+                                message: "Deploy to prod?",
+                                requestedSchema: .init(properties: ["confirm": ["type": "boolean"]]))
+                        ],
+                        requestState: "deploy"))
             }
             return .init(content: [text(answer.action == .accept ? "deployed" : "not deployed")])
         case "summarize":
             guard let completion = responses["summary"]?.sampling else {
-                return .inputRequired([
-                    "summary": .sampling(.init(messages: [.user(.text("Summarize this"))], maxTokens: 100))
-                ])
+                return .inputRequired(
+                    .requests([
+                        "summary": .sampling(.init(messages: [.user(.text("Summarize this"))], maxTokens: 100))
+                    ]))
             }
-            return .init(content: completion.content.asArray.compactMap {
+            return .init(content: completion.content.blocks.compactMap {
                 if case .text(let string) = $0 { return text(string) }
                 return nil
             })
         case "where":
             guard let roots = responses["roots"]?.roots else {
-                return .inputRequired(["roots": .listRoots])
+                return .inputRequired(.requests(["roots": .listRoots]))
             }
             return .init(content: roots.map { text($0.uri) })
         case "open-docs":
             guard let answer = responses["open"]?.elicitation else {
-                return .inputRequired([
-                    "open": .elicitation(
-                        .url(.init(message: "Read the docs", url: "https://example.com/docs", elicitationId: "docs")))
-                ])
+                return .inputRequired(
+                    .requests([
+                        "open": .elicitation(
+                            .url(.init(message: "Read the docs", url: "https://example.com/docs", elicitationID: "docs")))
+                    ]))
             }
             return .init(content: [text(answer.action.rawValue)])
         case "connect-calendar":
@@ -123,58 +126,55 @@ private func makeDemoServer(
                 message: "Connect your calendar",
                 elicitations: [
                     URLElicitationInfo(
-                        elicitationId: "calendar", url: "https://example.com/connect", message: "Sign in")
+                        elicitationID: "calendar", url: "https://example.com/connect", message: "Sign in")
                 ])
         case "slow":
             try await Task.sleep(for: .seconds(30))
             return .init(content: [text("done")])
         case "index":
-            if let token = params._meta?.progressToken {
-                for step in 1...2 {
-                    try await server.notify(
-                        ProgressNotification.message(.init(progressToken: token, progress: Double(step), total: 2)))
-                }
+            for step in 1...2 {
+                try await context.reportProgress(Double(step), total: 2)
             }
             return .init(content: [text("indexed")])
         default:
             throw MCPError.invalidParams("Unknown tool \(params.name)")
         }
     }
-    await server.withMethodHandler(ListPrompts.self) { _ in
+    await server.setHandler(for: ListPrompts.self) { _, _ in
         .init(prompts: [
-            Prompt(name: "greeting", arguments: [.init(name: "name", required: true)]),
+            Prompt(name: "greeting", arguments: [.init(name: "name", isRequired: true)]),
             Prompt(name: "review", arguments: [.init(name: "language")]),
         ])
     }
-    await server.withMethodHandler(GetPrompt.self) { params in
+    await server.setHandler(for: GetPrompt.self) { params, _ in
         .init(
-            description: "A greeting",
-            messages: [.user(.text(text: "Hello, \(params.arguments?["name"] ?? "you")"))])
+            messages: [.user(.text("Hello, \(params.arguments?["name"] ?? "you")"))],
+            description: "A greeting")
     }
-    await server.withMethodHandler(ListResources.self) { _ in
+    await server.setHandler(for: ListResources.self) { _, _ in
         .init(resources: [Resource(name: "notes", uri: "file:///notes.txt", mimeType: "text/plain")])
     }
-    await server.withMethodHandler(ListResourceTemplates.self) { _ in
+    await server.setHandler(for: ListResourceTemplates.self) { _, _ in
         .init(templates: [Resource.Template(uriTemplate: "file:///logs/{date}", name: "logs")])
     }
-    await server.withMethodHandler(ReadResource.self) { params in
+    await server.setHandler(for: ReadResource.self) { params, _ in
         guard params.uri == "file:///notes.txt" else { throw MCPError.resourceNotFound(uri: params.uri) }
         return .init(contents: [.text("Buy milk", uri: params.uri)])
     }
-    await server.withMethodHandler(Complete.self) { params in
+    await server.setHandler(for: Complete.self) { params, _ in
         let languages = ["swift", "python", "go"]
         return .init(completion: .init(values: languages.filter { $0.hasPrefix(params.argument.value) }))
     }
     // Methods that exist only before 2026-07-28.
-    await server.withMethodHandler(SetLoggingLevel.self) { _ in Empty() }
-    await server.withMethodHandler(ResourceSubscribe.self) { _ in Empty() }
-    await server.withMethodHandler(ResourceUnsubscribe.self) { _ in Empty() }
+    await server.setHandler(for: SetLoggingLevel.self) { _, _ in Empty() }
+    await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+    await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
     return server
 }
 
 /// Starts `server` and returns the client end of an in-memory pair.
 private func start(_ server: Server) async throws -> any Transport {
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     return clientTransport
 }
@@ -185,7 +185,7 @@ private func connected(
 ) async throws -> (Server, Client) {
     let server = await makeDemoServer()
     let client = Client(
-        name: "test", version: "1.0", capabilities: capabilities,
+        info: .init(name: "test", version: "1.0"), capabilities: capabilities,
         configuration: .init(protocolMode: mode))
     try await client.connect(transport: try await start(server))
     return (server, client)
@@ -219,7 +219,7 @@ struct ClientSnippetTests {
         let (client, result) = try await connectWithDefaults(transport: try await start(server))
         #expect(result.protocolVersion == Version.v2026_07_28)
         #expect(result.serverInfo?.name == "demo")
-        #expect(await client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == true)
         try await pingAndDisconnect(client)
         await server.stop()
     }
@@ -229,7 +229,7 @@ struct ClientSnippetTests {
         let server = await makeDemoServer(configuration: .init(protocolVersions: Version.handshake))
         let (client, result) = try await connectWithDefaults(transport: try await start(server))
         #expect(result.protocolVersion == Version.v2025_11_25)
-        #expect(await client.isStateless == false)
+        #expect(await client.connectionInfo?.isStateless == false)
         await client.disconnect()
         await server.stop()
     }
@@ -238,9 +238,10 @@ struct ClientSnippetTests {
     func connectAutomatic() async throws {
         let server = await makeDemoServer()
         let client = try await connectAutomatically(transport: try await start(server))
-        #expect(await client.negotiatedProtocolVersion == Version.v2026_07_28)
-        #expect(await client.isStateless)
-        #expect(await client.serverInfo?.name == "demo")
+        let info = await client.connectionInfo
+        #expect(info?.protocolVersion == Version.v2026_07_28)
+        #expect(info?.isStateless == true)
+        #expect(info?.serverInfo?.name == "demo")
         try await pingAndDisconnect(client)
         await server.stop()
     }
@@ -249,8 +250,9 @@ struct ClientSnippetTests {
     func connectAutomaticFallback() async throws {
         let server = await makeDemoServer(configuration: .init(protocolVersions: Version.handshake))
         let client = try await connectAutomatically(transport: try await start(server))
-        #expect(await client.negotiatedProtocolVersion == Version.v2025_11_25)
-        #expect(await client.isStateless == false)
+        let info = await client.connectionInfo
+        #expect(info?.protocolVersion == Version.v2025_11_25)
+        #expect(info?.isStateless == false)
         await client.disconnect()
         await server.stop()
     }
@@ -318,7 +320,7 @@ struct ClientSnippetTests {
     func rootsHandshake() async throws {
         let server = await makeDemoServer(configuration: .init(protocolVersions: Version.handshake))
         let changed = Flag()
-        await server.onNotification(RootsListChangedNotification.self) { _ in await changed.set() }
+        await server.addNotificationHandler(for: RootsListChangedNotification.self) { _ in await changed.set() }
         let workspace = Workspace()
         let client = try await connectWithRoots(transport: try await start(server), workspace: workspace)
         #expect(await eventually { await changed.isSet })
@@ -370,7 +372,7 @@ struct ClientSnippetTests {
             "mode": "url", "elicitationId": "calendar", "url": "https://example.com/connect",
             "message": "Sign in", "_meta": [:],
         ]]]
-        await server.withMethodHandler(CallTool.self) { _ in
+        await server.setHandler(for: CallTool.self) { _, _ in
             throw MCPError.serverError(code: -32042, message: "Connect your calendar", data: data)
         }
         let client = try await connectWithElicitation(transport: try await start(server))
@@ -388,7 +390,7 @@ struct ClientSnippetTests {
         let server = await makeDemoServer()
         let (client, content) = try await deployWithConfirmation(transport: try await start(server), mode: mode)
         #expect(texts(content) == ["deployed"])
-        #expect(await client.isStateless == (mode != .handshake))
+        #expect(await client.connectionInfo?.isStateless == (mode != .handshake))
         await client.disconnect()
         await server.stop()
     }
@@ -406,7 +408,7 @@ struct ClientSnippetTests {
     func multiRoundTripDisabled() async throws {
         let server = await makeDemoServer()
         let client = Client(
-            name: "test", version: "1.0", capabilities: .init(elicitation: .init()),
+            info: .init(name: "test", version: "1.0"), capabilities: .init(elicitation: .init()),
             configuration: .init(protocolMode: .automatic, multiRoundTrip: .init(isEnabled: false)))
         try await client.connect(transport: try await start(server))
         await #expect(throws: MCPError.self) {
@@ -481,7 +483,7 @@ struct ClientSnippetTests {
         let (server, client) = try await connected(.automatic)
         try await receiveLogs(client, into: LogInbox())
         #expect(await client.logLevel == .info)
-        #expect(await client.configuration.logLevel == nil)
+        #expect(client.configuration.logLevel == nil)
         await client.disconnect()
         await server.stop()
     }
@@ -521,7 +523,7 @@ struct ClientSnippetTests {
         let server = await makeDemoServer()
         let (client, extensions) = try await connectWithCapabilities(transport: try await start(server))
         #expect(extensions?["com.example/audit"] != nil)
-        #expect(await client.capabilities.extensions?["com.example/audit"] == ["level": "full"])
+        #expect(client.capabilities.extensions?["com.example/audit"] == ["level": "full"])
         await client.disconnect()
         await server.stop()
     }
@@ -559,9 +561,9 @@ struct ClientSnippetTests {
 struct ClientSkillSnippetTests {
     @Test("A skill loaded and its template read", arguments: bothEras)
     func refunds(mode: Client.ProtocolMode) async throws {
-        let server = Server(name: "billing", version: "1", capabilities: .init(resources: .init()))
-        await server.withSkills(InMemorySkillCatalog([try makeRefundsSkill()]))
-        let client = Client(name: "test", version: "1.0", configuration: .init(protocolMode: mode))
+        let server = Server(info: .init(name: "billing", version: "1"), capabilities: .init(resources: .init()))
+        await server.serveSkills(from: InMemorySkillCatalog([try makeRefundsSkill()]))
+        let client = Client(info: .init(name: "test", version: "1.0"), configuration: .init(protocolMode: mode))
         try await client.connect(transport: try await start(server))
         let answer = try #require(try await answerRefund(client))
         #expect(answer.contains("Answer with the template") && answer.contains("your refund is on its way"))
@@ -574,30 +576,30 @@ struct ClientSkillSnippetTests {
 struct ClientAppSnippetTests {
     @Test("The host gets the model's tools and the views", arguments: bothEras)
     func host(mode: Client.ProtocolMode) async throws {
-        let server = Server(name: "weather", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "weather", version: "1"), capabilities: .init(tools: .init()))
         let view = try UIResource(
             uri: "ui://weather/view", name: "view", html: "<html>view</html>",
-            meta: UIResourceMeta(prefersBorder: true))
-        await server.withAppResources([view])
+            ui: UIResourceMetadata(prefersBorder: true))
+        await server.serveAppResources([view])
         var shown = Tool(name: "show", description: "Shows", inputSchema: ["type": "object"])
-        shown.ui = ToolUIMeta(resourceUri: view.uri)
+        shown.ui = UIToolMetadata(resourceURI: view.uri)
         var hidden = Tool(name: "hidden", description: "For the view", inputSchema: ["type": "object"])
-        hidden.ui = ToolUIMeta(resourceUri: view.uri, visibility: [.app])
+        hidden.ui = UIToolMetadata(resourceURI: view.uri, visibility: [.app])
         let plain = Tool(name: "plain", description: "Text only", inputSchema: ["type": "object"])
         let tools = [shown, hidden, plain]
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, context in
             // The host declares the extension in both eras.
-            .init(tools: Server.currentHandlerContext?.clientUISettings == UIExtensionSettings() ? tools : [])
+            .init(tools: context.clientUISettings == UIExtensionSettings() ? tools : [])
         }
-        let capabilities = await makeAppHost().capabilities
+        let capabilities = makeAppHost().capabilities
         let client = Client(
-            name: "host", version: "1.0", capabilities: capabilities, configuration: .init(protocolMode: mode))
+            info: .init(name: "host", version: "1.0"), capabilities: capabilities, configuration: .init(protocolMode: mode))
         try await client.connect(transport: try await start(server))
         let (model, views) = try await appTools(client)
         #expect(model.map(\.name) == ["show", "plain"])
         #expect(views.keys.sorted() == ["hidden", "show"])
         #expect(views["show"]?.html == "<html>view</html>")
-        #expect(views["show"]?.meta?.prefersBorder == true)
+        #expect(views["show"]?.ui?.prefersBorder == true)
         await client.disconnect()
         await server.stop()
     }

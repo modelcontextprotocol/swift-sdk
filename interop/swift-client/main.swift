@@ -165,12 +165,12 @@ struct Battery: Sendable {
         try await client.callTool(name: name, arguments: arguments, meta: meta)
     }
 
-    func text(_ content: [Tool.Content]) -> String {
+    func text(_ content: [ContentBlock]) -> String {
         content.compactMap { if case .text(let text, _, _) = $0 { return text } else { return nil } }
             .joined(separator: " ")
     }
 
-    func kinds(_ content: [Tool.Content]) -> [String] {
+    func kinds(_ content: [ContentBlock]) -> [String] {
         content.map {
             switch $0 {
             case .text: "text"
@@ -189,7 +189,7 @@ struct Battery: Sendable {
             return "ok"
         }
         await check("discover", only: .stateless) {
-            let result = try await client.send(ServerDiscover.request(.init())).value
+            let result = try await client.send(DiscoverServer.request(.init())).value
             try require(!result.supportedVersions.isEmpty, "no supportedVersions")
             return result.supportedVersions.joined(separator: ",")
         }
@@ -206,7 +206,7 @@ struct Battery: Sendable {
         }
         await check("tool-simple-text") {
             let result = try await callTool("test_simple_text")
-            try require(result.isError != true && !text(result.content).isEmpty, "kinds \(kinds(result.content))")
+            try require(!result.isError && !text(result.content).isEmpty, "kinds \(kinds(result.content))")
             return text(result.content)
         }
         for (id, name, kind) in [
@@ -229,7 +229,7 @@ struct Battery: Sendable {
         }
         await check("tool-error") {
             let result = try await callTool("test_error_handling")
-            try require(result.isError == true, "isError \(String(describing: result.isError))")
+            try require(result.isError, "isError \(result.isError)")
             return text(result.content)
         }
         await check("logging-set-level", only: .handshake) {
@@ -255,13 +255,13 @@ struct Battery: Sendable {
         }
         await check("tool-sampling", only: .handshake) {
             let result = try await callTool("test_sampling", ["prompt": "Say hello"])
-            try require(result.isError != true, "isError: \(text(result.content))")
+            try require(!result.isError, "isError: \(text(result.content))")
             try require(text(result.content).contains("interop sampling reply"), text(result.content))
             return text(result.content)
         }
         await check("tool-elicitation", only: .handshake) {
             let result = try await callTool("test_elicitation", ["message": "Who are you?"])
-            try require(result.isError != true, "isError: \(text(result.content))")
+            try require(!result.isError, "isError: \(text(result.content))")
             try require(text(result.content).contains("accept"), text(result.content))
             return text(result.content)
         }
@@ -275,7 +275,7 @@ struct Battery: Sendable {
             await check(id, only: .stateless) {
                 let before = await counters.get(handler)
                 let result = try await callTool(name)
-                try require(result.isError != true, "isError: \(text(result.content))")
+                try require(!result.isError, "isError: \(text(result.content))")
                 let calls = await counters.get(handler) - before
                 try require(calls > 0, "handler not called")
                 return "\(calls) handler calls: \(text(result.content).prefix(80))"
@@ -284,7 +284,7 @@ struct Battery: Sendable {
         await check("unknown-tool") {
             do {
                 let result = try await callTool("interop_no_such_tool")
-                try require(result.isError == true, "accepted")
+                try require(result.isError, "accepted")
                 return "isError result"
             } catch let error as MCPError where error.code == -32602 {
                 // Only the spec's unknown-tool code: a crashed server or an
@@ -348,7 +348,7 @@ struct Battery: Sendable {
             let messages = try await client.getPrompt(
                 name: "test_prompt_with_arguments", arguments: ["arg1": "alpha", "arg2": "beta"]
             ).messages
-            let texts = messages.compactMap { if case .text(let text) = $0.content { text } else { nil } }
+            let texts = messages.compactMap { if case .text(let text, _, _) = $0.content { text } else { nil } }
                 .joined(separator: " ")
             try require(texts.contains("alpha") && texts.contains("beta"), texts)
             return texts
@@ -393,7 +393,7 @@ struct Battery: Sendable {
                     group.addTask {
                         let result = try await callTool(
                             "test_tool_with_progress", meta: Metadata(progressToken: .string(token)))
-                        try require(result.isError != true, "\(token): isError")
+                        try require(!result.isError, "\(token): isError")
                         return "progress"
                     }
                 }
@@ -434,7 +434,7 @@ struct Battery: Sendable {
                 for (name, arguments) in calls {
                     group.addTask {
                         let result = try await callTool(name, arguments)
-                        try require(result.isError != true, "\(name): \(text(result.content))")
+                        try require(!result.isError, "\(name): \(text(result.content))")
                     }
                 }
                 try await group.waitForAll()
@@ -445,14 +445,14 @@ struct Battery: Sendable {
         }
 
         await check("cancel-then-continue") {
-            let context = try await client.startToolCall(
+            let handle = try await client.startToolCall(
                 name: "test_tool_with_progress", arguments: nil,
                 meta: Metadata(progressToken: .string("interop-cancel")))
             try await Task.sleep(nanoseconds: 20_000_000)
-            try await client.cancelRequest(context.requestID, reason: "interop cancel")
+            try await client.cancelRequest(handle.id, reason: "interop cancel")
             let outcome: String
             do {
-                _ = try await withTimeout(5) { try await context.value }
+                _ = try await withTimeout(5) { try await handle.value }
                 outcome = "completed before the cancel"
             } catch let failure as Failure {
                 throw Failure("cancelled call did not settle: \(failure)")
@@ -469,7 +469,7 @@ struct Battery: Sendable {
             ("prompts-list-changed", "test_trigger_prompt_change", "promptsChanged", "prompts"),
         ] {
             await check(id) {
-                let capabilities = await client.serverCapabilities
+                let capabilities = await client.connectionInfo?.capabilities
                 let declared =
                     capability == "tools" ? capabilities?.tools?.listChanged : capabilities?.prompts?.listChanged
                 guard declared == true else { throw Skip("the server does not declare \(capability).listChanged") }
@@ -484,7 +484,7 @@ struct Battery: Sendable {
         }
 
         await check("resource-subscribe") {
-            guard await client.serverCapabilities?.resources?.subscribe == true else {
+            guard await client.connectionInfo?.capabilities.resources?.subscribe == true else {
                 throw Skip("the server does not declare resources.subscribe")
             }
             try await client.subscribeToResource(uri: "test://watched-resource")
@@ -509,13 +509,13 @@ struct Battery: Sendable {
                 // Header bindings come from the tool list; list_changed above invalidated it.
                 _ = try await client.listTools()
                 let result = try await callTool("test_x_mcp_header", ["region": .string(region)])
-                try require(result.isError != true && text(result.content).contains(region), text(result.content))
+                try require(!result.isError && text(result.content).contains(region), text(result.content))
                 return text(result.content)
             }
         }
         await check("streaming-elicitation") {
             let result = try await callTool("test_streaming_elicitation")
-            try require(result.isError != true, text(result.content))
+            try require(!result.isError, text(result.content))
             return text(result.content)
         }
     }
@@ -528,7 +528,7 @@ struct Battery: Sendable {
         }
         await check("tool-call") {
             let result = try await callTool(options.tool, options.toolArguments)
-            try require(result.isError != true, "isError: \(text(result.content))")
+            try require(!result.isError, "isError: \(text(result.content))")
             try require(text(result.content).contains(options.expect), text(result.content))
             return text(result.content)
         }
@@ -571,7 +571,7 @@ func withTimeout<T: Sendable>(_ seconds: Double, _ body: @escaping @Sendable () 
 }
 
 /// A plausible answer for every field of an elicitation form.
-func answer(_ schema: Elicitation.RequestSchema) -> [String: Value] {
+func answer(_ schema: Elicitation.RequestedSchema) -> [String: Value] {
     var content: [String: Value] = [:]
     for (name, property) in schema.properties {
         let object = property.objectValue ?? [:]
@@ -626,9 +626,9 @@ extension Battery {
                 name: "slow_compute", arguments: ["seconds": 1, "label": "interop"]
             ).value
             guard let task = created.task else { throw Failure("no task: \(kinds(created.content))") }
-            await ids.add(task.taskId)
+            await ids.add(task.taskID)
             try require(task.status == .working, "status \(task.status)")
-            let result = try await client.task(task).result()
+            let result = try await client.taskHandle(for: task).result()
             try require(text(result.content).contains("Computed interop"), text(result.content))
             return "\(task.status) -> \(text(result.content))"
         }
@@ -651,7 +651,7 @@ extension Battery {
         await check("task-tool-error") {
             try needs("failing_job")
             let result = try await callTool("failing_job")
-            try require(result.isError == true, "isError \(String(describing: result.isError))")
+            try require(result.isError, "isError \(result.isError)")
             return text(result.content)
         }
         await check("task-protocol-error") {
@@ -670,12 +670,12 @@ extension Battery {
                 name: "slow_compute", arguments: ["seconds": 60, "label": "interop-cancel"]
             ).value
             guard let task = created.task else { throw Failure("no task") }
-            await ids.add(task.taskId)
-            try await client.cancelTask(task.taskId)
-            let status = try await client.getTask(task.taskId).status
+            await ids.add(task.taskID)
+            try await client.cancelTask(id: task.taskID)
+            let status = try await client.getTask(id: task.taskID).status
             try require(status == .cancelled, "status \(status)")
             do {
-                _ = try await client.task(task).result()
+                _ = try await client.taskHandle(for: task).result()
                 throw Failure("the cancelled task returned a result")
             } catch is TaskCancelledError {
                 return "cancelled"
@@ -689,14 +689,14 @@ extension Battery {
         }
 
         await check("task-list", only: .handshake) {
-            guard await client.serverCapabilities?.tasks?.list != nil else {
+            guard await client.connectionInfo?.capabilities.tasks?.list != nil else {
                 throw Skip("the server does not declare tasks.list")
             }
             var listed: Set<String> = []
             var cursor: String?
             repeat {
                 let page = try await client.listTasks(cursor: cursor)
-                listed.formUnion(page.tasks.map(\.taskId))
+                listed.formUnion(page.tasks.map(\.taskID))
                 cursor = page.nextCursor
             } while cursor != nil
             let missing = await ids.all.filter { !listed.contains($0) }
@@ -725,7 +725,7 @@ extension Battery {
             return text(result.content)
         }
         await check("task-required-refused") {
-            let expected = era == .stateless ? -32021 : -32601
+            let expected: MCPError.Code = era == .stateless ? -32021 : -32601
             do {
                 let result = try await plain.callTool(name: "failing_job")
                 throw Failure("returned \(text(result.content))")
@@ -744,7 +744,7 @@ extension Battery {
 /// interop/ts-client/server.mjs).
 enum AppsFixture {
     static let viewURI = "ui://interop/weather.html"
-    static let meta = UIResourceMeta(csp: .init(connectDomains: ["https://api.example.com"]), prefersBorder: true)
+    static let meta = UIResourceMetadata(csp: .init(connectDomains: ["https://api.example.com"]), prefersBorder: true)
 }
 
 extension Battery {
@@ -756,11 +756,11 @@ extension Battery {
             guard let show = tools.first(where: { $0.name == "show_weather" }),
                 let refresh = tools.first(where: { $0.name == "refresh_weather" })
             else { throw Failure("no show_weather and refresh_weather") }
-            try require(show.ui?.resourceUri == AppsFixture.viewURI, "show_weather ui \(String(describing: show.ui))")
+            try require(show.ui?.resourceURI == AppsFixture.viewURI, "show_weather ui \(String(describing: show.ui))")
             try require(show.isVisibleToModel && show.isCallableFromApp, "show_weather visibility \(String(describing: show.ui?.visibility))")
-            try require(refresh.ui?.resourceUri == AppsFixture.viewURI, "refresh_weather ui \(String(describing: refresh.ui))")
+            try require(refresh.ui?.resourceURI == AppsFixture.viewURI, "refresh_weather ui \(String(describing: refresh.ui))")
             try require(!refresh.isVisibleToModel && refresh.isCallableFromApp, "refresh_weather visibility \(String(describing: refresh.ui?.visibility))")
-            let flat = show._meta?["ui/resourceUri"] != nil
+            let flat = show.meta?["ui/resourceUri"] != nil
             return "show_weather -> \(AppsFixture.viewURI), refresh_weather app-only" + (flat ? ", flat key too" : "")
         }
         await check("apps-list") {
@@ -794,36 +794,36 @@ func makeClient(_ options: Options, _ counters: Counters, tasks: Bool = false, a
     let mode: Client.ProtocolMode =
         switch options.era {
         case "handshake": .handshake
-        case "stateless": .stateless(Version.v2026_07_28)
+        case "stateless": .stateless(version: Version.v2026_07_28)
         default: .automatic
         }
     var capabilities = Client.Capabilities(
         sampling: .init(), elicitation: .init(form: .init()), roots: .init(listChanged: false))
     if apps { capabilities.ui = UIExtensionSettings() }
     let client = Client(
-        name: "swift-interop-client", version: "1.0.0",
+        info: .init(name: "swift-interop-client", version: "1.0.0"),
         capabilities: capabilities,
         configuration: .init(
             protocolMode: mode, logLevel: .debug,
             tasks: tasks ? .init(minimumPollInterval: .milliseconds(50), augmentation: .whenSupported) : nil))
-    await client.onNotification(LogMessageNotification.self) { _ in await counters.add("logs") }
-    await client.onNotification(ProgressNotification.self) { message in
+    await client.addNotificationHandler(for: LogMessageNotification.self) { _ in await counters.add("logs") }
+    await client.addNotificationHandler(for: ProgressNotification.self) { message in
         await counters.add("progress")
         switch message.params.progressToken {
         case .string(let token): await counters.addToken(token)
-        case .integer(let token): await counters.addToken("\(token)")
+        case .number(let token): await counters.addToken("\(token)")
         }
     }
-    await client.onNotification(ToolListChangedNotification.self) { _ in await counters.add("toolsChanged") }
-    await client.onNotification(PromptListChangedNotification.self) { _ in await counters.add("promptsChanged") }
-    await client.onNotification(ResourceUpdatedNotification.self) { _ in await counters.add("resourceUpdated") }
+    await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in await counters.add("toolsChanged") }
+    await client.addNotificationHandler(for: PromptListChangedNotification.self) { _ in await counters.add("promptsChanged") }
+    await client.addNotificationHandler(for: ResourceUpdatedNotification.self) { _ in await counters.add("resourceUpdated") }
     await client.withSamplingHandler { _ in
         await counters.add("sampling")
         return CreateSamplingMessage.Result(
             model: "interop-model", stopReason: .endTurn, role: .assistant,
             content: .text("interop sampling reply"))
     }
-    await client.withElicitationHandler { parameters in
+    await client.setElicitationHandler { parameters, _ in
         await counters.add("elicitation")
         guard case .form(let form) = parameters else { return .init(action: .decline) }
         return .init(action: .accept, content: answer(form.requestedSchema))
@@ -854,7 +854,7 @@ final class Connection: @unchecked Sendable {
                 log.logLevel = level
                 logger = log
             }
-            transport = HTTPClientTransport(endpoint: url, streaming: true, logger: logger)
+            transport = HTTPClientTransport(endpoint: url, opensStandaloneStream: true, logger: logger)
             return
         }
         #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
@@ -920,9 +920,10 @@ func run() async throws -> Int32 {
         emit(["check": "connect", "status": "fail", "detail": "\(error)"])
         return 1
     }
-    let version = await client.negotiatedProtocolVersion ?? "?"
-    let server = await client.serverInfo
-    let era: Era = await client.isStateless ? .stateless : .handshake
+    let connectionInfo = await client.connectionInfo
+    let version = connectionInfo?.protocolVersion ?? "?"
+    let server = connectionInfo?.serverInfo
+    let era: Era = connectionInfo?.isStateless == true ? .stateless : .handshake
     emit([
         "meta": [
             "client": "swift", "era": era.rawValue, "protocolVersion": version,

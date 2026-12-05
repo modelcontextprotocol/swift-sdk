@@ -12,16 +12,17 @@ private func statelessParams(_ extra: String = "") -> String {
 
 private func makeServer(
     capabilities: Server.Capabilities = .init(logging: .init(), resources: .init(), tools: .init()),
-    configuration: Server.Configuration = .default
+    configuration: Server.Configuration = .default,
+    admissionCheck: Server.AdmissionCheck? = nil
 ) async -> Server {
     let server = Server(
-        name: "stateless", version: "2.0.0", instructions: "Use the tools.",
-        capabilities: capabilities, configuration: configuration)
-    await server.withMethodHandler(ListTools.self) { _ in
+        info: .init(name: "stateless", version: "2.0.0"), instructions: "Use the tools.",
+        capabilities: capabilities, configuration: configuration, admissionCheck: admissionCheck)
+    await server.setHandler(for: ListTools.self) { _, _ in
         .init(tools: [Tool(name: "echo", description: nil, inputSchema: ["type": "object"])])
     }
-    await server.withMethodHandler(ListResources.self) { _ in
-        .init(resources: [], ttlMs: 5_000, cacheScope: .public)
+    await server.setHandler(for: ListResources.self) { _, _ in
+        .init(resources: [], timeToLive: .seconds(5), cacheScope: .public)
     }
     return server
 }
@@ -71,10 +72,10 @@ struct StatelessServerTests {
 
     @Test("serverInfo keeps a data: icon as written")
     func testServerInfoDataIcon() throws {
-        let info = Server.Info(
+        let info = Implementation(
             name: "stateless", version: "2.0.0", icons: [Icon(src: "data:,hi", mimeType: "text/plain")])
         let annotated = StatelessRequests.annotate(
-            .object([:]), method: ListTools.name, serverInfo: info, cacheHint: .init(ttlMs: 0, scope: .private))
+            .object([:]), method: ListTools.name, serverInfo: info, cacheHint: .init(timeToLive: .zero, scope: .private))
         let icon = annotated.objectValue?["_meta"]?.objectValue?[MetaKey.serverInfo]?.objectValue?["icons"]?
             .arrayValue?.first?.objectValue
         #expect(icon?["src"] == .string("data:,hi"))
@@ -94,7 +95,7 @@ struct StatelessServerTests {
     @Test("Configured cache hints apply per method")
     func testConfiguredCacheHints() async throws {
         let configuration = Server.Configuration(
-            cacheHints: [ListTools.name: CacheHint(ttlMs: 60_000, scope: .public)])
+            cacheHints: [ListTools.name: CacheHint(timeToLive: .seconds(60), scope: .public)])
         let wire = WireExchange(server: await makeServer(configuration: configuration))
         try await wire.start()
         defer { Task { await wire.stop() } }
@@ -106,7 +107,7 @@ struct StatelessServerTests {
 
     @Test("A negative configured cache hint is sent as 0")
     func testNegativeCacheHint() async throws {
-        let configuration = Server.Configuration(cacheHints: [ListTools.name: CacheHint(ttlMs: -5, scope: .public)])
+        let configuration = Server.Configuration(cacheHints: [ListTools.name: CacheHint(timeToLive: .milliseconds(-5), scope: .public)])
         let wire = WireExchange(server: await makeServer(configuration: configuration))
         try await wire.start()
         defer { Task { await wire.stop() } }
@@ -209,7 +210,7 @@ struct StatelessServerTests {
     @Test("Methods of undeclared capabilities are -32601")
     func testUndeclaredCapability() async throws {
         let server = await makeServer(capabilities: .init(tools: .init()))
-        await server.withMethodHandler(ListPrompts.self) { _ in .init(prompts: []) }
+        await server.setHandler(for: ListPrompts.self) { _, _ in .init(prompts: []) }
         let wire = WireExchange(server: server)
         try await wire.start()
         defer { Task { await wire.stop() } }
@@ -239,8 +240,8 @@ struct StatelessServerTests {
     func testHandlerContext() async throws {
         let server = await makeServer()
         let recorder = ContextRecorder()
-        await server.withMethodHandler(CallTool.self) { _ in
-            await recorder.record(Server.currentHandlerContext)
+        await server.setHandler(for: CallTool.self) { _, context in
+            await recorder.record(context)
             return .init(content: [])
         }
         let wire = WireExchange(server: server)
@@ -263,9 +264,9 @@ struct StatelessServerTests {
     @available(*, deprecated, message: "Tests the deprecated logging API (SEP-2577)")
     func testLogGate() async throws {
         let server = await makeServer()
-        await server.withMethodHandler(CallTool.self) { [weak server] _ in
-            try await server?.log(level: .info, data: "info")
-            try await server?.log(level: .error, data: "error")
+        await server.setHandler(for: CallTool.self) { _, context in
+            try await context.log(level: .info, data: "info")
+            try await context.log(level: .error, data: "error")
             return .init(content: [])
         }
         let wire = WireExchange(server: server)
@@ -291,7 +292,7 @@ struct StatelessServerTests {
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func testNoServerRequests() async throws {
         let server = await makeServer()
-        await server.withMethodHandler(CallTool.self) { [weak server] _ in
+        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
             _ = try await server?.listRoots()
             return .init(content: [])
         }
@@ -307,7 +308,7 @@ struct StatelessServerTests {
     @Test("Undecodable parameters are -32602")
     func testInvalidParams() async throws {
         let server = await makeServer()
-        await server.withMethodHandler(CallTool.self) { _ in .init(content: []) }
+        await server.setHandler(for: CallTool.self) { _, _ in .init(content: []) }
         let wire = WireExchange(server: server)
         try await wire.start()
         defer { Task { await wire.stop() } }
@@ -368,7 +369,7 @@ struct StatelessHTTPTests {
     private func start(_ server: Server) async throws -> StatelessHTTPServerTransport {
         let transport = StatelessHTTPServerTransport(
             validators: [
-                AcceptHeaderValidator(mode: .jsonOnly), ContentTypeValidator(), ProtocolVersionValidator(),
+                AcceptHeaderValidator(mode: .requiresJSON), ContentTypeValidator(), ProtocolVersionValidator(),
             ])
         try await server.start(transport: transport)
         return transport
@@ -500,12 +501,9 @@ struct StatelessHTTPTests {
     @Test("Notifications before the result produce an SSE stream")
     func testSSEWhenNotifying() async throws {
         let server = await makeServer()
-        await server.withMethodHandler(CallTool.self) { [weak server] params in
-            if let token = params._meta?.progressToken {
-                try await server?.notify(
-                    ProgressNotification.message(.init(progressToken: token, progress: 1, total: 2)))
-            }
-            return .init(content: [.text(text: "done")])
+        await server.setHandler(for: CallTool.self) { _, context in
+            try await context.reportProgress(1, total: 2)
+            return .init(content: [.text("done")])
         }
         let transport = try await start(server)
         defer { Task { await server.stop() } }
@@ -513,11 +511,11 @@ struct StatelessHTTPTests {
         let body =
             #"{"jsonrpc":"2.0","id":"p","method":"tools/call","params":{"name":"echo","_meta":{"progressToken":"t","io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
         let response = await transport.handleRequest(statelessRequest(body))
-        guard case .stream(let stream, let headers) = response else {
+        guard case .stream(let stream) = response.body else {
             Issue.record("Expected an SSE stream, got \(response.statusCode)")
             return
         }
-        #expect(headers[HTTPHeaderName.contentType] == "text/event-stream")
+        #expect(response.headers[HTTPHeaderName.contentType] == "text/event-stream")
         var text = ""
         for try await chunk in stream { text += String(decoding: chunk, as: UTF8.self) }
         let progress = try #require(text.range(of: "notifications/progress"))
@@ -532,9 +530,9 @@ struct StatelessHTTPTests {
     @Test("A handshake handler's list-changed notification goes on its request's stream")
     func testSessionlessListChanged() async throws {
         let server = await makeServer()
-        await server.withMethodHandler(CallTool.self) { [weak server] _ in
-            try await server?.notify(ToolListChangedNotification.message())
-            return .init(content: [.text(text: "done", annotations: nil, _meta: nil)])
+        await server.setHandler(for: CallTool.self) { _, context in
+            try await context.notify(ToolListChangedNotification.message())
+            return .init(content: [.text("done", annotations: nil, meta: nil)])
         }
         let transport = try await start(server)
         defer { Task { await server.stop() } }
@@ -542,7 +540,7 @@ struct StatelessHTTPTests {
         let handshake = await transport.handleRequest(
             statelessRequest(
                 #"{"jsonrpc":"2.0","id":"h","method":"tools/call","params":{"name":"echo"}}"#, version: "2025-11-25"))
-        guard case .stream(let stream, _) = handshake else {
+        guard case .stream(let stream) = handshake.body else {
             Issue.record("Expected an SSE stream, got \(handshake.statusCode)")
             return
         }
@@ -561,14 +559,14 @@ struct StatelessHTTPTests {
         #expect(body.objectValue?["result"] != nil)
     }
 
-    @Test("notify(_:to:) asks recipients about the handshake request whose stream it would use")
+    @Test("server.notify(_:where:) does not send on a sessionless handshake request's stream")
     func testSessionlessListChangedRecipients() async throws {
         let server = await makeServer()
-        await server.withMethodHandler(CallTool.self) { [weak server] _ in
+        await server.setHandler(for: CallTool.self) { [weak server] _, _ in
             try await server?.notify(ToolListChangedNotification.message()) {
-                $0.httpContext?.header("X-Tenant") == "a"
+                $0.httpRequest?.value(forHeader: "X-Tenant") == "a"
             }
-            return .init(content: [.text(text: "done", annotations: nil, _meta: nil)])
+            return .init(content: [.text("done", annotations: nil, meta: nil)])
         }
         let transport = try await start(server)
         defer { Task { await server.stop() } }
@@ -578,26 +576,27 @@ struct StatelessHTTPTests {
                 statelessRequest(
                     #"{"jsonrpc":"2.0","id":"h","method":"tools/call","params":{"name":"echo"}}"#,
                     version: "2025-11-25", extraHeaders: ["X-Tenant": tenant]))
-            guard case .stream(let stream, _) = response else {
+            guard case .stream(let stream) = response.body else {
                 return String(decoding: try #require(response.bodyData), as: UTF8.self)
             }
             var text = ""
             for try await chunk in stream { text += String(decoding: chunk, as: UTF8.self) }
             return text
         }
-        let accepted = try await call(tenant: "a")
-        #expect(accepted.contains("notifications/tools/list_changed"))
-        let refused = try await call(tenant: "b")
-        #expect(!refused.contains("notifications/tools/list_changed"))
-        #expect(refused.contains(#""id":"h""#))
+        let tenantA = try await call(tenant: "a")
+        #expect(!tenantA.contains("notifications/tools/list_changed"))
+        #expect(tenantA.contains(#""id":"h""#))
+        let tenantB = try await call(tenant: "b")
+        #expect(!tenantB.contains("notifications/tools/list_changed"))
+        #expect(tenantB.contains(#""id":"h""#))
     }
 
     @Test("Concurrent requests with the same id do not collide")
     func testDuplicateClientIDs() async throws {
         let server = await makeServer()
-        await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             if params.arguments?["slow"] == true { try await Task.sleep(for: .milliseconds(100)) }
-            return .init(content: [.text(text: params.arguments?["tag"]?.stringValue ?? "")])
+            return .init(content: [.text(params.arguments?["tag"]?.stringValue ?? "")])
         }
         let transport = try await start(server)
         defer { Task { await server.stop() } }
@@ -649,7 +648,7 @@ struct StatelessHTTPTests {
 
     private func headerServer() async -> Server {
         let server = await makeServer()
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [
                 Tool(name: "echo", description: nil, inputSchema: ["type": "object"]),
                 Tool(
@@ -667,8 +666,8 @@ struct StatelessHTTPTests {
                     inputSchema: ["type": "object", "properties": ["data": ["type": "object", "x-mcp-header": "Data"]]]),
             ])
         }
-        await server.withMethodHandler(CallTool.self) { params in
-            .init(content: [.text(text: params.name)])
+        await server.setHandler(for: CallTool.self) { params, _ in
+            .init(content: [.text(params.name)])
         }
         return server
     }
@@ -763,9 +762,9 @@ struct StatelessHTTPTests {
 
     @Test("Without a tools/list handler, calls with Mcp-Param headers are refused")
     func testParameterHeadersWithoutToolList() async throws {
-        let server = Server(name: "stateless", version: "2.0.0", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { params in
-            .init(content: [.text(text: params.name, annotations: nil, _meta: nil)])
+        let server = Server(info: .init(name: "stateless", version: "2.0.0"), capabilities: .init(tools: .init()))
+        await server.setHandler(for: CallTool.self) { params, _ in
+            .init(content: [.text(params.name, annotations: nil, meta: nil)])
         }
         let transport = try await start(server)
         defer { Task { await server.stop() } }
@@ -861,8 +860,8 @@ struct StatelessHTTPTests {
 
         // Canonically equivalent argument key ("r\u00E9gion" vs "re\u0301gion", or "\u212Aey" vs "Key")
         // must be rejected whether the header is omitted or sent.
-        let keyServer = Server(name: "key-headers", version: "1.0", capabilities: .init(tools: .init()))
-        await keyServer.withMethodHandler(ListTools.self) { _ in
+        let keyServer = Server(info: .init(name: "key-headers", version: "1.0"), capabilities: .init(tools: .init()))
+        await keyServer.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [
                 Tool(
                     name: "lookup", description: nil,
@@ -874,8 +873,8 @@ struct StatelessHTTPTests {
                     ])
             ])
         }
-        await keyServer.withMethodHandler(CallTool.self) { params in
-            .init(content: [.text(text: params.arguments?["Key"]?.stringValue ?? "")])
+        await keyServer.setHandler(for: CallTool.self) { params, _ in
+            .init(content: [.text(params.arguments?["Key"]?.stringValue ?? "")])
         }
         let keyTransport = try await start(keyServer)
         defer { Task { await keyServer.stop() } }
@@ -918,7 +917,7 @@ struct StatelessHTTPTests {
     @Test("listen streams carry the client's id and end when the client goes away")
     func testListenOverHTTP() async throws {
         let server = Server(
-            name: "listen", version: "1.0", capabilities: .init(tools: .init(listChanged: true)))
+            info: .init(name: "listen", version: "1.0"), capabilities: .init(tools: .init(listChanged: true)))
         let transport = try await start(server)
         defer { Task { await server.stop() } }
 
@@ -926,7 +925,7 @@ struct StatelessHTTPTests {
             statelessRequest(
                 #"{"jsonrpc":"2.0","id":"L1","method":"subscriptions/listen","params":\#(statelessParams(#""notifications":{"toolsListChanged":true,"promptsListChanged":true}"#))}"#
             ))
-        guard case .stream(let stream, _) = response else {
+        guard case .stream(let stream) = response.body else {
             Issue.record("Expected an SSE stream, got \(response.statusCode)")
             return
         }
@@ -973,7 +972,7 @@ struct StatelessHTTPTests {
     @Test("listen without text/event-stream in Accept is refused with 406")
     func testListenNeedsSSE() async throws {
         let server = Server(
-            name: "listen", version: "1.0", capabilities: .init(tools: .init(listChanged: true)))
+            info: .init(name: "listen", version: "1.0"), capabilities: .init(tools: .init(listChanged: true)))
         let transport = try await start(server)
         defer { Task { await server.stop() } }
 
@@ -989,10 +988,10 @@ struct StatelessHTTPTests {
     @Test("Open SSE streams carry keep-alive comments")
     func testKeepAlive() async throws {
         let server = Server(
-            name: "listen", version: "1.0", capabilities: .init(tools: .init(listChanged: true)))
+            info: .init(name: "listen", version: "1.0"), capabilities: .init(tools: .init(listChanged: true)))
         let transport = StatelessHTTPServerTransport(
             validators: [
-                AcceptHeaderValidator(mode: .jsonOnly), ContentTypeValidator(), ProtocolVersionValidator(),
+                AcceptHeaderValidator(mode: .requiresJSON), ContentTypeValidator(), ProtocolVersionValidator(),
             ],
             keepAliveInterval: .milliseconds(20))
         try await server.start(transport: transport)
@@ -1002,7 +1001,7 @@ struct StatelessHTTPTests {
             statelessRequest(
                 #"{"jsonrpc":"2.0","id":"L3","method":"subscriptions/listen","params":\#(statelessParams(#""notifications":{"toolsListChanged":true}"#))}"#
             ))
-        guard case .stream(let stream, _) = response else {
+        guard case .stream(let stream) = response.body else {
             Issue.record("Expected an SSE stream, got \(response.statusCode)")
             return
         }
@@ -1032,22 +1031,23 @@ struct ParameterHeaderLookupTests {
     /// A server whose `tools/list` handler is counted and lists `route` and
     /// the invalid `broken`, over `pages` pages.
     private func server(
-        counter: CallCounter, pages: Int = 1, failing: Bool = false
+        counter: CallCounter, pages: Int = 1, failing: Bool = false,
+        admissionCheck: Server.AdmissionCheck? = nil
     ) async -> Server {
-        let server = await makeServer()
+        let server = await makeServer(admissionCheck: admissionCheck)
         let route = Tool(name: "route", description: nil, inputSchema: routeSchema)
         let broken = Tool(
             name: "broken", description: nil,
             inputSchema: ["type": "object", "properties": ["data": ["type": "object", "x-mcp-header": "Data"]]])
-        await server.withMethodHandler(ListTools.self) { params in
+        await server.setHandler(for: ListTools.self) { params, _ in
             await counter.increment()
             if failing { throw MCPError.internalError("backend down") }
             let page = Int(params.cursor ?? "0") ?? 0
             let next = page + 1 < pages ? String(page + 1) : nil
             return .init(tools: page == 0 ? [route, broken] : [], nextCursor: next)
         }
-        await server.withMethodHandler(CallTool.self) { params in
-            .init(content: [.text(text: params.name)])
+        await server.setHandler(for: CallTool.self) { params, _ in
+            .init(content: [.text(params.name)])
         }
         return server
     }
@@ -1055,7 +1055,7 @@ struct ParameterHeaderLookupTests {
     private func start(_ server: Server) async throws -> StatelessHTTPServerTransport {
         let transport = StatelessHTTPServerTransport(
             validators: [
-                AcceptHeaderValidator(mode: .jsonOnly), ContentTypeValidator(), ProtocolVersionValidator(),
+                AcceptHeaderValidator(mode: .requiresJSON), ContentTypeValidator(), ProtocolVersionValidator(),
             ])
         try await server.start(transport: transport)
         return transport
@@ -1117,11 +1117,11 @@ struct ParameterHeaderLookupTests {
         let server = await makeServer()
         let route = Tool(name: "route", description: nil, inputSchema: routeSchema)
         // Only caller b sees `route`.
-        await server.withMethodHandler(ListTools.self) { _ in
-            .init(tools: Server.currentHandlerContext?.httpContext?.header("X-User") == "b" ? [route] : [])
+        await server.setHandler(for: ListTools.self) { _, context in
+            .init(tools: context.httpRequest?.value(forHeader: "X-User") == "b" ? [route] : [])
         }
-        await server.withMethodHandler(CallTool.self) { params in
-            .init(content: [.text(text: params.name)])
+        await server.setHandler(for: CallTool.self) { params, _ in
+            .init(content: [.text(params.name)])
         }
         let transport = try await start(server)
         defer { Task { await server.stop() } }
@@ -1181,14 +1181,14 @@ struct ParameterHeaderLookupTests {
     @Test("A refused stateless client does not reach tools/list")
     func runsAfterTheHook() async throws {
         let counter = CallCounter()
-        let server = await server(counter: counter)
+        let server = await server(counter: counter) { _ in
+            throw MCPError.invalidRequest("not allowed")
+        }
         let transport = StatelessHTTPServerTransport(
             validators: [
-                AcceptHeaderValidator(mode: .jsonOnly), ContentTypeValidator(), ProtocolVersionValidator(),
+                AcceptHeaderValidator(mode: .requiresJSON), ContentTypeValidator(), ProtocolVersionValidator(),
             ])
-        try await server.start(
-            transport: transport, initializeHook: { _, _ in },
-            statelessRequestHook: { _, _ in throw MCPError.invalidRequest("not allowed") })
+        try await server.start(transport: transport)
         defer { Task { await server.stop() } }
 
         let response = await call(transport, tool: "route")
@@ -1201,7 +1201,7 @@ struct ParameterHeaderLookupTests {
 struct HTTPValidationContextTests {
     @Test("By default a context serves the handshake revisions only")
     func defaultsToHandshake() throws {
-        let context = HTTPValidationContext(httpMethod: "POST", sessionID: "s")
+        let context = HTTPValidationContext(method: "POST", sessionID: "s")
         #expect(context.supportedProtocolVersions == Set(Version.handshake))
         let request = HTTPRequest(
             method: "POST", headers: ["MCP-Protocol-Version": Version.v2026_07_28], body: Data("{}".utf8), path: "/mcp")

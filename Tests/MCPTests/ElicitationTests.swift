@@ -1,7 +1,9 @@
 import Testing
 
+import struct Foundation.Data
 import class Foundation.JSONDecoder
 import class Foundation.JSONEncoder
+import struct Foundation.URL
 
 @testable import MCP
 
@@ -13,7 +15,7 @@ struct ElicitationTests {
         encoder.outputFormatting = [.sortedKeys]
         let decoder = JSONDecoder()
 
-        let schema = Elicitation.RequestSchema(
+        let schema = Elicitation.RequestedSchema(
             title: "Contact Information",
             description: "Used to follow up after onboarding",
             properties: [
@@ -41,13 +43,23 @@ struct ElicitationTests {
                     "default": false,
                 ],
             ],
-            required: ["name", "email"]
+            requiredProperties: ["name", "email"]
         )
 
         let data = try encoder.encode(schema)
-        let decoded = try decoder.decode(Elicitation.RequestSchema.self, from: data)
+        let decoded = try decoder.decode(Elicitation.RequestedSchema.self, from: data)
 
         #expect(decoded == schema)
+    }
+
+    @Test("RequestedSchema.requiredProperties encodes under the wire key required")
+    func testRequestedSchemaRequiredWireKey() throws {
+        let schema = Elicitation.RequestedSchema(requiredProperties: ["a"])
+        let wire = try wireString(schema)
+        #expect(wire == #"{"properties":{},"required":["a"],"type":"object"}"#)
+        let decoded = try JSONDecoder().decode(Elicitation.RequestedSchema.self, from: Data(wire.utf8))
+        #expect(decoded == schema)
+        #expect(decoded.requiredProperties == ["a"])
     }
 
     @Test("Enumeration support")
@@ -78,7 +90,7 @@ struct ElicitationTests {
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
 
-        let schema = Elicitation.RequestSchema(
+        let schema = Elicitation.RequestedSchema(
             properties: [
                 "username": [
                     "type": "string",
@@ -86,14 +98,14 @@ struct ElicitationTests {
                     "maxLength": 39,
                 ]
             ],
-            required: ["username"]
+            requiredProperties: ["username"]
         )
 
         let parameters = CreateElicitation.Parameters.form(
             .init(
                 message: "Please share your GitHub username",
                 requestedSchema: schema,
-                _meta: Metadata(additionalFields: ["flow": "onboarding"])
+                meta: Metadata(fields: ["flow": "onboarding"])
             )
         )
 
@@ -136,16 +148,14 @@ struct ElicitationTests {
 
     @Test("Client elicitation handler registration")
     func testClientElicitationHandlerRegistration() async throws {
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
-        let handlerClient = await client.withElicitationHandler { parameters in
+        await client.setElicitationHandler { parameters, _ in
             if case .form(let formParams) = parameters {
                 #expect(formParams.message == "Collect input")
             }
             return CreateElicitation.Result(action: .decline)
         }
-
-        #expect(handlerClient === client)
     }
 }
 
@@ -160,7 +170,7 @@ struct Elicitation2025_11_25Tests {
             .init(
                 message: "Please authenticate",
                 url: "https://example.com/auth",
-                elicitationId: "elicit-123"
+                elicitationID: "elicit-123"
             )
         )
 
@@ -191,7 +201,7 @@ struct Elicitation2025_11_25Tests {
         let decoder = JSONDecoder()
 
         let notification = ElicitationCompleteNotification.Parameters(
-            elicitationId: "elicit-456"
+            elicitationID: "elicit-456"
         )
 
         let data = try encoder.encode(notification)
@@ -223,7 +233,7 @@ struct Elicitation2025_11_25Tests {
         let decoder = JSONDecoder()
 
         let elicitationInfo = URLElicitationInfo(
-            elicitationId: "elicit-789",
+            elicitationID: "elicit-789",
             url: "https://example.com/verify",
             message: "Please verify your identity"
         )
@@ -245,26 +255,24 @@ struct ElicitationIntegrationTests {
 
     @Test("Form-based elicitation flow")
     func testFormElicitationFlow() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "FormTestServer",
-            version: "1.0"
+            info: .init(name: "FormTestServer", version: "1.0")
         )
 
         let client = Client(
-            name: "FormTestClient",
-            version: "1.0",
+            info: .init(name: "FormTestClient", version: "1.0"),
             capabilities: .init(elicitation: .init()),
             configuration: .handshake
         )
 
         // Register handler on client that validates parameters
-        await client.withElicitationHandler { parameters in
+        await client.setElicitationHandler { parameters, _ in
             if case .form(let formParams) = parameters {
                 #expect(formParams.message == "Please enter your details")
                 #expect(formParams.requestedSchema.properties["email"] != nil)
-                #expect(formParams._meta?["flow"]?.stringValue == "onboarding")
+                #expect(formParams.meta?["flow"]?.stringValue == "onboarding")
 
                 // Return accepted response
                 return CreateElicitation.Result(
@@ -284,19 +292,19 @@ struct ElicitationIntegrationTests {
         try await client.connect(transport: clientTransport)
 
         // Server requests elicitation with form parameters
-        let schema = Elicitation.RequestSchema(
+        let schema = Elicitation.RequestedSchema(
             title: "User Details",
             properties: [
                 "email": ["type": "string", "format": "email"],
                 "name": ["type": "string", "minLength": 2]
             ],
-            required: ["email"]
+            requiredProperties: ["email"]
         )
 
         let result = try await server.requestElicitation(
             message: "Please enter your details",
             requestedSchema: schema,
-            _meta: Metadata(additionalFields: ["flow": "onboarding"])
+            meta: Metadata(fields: ["flow": "onboarding"])
         )
 
         // Verify the response
@@ -310,27 +318,25 @@ struct ElicitationIntegrationTests {
 
     @Test("URL-based elicitation flow")
     func testURLElicitationFlow() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "URLTestServer",
-            version: "1.0"
+            info: .init(name: "URLTestServer", version: "1.0")
         )
 
         let client = Client(
-            name: "URLTestClient",
-            version: "1.0",
+            info: .init(name: "URLTestClient", version: "1.0"),
             capabilities: .init(elicitation: .init(url: .init())),
             configuration: .handshake
         )
 
         // Register handler on client that validates URL parameters
-        await client.withElicitationHandler { parameters in
+        await client.setElicitationHandler { parameters, _ in
             if case .url(let urlParams) = parameters {
                 #expect(urlParams.message == "Please authenticate")
                 #expect(urlParams.url == "https://example.com/auth")
-                #expect(urlParams.elicitationId.isEmpty == false)
-                #expect(urlParams._meta?["provider"]?.stringValue == "oauth")
+                #expect(urlParams.elicitationID.isEmpty == false)
+                #expect(urlParams.meta?["provider"]?.stringValue == "oauth")
 
                 // Return accepted response
                 return CreateElicitation.Result(
@@ -349,9 +355,9 @@ struct ElicitationIntegrationTests {
         // Server requests elicitation with URL parameters
         let result = try await server.requestElicitation(
             message: "Please authenticate",
-            url: "https://example.com/auth",
-            elicitationId: "elicit-test-123",
-            _meta: Metadata(additionalFields: ["provider": "oauth"])
+            url: try #require(URL(string: "https://example.com/auth")),
+            elicitationID: "elicit-test-123",
+            meta: Metadata(fields: ["provider": "oauth"])
         )
 
         // Verify the response
@@ -364,22 +370,20 @@ struct ElicitationIntegrationTests {
 
     @Test("Declined elicitation")
     func testDeclinedElicitation() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "DeclineTestServer",
-            version: "1.0"
+            info: .init(name: "DeclineTestServer", version: "1.0")
         )
 
         let client = Client(
-            name: "DeclineTestClient",
-            version: "1.0",
+            info: .init(name: "DeclineTestClient", version: "1.0"),
             capabilities: .init(elicitation: .init()),
             configuration: .handshake
         )
 
         // Register handler that declines
-        await client.withElicitationHandler { _ in
+        await client.setElicitationHandler { _, _ in
             CreateElicitation.Result(action: .decline)
         }
 
@@ -400,16 +404,14 @@ struct ElicitationIntegrationTests {
 
     @Test("Elicitation without handler fails")
     func testElicitationWithoutHandlerFails() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "ErrorTestServer",
-            version: "1.0"
+            info: .init(name: "ErrorTestServer", version: "1.0")
         )
 
         let client = Client(
-            name: "ErrorTestClient",
-            version: "1.0",
+            info: .init(name: "ErrorTestClient", version: "1.0"),
             configuration: .handshake
         )
 
@@ -430,23 +432,21 @@ struct ElicitationIntegrationTests {
 
     @Test("Strict mode succeeds when client declares elicitation capability")
     func testElicitationStrictCapabilitiesSuccess() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "StrictTestServer",
-            version: "1.0",
+            info: .init(name: "StrictTestServer", version: "1.0"),
             configuration: .strict
         )
 
         let client = Client(
-            name: "StrictTestClient",
-            version: "1.0",
+            info: .init(name: "StrictTestClient", version: "1.0"),
             capabilities: .init(elicitation: .init()),
             configuration: .strictHandshake
         )
 
         // Register elicitation handler
-        await client.withElicitationHandler { _ in
+        await client.setElicitationHandler { _, _ in
             CreateElicitation.Result(
                 action: .accept,
                 content: ["response": "strict mode success"]
@@ -471,18 +471,16 @@ struct ElicitationIntegrationTests {
 
     @Test("Strict mode fails when client doesn't declare elicitation capability")
     func testElicitationStrictCapabilitiesError() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "StrictTestServer",
-            version: "1.0",
+            info: .init(name: "StrictTestServer", version: "1.0"),
             configuration: .strict
         )
 
         // Client WITHOUT elicitation capability in strict mode
         let client = Client(
-            name: "StrictTestClient",
-            version: "1.0",
+            info: .init(name: "StrictTestClient", version: "1.0"),
             capabilities: .init(),
             configuration: .strictHandshake
         )
@@ -502,26 +500,70 @@ struct ElicitationIntegrationTests {
         await client.disconnect()
     }
 
+    @Test("Strict mode Server.requestElicitation enforces form vs URL capability modes")
+    func testServerRequestElicitationStrictModeChecks() async throws {
+        // 1. Form-only client rejects URL elicitation in strict mode.
+        do {
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+            let server = Server(info: .init(name: "s", version: "1"), configuration: .strict)
+            let client = Client(
+                info: .init(name: "c", version: "1"),
+                capabilities: .init(elicitation: .init(form: .init())),
+                configuration: .strictHandshake
+            )
+            try await server.start(transport: serverTransport)
+            try await client.connect(transport: clientTransport)
+            defer { Task { await server.stop(); await client.disconnect() } }
+
+            await #expect(throws: MCPError.self) {
+                _ = try await server.requestElicitation(
+                    message: "Open URL",
+                    url: URL(string: "https://example.com/auth")!,
+                    elicitationID: "elicit-1"
+                )
+            }
+        }
+
+        // 2. URL-only client rejects form elicitation in strict mode.
+        do {
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+            let server = Server(info: .init(name: "s", version: "1"), configuration: .strict)
+            let client = Client(
+                info: .init(name: "c", version: "1"),
+                capabilities: .init(elicitation: .init(url: .init())),
+                configuration: .strictHandshake
+            )
+            try await server.start(transport: serverTransport)
+            try await client.connect(transport: clientTransport)
+            defer { Task { await server.stop(); await client.disconnect() } }
+
+            await #expect(throws: MCPError.self) {
+                _ = try await server.requestElicitation(
+                    message: "Fill form",
+                    requestedSchema: .init()
+                )
+            }
+        }
+    }
+
     @Test("Non-strict mode succeeds even without client capability declaration")
     func testElicitationNonStrictCapabilities() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "NonStrictTestServer",
-            version: "1.0",
+            info: .init(name: "NonStrictTestServer", version: "1.0"),
             configuration: .default  // Non-strict mode
         )
 
         // Client WITHOUT elicitation capability in non-strict mode
         let client = Client(
-            name: "NonStrictTestClient",
-            version: "1.0",
+            info: .init(name: "NonStrictTestClient", version: "1.0"),
             capabilities: .init(),
             configuration: .handshake
         )
 
         // Register elicitation handler anyway
-        await client.withElicitationHandler { _ in
+        await client.setElicitationHandler { _, _ in
             CreateElicitation.Result(
                 action: .accept,
                 content: ["response": "non-strict mode success"]
@@ -546,7 +588,7 @@ struct ElicitationIntegrationTests {
 
     @Test("Complex schema validation")
     func testComplexSchemaValidation() async throws {
-        let schema = Elicitation.RequestSchema(
+        let schema = Elicitation.RequestedSchema(
             title: "User Profile",
             description: "Complete user profile information",
             properties: [
@@ -573,7 +615,7 @@ struct ElicitationIntegrationTests {
                     ]
                 ]
             ],
-            required: ["username", "email"]
+            requiredProperties: ["username", "email"]
         )
 
         let encoder = JSONEncoder()
@@ -581,29 +623,27 @@ struct ElicitationIntegrationTests {
         let decoder = JSONDecoder()
 
         let data = try encoder.encode(schema)
-        let decoded = try decoder.decode(Elicitation.RequestSchema.self, from: data)
+        let decoded = try decoder.decode(Elicitation.RequestedSchema.self, from: data)
 
         #expect(decoded == schema)
     }
 
     @Test("Multiple elicitation requests in sequence")
     func testSequentialElicitations() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
         let server = Server(
-            name: "SequentialTestServer",
-            version: "1.0"
+            info: .init(name: "SequentialTestServer", version: "1.0")
         )
 
         let client = Client(
-            name: "SequentialTestClient",
-            version: "1.0",
+            info: .init(name: "SequentialTestClient", version: "1.0"),
             capabilities: .init(elicitation: .init()),
             configuration: .handshake
         )
 
         // Register handler that echoes the message
-        await client.withElicitationHandler { parameters in
+        await client.setElicitationHandler { parameters, _ in
             if case .form(let formParams) = parameters {
                 return CreateElicitation.Result(
                     action: .accept,
@@ -638,14 +678,14 @@ struct ElicitationIntegrationTests {
         "Cancelling the task awaiting requestElicitation withdraws the request",
         .timeLimit(.minutes(1)), arguments: [false, true])
     func testCancellingRequestElicitationWithdrawsRequest(url: Bool) async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
-        let server = Server(name: "ElicitationCancelServer", version: "1.0")
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let server = Server(info: .init(name: "ElicitationCancelServer", version: "1.0"))
         let client = Client(
-            name: "ElicitationCancelClient", version: "1.0",
+            info: .init(name: "ElicitationCancelClient", version: "1.0"),
             capabilities: .init(elicitation: .init(form: .init(), url: .init())), configuration: .handshake)
         let started = Flag()
         let handlerCancelled = Flag()
-        await client.withElicitationHandler { _ in
+        await client.setElicitationHandler { _, _ in
             await started.set()
             do {
                 try await Task.sleep(for: .seconds(60))
@@ -661,7 +701,9 @@ struct ElicitationIntegrationTests {
         let elicitation = Task {
             if url {
                 try await server.requestElicitation(
-                    message: "Sign in", url: "https://example.com/auth", elicitationId: "e-1")
+                    message: "Sign in",
+                    url: try #require(URL(string: "https://example.com/auth")),
+                    elicitationID: "e-1")
             } else {
                 try await server.requestElicitation(message: "Your name?", requestedSchema: .init())
             }
@@ -682,13 +724,12 @@ struct ElicitationIntegrationTests {
         "Cancelling a tool call whose handler awaits requestElicitation cancels the client's elicitation",
         .timeLimit(.minutes(1)))
     func testCancellingToolCallWithdrawsElicitation() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
-        let server = Server(name: "ElicitationCancelServer", version: "1.0", capabilities: .init(tools: .init()))
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let server = Server(info: .init(name: "ElicitationCancelServer", version: "1.0"), capabilities: .init(tools: .init()))
         let toolCancelled = Flag()
-        await server.withMethodHandler(CallTool.self) { [weak server] _ in
-            guard let server else { throw MCPError.internalError("The server is gone") }
+        await server.setHandler(for: CallTool.self) { _, context in
             do {
-                _ = try await server.requestElicitation(message: "Confirm?", requestedSchema: .init())
+                _ = try await context.requestElicitation(message: "Confirm?", requestedSchema: .init())
             } catch {
                 if error is CancellationError { await toolCancelled.set() }
                 throw error
@@ -696,11 +737,11 @@ struct ElicitationIntegrationTests {
             return CallTool.Result(content: [])
         }
         let client = Client(
-            name: "ElicitationCancelClient", version: "1.0",
+            info: .init(name: "ElicitationCancelClient", version: "1.0"),
             capabilities: .init(elicitation: .init()), configuration: .handshake)
         let started = Flag()
         let handlerCancelled = Flag()
-        await client.withElicitationHandler { _ in
+        await client.setElicitationHandler { _, _ in
             await started.set()
             do {
                 try await Task.sleep(for: .seconds(60))
@@ -715,7 +756,7 @@ struct ElicitationIntegrationTests {
 
         let context = try await client.send(CallTool.request(.init(name: "confirm")))
         try #require(await eventually { await started.isSet })
-        try await client.cancelRequest(context.requestID, reason: "The user closed the chat")
+        try await client.cancelRequest(context.id, reason: "The user closed the chat")
 
         // The server cancels the tool's handler, which withdraws its elicitation.
         #expect(await eventually { await toolCancelled.isSet })
