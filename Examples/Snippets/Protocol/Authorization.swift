@@ -6,8 +6,7 @@ import MCP
 /// A machine-to-machine client.
 func clientCredentialsTransport(endpoint: URL, secret: String) -> HTTPClientTransport {
     // snippet: auth-client-credentials
-    let configuration = OAuthConfiguration(
-        grantType: .clientCredentials,
+    let configuration = OAuthConfiguration.clientCredentials(
         authentication: .clientSecretBasic(clientID: "reporting-service", clientSecret: secret))
     let authorizer = OAuthAuthorizer(configuration: configuration)
     let transport = HTTPClientTransport(endpoint: endpoint, authorizer: authorizer)
@@ -20,9 +19,9 @@ func clientCredentialsTransport(endpoint: URL, secret: String) -> HTTPClientTran
 struct BrowserAuthorization: OAuthAuthorizationDelegate {
     let open: @Sendable (URL) async throws -> URL
 
-    func presentAuthorizationURL(_ url: URL) async throws -> URL {
-        // The returned URL must carry the `code`, `state` and (RFC 9207) `iss`
-        // query parameters exactly as the authorization server sent them.
+    func presentAuthorizationURL(_ url: URL, redirectURI: URL) async throws -> URL {
+        // Listen for a callback at `redirectURI`, open `url`, and return the
+        // redirect URL carrying `code`, `state` and (RFC 9207) `iss` unchanged.
         try await open(url)
     }
 }
@@ -33,17 +32,16 @@ func authorizationCodeTransport(
     endpoint: URL, open: @escaping @Sendable (URL) async throws -> URL
 ) -> HTTPClientTransport {
     // snippet: auth-authorization-code
-    let configuration = OAuthConfiguration(
-        grantType: .authorizationCode,
-        // An https URL with a path is used as a Client ID Metadata Document
-        // when the server supports it. An empty ID, or a URL the server does
-        // not accept as a metadata document, registers dynamically; a plain
-        // ID is pre-registered.
-        authentication: .none(clientID: "https://app.example.com/oauth/client.json"),
-        authorizationRedirectURI: URL(string: "http://127.0.0.1:8765/callback")!,
-        clientName: "Example App",
-        applicationType: .native,  // nil infers it from the redirect URI
-        authorizationDelegate: BrowserAuthorization(open: open))
+    var configuration = OAuthConfiguration.authorizationCode(
+        // Use `.clientIDMetadataDocument(_:)` for a Client ID Metadata Document
+        // (falls back to dynamic registration if unsupported),
+        // `.publicClient(clientID:)` for a pre-registered public client, or
+        // `.dynamicRegistration`.
+        authentication: .clientIDMetadataDocument(URL(string: "https://app.example.com/oauth/client.json")!),
+        redirectURI: URL(string: "http://127.0.0.1:8765/callback")!,
+        delegate: BrowserAuthorization(open: open))
+    configuration.clientName = "Example App"
+    configuration.applicationType = .native  // nil infers it from the redirect URI
     let transport = HTTPClientTransport(
         endpoint: endpoint, authorizer: OAuthAuthorizer(configuration: configuration))
     // endsnippet
@@ -53,15 +51,15 @@ func authorizationCodeTransport(
 /// An interactive client with sender-constrained tokens (RFC 9449, SEP-1932).
 func dpopConfiguration(open: @escaping @Sendable (URL) async throws -> URL) -> OAuthConfiguration {
     // snippet: auth-dpop
-    let configuration = OAuthConfiguration(
-        grantType: .authorizationCode,
-        authentication: .none(clientID: ""),
-        // A new P-256 key. Tokens are bound to it: to keep stored tokens
-        // usable after a relaunch, persist the key with them and pass the
-        // restored key to `DPoP(privateKey:)`, or use `DPoP(key:)` with a
-        // `SecureEnclave.P256.Signing.PrivateKey`.
-        dpop: .init(),
-        authorizationDelegate: BrowserAuthorization(open: open))
+    var configuration = OAuthConfiguration.authorizationCode(
+        authentication: .dynamicRegistration,
+        redirectURI: URL(string: "http://127.0.0.1:8765/callback")!,
+        delegate: BrowserAuthorization(open: open))
+    // A new P-256 key. Tokens are bound to it: to keep stored tokens
+    // usable after a relaunch, persist the key with them and pass the
+    // restored key to `DPoP(privateKey:)`, or use `DPoP(key:)` with a
+    // `SecureEnclave.P256.Signing.PrivateKey`.
+    configuration.dpop = .ephemeral()
     // endsnippet
     return configuration
 }
@@ -78,7 +76,7 @@ func enterpriseConfiguration(signIn: @escaping @Sendable () async throws -> Stri
             endpoint: .issuer(URL(string: "https://login.example.com")!),
             authentication: .clientSecretPost(clientID: "chat-app-idp", clientSecret: "idp-secret")),
         // The user's ID token, from the app's sign-in at the identity provider.
-        idToken: { _ in try await signIn() })
+        idTokenProvider: { _ in try await signIn() })
     // endsnippet
     return configuration
 }
@@ -86,16 +84,14 @@ func enterpriseConfiguration(signIn: @escaping @Sendable () async throws -> Stri
 /// A workload that authenticates with its platform identity (SEP-1933).
 func workloadConfiguration(readToken: @escaping @Sendable () throws -> String) -> OAuthConfiguration {
     // snippet: auth-workload-identity
-    let configuration = OAuthConfiguration(
-        grantType: .jwtBearer,
-        authentication: .none(clientID: ""),
-        // Pinned: the workload's JWT goes only to this authorization server.
-        endpointOverrides: .init(authorizationServerURL: URL(string: "https://auth.example.com")!),
+    var configuration = OAuthConfiguration.jwtBearer(
         assertionProvider: { context, _ in
             // A JWT for `context.audience`, issued by the workload's platform,
             // for example read from a projected service account token file.
             try readToken()
         })
+    // Pinned: the workload's JWT goes only to this authorization server.
+    configuration.endpointOverrides = .init(authorizationServer: URL(string: "https://auth.example.com")!)
     // endsnippet
     return configuration
 }
@@ -149,16 +145,16 @@ func protectedValidators() -> [any HTTPRequestValidator] {
     let resource = URL(string: "https://mcp.example.com/mcp")!
     let metadataURL = URL(string: "https://mcp.example.com/.well-known/oauth-protected-resource")!
 
-    let metadata = ProtectedResourceMetadataValidator(
-        metadata: OAuthProtectedResourceServerMetadata(
+    let metadata = ProtectedResourceMetadataResponder(
+        metadata: OAuthProtectedResourceMetadata(
             resource: resource.absoluteString,
-            authorizationServers: [URL(string: "https://auth.example.com")!],
+            authorizationServers: ["https://auth.example.com"],
             scopesSupported: ["tools:read", "tools:write"]))
 
     let bearer = BearerTokenValidator(
         resourceMetadataURL: metadataURL,
         resourceIdentifier: resource,
-        tokenValidator: { token, request, context in
+        tokenVerifier: { token, request, context in
             // The closure may suspend; the transport serves other requests meanwhile.
             guard let claims = await introspectToken(token) else {
                 return .invalidToken(errorDescription: "Unknown token")
@@ -175,7 +171,7 @@ func protectedValidators() -> [any HTTPRequestValidator] {
         metadata,  // before the bearer check: discovery is unauthenticated
         bearer,
         OriginValidator(allowedHosts: ["mcp.example.com"], allowedOrigins: ["https://app.example.com"]),
-        AcceptHeaderValidator(mode: .sseRequired),
+        AcceptHeaderValidator(mode: .requiresEventStream),
         ContentTypeValidator(),
         ProtocolVersionValidator(),
         SessionValidator(),
@@ -195,15 +191,15 @@ func protectedTransport() -> StatefulHTTPServerTransport {
 /// Reads the bearer token in a handler, to act on behalf of the user.
 func registerUserAwareTool(on server: Server) async {
     // snippet: security-session-binding
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { _, context in
         // The pipeline has already validated the token for this request.
-        guard let authorization = Server.currentHandlerContext?.httpContext?.header("Authorization"),
+        guard let authorization = context.httpRequest?.value(forHeader: "Authorization"),
             let claims = verifyToken(String(authorization.dropFirst("Bearer ".count)))
         else {
             throw MCPError.invalidRequest("Unauthenticated")
         }
         // Use claims.subject to scope data access. Never forward the token itself.
-        return .init(content: [.text(text: "Hello, \(claims.subject)")])
+        return .init(content: [.text("Hello, \(claims.subject)")])
     }
     // endsnippet
 }
@@ -212,11 +208,11 @@ func registerUserAwareTool(on server: Server) async {
 func serverWithSharedRequestStateKey(key: Data) throws -> Server {
     // snippet: security-request-state
     let server = Server(
-        name: "example", version: "1.0.0",
+        info: .init(name: "example", version: "1.0.0"),
         requestStateProtection: try RequestStateProtection(
             keys: [key],  // at least 32 random bytes, shared by every instance
-            principal: { context in  // bind state to the authenticated user
-                context.httpContext?.header("Authorization")
+            principal: PrincipalResolver { context in  // bind state to the authenticated user
+                context.httpRequest?.value(forHeader: "Authorization")
                     .flatMap { verifyToken(String($0.dropFirst("Bearer ".count)))?.subject }
             }))
     // endsnippet

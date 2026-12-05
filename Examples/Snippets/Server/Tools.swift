@@ -6,7 +6,6 @@ import MCP
 // snippet: tools-list
 let weatherTool = Tool(
     name: "get_weather",
-    title: "Weather",
     description: "Current weather for a city",
     inputSchema: [
         "type": "object",
@@ -16,10 +15,11 @@ let weatherTool = Tool(
         ],
         "required": ["city"],
     ],
+    title: "Weather",
     annotations: .init(readOnlyHint: true, openWorldHint: true))
 
 func registerToolList(on server: Server) async {
-    await server.withMethodHandler(ListTools.self) { _ in
+    await server.setHandler(for: ListTools.self) { _, _ in
         ListTools.Result(tools: [weatherTool, forecastTool, queryTool])
     }
 }
@@ -27,18 +27,18 @@ func registerToolList(on server: Server) async {
 
 // snippet: tools-call
 func registerToolCall(on server: Server) async {
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, _ in
         switch params.name {
         case "get_weather":
             guard let city = params.arguments?["city"]?.stringValue else {
                 // A tool failure: the model sees it and can retry.
                 return CallTool.Result(
-                    content: [.text(text: "Missing argument: city")],
+                    content: [.text("Missing argument: city")],
                     isError: true)
             }
             let units = params.arguments?["units"]?.stringValue ?? "metric"
             return CallTool.Result(content: [
-                .text(text: "18 degrees (\(units)), clear, in \(city)")
+                .text("18 degrees (\(units)), clear, in \(city)")
             ])
         case "get_forecast":
             return try forecastResult(for: params.arguments?["city"]?.stringValue ?? "Paris")
@@ -53,13 +53,14 @@ func registerToolCall(on server: Server) async {
 // snippet: tools-content
 func chartResult(png: Data) -> CallTool.Result {
     CallTool.Result(content: [
-        .text(text: "Temperature over 24 hours"),
+        .text("Temperature over 24 hours"),
         .image(png, mimeType: "image/png"),
         .resource(
-            resource: .text("time,celsius\n00:00,12\n", uri: "weather://paris/today.csv", mimeType: "text/csv")),
+            .text("time,celsius\n00:00,12\n", uri: "weather://paris/today.csv", mimeType: "text/csv")),
         .resourceLink(
-            uri: "weather://paris/week", name: "week", title: "Weekly forecast",
-            mimeType: "application/json"),
+            Resource(
+                name: "week", uri: "weather://paris/week", title: "Weekly forecast",
+                mimeType: "application/json")),
     ])
 }
 // endsnippet
@@ -94,7 +95,7 @@ func forecastResult(for city: String) throws -> CallTool.Result {
     // Also send the JSON as text, for clients that ignore structuredContent.
     let json = String(decoding: try JSONEncoder().encode(forecast), as: UTF8.self)
     return try CallTool.Result(
-        content: [.text(text: json)],
+        content: [.text(json)],
         structuredContent: forecast)
 }
 // endsnippet
@@ -119,7 +120,7 @@ let queryTool = Tool(
 func headerFields(of tools: [Tool]) throws -> [String: [String]] {
     var fields: [String: [String]] = [:]
     for tool in tools {
-        fields[tool.name] = try tool.headerParameters().map(\.fieldName)
+        fields[tool.name] = try tool.headerParameters().map(\.headerName)
     }
     return fields
 }

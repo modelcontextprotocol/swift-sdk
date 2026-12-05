@@ -12,13 +12,12 @@ private func makeStatelessServer(
     versions: [String] = Version.stateless + Version.handshake
 ) async -> Server {
     let server = Server(
-        name: "discoverable", version: "3.1.4", instructions: "Hello",
+        info: .init(name: "discoverable", version: "3.1.4"), instructions: "Hello",
         capabilities: .init(logging: .init(), tools: .init()),
         configuration: .init(protocolVersions: versions))
-    await server.withMethodHandler(ListTools.self) { _ in
-        let context = Server.currentHandlerContext
+    await server.setHandler(for: ListTools.self) { _, context in
         let summary =
-            "\(context?.isStateless ?? false)|\(context?.clientInfo?.name ?? "-")|\(context?.logLevel?.rawValue ?? "-")"
+            "\(context.isStateless)|\(context.clientInfo?.name ?? "-")|\(context.logLevel?.rawValue ?? "-")"
         return .init(tools: [Tool(name: summary, description: nil, inputSchema: ["type": "object"])])
     }
     return server
@@ -27,10 +26,10 @@ private func makeStatelessServer(
 private func connectClient(
     _ server: Server, mode: Client.ProtocolMode, logLevel: LogLevel? = nil
 ) async throws -> (Client, Client.ConnectionInfo) {
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     let client = Client(
-        name: "probe", version: "1.0",
+        info: .init(name: "probe", version: "1.0"),
         configuration: .init(protocolMode: mode, logLevel: logLevel))
     let result = try await client.connect(transport: clientTransport)
     return (client, result)
@@ -47,10 +46,10 @@ struct ClientStatelessTests {
         #expect(result.protocolVersion == Version.v2026_07_28)
         #expect(result.serverInfo?.name == "discoverable")
         #expect(result.instructions == "Hello")
-        #expect(await client.isStateless)
-        #expect(await client.negotiatedProtocolVersion == Version.v2026_07_28)
-        #expect(await client.serverInfo?.version == "3.1.4")
-        #expect(await client.serverCapabilities?.tools != nil)
+        #expect(await client.connectionInfo?.isStateless == true)
+        #expect(await client.connectionInfo?.protocolVersion == Version.v2026_07_28)
+        #expect(await client.connectionInfo?.serverInfo?.version == "3.1.4")
+        #expect(await client.connectionInfo?.capabilities.tools != nil)
 
         // Every request carries the _meta envelope.
         let tools = try await client.listTools().tools
@@ -64,7 +63,7 @@ struct ClientStatelessTests {
         defer { Task { await client.disconnect(); await server.stop() } }
 
         #expect(result.protocolVersion == Version.v2025_11_25)
-        #expect(await !client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == false)
         let tools = try await client.listTools().tools
         #expect(tools.first?.name == "false|probe|-")
     }
@@ -77,14 +76,14 @@ struct ClientStatelessTests {
         await client.disconnect()
         await stateless.stop()
 
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         let handshake = await makeStatelessServer(versions: Version.handshake)
         try await handshake.start(transport: serverTransport)
         defer { Task { await client.disconnect(); await handshake.stop() } }
         let result = try await client.connect(transport: clientTransport)
 
         #expect(result.protocolVersion == Version.v2025_11_25)
-        #expect(await !client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == false)
         // Requests no longer carry the stateless _meta envelope.
         let tools = try await client.listTools().tools
         #expect(tools.first?.name == "false|probe|-")
@@ -97,14 +96,14 @@ struct ClientStatelessTests {
         defer { Task { await client.disconnect(); await server.stop() } }
 
         #expect(result.protocolVersion == Version.v2025_11_25)
-        #expect(await !client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == false)
     }
 
     @Test("Pinned stateless mode fails when the server does not serve it")
     func testPinnedStatelessFails() async throws {
         let server = await makeStatelessServer(versions: Version.handshake)
         await #expect(throws: MCPError.self) {
-            _ = try await connectClient(server, mode: .stateless(Version.v2026_07_28))
+            _ = try await connectClient(server, mode: .stateless(version: Version.v2026_07_28))
         }
         await server.stop()
     }
@@ -129,25 +128,28 @@ struct ClientStatelessTests {
         #expect(tools.first?.name == "true|probe|error")
     }
 
-    @Test("Changing configuration.logLevel after init stamps the new level")
+    @Test("configuration.logLevel sets the initial stateless log level and setLoggingLevel overrides it")
     @available(*, deprecated, message: "Tests the deprecated logging API (SEP-2577)")
-    func testConfigurationLogLevelChange() async throws {
+    func testConfigurationLogLevelAndSetLoggingLevel() async throws {
         let server = await makeStatelessServer()
-        let (client, _) = try await connectClient(server, mode: .automatic, logLevel: .warning)
+        let (client, _) = try await connectClient(server, mode: .automatic, logLevel: .debug)
         defer { Task { await client.disconnect(); await server.stop() } }
 
-        func setLevel(_ level: LogLevel?, on client: isolated Client) { client.configuration.logLevel = level }
-        await setLevel(.debug, on: client)
+        #expect(client.configuration.logLevel == .debug)
+        #expect(await client.logLevel == .debug)
         #expect(try await client.listTools().tools.first?.name == "true|probe|debug")
 
-        // A configuration change to another value replaces the level of
-        // setLoggingLevel; assigning the value it already has does not.
         try await client.setLoggingLevel(.error)
+        #expect(client.configuration.logLevel == .debug)
+        #expect(await client.logLevel == .error)
         #expect(try await client.listTools().tools.first?.name == "true|probe|error")
-        await setLevel(.debug, on: client)
-        #expect(try await client.listTools().tools.first?.name == "true|probe|error")
-        await setLevel(nil, on: client)
-        #expect(try await client.listTools().tools.first?.name == "true|probe|-")
+
+        let quietServer = await makeStatelessServer()
+        let (quietClient, _) = try await connectClient(quietServer, mode: .automatic, logLevel: nil)
+        defer { Task { await quietClient.disconnect(); await quietServer.stop() } }
+        #expect(quietClient.configuration.logLevel == nil)
+        #expect(await quietClient.logLevel == nil)
+        #expect(try await quietClient.listTools().tools.first?.name == "true|probe|-")
     }
 
     @Test("A reconnect starts from configuration.logLevel")
@@ -160,7 +162,7 @@ struct ClientStatelessTests {
         try await client.setLoggingLevel(.error)
         #expect(try await client.listTools().tools.first?.name == "true|probe|error")
 
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await second.start(transport: serverTransport)
         try await client.connect(transport: clientTransport)
         #expect(await client.logLevel == .warning)
@@ -220,9 +222,9 @@ private struct HeaderRecordLogHandler: LogHandler {
 struct ClientToolHeaderCacheTests {
     private func server(_ listing: ToolListing) async -> Server {
         let server = Server(
-            name: "headers", version: "1", capabilities: .init(tools: .init()),
+            info: .init(name: "headers", version: "1"), capabilities: .init(tools: .init()),
             configuration: .init(protocolVersions: Version.stateless + Version.handshake))
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             let name = await listing.next()
             return .init(tools: [
                 Tool(
@@ -248,7 +250,7 @@ struct ClientToolHeaderCacheTests {
 
     @Test("Every valid tool of a page is recorded before an invalid one is reported")
     func recordedBeforeWarning() async throws {
-        let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
         let (records, sink) = AsyncStream<[String]>.makeStream()
         let transport = MockTransport(
             logger: Logger(label: "test.header-record") { _ in HeaderRecordLogHandler(client: client, sink: sink) })
@@ -275,7 +277,7 @@ struct ClientToolHeaderCacheTests {
 }
 
 /// A transport that wraps another one and records the headers the client
-/// passes in `options.headers`, by method, when there are any.
+/// passes in `options.headers`, by method.
 private actor HeaderForwardingTransport: TransportWrapper {
     nonisolated let wrapped: any Transport
     private(set) var headers: [String: [String: String]] = [:]
@@ -285,9 +287,9 @@ private actor HeaderForwardingTransport: TransportWrapper {
     }
 
     func send(_ data: Data, options: TransportSendOptions) async throws {
-        if !options.headers.isEmpty {
-            let method = try JSONDecoder().decode(Value.self, from: data).objectValue?["method"]?.stringValue
-            headers[method ?? ""] = options.headers
+        let method = try JSONDecoder().decode(Value.self, from: data).objectValue?["method"]?.stringValue
+        if let method {
+            headers[method] = options.headers
         }
         try await wrapped.send(data, options: options)
     }
@@ -295,12 +297,17 @@ private actor HeaderForwardingTransport: TransportWrapper {
 
 @Suite("Client request headers on custom transports")
 struct ClientCustomTransportHeaderTests {
-    @Test("A wrapping transport receives the Mcp-Param headers of a stateless tools/call")
-    func wrapperReceivesParameterHeaders() async throws {
+    private func makeHeaderTestServer() async -> Server {
         let server = Server(
-            name: "headers", version: "1", capabilities: .init(tools: .init()),
+            info: .init(name: "headers", version: "1"),
+            capabilities: .init(
+                prompts: .init(),
+                resources: .init(),
+                tools: .init(),
+                extensions: [ExtensionID.tasks: .object([:])],
+                tasks: .init()),
             configuration: .init(protocolVersions: Version.stateless + Version.handshake))
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             .init(tools: [
                 Tool(
                     name: "route", description: nil,
@@ -314,22 +321,90 @@ struct ClientCustomTransportHeaderTests {
                     ])
             ])
         }
-        await server.withMethodHandler(CallTool.self) { _ in .init(content: []) }
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        await server.setHandler(for: CallTool.self) { _, _ in .init(content: []) }
+        await server.setHandler(for: ReadResource.self) { _, _ in .init(contents: []) }
+        await server.setHandler(for: GetPrompt.self) { _, _ in .init(messages: []) }
+        await server.setHandler(for: GetTask.self) { params, _ in
+            TaskSnapshot(taskID: params.taskID, status: .working, createdAt: Date(timeIntervalSince1970: 0))
+        }
+        return server
+    }
+
+    @Test("A custom transport receives SEP-2243 standard and parameter headers on a stateless connection")
+    func wrapperReceivesStatelessHeaders() async throws {
+        let server = await makeHeaderTestServer()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let transport = HeaderForwardingTransport(clientTransport)
-        let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
         try await client.connect(transport: transport)
-        #expect(await client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == true)
 
         _ = try await client.listTools()
         _ = try await client.callTool(name: "route", arguments: ["region": "Zürich", "count": 3, "note": "n"])
+        _ = try await client.readResource(uri: "file:///docs/guide.md")
+        _ = try await client.getPrompt(name: "summarize")
+        _ = try await client.getTask(id: "task-42")
+        try await client.notify(CancelledNotification.message(.init(requestID: .number(99), reason: "done")))
         await client.disconnect()
         await server.stop()
 
-        let call = try #require(await transport.headers["tools/call"])
-        #expect(call == ["Mcp-Param-Region": "=?base64?WsO8cmljaA==?=", "Mcp-Param-Count": "3"])
-        #expect(await transport.headers["tools/list"] == nil)
+        #expect(await transport.headers["server/discover"] == [HTTPHeaderName.mcpMethod: "server/discover"])
+        #expect(await transport.headers["tools/list"] == [HTTPHeaderName.mcpMethod: "tools/list"])
+        #expect(
+            await transport.headers["tools/call"] == [
+                HTTPHeaderName.mcpMethod: "tools/call",
+                HTTPHeaderName.mcpName: "route",
+                "Mcp-Param-Region": "=?base64?WsO8cmljaA==?=",
+                "Mcp-Param-Count": "3",
+            ])
+        #expect(
+            await transport.headers["resources/read"] == [
+                HTTPHeaderName.mcpMethod: "resources/read",
+                HTTPHeaderName.mcpName: "file:///docs/guide.md",
+            ])
+        #expect(
+            await transport.headers["prompts/get"] == [
+                HTTPHeaderName.mcpMethod: "prompts/get",
+                HTTPHeaderName.mcpName: "summarize",
+            ])
+        #expect(
+            await transport.headers["tasks/get"] == [
+                HTTPHeaderName.mcpMethod: "tasks/get",
+                HTTPHeaderName.mcpName: "task-42",
+            ])
+        #expect(
+            await transport.headers["notifications/cancelled"] == [
+                HTTPHeaderName.mcpMethod: "notifications/cancelled"
+            ])
+    }
+
+    @Test("A custom transport receives empty options.headers on a handshake connection")
+    func wrapperReceivesNoHeadersOnHandshake() async throws {
+        let server = await makeHeaderTestServer()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let transport = HeaderForwardingTransport(clientTransport)
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .handshake))
+        try await client.connect(transport: transport)
+        #expect(await client.connectionInfo?.isStateless == false)
+
+        _ = try await client.listTools()
+        _ = try await client.callTool(name: "route", arguments: ["region": "Zürich", "count": 3, "note": "n"])
+        _ = try await client.readResource(uri: "file:///docs/guide.md")
+        _ = try await client.getPrompt(name: "summarize")
+        _ = try await client.getTask(id: "task-42")
+        try await client.notify(CancelledNotification.message(.init(requestID: .number(99), reason: "done")))
+        await client.disconnect()
+        await server.stop()
+
+        for method in [
+            "initialize", "notifications/initialized", "tools/list", "tools/call",
+            "resources/read", "prompts/get", "tasks/get", "notifications/cancelled",
+        ] {
+            let sent = try #require(await transport.headers[method], "Missing recorded headers for \(method)")
+            #expect(sent.isEmpty, "Expected empty headers for handshake \(method), got \(sent)")
+        }
     }
 }
 
@@ -338,7 +413,7 @@ struct ClientDiscoveryNegotiationTests {
     @Test("-32022 is retried once with a listed stateless version")
     func testRetryOnUnsupportedVersion() async throws {
         let transport = MockTransport()
-        let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
         let connecting = Task { try await client.connect(transport: transport) }
 
         let first = try await sent(transport, count: 1)
@@ -356,14 +431,14 @@ struct ClientDiscoveryNegotiationTests {
 
         let result = try await connecting.value
         #expect(result.serverInfo?.name == "mock")
-        #expect(await client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == true)
         await client.disconnect()
     }
 
     @Test("A server without serverInfo connects with nil serverInfo")
     func testDiscoverWithoutServerInfo() async throws {
         let transport = MockTransport()
-        let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
         let connecting = Task { try await client.connect(transport: transport) }
         let first = try await sent(transport, count: 1)
         try await reply(
@@ -371,7 +446,7 @@ struct ClientDiscoveryNegotiationTests {
             #""result":{"supportedVersions":["2026-07-28"],"capabilities":{},"instructions":"Be brief","resultType":"complete"}"#)
         let connection = try await connecting.value
         #expect(connection.serverInfo == nil)
-        #expect(await client.serverInfo == nil)
+        #expect(await client.connectionInfo?.serverInfo == nil)
         #expect(connection.isStateless)
         #expect(connection.protocolVersion == "2026-07-28")
         #expect(connection.instructions == "Be brief")
@@ -381,7 +456,7 @@ struct ClientDiscoveryNegotiationTests {
     @Test("Method not found on server/discover falls back to initialize")
     func testFallbackOnMethodNotFound() async throws {
         let transport = MockTransport()
-        let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
         let connecting = Task { try await client.connect(transport: transport) }
 
         let first = try await sent(transport, count: 1)
@@ -395,14 +470,14 @@ struct ClientDiscoveryNegotiationTests {
 
         let result = try await connecting.value
         #expect(result.serverInfo?.name == "old")
-        #expect(await !client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == false)
         await client.disconnect()
     }
 
     @Test("-32022 listing only handshake versions falls back to initialize")
     func testFallbackOnHandshakeOnly() async throws {
         let transport = MockTransport()
-        let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
         let connecting = Task { try await client.connect(transport: transport) }
 
         let first = try await sent(transport, count: 1)
@@ -430,7 +505,7 @@ struct ClientDiscoveryNegotiationTests {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [MockURLProtocol.self]
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: false)
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
             try await transport.connect()
 
             let errorBody = Data(
@@ -456,7 +531,7 @@ struct ClientDiscoveryNegotiationTests {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [MockURLProtocol.self]
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: false)
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
             try await transport.connect()
             await transport.didNegotiate(protocolVersion: "2026-07-28")
 
@@ -477,18 +552,29 @@ struct ClientDiscoveryNegotiationTests {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [MockURLProtocol.self]
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: false)
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
             let recorder = HeaderRecorder()
 
             await MockURLProtocol.requestHandlerStorage.setHandler { [endpoint] request in
                 let message = try JSONDecoder().decode(Value.self, from: bodyData(of: request)).objectValue ?? [:]
                 let method = message["method"]?.stringValue ?? ""
                 await recorder.record(method, headers: request.allHTTPHeaderFields ?? [:])
+                if message["id"] == nil {
+                    let response = HTTPURLResponse(
+                        url: endpoint, statusCode: 202, httpVersion: "HTTP/1.1", headerFields: [:])!
+                    return (response, Data())
+                }
                 let result: Value
                 switch method {
                 case "server/discover":
                     result = [
-                        "supportedVersions": ["2026-07-28"], "capabilities": ["tools": [:]],
+                        "supportedVersions": ["2026-07-28"],
+                        "capabilities": [
+                            "tools": [:],
+                            "resources": [:],
+                            "prompts": [:],
+                            "extensions": [ExtensionID.tasks: [:]],
+                        ],
                         "serverInfo": ["name": "mock", "version": "1"],
                     ]
                 case "tools/list":
@@ -512,6 +598,16 @@ struct ClientDiscoveryNegotiationTests {
                             ],
                         ]
                     ]
+                case "resources/read":
+                    result = ["contents": []]
+                case "prompts/get":
+                    result = ["messages": []]
+                case "tasks/get":
+                    result = [
+                        "taskId": "task-42",
+                        "status": "working",
+                        "createdAt": "2026-07-28T00:00:00Z",
+                    ]
                 default:
                     result = ["content": []]
                 }
@@ -522,42 +618,183 @@ struct ClientDiscoveryNegotiationTests {
                 return (response, try JSONEncoder().encode(body))
             }
 
-            let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+            let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
             try await client.connect(transport: transport)
             #expect(try await client.listTools().tools.map(\.name) == ["route"])
             _ = try await client.callTool(name: "route", arguments: ["region": "Zürich", "count": 3, "note": "n"])
+            _ = try await client.readResource(uri: "file:///docs/guide.md")
+            _ = try await client.getPrompt(name: "summarize")
+            _ = try await client.getTask(id: "task-42")
+            try await client.notify(CancelledNotification.message(.init(requestID: .number(99), reason: "done")))
             await client.disconnect()
 
             let discover = try #require(await recorder.headers["server/discover"])
             #expect(discover["Mcp-Method"] == "server/discover")
+            #expect(discover["Mcp-Name"] == nil)
+
             let list = try #require(await recorder.headers["tools/list"])
             #expect(list["Mcp-Method"] == "tools/list")
             #expect(list["Mcp-Name"] == nil)
+
             let call = try #require(await recorder.headers["tools/call"])
             #expect(call["Mcp-Method"] == "tools/call")
             #expect(call["Mcp-Name"] == "route")
             #expect(call["Mcp-Param-Region"] == "=?base64?WsO8cmljaA==?=")
             #expect(call["Mcp-Param-Count"] == "3")
             #expect(call.keys.filter { $0.hasPrefix("Mcp-Param-") }.count == 2)
+
+            let read = try #require(await recorder.headers["resources/read"])
+            #expect(read["Mcp-Method"] == "resources/read")
+            #expect(read["Mcp-Name"] == "file:///docs/guide.md")
+
+            let prompt = try #require(await recorder.headers["prompts/get"])
+            #expect(prompt["Mcp-Method"] == "prompts/get")
+            #expect(prompt["Mcp-Name"] == "summarize")
+
+            let task = try #require(await recorder.headers["tasks/get"])
+            #expect(task["Mcp-Method"] == "tasks/get")
+            #expect(task["Mcp-Name"] == "task-42")
+
+            let notification = try #require(await recorder.headers["notifications/cancelled"])
+            #expect(notification["Mcp-Method"] == "notifications/cancelled")
+            #expect(notification["Mcp-Name"] == nil)
         }
 
-        @Test("Handshake requests carry no SEP-2243 headers", .httpClientTransportSetup)
+        @Test("Handshake requests through Client carry no SEP-2243 headers", .httpClientTransportSetup)
         func testNoHeadersOnHandshake() async throws {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [MockURLProtocol.self]
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, streaming: false)
-            try await transport.connect()
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
+            let recorder = HeaderRecorder()
+
             await MockURLProtocol.requestHandlerStorage.setHandler { [endpoint] request in
-                #expect(request.value(forHTTPHeaderField: "Mcp-Method") == nil)
-                #expect(request.value(forHTTPHeaderField: "Mcp-Name") == nil)
+                let message = try JSONDecoder().decode(Value.self, from: bodyData(of: request)).objectValue ?? [:]
+                let method = message["method"]?.stringValue ?? ""
+                await recorder.record(method, headers: request.allHTTPHeaderFields ?? [:])
+                if message["id"] == nil {
+                    let response = HTTPURLResponse(
+                        url: endpoint, statusCode: 202, httpVersion: "HTTP/1.1", headerFields: [:])!
+                    return (response, Data())
+                }
+                let result: Value
+                var responseHeaders = ["Content-Type": "application/json"]
+                switch method {
+                case "initialize":
+                    responseHeaders[HTTPHeaderName.sessionID] = "handshake-session"
+                    result = [
+                        "protocolVersion": .string(Version.v2025_11_25),
+                        "capabilities": [
+                            "tools": [:],
+                            "resources": [:],
+                            "prompts": [:],
+                            "tasks": [:],
+                        ],
+                        "serverInfo": ["name": "mock", "version": "1"],
+                    ]
+                case "tools/list":
+                    result = [
+                        "tools": [
+                            [
+                                "name": "route", "inputSchema": [
+                                    "type": "object",
+                                    "properties": [
+                                        "region": ["type": "string", "x-mcp-header": "Region"],
+                                    ],
+                                ],
+                            ],
+                        ]
+                    ]
+                case "resources/read":
+                    result = ["contents": []]
+                case "prompts/get":
+                    result = ["messages": []]
+                case "tasks/get":
+                    result = [
+                        "taskId": "task-42",
+                        "status": "working",
+                        "createdAt": "2026-07-28T00:00:00Z",
+                    ]
+                default:
+                    result = ["content": []]
+                }
+                let body: Value = ["jsonrpc": "2.0", "id": message["id"] ?? .null, "result": result]
                 let response = HTTPURLResponse(
-                    url: endpoint, statusCode: 202, httpVersion: "HTTP/1.1", headerFields: [:])!
-                return (response, Data())
+                    url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: responseHeaders)!
+                return (response, try JSONEncoder().encode(body))
             }
+
+            let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .handshake))
+            try await client.connect(transport: transport)
+            _ = try await client.listTools()
+            _ = try await client.callTool(name: "route", arguments: ["region": "us"])
+            _ = try await client.readResource(uri: "file:///docs/guide.md")
+            _ = try await client.getPrompt(name: "summarize")
+            _ = try await client.getTask(id: "task-42")
+            try await client.notify(CancelledNotification.message(.init(requestID: .number(99), reason: "done")))
+            await client.disconnect()
+
+            for method in [
+                "initialize", "notifications/initialized", "tools/list", "tools/call",
+                "resources/read", "prompts/get", "tasks/get", "notifications/cancelled",
+            ] {
+                let headers = try #require(await recorder.headers[method], "Missing recorded headers for \(method)")
+                let lowercasedKeys = Set(headers.keys.map { $0.lowercased() })
+                #expect(!lowercasedKeys.contains("mcp-method"), "Unexpected Mcp-Method on handshake \(method)")
+                #expect(!lowercasedKeys.contains("mcp-name"), "Unexpected Mcp-Name on handshake \(method)")
+                #expect(
+                    lowercasedKeys.filter { $0.hasPrefix("mcp-param-") }.isEmpty,
+                    "Unexpected Mcp-Param-* on handshake \(method)")
+            }
+        }
+
+        @Test("Raw HTTPClientTransport sends options.headers as given without computing Mcp-Method or Mcp-Name", .httpClientTransportSetup)
+        func testRawTransportSendsOptionsHeadersAsGiven() async throws {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [MockURLProtocol.self]
+            let transport = HTTPClientTransport(
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
+            try await transport.connect()
+            await transport.didNegotiate(protocolVersion: Version.v2026_07_28)
+
+            let recorder = HeaderRecorder()
+            await MockURLProtocol.requestHandlerStorage.setHandler { [endpoint] request in
+                let message = try JSONDecoder().decode(Value.self, from: bodyData(of: request)).objectValue ?? [:]
+                let id = message["id"]?.intValue ?? 0
+                await recorder.record("req-\(id)", headers: request.allHTTPHeaderFields ?? [:])
+                let response = HTTPURLResponse(
+                    url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"])!
+                return (response, Data(#"{"jsonrpc":"2.0","id":\#(id),"result":{"content":[]}}"#.utf8))
+            }
+
+            let rawWithoutOptions = Data(
+                #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"route","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#
+                    .utf8)
+            try await transport.send(rawWithoutOptions)
+
+            let rawWithOptions = Data(
+                #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"route","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#
+                    .utf8)
             try await transport.send(
-                Data(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#.utf8))
+                rawWithOptions,
+                options: TransportSendOptions(headers: [
+                    HTTPHeaderName.mcpMethod: "tools/call",
+                    HTTPHeaderName.mcpName: "route",
+                    "Mcp-Param-Region": "us",
+                ]))
             await transport.disconnect()
+
+            let first = try #require(await recorder.headers["req-1"])
+            let firstLowerKeys = Set(first.keys.map { $0.lowercased() })
+            #expect(!firstLowerKeys.contains("mcp-method"))
+            #expect(!firstLowerKeys.contains("mcp-name"))
+            #expect(firstLowerKeys.filter { $0.hasPrefix("mcp-param-") }.isEmpty)
+
+            let second = try #require(await recorder.headers["req-2"])
+            #expect(second["Mcp-Method"] == "tools/call")
+            #expect(second["Mcp-Name"] == "route")
+            #expect(second["Mcp-Param-Region"] == "us")
         }
     }
 

@@ -11,7 +11,7 @@ and use Swift Testing.
 
 ## In-memory pairs
 
-`InMemoryTransport.createConnectedPair()` returns two paired transports, one
+`InMemoryTransport.makePair()` returns two paired transports, one
 for the client and one for the server. Messages go directly from one actor to
 the other, in order. A helper that starts a server and connects a client:
 
@@ -23,10 +23,10 @@ func connectInMemory(
     mode: Client.ProtocolMode = .handshake,
     capabilities: Client.Capabilities = .init()
 ) async throws -> Client {
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
     let client = Client(
-        name: "test-client", version: "1.0.0", capabilities: capabilities,
+        info: .init(name: "test-client", version: "1.0.0"), capabilities: capabilities,
         configuration: .init(protocolMode: mode))
     try await client.connect(transport: clientTransport)
     return client
@@ -42,8 +42,8 @@ func calculatorAdds() async throws {
     let client = try await connectInMemory(to: server)
 
     let result = try await client.callTool(name: "add", arguments: ["a": 2, "b": 3])
-    #expect(result.isError == nil)
-    #expect(result.content == [.text(text: "5")])
+    #expect(!result.isError)
+    #expect(result.content == [.text("5")])
 
     await client.disconnect()
     await server.stop()
@@ -55,15 +55,15 @@ func calculatorAdds() async throws {
 - `client.disconnect()` ends the server's message loop: the server's transport
   finishes with `MCPError.connectionClosed`. `server.stop()` also closes open
   `subscriptions/listen` streams.
-- Pass a `Logger` to `createConnectedPair(logger:)` to see the messages'
+- Pass a `Logger` to `makePair(logger:)` to see the messages'
   sizes in the test output; see [troubleshooting.md](troubleshooting.md#transport-loggers).
 - Each test should build its own server: a `Server` accepts `initialize` only
   once.
 
 ## Testing handlers directly
 
-A handler is a closure from parameters to a result. Written as a function, it
-can be registered and also called directly:
+A handler is a closure from parameters and a `Server.HandlerContext` to a result.
+Written as a function, it can be registered and also called directly:
 
 ```swift
 /// A tool handler written as a function, so that tests can call it directly.
@@ -73,17 +73,17 @@ can be registered and also called directly:
     }
     guard let a = params.arguments?["a"]?.intValue, let b = params.arguments?["b"]?.intValue else {
         return CallTool.Result(
-            content: [.text(text: "a and b must be integers")],
+            content: [.text("a and b must be integers")],
             isError: true)
     }
     return CallTool.Result(
-        content: [.text(text: "\(a + b)")],
+        content: [.text("\(a + b)")],
         structuredContent: ["sum": .int(a + b)])
 }
 
 func makeCalculatorServer() async -> Server {
-    let server = Server(name: "calculator", version: "1.0.0", capabilities: .init(tools: .init()))
-    await server.withMethodHandler(CallTool.self, handler: addNumbers)
+    let server = Server(info: .init(name: "calculator", version: "1.0.0"), capabilities: .init(tools: .init()))
+    await server.setHandler(for: CallTool.self) { params, _ in try await addNumbers(params) }
     return server
 }
 ```
@@ -95,7 +95,7 @@ func addHandler() async throws {
     #expect(result.structuredContent == ["sum": 5])
 
     let invalid = try await addNumbers(.init(name: "add", arguments: ["a": "two"]))
-    #expect(invalid.isError == true)
+    #expect(invalid.isError)
 
     await #expect(throws: MCPError.self) {
         try await addNumbers(.init(name: "subtract"))
@@ -103,15 +103,14 @@ func addHandler() async throws {
 }
 ```
 
-`Server.currentHandlerContext` is `nil` in a direct call. A handler that reads
-it gets one from `Server.HandlerContext(id:httpContext:...)` and
-`$currentHandlerContext.withValue`:
+A handler that reads its context takes a `Server.HandlerContext` built with
+`Server.HandlerContext(requestID:method:...)`:
 
 ```swift
 /// A handler that reads the request's context.
-@Sendable func whoAmI(_ params: CallTool.Parameters) async throws -> CallTool.Result {
-    let client = Server.currentHandlerContext?.clientInfo?.name ?? "unknown"
-    return CallTool.Result(content: [.text(text: client)])
+@Sendable func whoAmI(_ params: CallTool.Parameters, context: Server.HandlerContext) async throws -> CallTool.Result {
+    let client = context.clientInfo?.name ?? "unknown"
+    return CallTool.Result(content: [.text(client)])
 }
 ```
 
@@ -119,12 +118,10 @@ it gets one from `Server.HandlerContext(id:httpContext:...)` and
 @Test("A handler that reads its context")
 func contextHandler() async throws {
     let context = Server.HandlerContext(
-        id: 1, httpContext: nil, protocolVersion: Version.v2026_07_28,
+        requestID: 1, method: CallTool.name, protocolVersion: Version.v2026_07_28,
         clientInfo: .init(name: "tester", version: "1"), isStateless: true)
-    let result = try await Server.$currentHandlerContext.withValue(context) {
-        try await whoAmI(.init(name: "whoami"))
-    }
-    #expect(result.content == [.text(text: "tester")])
+    let result = try await whoAmI(.init(name: "whoami"), context: context)
+    #expect(result.content == [.text("tester")])
 }
 ```
 
@@ -144,10 +141,10 @@ protocol mode to cover both: `.handshake` connects with `initialize`, and
 func calculatorEras(mode: Client.ProtocolMode) async throws {
     let server = await makeCalculatorServer()
     let client = try await connectInMemory(to: server, mode: mode)
-    #expect(await client.isStateless == (mode == .automatic))
+    #expect(await client.connectionInfo?.isStateless == (mode == .automatic))
 
     let content = try await client.callTool(name: "add", arguments: ["a": 1, "b": 1]).content
-    #expect(content == [.text(text: "2")])
+    #expect(content == [.text("2")])
 
     await client.disconnect()
     await server.stop()
@@ -185,13 +182,19 @@ func statelessPOST(id: Int, method: String, params: [String: Value] = [:]) throw
     ]
     let body: Value = ["jsonrpc": "2.0", "id": .int(id), "method": .string(method), "params": .object(params)]
     var headers = [
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-        "MCP-Protocol-Version": Version.v2026_07_28,
-        MCPRequestHeaders.method: method,
+        HTTPHeaderName.contentType: "application/json",
+        HTTPHeaderName.accept: "application/json, text/event-stream",
+        HTTPHeaderName.protocolVersion: Version.v2026_07_28,
+        HTTPHeaderName.mcpMethod: method,
     ]
-    if let name = MCPRequestHeaders.nameValue(method: method, params: .object(params)) {
-        headers[MCPRequestHeaders.name] = MCPRequestHeaders.encode(name)
+    let name: String? = switch method {
+    case CallTool.name, GetPrompt.name: params["name"]?.stringValue
+    case ReadResource.name: params["uri"]?.stringValue
+    case GetTask.name, UpdateTask.name, CancelTask.name: params["taskId"]?.stringValue
+    default: nil
+    }
+    if let name {
+        headers[HTTPHeaderName.mcpName] = name
     }
     return HTTPRequest(method: "POST", headers: headers, body: try JSONEncoder().encode(body), path: "/mcp")
 }
@@ -222,7 +225,7 @@ func calculatorOverHTTP() async throws {
 - `StatelessHTTPServerTransport.handleRequest(_:)` returns when the server
   answers, so the server must be started first.
 - When a handler sends notifications for its request and the request accepts
-  `text/event-stream`, the response is `.stream`: iterate the stream to read
+  `text/event-stream`, the response's `body` is `.stream`: iterate the stream to read
   the SSE events, ending with the response.
 - The default validation pipeline checks `Host` and `Origin` only when they
   are present, so a test needs neither.

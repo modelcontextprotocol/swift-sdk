@@ -74,17 +74,17 @@ sends the frontmatter it parsed byte for byte.
 
 ### Wire types (`Base/SkillTypes.swift`)
 
-`Skill` (`uri`, `frontmatter: [String: Value]`, `resources`, `_meta`), `SkillResource` (`uri`,
-`digest`, `size`), `SkillsSettings` (`directoryRead`), `ListSkills`, `GetSkill` (both
+`Skill` (`uri`, `frontmatter: [String: Value]`, `resources`, `meta`), `SkillResource` (`uri`,
+`digest`, `size`), `SkillsExtensionSettings` (`directoryRead`), `ListSkills`, `GetSkill` (both
 `CacheableResult`) and `ReadResourceDirectory`. `Skill.Resources` is `.manifest`, `.dynamic`, or
-`.unrecognized(Value)`: an entry with a bad `resources` decodes, so one bad entry does not fail a
+`.unknown(Value)`: an entry with a bad `resources` decodes, so one bad entry does not fail a
 listing, and the loader refuses it. The enum is frozen; the SEP defines no other form.
 
 ### Serving (`Server/Skills.swift`)
 
-`SkillCatalog` is the protocol the server consults: `listSkills(cursor:)`, `skill(uri:)`,
-`readResource(uri:)`, with defaults for `readDirectory(uri:cursor:)` (none),
-`supportsDirectoryRead` (false) and `listResources(cursor:)` (one `SKILL.md` resource per listed
+`SkillCatalog` is the protocol the server consults: `listSkills(cursor:context:)`, `skill(uri:context:)`,
+`readResource(uri:context:)`, with defaults for `readDirectory(uri:cursor:context:)` (none),
+`supportsDirectoryRead` (false) and `listResources(cursor:context:)` (one `SKILL.md` resource per listed
 skill). Results are wire types, so a catalog sets its own `_meta` and cache hints.
 
 `SkillPackage` is one skill, checked when it is created: `SKILL.md` at the root, UTF-8, with a
@@ -96,12 +96,12 @@ and links that resolve outside the directory are skipped; a file that is also th
 another (`a` and `a/b`) is refused. `InMemorySkillCatalog` (an actor) serves packages, pages
 listings and directories, and derives directory resources from the file paths: each skill's
 root and subdirectories, and the prefixes (`skill://acme`). Of packages with the same skill URI
-the last is kept, by `init` and `setSkills(_:)` alike, so the entry, the bytes and the
+the last is kept, by `init` and `replaceSkills(with:)` alike, so the entry, the bytes and the
 directories come from one package. Its cursors are offsets; one past the end is -32602. Text that is
 UTF-8 with a textual MIME type is sent as `text`, anything else as `blob`; the digest covers the
 bytes either way. MIME types come from an extension table (no UTType on Linux).
 
-`Server.withSkills(_:listInResources:)`:
+`Server.serveSkills(from:listsInResources:)`:
 
 - Declares `extensions["io.modelcontextprotocol/skills"]` (`{"directoryRead": true}` or `{}`)
   and `resources`, which the SEP requires alongside.
@@ -111,8 +111,8 @@ bytes either way. MIME types come from an extension table (no UTType on Linux).
 - Answers `resources/read` of a skill file from the catalog before the application's handler,
   whatever the registration order. The check is in the dispatch, not a wrapper around the
   application's handler, which never sees a skill file: access control for skills belongs in
-  the catalog (it runs with `Server.currentHandlerContext`) or in the start hooks.
-- `resources/list`, with `listInResources`: the first page is the application's first page
+  the catalog (each method receives the request's `Server.HandlerContext`) or in `Server.init`'s `admissionCheck`.
+- `resources/list`, with `listsInResources`: the first page is the application's first page
   followed by the catalog's first page of `SKILL.md` resources (name, description,
   `text/markdown`, size); later pages continue the application's listing, then the catalog's.
   Many clients read one page, so neither listing may push the other off it. The server owns
@@ -127,7 +127,7 @@ clients declare none, and the SEP defines none.
 
 ### Loading (`Client/ClientSkills.swift`)
 
-`listSkills(cursor:)`, `listAllSkills()` (stops on a repeated cursor), `getSkill(uri:)` and
+`listSkills(cursor:)`, `getSkill(uri:)` and
 `readResourceDirectory(uri:cursor:)` throw -32601 locally when the server did not declare the
 extension or `directoryRead`; clients MUST NOT read directories otherwise.
 
@@ -138,9 +138,9 @@ is unrecognized; checks the limits from the entry alone, the count first and the
 the server chose, without overflow; then reads the `SKILL.md`, and only it, and verifies size, then
 digest, then frontmatter (parsed only after the bytes are verified, so the parser sees no more
 than the entry admitted). `LoadedSkill` (an actor, for the dynamic budget) holds the entry and
-the content; `read(_:)` resolves a relative path against the skill's root (`.` and `..` within
+the content; `read(path:)` resolves a relative path against the skill's root (`.` and `..` within
 it), refuses a path that leaves it or a file the entry does not list without reading it, and
-verifies what it reads. `directory(_:)` answers from the manifest, which is authoritative for
+verifies what it reads. `contents(ofDirectory:)` answers from the manifest, which is authoritative for
 what the host may read. A dynamic entry needs `allowsDynamic`; its reads are not verified,
 count against 16 MiB, and are refused, without a request, for a URI outside the root. `acceptsYAML11Frontmatter` also accepts a frontmatter that matches when
 read as YAML 1.1 (a server that used PyYAML). `Skill.manifestFingerprint`, a SHA-256 over the
@@ -178,5 +178,5 @@ plain `resources/read` of a `SKILL.md` as a load.
   digest. A protocol for it can come later without changing the loader's API.
 - The SEP leaves cache hints on `skills/get` open; the SDK sends them, as the harness requires.
 - `SkillPackage` reads a directory once; serving a changed directory means building new packages,
-  `setSkills(_:)` and a `ResourceListChangedNotification`.
+  `replaceSkills(with:)` and a `ResourceListChangedNotification`.
 - No interop: no other SDK implements the extension.

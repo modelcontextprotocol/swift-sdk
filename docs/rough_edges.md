@@ -10,27 +10,26 @@ will change in a later major version.
 
 - Behind a `StatelessHTTPServerTransport`, handshake clients are served
   without a session: every `initialize` is answered, but the server keeps no
-  client info or capabilities, so `Server.currentHandlerContext` has none for
+  client info or capabilities, so the handler's `Server.HandlerContext` has none for
   their requests, and there is no GET stream for messages outside a request.
 
   **Workaround**: route `initialize` clients to a
   `StatefulHTTPServerTransport`, with one `Server` per session.
 
-- `Configuration.strict` defaults to `false`: in the handshake era a server
+- `Configuration.isStrict` defaults to `false`: in the handshake era a server
   serves requests sent before `initialize`.
 
-- In the handshake era, `requestSampling` and `requestElicitation` send the
-  request also when the server handles no client request, for example from a
+- In the handshake era, `Server.requestSampling` and `Server.requestElicitation` send the
+  request without attaching it to a client request, for example from a
   background task. SEP-2260 forbids this, but 2025-11-25 and earlier allow it.
   The SDK logs one warning for each method. At 2026-07-28 these calls, and
-  `listRoots`, throw -32600. Outside a handler the server goes by the
-  connection: it throws once the connection has served a stateless request,
-  or when the server serves no handshake revision. Behind a
-  `StatelessHTTPServerTransport` they also throw outside a handler, as there is
-  no stream to send the request on.
+  `listRoots`, throw -32600: on `Server` (outside a handler) the connection decides,
+  throwing once it has served a stateless request or when the server serves no
+  handshake revision. Behind a `StatelessHTTPServerTransport` `Server`-level calls
+  also throw, as there is no stream to send the request on.
 
-  **Workaround**: call them from the handler of the request that needs the
-  answer, or return input requests from that handler.
+  **Workaround**: call `context.requestSampling` or `context.requestElicitation` from
+  the handler of the request that needs the answer, or return input requests from that handler.
 
 ## Content and results
 
@@ -43,6 +42,9 @@ will change in a later major version.
 - `MCPError.connectionClosed` (-32000) and `transportError` (-32001) are local
   errors that use codes from the implementation-defined range. Decoded from
   the wire, -32000 and -32001 are `serverError(code:message:data:)`.
+  `MCPError.notConnected`, `alreadyConnected`, and `requestFinished` are also
+  local-only lifecycle errors with code -32603 (`Code.internalError`); -32603
+  from the wire decodes as `internalError(_:)`.
 
 - `serverError(code:message:data:)` is the case for every code without its
   own case, including errors from clients. A received -32021 also uses it when
@@ -65,11 +67,11 @@ Each notice is logged once for each process.
 | Feature | Deprecated by | Earliest removal | What the SDK does | Migration |
 | --- | --- | --- | --- | --- |
 | Roots | SEP-2577 | First revision on or after 2027-07-28 | `Server.listRoots()`, `Client.withRootsHandler(_:)` and `notifyRootsChanged()` are deprecated. `Root`, `ListRoots`, `InputRequest.listRoots` and `Client.Capabilities.roots` carry a note. | Pass directories or files in tool arguments, resource URIs or server configuration. |
-| Sampling | SEP-2577 | First revision on or after 2027-07-28 | `Server.requestSampling(...)` and `Client.withSamplingHandler(_:)` are deprecated. `Sampling`, `CreateSamplingMessage`, `InputRequest.sampling` and `Client.Capabilities.sampling` carry a note. | Call the API of an LLM provider from the server. |
-| Logging | SEP-2577 | First revision on or after 2027-07-28 | `Server.log(level:logger:data:)` and `Client.setLoggingLevel(_:)` are deprecated. `LogLevel`, `SetLoggingLevel`, `LogMessageNotification`, `Server.Capabilities.logging` and the `logLevel` accessors carry a note. | Log to stderr (stdio), or use OpenTelemetry. |
+| Sampling | SEP-2577 | First revision on or after 2027-07-28 | `Server.requestSampling(...)`, `Server.HandlerContext.requestSampling(...)` and `Client.withSamplingHandler(_:)` are deprecated. `Sampling`, `CreateSamplingMessage`, `InputRequest.sampling` and `Client.Capabilities.sampling` carry a note. | Call the API of an LLM provider from the server. |
+| Logging | SEP-2577 | First revision on or after 2027-07-28 | `Server.log(level:logger:data:)`, `Server.HandlerContext.log(level:logger:data:)` and `Client.setLoggingLevel(_:)` are deprecated. `LogLevel`, `SetLoggingLevel`, `LogMessageNotification`, `Server.Capabilities.logging` and the `logLevel` accessors carry a note. | Log to stderr (stdio), or use OpenTelemetry. |
 | `includeContext` `thisServer` and `allServers` | SEP-2596 | With sampling | The two cases of `Sampling.ContextInclusion` are deprecated. They still decode and encode. | Omit `includeContext`, or use `.none`. |
 | HTTP+SSE transport (2024-11-05) | SEP-2596 | Three months after SEP-2596 became Final | Not implemented. | Streamable HTTP: `HTTPClientTransport` and the HTTP server transports. |
-| Dynamic client registration | PR #2858 | First revision on or after 2027-07-28 | Used when the client ID is empty, and when it is a client ID metadata document URL that the authorization server does not support. A plain client ID is a pre-registered client. | An https `clientID` URL with a client ID metadata document. |
+| Dynamic client registration | PR #2858 | First revision on or after 2027-07-28 | Used with `.dynamicRegistration`, and when a `.clientIDMetadataDocument(_:)` URL is not supported by the authorization server. `.publicClient(clientID:)` is a pre-registered public client. | `.clientIDMetadataDocument(_:)` with an https URL to a client ID metadata document. |
 
 Types and capabilities carry a documentation note instead of `@available`: the SDK uses them
 itself on every revision, so a native marker would warn in the SDK's own code.
@@ -80,7 +82,7 @@ itself on every revision, so a native marker would warn in the SDK's own code.
 |---|---|
 | Tasks hosted by the client (2025-11-25 task-augmented sampling and elicitation) | Not implemented; 2026-07-28 removes them. |
 | A verified cache for skill files | Not implemented; see [design/skills.md](../design/skills.md#open-questions). |
-| DPoP: algorithms other than ES256 | Not implemented. Proofs are ES256 with a P-256 `DPoPSigningKey`. |
+| DPoP: algorithms other than ES256 | Not implemented. Proofs are ES256 with a P-256 `OAuthSigningKey`. |
 | An OpenID Connect sign-in helper for enterprise-managed authorization | Not planned. `enterpriseManaged` takes the user's ID token from the application. |
 
 The capability structs carry `extensions`, so an application can declare and

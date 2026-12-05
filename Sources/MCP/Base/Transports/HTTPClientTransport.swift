@@ -1,5 +1,6 @@
 import Foundation
 import Logging
+import Synchronization
 
 #if canImport(FoundationNetworking)
     import FoundationNetworking
@@ -21,8 +22,8 @@ import Logging
 /// - Automatic reconnection for dropped SSE streams with resumability support
 ///
 /// The transport supports two modes:
-/// - Regular HTTP (`streaming=false`): Simple request/response pattern
-/// - Streaming HTTP with SSE (`streaming=true`): Enables server-to-client push messages
+/// - Regular HTTP (`opensStandaloneStream: false`): Simple request/response pattern
+/// - Streaming HTTP with SSE (`opensStandaloneStream: true`): Enables server-to-client push messages
 ///
 /// ``disconnect()`` ends the connection at once. A transport dropped without
 /// it is still released, and then stops its GET stream and invalidates its
@@ -54,7 +55,7 @@ import Logging
 /// `GET` without a body. When the authorizer throws for a redirect, the
 /// request fails with its error. With an authorizer, a 401 or 403 reached
 /// through another origin isn't passed to it: the request fails with
-/// ``OAuthAuthorizationError/protectedResourceMismatch(expected:actual:)``,
+/// ``OAuthAuthorizationError/protectedResourceMismatch``,
 /// which names the URL the server redirected to. Configure that URL as the
 /// endpoint.
 ///
@@ -99,9 +100,9 @@ public actor HTTPClientTransport: Transport {
     public private(set) var sessionID: String?
 
     /// The negotiated protocol version to send in MCP-Protocol-Version header
-    public var protocolVersion: String?
+    public private(set) var protocolVersion: String?
 
-    private let streaming: Bool
+    private let opensStandaloneStream: Bool
     private var streamingTask: Task<Void, Never>?
     /// Streams response bodies on swift-corelibs-foundation.
     let streamingSession: StreamingSession
@@ -109,8 +110,12 @@ public actor HTTPClientTransport: Transport {
     /// Logger instance for transport-related events
     public nonisolated let logger: Logger
 
-    /// Maximum time to wait for a session ID before proceeding with SSE connection
-    public let sseInitializationTimeout: TimeInterval
+    /// Maximum time to wait for a session ID before opening the standalone SSE stream.
+    public let sessionIDWaitTimeout: Duration
+
+    /// Replaced by ``sessionIDWaitTimeout``.
+    @available(*, unavailable, message: "Use sessionIDWaitTimeout, a Duration")
+    public var sseInitializationTimeout: TimeInterval { fatalError() }
 
     /// Changes each request before it is sent.
     private let requestModifier: @Sendable (inout URLRequest) async throws -> Void
@@ -210,7 +215,7 @@ public actor HTTPClientTransport: Transport {
         return configuration
     }
 
-    /// Creates a new HTTP transport client with the specified endpoint
+    /// Creates a new HTTP transport client with the specified endpoint.
     ///
     /// - Parameters:
     ///   - endpoint: The server URL to connect to
@@ -223,15 +228,15 @@ public actor HTTPClientTransport: Transport {
     ///     requests that doesn't set that header itself, so a redirect treats them
     ///     as the request's own; `configuration` is not changed. The requests of
     ///     the authorizer, such as token requests, don't get them.
-    ///   - streaming: Whether to enable SSE streaming mode (default: true)
-    ///   - sseInitializationTimeout: Maximum time to wait for session ID before proceeding with SSE (default: 10 seconds)
+    ///   - opensStandaloneStream: Whether to open a standalone SSE GET stream for server-initiated messages (default: true)
+    ///   - sessionIDWaitTimeout: Maximum time to wait for a session ID before opening the standalone SSE stream (default: 10 seconds)
     ///   - protocolVersion: The MCP protocol version to use (default: "2025-11-25")
     ///   - authorizer: Optional ``HTTPClientAuthorizer`` for automatic token acquisition and retries.
     ///     With one, the transport requires `endpoint` to be `https`, or `http` on a
     ///     loopback host, without a fragment, and fails each request to another one with
     ///     ``MCPError/transportError(_:)`` wrapping
-    ///     ``OAuthAuthorizationError/insecureOAuthEndpoint(context:url:)`` (or
-    ///     ``OAuthAuthorizationError/invalidResourceURI(_:)`` for a fragment) before it
+    ///     ``OAuthAuthorizationError/insecureEndpoint`` (or
+    ///     ``OAuthAuthorizationError/invalidResourceURI`` for a fragment) before it
     ///     calls the authorizer. It checks the URL of each request again after the
     ///     `requestModifier`, before it asks the authorizer for headers. It asks again
     ///     for each redirect to the same origin, during the request: unlike the first
@@ -251,8 +256,8 @@ public actor HTTPClientTransport: Transport {
     public init(
         endpoint: URL,
         configuration: URLSessionConfiguration = HTTPClientTransport.defaultConfiguration,
-        streaming: Bool = true,
-        sseInitializationTimeout: TimeInterval = 10,
+        opensStandaloneStream: Bool = true,
+        sessionIDWaitTimeout: Duration = .seconds(10),
         protocolVersion: String = Version.latestHandshake,
         authorizer: (any HTTPClientAuthorizer)? = nil,
         requestModifier: @escaping @Sendable (inout URLRequest) async throws -> Void = { _ in },
@@ -268,13 +273,31 @@ public actor HTTPClientTransport: Transport {
             endpoint: endpoint,
             session: URLSession(configuration: configuration),
             configurationCredentials: credentials,
-            streaming: streaming,
-            sseInitializationTimeout: sseInitializationTimeout,
+            opensStandaloneStream: opensStandaloneStream,
+            sessionIDWaitTimeout: sessionIDWaitTimeout,
             protocolVersion: protocolVersion,
             authorizer: authorizer,
             requestModifier: requestModifier,
             logger: logger
         )
+    }
+
+    /// Replaced by ``init(endpoint:configuration:opensStandaloneStream:sessionIDWaitTimeout:protocolVersion:authorizer:requestModifier:logger:)``.
+    @available(
+        *, unavailable,
+        message: "Use init(endpoint:configuration:opensStandaloneStream:sessionIDWaitTimeout:protocolVersion:authorizer:requestModifier:logger:); sessionIDWaitTimeout is a Duration, and requestModifier changes an inout URLRequest"
+    )
+    public init(
+        endpoint: URL,
+        configuration: URLSessionConfiguration = HTTPClientTransport.defaultConfiguration,
+        streaming: Bool = true,
+        sseInitializationTimeout: TimeInterval = 10,
+        protocolVersion: String = Version.latestHandshake,
+        authorizer: (any HTTPClientAuthorizer)? = nil,
+        requestModifier: (@Sendable (URLRequest) -> URLRequest)? = nil,
+        logger: Logger? = nil
+    ) {
+        fatalError()
     }
 
     /// A transport on `session`. Its configuration's `httpAdditionalHeaders`
@@ -285,8 +308,8 @@ public actor HTTPClientTransport: Transport {
         endpoint: URL,
         session: URLSession,
         configurationCredentials: [String: String] = [:],
-        streaming: Bool = false,
-        sseInitializationTimeout: TimeInterval = 10,
+        opensStandaloneStream: Bool = false,
+        sessionIDWaitTimeout: Duration = .seconds(10),
         protocolVersion: String = Version.latestHandshake,
         authorizer: (any HTTPClientAuthorizer)? = nil,
         requestModifier: @escaping @Sendable (inout URLRequest) async throws -> Void = { _ in },
@@ -304,8 +327,8 @@ public actor HTTPClientTransport: Transport {
         self.streamingSession = StreamingSession(
             configuration: session.configuration,
             redirects: HTTPClientRedirects(authorize: Self.redirectAuthorization(authorizer), logger: logger))
-        self.streaming = streaming
-        self.sseInitializationTimeout = sseInitializationTimeout
+        self.opensStandaloneStream = opensStandaloneStream
+        self.sessionIDWaitTimeout = sessionIDWaitTimeout
         self.protocolVersion = protocolVersion
         self.requestModifier = requestModifier
         self.authorizer = authorizer
@@ -322,29 +345,32 @@ public actor HTTPClientTransport: Transport {
     /// session ID, the timeout, ``disconnect()``, `useStatelessProtocol(_:)`,
     /// the cancellation of the waiting task, or the release of the transport.
     /// The transport owns it; the waiting task holds it, not the transport.
-    private final class SessionIDSignal: @unchecked Sendable {
+    private final class SessionIDSignal: Sendable {
         enum Outcome { case signalled, timedOut }
 
-        private let lock = NSLock()
-        private var ended = false
-        private var timedOut = false
-        private var waiter: CheckedContinuation<Void, Never>?
+        private struct State {
+            var ended = false
+            var timedOut = false
+            var waiter: CheckedContinuation<Void, Never>?
+        }
+
+        private let state = Mutex(State())
 
         /// Ends the wait, or a later one at once.
         func signal() { end(timedOut: false) }
 
         /// Waits for ``signal()`` for at most `timeout`.
-        func wait(timeout: TimeInterval) async -> Outcome {
+        func wait(timeout: Duration) async -> Outcome {
             let timer = Task { [self] in
-                try await Task.sleep(for: .seconds(timeout))
+                try await Task.sleep(for: timeout)
                 end(timedOut: true)
             }
             defer { timer.cancel() }
             await withTaskCancellationHandler {
                 await withCheckedContinuation { continuation in
-                    let waiting = lock.withLock { () -> Bool in
-                        guard !ended else { return false }
-                        waiter = continuation
+                    let waiting = state.withLock { state -> Bool in
+                        guard !state.ended else { return false }
+                        state.waiter = continuation
                         return true
                     }
                     if !waiting { continuation.resume() }
@@ -352,16 +378,16 @@ public actor HTTPClientTransport: Transport {
             } onCancel: {
                 signal()
             }
-            return lock.withLock { timedOut ? .timedOut : .signalled }
+            return state.withLock { $0.timedOut ? .timedOut : .signalled }
         }
 
         private func end(timedOut: Bool) {
-            let waiter = lock.withLock { () -> CheckedContinuation<Void, Never>? in
-                guard !ended else { return nil }
-                ended = true
-                self.timedOut = timedOut
-                defer { self.waiter = nil }
-                return self.waiter
+            let waiter = state.withLock { state -> CheckedContinuation<Void, Never>? in
+                guard !state.ended else { return nil }
+                state.ended = true
+                state.timedOut = timedOut
+                defer { state.waiter = nil }
+                return state.waiter
             }
             waiter?.resume()
         }
@@ -370,8 +396,12 @@ public actor HTTPClientTransport: Transport {
     /// A weak reference to the transport: the GET stream task holds the
     /// transport only while it uses it, so a transport dropped without
     /// ``disconnect()`` is released.
+    ///
+    /// `@unchecked Sendable`: a `weak` stored property must be `var` before
+    /// Swift 6.2 (`weak let`, SE-0481), and this package supports Swift 6.1.
+    /// `transport` is set once in `init`, and reading a weak reference is
+    /// thread-safe.
     private final class WeakReference: @unchecked Sendable {
-        // Set once, in init; reading a weak reference is thread-safe.
         weak var transport: HTTPClientTransport?
         init(_ transport: HTTPClientTransport) { self.transport = transport }
     }
@@ -384,22 +414,22 @@ public actor HTTPClientTransport: Transport {
 
     /// Establishes connection with the transport.
     ///
-    /// With `streaming`, this starts the standalone GET stream; it opens
+    /// With `opensStandaloneStream`, this starts the standalone GET stream; it opens
     /// once the server has assigned a session ID, or after
-    /// ``sseInitializationTimeout``. Call ``disconnect()`` to end the
+    /// ``sessionIDWaitTimeout``. Call ``disconnect()`` to end the
     /// connection. A transport dropped without it is still released, and its
     /// GET stream stops then.
     ///
-    /// - Throws: `MCPError.internalError` when the transport is already
-    ///   connected, or after ``disconnect()``: the transport serves one
-    ///   connection; use a new one to reconnect.
+    /// - Throws: ``MCPError/alreadyConnected`` when the transport is already
+    ///   connected, or ``MCPError/connectionClosed`` after ``disconnect()``:
+    ///   the transport serves one connection; use a new one to reconnect.
     public func connect() async throws {
         guard !isConnected else {
-            throw MCPError.internalError("Transport already connected")
+            throw MCPError.alreadyConnected
         }
         // disconnect() finished the stream receive() returns.
         guard !streamingSession.lifetime.isInvalidated else {
-            throw MCPError.internalError("Transport disconnected; create a new transport to reconnect")
+            throw MCPError.connectionClosed
         }
         isConnected = true
 
@@ -414,13 +444,13 @@ public actor HTTPClientTransport: Transport {
         !isStateless && (protocolVersion.map { Version.profile(for: $0).usesSessions } ?? true)
     }
 
-    /// Starts the standalone GET stream task when `streaming` is enabled and the
+    /// Starts the standalone GET stream task when `opensStandaloneStream` is enabled and the
     /// current protocol revision uses sessions.
     private func startStreamingIfNeeded() {
-        guard streaming, isConnected, usesSessions, streamingTask == nil else { return }
+        guard opensStandaloneStream, isConnected, usesSessions, streamingTask == nil else { return }
         let reference = WeakReference(self)
         let signal = sessionIDSignal
-        let timeout = sseInitializationTimeout
+        let timeout = sessionIDWaitTimeout
         let logger = logger
         streamingTask = Task {
             await HTTPClientTransport.listenForServerEvents(
@@ -527,7 +557,7 @@ public actor HTTPClientTransport: Transport {
     ///   - data: The encoded message.
     ///   - options: The headers to send with the message.
     /// - Throws: ``MCPError/connectionClosed`` after ``disconnect()``;
-    ///   `MCPError.internalError` before ``connect()``; `CancellationError`
+    ///   ``MCPError/notConnected`` before ``connect()``; `CancellationError`
     ///   for a request abandoned before its POST started; otherwise the error
     ///   of the POST, such as ``MCPError/transportError(_:)`` with an
     ///   ``HTTPStatusError``.
@@ -668,11 +698,10 @@ public actor HTTPClientTransport: Transport {
     }
 
     /// The error of a send while the transport is not connected:
-    /// ``MCPError/connectionClosed`` after ``disconnect()``, `internalError`
+    /// ``MCPError/connectionClosed`` after ``disconnect()``, ``MCPError/notConnected``
     /// before ``connect()``.
     private var notConnectedError: MCPError {
-        streamingSession.lifetime.isInvalidated
-            ? .connectionClosed : .internalError("Transport not connected")
+        streamingSession.lifetime.isInvalidated ? .connectionClosed : .notConnected
     }
 
     private func post(_ message: OutgoingMessage, headers: [String: String]) async throws {
@@ -696,9 +725,6 @@ public actor HTTPClientTransport: Transport {
         let operationKey = message.operationKey
         // A stateless request names its version in `_meta`; the header must match.
         let version = message.protocolVersion ?? protocolVersion
-        let standardHeaders =
-            version.map { Version.profile(for: $0).usesStandardHeaders } == true
-            ? Self.standardHeaders(for: message) : [:]
 
         while true {
             var request = URLRequest(url: endpoint)
@@ -709,15 +735,12 @@ public actor HTTPClientTransport: Transport {
             )
             request.addValue(ContentType.json, forHTTPHeaderField: HTTPHeaderName.contentType)
             request.httpBody = message.data
-            if message.method == SubscriptionsListen.name {
+            if message.method == OpenSubscriptionStream.name {
                 request.timeoutInterval = Self.listenIdleTimeout
             }
 
             if let version {
                 request.addValue(version, forHTTPHeaderField: HTTPHeaderName.protocolVersion)
-            }
-            for (name, value) in standardHeaders {
-                request.setValue(value, forHTTPHeaderField: name)
             }
             for (name, value) in headers {
                 request.setValue(value, forHTTPHeaderField: name)
@@ -808,7 +831,7 @@ public actor HTTPClientTransport: Transport {
                     attempts += 1
                 }
 
-                if attempts < authorizer.maxAuthorizationAttempts {
+                if attempts < authorizer.maximumAuthorizationAttempts {
                     continue
                 }
 
@@ -987,15 +1010,15 @@ public actor HTTPClientTransport: Transport {
         let leftOrigin = chain.leftOrigin
             ?? (DefaultOAuthMetadataDiscovery.haveSameOrigin(sentTo, answeredBy) ? nil : answeredBy)
         guard let leftOrigin else { return nil }
-        let target = OAuthURLValidator.redacted(leftOrigin)
+        let target = OAuthURLPolicy.redacted(leftOrigin)
         let detail =
             DefaultOAuthMetadataDiscovery.haveSameOrigin(leftOrigin, answeredBy)
             ? "The server redirected the request to \(target), on another origin, which gets no credentials; configure \(target) as the endpoint"
-            : "The server redirected the request to \(target), on another origin, and from there to \(OAuthURLValidator.redacted(answeredBy)), which it reached without credentials; configure the URL that answers without a redirect as the endpoint"
+            : "The server redirected the request to \(target), on another origin, and from there to \(OAuthURLPolicy.redacted(answeredBy)), which it reached without credentials; configure the URL that answers without a redirect as the endpoint"
         return .transportError(
             OAuthAuthorizationError(
                 code: .protectedResourceMismatch, detail: detail,
-                expected: [OAuthURLValidator.redacted(sentTo)], actual: [target]))
+                expected: [OAuthURLPolicy.redacted(sentTo)], actual: [target]))
     }
 
     /// An error of the authorizer or the `requestModifier`, as the transport
@@ -1012,7 +1035,7 @@ public actor HTTPClientTransport: Transport {
     ) -> HTTPClientRedirects.Authorize? {
         guard let authorizer else { return nil }
         return { @Sendable (url: URL, method: String) async throws -> [String: String] in
-            try OAuthURLValidator().validateHTTPSOrLoopback(url, context: "MCP endpoint")
+            try OAuthURLPolicy().validateHTTPSOrLoopback(url, context: "MCP endpoint")
             return try await authorizer.authorizationHeaders(for: url, method: method)
         }
     }
@@ -1025,11 +1048,11 @@ public actor HTTPClientTransport: Transport {
     /// nor a modifier can send a token in the clear.
     ///
     /// - Throws: ``MCPError/transportError(_:)`` with
-    ///   ``OAuthAuthorizationError/insecureOAuthEndpoint(context:url:)``, or with
-    ///   ``OAuthAuthorizationError/invalidResourceURI(_:)`` for a fragment.
+    ///   ``OAuthAuthorizationError/insecureEndpoint``, or with
+    ///   ``OAuthAuthorizationError/invalidResourceURI`` for a fragment.
     private static func requireAuthorizableEndpoint(_ endpoint: URL) throws {
         do {
-            try OAuthURLValidator().validateHTTPSOrLoopback(endpoint, context: "MCP endpoint")
+            try OAuthURLPolicy().validateHTTPSOrLoopback(endpoint, context: "MCP endpoint")
         } catch {
             throw authorizerError(error)
         }
@@ -1049,16 +1072,6 @@ public actor HTTPClientTransport: Transport {
         for (key, value) in response.allHeaderFields {
             guard let key = key as? String, let value = value as? String else { continue }
             headers[key] = value
-        }
-        return headers
-    }
-
-    /// `Mcp-Method` and, where the method has one, `Mcp-Name` (SEP-2243).
-    private static func standardHeaders(for message: OutgoingMessage) -> [String: String] {
-        guard let method = message.method else { return [:] }
-        var headers = [MCPRequestHeaders.method: method]
-        if let name = message.nameValue {
-            headers[MCPRequestHeaders.name] = MCPRequestHeaders.encode(name)
         }
         return headers
     }
@@ -1116,6 +1129,8 @@ public actor HTTPClientTransport: Transport {
     ///
     /// Every call returns the same stream; iterate it from one task only. It
     /// finishes at ``disconnect()``.
+    ///
+    /// - Returns: A stream yielding incoming JSON-RPC message payloads from the server.
     public func receive() -> AsyncThrowingStream<Data, Swift.Error> {
         return messageStream
     }
@@ -1136,16 +1151,16 @@ public actor HTTPClientTransport: Transport {
     /// next event, so a transport dropped without ``disconnect()`` is
     /// released; the loop then ends.
     private static func listenForServerEvents(
-        _ reference: WeakReference, sessionIDSignal: SessionIDSignal, timeout: TimeInterval, logger: Logger
+        _ reference: WeakReference, sessionIDSignal: SessionIDSignal, timeout: Duration, logger: Logger
     ) async {
         guard let initial = await reference.transport?.listenState() else { return }
 
         if !initial.hasSessionID {
-            logger.debug("⏳ Waiting for session ID to be set (timeout: \(timeout)s)...")
+            logger.debug("⏳ Waiting for session ID to be set (timeout: \(timeout))...")
 
             let startTime = Date()
             if await sessionIDSignal.wait(timeout: timeout) == .timedOut {
-                logger.warning("⏱️ Timeout waiting for session ID (\(timeout)s). SSE stream will proceed anyway.")
+                logger.warning("⏱️ Timeout waiting for session ID (\(timeout)). SSE stream will proceed anyway.")
             } else if await reference.transport?.sessionID != nil {
                 let elapsed = Date().timeIntervalSince(startTime)
                 logger.debug("✓ Session ID received after \(Int(elapsed * 1000))ms, proceeding with SSE connection")
@@ -1549,7 +1564,7 @@ public actor HTTPClientTransport: Transport {
             } else {
                 attempts += 1
             }
-            guard attempts < authorizer.maxAuthorizationAttempts else {
+            guard attempts < authorizer.maximumAuthorizationAttempts else {
                 throw failure
             }
         }
@@ -1652,7 +1667,7 @@ public actor HTTPClientTransport: Transport {
         else { return }
         let error: [String: Any] = [
             "jsonrpc": "2.0", "id": id,
-            "error": ["code": MCPError.internalError(nil).code, "message": reason],
+            "error": ["code": MCPError.internalError(nil).code.rawValue, "message": reason],
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: error) else { return }
         logger.warning("\(reason)")
@@ -1782,10 +1797,19 @@ struct OutgoingMessage: Sendable {
     /// The `requestId` of a `notifications/cancelled` message.
     let cancelledRequestID: ID?
 
-    /// The trimmed method name; the operation key for authorization.
+    /// The operation key for authorization step-up tracking: the trimmed method name,
+    /// followed for `tools/call` by a space and the tool name.
     var operationKey: String? {
-        let trimmed = method?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed?.isEmpty == false ? trimmed : nil
+        guard let trimmed = method?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !trimmed.isEmpty
+        else { return nil }
+        if trimmed == CallTool.name,
+            let toolName = nameValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !toolName.isEmpty
+        {
+            return "\(trimmed) \(toolName)"
+        }
+        return trimmed
     }
 
     init(_ data: Data) {

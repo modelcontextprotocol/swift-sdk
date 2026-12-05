@@ -9,35 +9,35 @@ import Testing
     import FoundationNetworking
 #endif
 
-@Suite("OAuthURLValidator")
+@Suite("OAuthURLPolicy")
 struct OAuthURLValidatorTests {
 
     // MARK: - validateHTTPSOrLoopback
 
     @Test("Accepts HTTPS URL")
     func testValidateHTTPSOrLoopbackAcceptsHTTPS() throws {
-        try OAuthURLValidator().validateHTTPSOrLoopback(
+        try OAuthURLPolicy().validateHTTPSOrLoopback(
             URL(string: "https://example.com/mcp")!, context: "test")
     }
 
     @Test("Accepts loopback HTTP")
     func testValidateHTTPSOrLoopbackAcceptsLoopback() throws {
-        try OAuthURLValidator().validateHTTPSOrLoopback(
+        try OAuthURLPolicy().validateHTTPSOrLoopback(
             URL(string: "http://localhost:8080/mcp")!, context: "test")
-        try OAuthURLValidator().validateHTTPSOrLoopback(
+        try OAuthURLPolicy().validateHTTPSOrLoopback(
             URL(string: "http://127.0.0.1:9000/mcp")!, context: "test")
     }
 
     @Test("Accepts IPv6 loopback HTTP")
     func testValidateHTTPSOrLoopbackAcceptsIPv6Loopback() throws {
-        try OAuthURLValidator().validateHTTPSOrLoopback(
+        try OAuthURLPolicy().validateHTTPSOrLoopback(
             URL(string: "http://[::1]:9000/mcp")!, context: "test")
     }
 
     @Test("Rejects remote HTTP")
     func testValidateHTTPSOrLoopbackRejectsRemoteHTTP() {
         #expect(throws: OAuthAuthorizationError.self) {
-            try OAuthURLValidator().validateHTTPSOrLoopback(
+            try OAuthURLPolicy().validateHTTPSOrLoopback(
                 URL(string: "http://example.com/mcp")!, context: "test")
         }
     }
@@ -45,7 +45,7 @@ struct OAuthURLValidatorTests {
     @Test("Rejects URL with fragment")
     func testValidateHTTPSOrLoopbackRejectsFragment() {
         #expect(throws: OAuthAuthorizationError.self) {
-            try OAuthURLValidator().validateHTTPSOrLoopback(
+            try OAuthURLPolicy().validateHTTPSOrLoopback(
                 URL(string: "https://example.com/mcp#frag")!, context: "test")
         }
     }
@@ -54,21 +54,21 @@ struct OAuthURLValidatorTests {
 
     @Test("Accepts HTTPS authorization server")
     func testValidateAuthorizationServerAcceptsHTTPS() throws {
-        try OAuthURLValidator().validateAuthorizationServer(
+        try OAuthURLPolicy().validateAuthorizationServer(
             URL(string: "https://auth.example.com")!, context: "test")
     }
 
     @Test("Rejects HTTP authorization server by default")
     func testValidateAuthorizationServerRejectsHTTP() {
         #expect(throws: OAuthAuthorizationError.self) {
-            try OAuthURLValidator().validateAuthorizationServer(
+            try OAuthURLPolicy().validateAuthorizationServer(
                 URL(string: "http://auth.example.com")!, context: "test")
         }
     }
 
     @Test("Accepts loopback HTTP when flag is set")
     func testValidateAuthorizationServerAcceptsLoopbackWhenAllowed() throws {
-        let v = OAuthURLValidator(allowLoopbackHTTPForAuthorizationServer: true)
+        let v = OAuthURLPolicy(allowLoopbackHTTPForAuthorizationServer: true)
         try v.validateAuthorizationServer(
             URL(string: "http://localhost:8080")!, context: "test")
         try v.validateAuthorizationServer(
@@ -78,7 +78,7 @@ struct OAuthURLValidatorTests {
     @Test("Rejects loopback HTTP when flag is not set")
     func testValidateAuthorizationServerRejectsLoopbackWhenNotAllowed() {
         #expect(throws: OAuthAuthorizationError.self) {
-            try OAuthURLValidator().validateAuthorizationServer(
+            try OAuthURLPolicy().validateAuthorizationServer(
                 URL(string: "http://localhost:8080")!, context: "test")
         }
     }
@@ -87,22 +87,22 @@ struct OAuthURLValidatorTests {
 
     @Test("Accepts HTTPS redirect URI")
     func testValidateRedirectURIAcceptsHTTPS() throws {
-        try OAuthURLValidator().validateRedirectURI(
+        try OAuthURLPolicy().validateRedirectURI(
             URL(string: "https://app.example.com/callback")!)
     }
 
     @Test("Accepts loopback HTTP redirect URI")
     func testValidateRedirectURIAcceptsLoopback() throws {
-        try OAuthURLValidator().validateRedirectURI(
+        try OAuthURLPolicy().validateRedirectURI(
             URL(string: "http://localhost:8080/callback")!)
-        try OAuthURLValidator().validateRedirectURI(
+        try OAuthURLPolicy().validateRedirectURI(
             URL(string: "http://[::1]:8080/callback")!)
     }
 
     @Test("Rejects remote HTTP redirect URI")
     func testValidateRedirectURIRejectsRemoteHTTP() {
         #expect(throws: OAuthAuthorizationError.self) {
-            try OAuthURLValidator().validateRedirectURI(
+            try OAuthURLPolicy().validateRedirectURI(
                 URL(string: "http://app.example.com/callback")!)
         }
     }
@@ -110,7 +110,7 @@ struct OAuthURLValidatorTests {
     @Test("Rejects redirect URI with fragment")
     func testValidateRedirectURIRejectsFragment() {
         #expect(throws: OAuthAuthorizationError.self) {
-            try OAuthURLValidator().validateRedirectURI(
+            try OAuthURLPolicy().validateRedirectURI(
                 URL(string: "https://app.example.com/callback#section")!)
         }
     }
@@ -119,7 +119,7 @@ struct OAuthURLValidatorTests {
 
     @Test("Identifies private IPv4 ranges")
     func testIsPrivateIPHostIPv4() {
-        let v = OAuthURLValidator()
+        let v = OAuthURLPolicy()
         #expect(v.isPrivateIPHost("10.0.0.1"))
         #expect(v.isPrivateIPHost("172.16.0.1"))
         #expect(v.isPrivateIPHost("172.31.255.255"))
@@ -130,7 +130,7 @@ struct OAuthURLValidatorTests {
 
     @Test("Does not block public IPv4 addresses")
     func testIsPrivateIPHostPublicIPv4() {
-        let v = OAuthURLValidator()
+        let v = OAuthURLPolicy()
         #expect(!v.isPrivateIPHost("1.2.3.4"))
         #expect(!v.isPrivateIPHost("8.8.8.8"))
         #expect(!v.isPrivateIPHost("203.0.113.1"))
@@ -138,7 +138,7 @@ struct OAuthURLValidatorTests {
 
     @Test("Identifies private IPv6 ULA and link-local addresses")
     func testIsPrivateIPHostIPv6() {
-        let v = OAuthURLValidator()
+        let v = OAuthURLPolicy()
         #expect(v.isPrivateIPHost("fc00::1"))
         #expect(v.isPrivateIPHost("fd12:3456::1"))
         #expect(v.isPrivateIPHost("fe80::1"))
@@ -146,14 +146,14 @@ struct OAuthURLValidatorTests {
 
     @Test("Does not block public hostnames")
     func testIsPrivateIPHostPublicHostname() {
-        let v = OAuthURLValidator()
+        let v = OAuthURLPolicy()
         #expect(!v.isPrivateIPHost("example.com"))
         #expect(!v.isPrivateIPHost("localhost"))
     }
 
     @Test("Host names that start like IPv6 prefixes are not blocked")
     func testIsPrivateIPHostHexLikeHostnames() {
-        let v = OAuthURLValidator()
+        let v = OAuthURLPolicy()
         #expect(!v.isPrivateIPHost("fdic.gov"))
         #expect(!v.isPrivateIPHost("fcbarcelona.com"))
         #expect(!v.isPrivateIPHost("fe8.example.com"))
@@ -162,7 +162,7 @@ struct OAuthURLValidatorTests {
 
     @Test("Bracketed, zoned and IPv4-mapped IPv6 literals are checked")
     func testIsPrivateIPHostIPv6Forms() {
-        let v = OAuthURLValidator()
+        let v = OAuthURLPolicy()
         #expect(v.isPrivateIPHost("[fd00::1]"))
         #expect(v.isPrivateIPHost("fe80::1%en0"))
         #expect(v.isPrivateIPHost("::ffff:10.0.0.1"))
@@ -180,12 +180,12 @@ struct OAuthURLValidatorTests {
             "198.18.0.1", "224.0.0.1", "255.255.255.255", "192.0.0.8", "[::]", "[ff02::1]", "[fec0::1]",
         ])
     func testIsPrivateIPHostSpellings(host: String) {
-        #expect(OAuthURLValidator().isPrivateIPHost(host))
+        #expect(OAuthURLPolicy().isPrivateIPHost(host))
     }
 
     @Test("Public and loopback addresses in any spelling are not blocked")
     func testIsPrivateIPHostPublicSpellings() {
-        let v = OAuthURLValidator()
+        let v = OAuthURLPolicy()
         #expect(!v.isPrivateIPHost("[::ffff:808:808]"))
         #expect(!v.isPrivateIPHost("[64:ff9b::808:808]"))
         #expect(!v.isPrivateIPHost("[::1]"))
@@ -210,12 +210,12 @@ struct OAuthURLValidatorTests {
             "https://[64:ff9b:1::a00:1]/",
         ])
     func testIsPrivateIPHostBracketedIPv6(url: String) throws {
-        #expect(OAuthURLValidator().isPrivateIPHost(try host(of: url)))
+        #expect(OAuthURLPolicy().isPrivateIPHost(try host(of: url)))
     }
 
     @Test("Ignores the zone index of a link-local IPv6 address")
     func testIsPrivateIPHostZoneIndex() {
-        let v = OAuthURLValidator()
+        let v = OAuthURLPolicy()
         #expect(v.isPrivateIPHost("[fe80::1%en0]"))
         #expect(v.isPrivateIPHost("fe80::1%en0"))
     }
@@ -230,7 +230,7 @@ struct OAuthURLValidatorTests {
             "https://[64:ff9b::c612:1]/", "https://[2002:c612:1::1]/",
         ])
     func testIsPrivateIPHostEmbeddedIPv4(url: String) throws {
-        #expect(OAuthURLValidator().isPrivateIPHost(try host(of: url)))
+        #expect(OAuthURLPolicy().isPrivateIPHost(try host(of: url)))
     }
 
     @Test(
@@ -241,7 +241,7 @@ struct OAuthURLValidatorTests {
             "https://10.0.0.1./", "https://[::ffff:012.0.0.1]/",
         ])
     func testIsPrivateIPHostNonCanonicalIPv4(url: String) throws {
-        #expect(OAuthURLValidator().isPrivateIPHost(try host(of: url)))
+        #expect(OAuthURLPolicy().isPrivateIPHost(try host(of: url)))
     }
 
     @Test(
@@ -250,12 +250,12 @@ struct OAuthURLValidatorTests {
             "[169.254.169.254]", "[10.0.0.1]", "[2852039166]", "[127.0.0.1]", "[::1", "::1]",
         ])
     func testIsPrivateIPHostBracketedNonIPv6(host: String) {
-        #expect(OAuthURLValidator().isPrivateIPHost(host))
+        #expect(OAuthURLPolicy().isPrivateIPHost(host))
     }
 
     @Test("Blocks the unspecified, multicast and reserved IPv4 ranges")
     func testIsPrivateIPHostReservedIPv4() {
-        let v = OAuthURLValidator()
+        let v = OAuthURLPolicy()
         #expect(v.isPrivateIPHost("0.0.0.0"))
         #expect(v.isPrivateIPHost("0.1.2.3"))
         #expect(v.isPrivateIPHost("224.0.0.1"))
@@ -273,7 +273,7 @@ struct OAuthURLValidatorTests {
             "[64:ff9b:1::]", "[64:ff9b:1:ffff:ffff:ffff:ffff:ffff]",
         ])
     func testIsPrivateIPHostRangeEdges(host: String) {
-        #expect(OAuthURLValidator().isPrivateIPHost(host))
+        #expect(OAuthURLPolicy().isPrivateIPHost(host))
     }
 
     @Test(
@@ -285,12 +285,12 @@ struct OAuthURLValidatorTests {
             "223.255.255.255", "[fbff:ffff::1]", "[fe00::1]", "[fe7f:ffff::1]", "[64:ff9b:2::1]",
         ])
     func testIsPrivateIPHostRangeNeighbours(host: String) {
-        #expect(!OAuthURLValidator().isPrivateIPHost(host))
+        #expect(!OAuthURLPolicy().isPrivateIPHost(host))
     }
 
     @Test("Host names taken from a URL that start like an address are not blocked")
     func testIsPrivateIPHostHexLikeHostnamesFromURL() throws {
-        let v = OAuthURLValidator()
+        let v = OAuthURLPolicy()
         #expect(!v.isPrivateIPHost(try host(of: "https://fd-auth.example.com/")))
         #expect(!v.isPrivateIPHost(try host(of: "https://fcm.googleapis.com/")))
         #expect(!v.isPrivateIPHost(try host(of: "https://fe80.example.com/")))
@@ -301,7 +301,7 @@ struct OAuthURLValidatorTests {
 
     @Test("Does not block public IPv6 addresses or IPv6 forms of public IPv4 addresses")
     func testIsPrivateIPHostPublicIPv6() throws {
-        let v = OAuthURLValidator()
+        let v = OAuthURLPolicy()
         #expect(!v.isPrivateIPHost(try host(of: "https://[2606:4700:4700::1111]/")))
         #expect(!v.isPrivateIPHost(try host(of: "https://[::ffff:8.8.8.8]/")))
         #expect(!v.isPrivateIPHost(try host(of: "https://[::ffff:808:808]/")))
@@ -311,7 +311,7 @@ struct OAuthURLValidatorTests {
 
     @Test("Does not block loopback addresses")
     func testIsPrivateIPHostLoopback() throws {
-        let v = OAuthURLValidator()
+        let v = OAuthURLPolicy()
         #expect(!v.isPrivateIPHost("127.0.0.1"))
         #expect(!v.isPrivateIPHost("::1"))
         #expect(!v.isPrivateIPHost(try host(of: "http://[::1]:8080/")))
@@ -320,7 +320,7 @@ struct OAuthURLValidatorTests {
 
     @Test("Blocks a host that contains a colon but is not an IPv6 address")
     func testIsPrivateIPHostMalformedIPv6() {
-        #expect(OAuthURLValidator().isPrivateIPHost("fc00::1::2"))
+        #expect(OAuthURLPolicy().isPrivateIPHost("fc00::1::2"))
     }
 
     // MARK: - OAuthLoopbackHost
@@ -343,7 +343,7 @@ struct OAuthURLValidatorTests {
             "[::1]", "[::ffff:127.0.0.1]", "[::127.0.0.1]", "[64:ff9b::7f00:1]",
         ])
     func testIsLoopbackHost(host: String) {
-        #expect(OAuthURLValidator.isLoopbackHost(host))
+        #expect(OAuthURLPolicy.isLoopbackHost(host))
     }
 
     @Test(
@@ -353,21 +353,21 @@ struct OAuthURLValidatorTests {
             "128.0.0.1", "10.0.0.1", "[::ffff:10.0.0.1]", "[localhost]", "",
         ])
     func testIsNotLoopbackHost(host: String) {
-        #expect(!OAuthURLValidator.isLoopbackHost(host))
+        #expect(!OAuthURLPolicy.isLoopbackHost(host))
     }
 
     @Test("A URL is on loopback only when its host is")
     func testIsLoopbackURL() {
-        #expect(OAuthURLValidator.isLoopback(URL(string: "https://localhost:8443/token")))
-        #expect(OAuthURLValidator.isLoopback(URL(string: "http://[::1]:8080/mcp")))
-        #expect(!OAuthURLValidator.isLoopback(URL(string: "https://mcp.example.com/mcp")))
-        #expect(!OAuthURLValidator.isLoopback(URL(string: "file:///tmp/x")))
-        #expect(!OAuthURLValidator.isLoopback(nil))
+        #expect(OAuthURLPolicy.isLoopback(URL(string: "https://localhost:8443/token")))
+        #expect(OAuthURLPolicy.isLoopback(URL(string: "http://[::1]:8080/mcp")))
+        #expect(!OAuthURLPolicy.isLoopback(URL(string: "https://mcp.example.com/mcp")))
+        #expect(!OAuthURLPolicy.isLoopback(URL(string: "file:///tmp/x")))
+        #expect(!OAuthURLPolicy.isLoopback(nil))
     }
 
     @Test("A loopback URL is refused unless loopback is allowed; a private one always is")
     func testRejectPrivateIPAllowingLoopback() throws {
-        let v = OAuthURLValidator()
+        let v = OAuthURLPolicy()
         let isBlocked: (any Error) -> Bool = { ($0 as? OAuthAuthorizationError)?.code == .privateIPAddressBlocked }
         let loopback = URL(string: "https://127.0.0.1:9443/token")!
         #expect { try v.rejectPrivateIP(loopback, context: "Token endpoint", allowingLoopback: false) } throws: {
@@ -388,7 +388,7 @@ struct OAuthURLValidatorTests {
 
     @Test("Discovery redirects must stay https and public")
     func testRedirectGuardValidated() {
-        let guardDelegate = OAuthRedirectGuard(policy: .validated, validator: OAuthURLValidator())
+        let guardDelegate = OAuthRedirectGuard(policy: .validated, validator: OAuthURLPolicy())
         let https = URL(string: "https://mcp.example.com/.well-known/oauth-protected-resource")!
         #expect(guardDelegate.allows(from: https, to: URL(string: "https://other.example.com/metadata")!))
         #expect(!guardDelegate.allows(from: https, to: URL(string: "http://other.example.com/metadata")!))
@@ -404,7 +404,7 @@ struct OAuthURLValidatorTests {
 
     @Test("Discovery redirects reach a loopback host only from a loopback host")
     func testRedirectGuardLoopback() {
-        let guardDelegate = OAuthRedirectGuard(policy: .validated, validator: OAuthURLValidator())
+        let guardDelegate = OAuthRedirectGuard(policy: .validated, validator: OAuthURLPolicy())
         let https = URL(string: "https://mcp.example.com/.well-known/oauth-protected-resource")!
         for target in [
             "https://127.0.0.1:8443/metadata", "https://127.0.0.2/metadata", "https://localhost/metadata",
@@ -701,13 +701,13 @@ struct OAuthURLValidatorTests {
             "[::ffff:2130706433]", "[::ffff:0x7f000001]", "[64:ff9b::127.1]",
         ])
     func testNonCanonicalLoopbackAndUnspecifiedHosts(host: String) {
-        #expect(OAuthURLValidator.isLoopbackOrUnspecifiedHost(host))
+        #expect(OAuthURLPolicy.isLoopbackOrUnspecifiedHost(host))
         // Non-loopback private and public hosts are not misclassified.
-        #expect(!OAuthURLValidator.isLoopbackOrUnspecifiedHost("10.0.0.5"))
-        #expect(!OAuthURLValidator.isLoopbackOrUnspecifiedHost("192.168.1.1"))
-        #expect(!OAuthURLValidator.isLoopbackOrUnspecifiedHost("[::ffff:10.0.0.1]"))
-        #expect(!OAuthURLValidator.isLoopbackOrUnspecifiedHost("[::ffff:1]"))
-        #expect(!OAuthURLValidator.isLoopbackOrUnspecifiedHost("example.com"))
+        #expect(!OAuthURLPolicy.isLoopbackOrUnspecifiedHost("10.0.0.5"))
+        #expect(!OAuthURLPolicy.isLoopbackOrUnspecifiedHost("192.168.1.1"))
+        #expect(!OAuthURLPolicy.isLoopbackOrUnspecifiedHost("[::ffff:10.0.0.1]"))
+        #expect(!OAuthURLPolicy.isLoopbackOrUnspecifiedHost("[::ffff:1]"))
+        #expect(!OAuthURLPolicy.isLoopbackOrUnspecifiedHost("example.com"))
     }
 
     @Test("The client's policy follows no refused redirect, logs it, and doesn't ask the authorizer")
@@ -871,7 +871,7 @@ struct OAuthURLValidatorTests {
 
         let (data, response) = try await session.oauthData(
             for: URLRequest(url: URL(string: "\(server.baseURL)/meta")!),
-            redirects: .validated, validator: OAuthURLValidator())
+            redirects: .validated, validator: OAuthURLPolicy())
         #expect((response as? HTTPURLResponse)?.statusCode == 200)
         #expect(data == Data("{}".utf8))
         let first = try #require(server.requests.first)
@@ -888,7 +888,7 @@ struct OAuthURLValidatorTests {
 
     @Test("Token and registration requests follow no redirect")
     func testRedirectGuardNone() {
-        let guardDelegate = OAuthRedirectGuard(policy: .none, validator: OAuthURLValidator())
+        let guardDelegate = OAuthRedirectGuard(policy: .none, validator: OAuthURLPolicy())
         #expect(!guardDelegate.allows(
             from: URL(string: "https://auth.example.com/token")!,
             to: URL(string: "https://auth.example.com/token2")!))
@@ -908,7 +908,7 @@ struct OAuthURLValidatorTests {
             let path = "/token/\(UUID().uuidString)"
             let (data, response) = try await session.oauthData(
                 for: URLRequest(url: URL(string: "https://auth.example.com\(path)")!),
-                redirects: .none, validator: OAuthURLValidator())
+                redirects: .none, validator: OAuthURLPolicy())
             #expect((response as? HTTPURLResponse)?.statusCode == 200)
             #expect(data == Data("{}".utf8))
             #expect(URLCacheProbe.hadURLCache(path: path) == false)

@@ -9,29 +9,29 @@ let reviewPrompt = Prompt(
     title: "Code review",
     description: "Asks the model to review a change",
     arguments: [
-        .init(name: "language", description: "Programming language", required: true),
+        .init(name: "language", description: "Programming language", isRequired: true),
         .init(name: "focus", description: "What to look at first"),
     ])
 
 func registerPrompts(on server: Server) async {
-    await server.withMethodHandler(ListPrompts.self) { _ in
+    await server.setHandler(for: ListPrompts.self) { _, _ in
         ListPrompts.Result(prompts: [reviewPrompt])
     }
-    await server.withMethodHandler(GetPrompt.self) { params in
+    await server.setHandler(for: GetPrompt.self) { params, _ in
         guard params.name == reviewPrompt.name else {
             throw MCPError.invalidParams("Unknown prompt: \(params.name)")
         }
-        // The SDK does not check `required`: validate arguments here.
+        // The SDK does not check `isRequired`: validate arguments here.
         guard let language = params.arguments?["language"] else {
             throw MCPError.invalidParams("Missing required argument: language")
         }
         let focus = params.arguments?["focus"] ?? "correctness"
         return GetPrompt.Result(
-            description: "Review of a \(language) change",
             messages: [
                 .user("Review this \(language) change. Focus on \(focus)."),
                 .assistant("Paste the diff and I will review it."),
-            ])
+            ],
+            description: "Review of a \(language) change")
     }
 }
 // endsnippet
@@ -39,10 +39,10 @@ func registerPrompts(on server: Server) async {
 // snippet: prompts-content
 func reviewMessages(diff: String, screenshot: Data) -> [Prompt.Message] {
     [
-        .user(.text(text: "Review the change below.")),
-        .user(.resource(resource: .text(diff, uri: "repo://changes/42.diff", mimeType: "text/x-diff"))),
+        .user(.text("Review the change below.")),
+        .user(.resource(.text(diff, uri: "repo://changes/42.diff", mimeType: "text/x-diff"))),
         .user(.image(screenshot, mimeType: "image/png")),
-        .user(.resourceLink(uri: "repo://files/README.md", name: "README.md", mimeType: "text/markdown")),
+        .user(.resourceLink(Resource(name: "README.md", uri: "repo://files/README.md", mimeType: "text/markdown"))),
     ]
 }
 // endsnippet

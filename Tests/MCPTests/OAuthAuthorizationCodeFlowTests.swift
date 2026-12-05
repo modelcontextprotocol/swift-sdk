@@ -7,10 +7,10 @@ import Testing
     import FoundationNetworking
 #endif
 
-@Suite("OAuthAuthorizationCodeFlow")
+@Suite("AuthorizationCodeFlow")
 struct OAuthAuthorizationCodeFlowTests {
 
-    let flow = OAuthAuthorizationCodeFlow()
+    let flow = AuthorizationCodeFlow()
     let authEndpoint = URL(string: "https://auth.example.com/authorize")!
     let resource = URL(string: "https://api.example.com")!
     let redirectURI = URL(string: "https://app.example.com/callback")!
@@ -134,7 +134,7 @@ struct OAuthAuthorizationCodeFlowTests {
             )
         }
         // Errors are logged: a URL that can't be read is named by a placeholder.
-        #expect(error == .authorizationEndpointInvalid(url: "<url>"))
+        #expect(error == .makeAuthorizationEndpointInvalid(url: "<url>"))
         for text in [error?.errorDescription ?? "", "\(String(describing: error))"] {
             for secret in ["pw-secret", "q-secret", "f-secret"] {
                 #expect(!text.contains(secret), "\(text)")
@@ -224,6 +224,52 @@ struct OAuthAuthorizationCodeFlowTests {
             expectedState: "my-state"
         )
         #expect(code == "auth-code-123")
+    }
+
+    // MARK: - perform with delegate
+
+    private actor RecordingAuthorizationDelegate: OAuthAuthorizationDelegate {
+        var capturedURL: URL?
+        var capturedRedirectURI: URL?
+        let callbackURL: URL
+
+        init(callbackURL: URL) {
+            self.callbackURL = callbackURL
+        }
+
+        func presentAuthorizationURL(_ url: URL, redirectURI: URL) async throws -> URL {
+            capturedURL = url
+            capturedRedirectURI = redirectURI
+            return callbackURL
+        }
+    }
+
+    @Test("perform passes both authorization URL and redirectURI to delegate")
+    func testPerformPassesRedirectURIToDelegate() async throws {
+        let authURL = try flow.buildURL(
+            authorizationEndpoint: authEndpoint,
+            resource: resource,
+            redirectURI: redirectURI,
+            clientID: "my-client",
+            codeChallenge: "abc123",
+            scopes: nil,
+            state: "state-xyz",
+            scopeSerializer: scopeSelector
+        )
+        let callbackURL = URL(string: "https://app.example.com/callback?code=delegate-code&state=state-xyz")!
+        let delegate = RecordingAuthorizationDelegate(callbackURL: callbackURL)
+
+        let code = try await flow.perform(
+            authorizationURL: authURL,
+            redirectURI: redirectURI,
+            state: "state-xyz",
+            delegate: delegate,
+            session: .shared
+        )
+
+        #expect(code == "delegate-code")
+        #expect(await delegate.capturedURL == authURL)
+        #expect(await delegate.capturedRedirectURI == redirectURI)
     }
 
     #if canImport(FoundationNetworking)

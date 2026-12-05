@@ -2,8 +2,8 @@ import Foundation
 
 // Resources that the server answers itself, before the application's
 // `resources/read` and `resources/list` handlers: the views of
-// `withAppResources(_:listInResources:)` and the skill files of
-// `withSkills(_:listInResources:)`.
+// `serveAppResources(_:listsInResources:)` and the skill files of
+// `serveSkills(from:listsInResources:)`.
 
 /// A source of resources that the server answers before the application's
 /// handlers.
@@ -15,9 +15,9 @@ struct BuiltInResourceSource: Sendable {
     let lists: Bool
     /// The contents of the resource at a URI; `nil` when the source does not
     /// have it.
-    let read: @Sendable (String) async throws -> ReadResource.Result?
+    let read: @Sendable (String, Server.HandlerContext) async throws -> ReadResource.Result?
     /// A page of the source's resources, by its own cursor.
-    let list: @Sendable (String?) async throws -> ListResources.Result
+    let list: @Sendable (String?, Server.HandlerContext) async throws -> ListResources.Result
 
     /// The sources, in the order that `resources/read` consults them and
     /// `resources/list` lists them.
@@ -53,15 +53,18 @@ extension Server {
     /// them is; a page without a hint, such as the views', counts with
     /// `cacheHint`, the hint that the server adds to a result without one.
     static func builtInResources(
-        _ request: Request<AnyMethod>, sources: [BuiltInResourceSource], applicationList: RequestHandlerBox?,
+        _ request: Request<AnyMethod>,
+        context: HandlerContext,
+        sources: [BuiltInResourceSource],
+        applicationList: RequestHandlerBox<HandlerContext>?,
         cacheHint: CacheHint
     ) async throws -> Response<AnyMethod>? {
         let params = request.params.objectValue ?? [:]
         if request.method == ReadResource.name {
             guard let uri = params["uri"]?.stringValue else { return nil }
             for source in sources {
-                if let result = try await source.read(uri) {
-                    return Response(id: request.id, result: try Value(result))
+                if let result = try await source.read(uri, context) {
+                    return Response(id: request.id, result: try Value(encoding: result))
                 }
             }
             return nil
@@ -90,7 +93,8 @@ extension Server {
             forwarded["cursor"] = cursor.map(Value.string)
             let response = try await application(
                 Request<AnyMethod>(
-                    id: request.id, method: request.method, params: .object(forwarded), _meta: request._meta))
+                    id: request.id, method: request.method, params: .object(forwarded), meta: request.meta),
+                context: context)
             guard case .success(let value) = response.result, let object = value.objectValue else { return response }
             resources += object["resources"]?.arrayValue ?? []
             meta = object["_meta"]
@@ -104,8 +108,8 @@ extension Server {
             let current = position.sources[source.key] ?? .done
             defer { earlierDone = earlierDone && current == .done }
             guard case .page(let cursor) = current, cursor == nil || earlierDone else { continue }
-            let page = try await source.list(cursor)
-            let encoded = try Value(page)
+            let page = try await source.list(cursor, context)
+            let encoded = try Value(encoding: page)
             resources += encoded.objectValue?["resources"]?.arrayValue ?? []
             if meta == nil { meta = encoded.objectValue?["_meta"] }
             pages.append(encoded.objectValue ?? [:])
@@ -129,7 +133,7 @@ extension Server {
         var hints: [String: Value] = [:]
         if let first = pages.lazy.compactMap({ $0[ResultKeys.ttlMs] }).first {
             let ttls = pages.compactMap { page -> Int? in
-                guard let ttl = page[ResultKeys.ttlMs] else { return max(0, defaultHint.ttlMs) }
+                guard let ttl = page[ResultKeys.ttlMs] else { return defaultHint.timeToLive.wholeMilliseconds }
                 return ttl.intValue
             }
             hints[ResultKeys.ttlMs] = ttls.min().map(Value.int) ?? first

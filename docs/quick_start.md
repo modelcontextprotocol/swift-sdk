@@ -45,11 +45,10 @@ import Foundation
 import MCP
 
 let server = Server(
-    name: "hello-server",
-    version: "1.0.0",
+    info: .init(name: "hello-server", version: "1.0.0"),
     capabilities: .init(tools: .init()))
 
-await server.withMethodHandler(ListTools.self) { _ in
+await server.setHandler(for: ListTools.self) { _, _ in
     ListTools.Result(tools: [
         Tool(
             name: "greet",
@@ -62,30 +61,30 @@ await server.withMethodHandler(ListTools.self) { _ in
     ])
 }
 
-await server.withMethodHandler(CallTool.self) { params in
+await server.setHandler(for: CallTool.self) { params, _ in
     guard params.name == "greet" else {
         throw MCPError.invalidParams("Unknown tool: \(params.name)")
     }
     let name = params.arguments?["name"]?.stringValue ?? "world"
-    return CallTool.Result(content: [.text(text: "Hello, \(name)!")])
+    return CallTool.Result(content: [.text("Hello, \(name)!")])
 }
 
 try await server.start(transport: StdioTransport())
 do {
     // Returns when standard input closes; throws when reading it fails.
-    try await server.waitUntilCompleted()
+    try await server.waitUntilFinished()
 } catch {
     FileHandle.standardError.write(Data("hello-server: \(error)\n".utf8))
     exit(1)
 }
 ```
 
-- `withMethodHandler(_:handler:)` registers one handler per method type. The
-  handler receives the decoded parameters and returns the result.
+- `setHandler(for:_:)` registers one handler per method type. The
+  handler receives the decoded parameters and request context and returns the result.
 - Throwing an `MCPError` sends a JSON-RPC error. A tool failure that the model
   should see is a result with `isError: true` instead; see [server.md](server.md#errors-and-iserror).
 - `start(transport:)` connects the transport and returns. The server handles
-  messages in a background task; `waitUntilCompleted()` waits until that task
+  messages in a background task; `waitUntilFinished()` waits until that task
   ends, and throws when reading standard input failed, so the server exits
   with status 1.
 - The server serves both protocol eras: `initialize` clients and stateless
@@ -131,7 +130,7 @@ Then connect, list the tools and call `greet`:
 let transport = StdioTransport(
     input: FileDescriptor(rawValue: fromServer.fileHandleForReading.fileDescriptor),
     output: FileDescriptor(rawValue: toServer.fileHandleForWriting.fileDescriptor))
-let client = Client(name: "hello-client", version: "1.0.0")
+let client = Client(info: .init(name: "hello-client", version: "1.0.0"))
 try await client.connect(transport: transport)
 
 let tools = try await client.listTools().tools
@@ -159,7 +158,7 @@ exits:
 await client.disconnect()
 try toServer.fileHandleForWriting.close()  // EOF on the server's stdin: it exits.
 process.waitUntilExit()
-exit(result.isError == true ? 1 : 0)
+exit(result.isError ? 1 : 0)
 ```
 
 ## Running the examples
@@ -179,7 +178,7 @@ The client exits with status 0.
 
 ## In one process
 
-`InMemoryTransport.createConnectedPair()` connects a client and a server in the
+`InMemoryTransport.makePair()` connects a client and a server in the
 same process, without pipes. Tests use it; see [testing.md](testing.md).
 `makeGreetServer()` builds the server from above without starting it:
 
@@ -187,10 +186,10 @@ same process, without pipes. Tests use it; see [testing.md](testing.md).
 /// Connects a client to a server in the same process and calls `greet`.
 func greetInProcess() async throws -> String {
     let server = await makeGreetServer()
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
 
-    let client = Client(name: "hello-client", version: "1.0.0")
+    let client = Client(info: .init(name: "hello-client", version: "1.0.0"))
     try await client.connect(transport: clientTransport)
     let content = try await client.callTool(name: "greet", arguments: ["name": "Swift"]).content
 
@@ -220,12 +219,12 @@ func startHTTPGreetServer() async throws -> StatelessHTTPServerTransport {
 }
 
 /// Your HTTP framework calls this for each request to the MCP endpoint.
-func respond(to request: HTTPRequest, using transport: StatelessHTTPServerTransport) async
+func respond(to request: HTTPRequest, using transport: some HTTPServerTransport) async
     -> HTTPResponse
 {
     let response = await transport.handleRequest(request)
-    // Write response.statusCode and response.headers, then either
-    // response.bodyData or, for `.stream`, each chunk of the stream.
+    // Write response.statusCode and response.headers, then switch on
+    // response.body (.empty, .data, or .stream).
     return response
 }
 ```
@@ -238,7 +237,7 @@ older servers:
 /// Connects to an MCP server over Streamable HTTP.
 func connectOverHTTP(to endpoint: URL) async throws -> Client {
     let transport = HTTPClientTransport(endpoint: endpoint)
-    let client = Client(name: "hello-client", version: "1.0.0")
+    let client = Client(info: .init(name: "hello-client", version: "1.0.0"))
     try await client.connect(transport: transport)
     return client
 }

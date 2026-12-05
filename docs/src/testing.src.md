@@ -9,7 +9,7 @@ and use Swift Testing.
 
 ## In-memory pairs
 
-`InMemoryTransport.createConnectedPair()` returns two paired transports, one
+`InMemoryTransport.makePair()` returns two paired transports, one
 for the client and one for the server. Messages go directly from one actor to
 the other, in order. A helper that starts a server and connects a client:
 
@@ -24,23 +24,22 @@ A test with it:
 - `client.disconnect()` ends the server's message loop: the server's transport
   finishes with `MCPError.connectionClosed`. `server.stop()` also closes open
   `subscriptions/listen` streams.
-- Pass a `Logger` to `createConnectedPair(logger:)` to see the messages'
+- Pass a `Logger` to `makePair(logger:)` to see the messages'
   sizes in the test output; see [troubleshooting.md](troubleshooting.md#transport-loggers).
 - Each test should build its own server: a `Server` accepts `initialize` only
   once.
 
 ## Testing handlers directly
 
-A handler is a closure from parameters to a result. Written as a function, it
-can be registered and also called directly:
+A handler is a closure from parameters and a `Server.HandlerContext` to a result.
+Written as a function, it can be registered and also called directly:
 
 %include Examples/Snippets/Guides/Testing.swift testing-handler-function
 
 %include Examples/Tests/GuidesSnippetTests.swift testing-handler-test
 
-`Server.currentHandlerContext` is `nil` in a direct call. A handler that reads
-it gets one from `Server.HandlerContext(id:httpContext:...)` and
-`$currentHandlerContext.withValue`:
+A handler that reads its context takes a `Server.HandlerContext` built with
+`Server.HandlerContext(requestID:method:...)`:
 
 %include Examples/Snippets/Guides/Testing.swift testing-context-handler
 
@@ -84,7 +83,7 @@ The HTTP server transports take an `HTTPRequest` and return an
 - `StatelessHTTPServerTransport.handleRequest(_:)` returns when the server
   answers, so the server must be started first.
 - When a handler sends notifications for its request and the request accepts
-  `text/event-stream`, the response is `.stream`: iterate the stream to read
+  `text/event-stream`, the response's `body` is `.stream`: iterate the stream to read
   the SSE events, ending with the response.
 - The default validation pipeline checks `Host` and `Origin` only when they
   are present, so a test needs neither.

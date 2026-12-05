@@ -7,9 +7,9 @@ import MCP
 
 private func makeServer() async -> Server {
     let server = Server(
-        name: "fuzz", version: "1.0.0",
+        info: .init(name: "fuzz", version: "1.0.0"),
         capabilities: .init(logging: .init(), prompts: .init(), resources: .init(subscribe: true), tools: .init()))
-    await server.withMethodHandler(ListTools.self) { _ in
+    await server.setHandler(for: ListTools.self) { _, _ in
         .init(tools: [
             Tool(
                 name: "echo", description: nil, inputSchema: [
@@ -18,8 +18,8 @@ private func makeServer() async -> Server {
                 ])
         ])
     }
-    await server.withMethodHandler(CallTool.self) { params in
-        .init(content: [.text(text: "\(params.arguments ?? [:])")])
+    await server.setHandler(for: CallTool.self) { params, _ in
+        .init(content: [.text("\(params.arguments ?? [:])")])
     }
     return server
 }

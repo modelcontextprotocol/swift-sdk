@@ -57,8 +57,8 @@ func versionLists() -> (handshake: [String], stateless: [String], supported: Set
 
 `Version.latestHandshake` is not the newest revision the SDK implements;
 that is `Version.stateless[0]`. Code that needs the served revisions in order
-reads `Version.stateless + Version.handshake`. `Version.latest`, its former
-name, is deprecated.
+reads `Version.stateless + Version.handshake`. `Version.latest`, its 0.12
+name, is unavailable.
 
 ## Protocol profiles
 
@@ -80,14 +80,14 @@ flags instead of comparing version strings.
 Versions are compared as `YYYY-MM-DD` strings, so an unknown later version,
 such as `2099-01-01`, gets the 2026-07-28 profile.
 
-In a handler, `Server.currentHandlerContext?.profile` is the profile of the
+In a handler, `context.profile` is the profile of the
 request being handled:
 
 ```swift
 /// Whether the request being handled may send sampling, elicitation or
 /// roots requests to its client.
-func canSendServerRequests() -> Bool {
-    guard let profile = Server.currentHandlerContext?.profile else { return false }
+func canSendServerRequests(_ context: Server.HandlerContext) -> Bool {
+    guard let profile = context.profile else { return false }
     return profile.allowsServerRequests  // false at 2026-07-28
 }
 ```
@@ -140,36 +140,38 @@ Then the server checks the method:
 | Era | Check | Error |
 |---|---|---|
 | Handshake | `server/discover` and `subscriptions/listen` | -32601 |
-| Handshake | With `Configuration.strict`, a request other than `initialize` or `ping` before `initialize` | -32600 |
+| Handshake | With `Configuration.isStrict`, a request other than `initialize` or `ping` before `initialize` | -32600 |
 | Stateless | `initialize`, `ping`, `logging/setLevel`, `resources/subscribe`, `resources/unsubscribe` | -32601 |
 | Stateless | A method of a capability the server does not declare: `tools/*` without `tools`, `prompts/*` without `prompts`, `resources/*` without `resources`, `completion/complete` without `completions` | -32601 |
 | Both | No handler for the method | -32601 |
 
 A handshake-era request is served whether or not the client sent `initialize`,
-unless `strict` is set.
+unless `isStrict` is set.
 
 ### What a handler sees
 
-`Server.currentHandlerContext` describes the request being handled:
+A handler's `Server.HandlerContext` parameter describes the request being handled:
 
 | Member | Handshake era | Stateless era |
 |---|---|---|
+| `requestID` | The JSON-RPC ID of the request | The JSON-RPC ID of the request |
+| `method` | The method of the request | The method of the request |
+| `meta` | The request's `_meta`, if any | The request's `_meta` |
 | `protocolVersion` | The version negotiated by `initialize`, or `nil` before it | From `_meta` |
 | `clientCapabilities` | From `initialize` | From `_meta` |
 | `clientInfo` | From `initialize` | From `_meta`, if sent |
 | `logLevel` | `nil` | From `_meta`, if sent |
 | `isStateless` | `false` | `true` |
 | `profile` | The profile of `protocolVersion` | The profile of `protocolVersion` |
-| `httpContext` | The HTTP request, on HTTP transports | The HTTP request, on HTTP transports |
+| `httpRequest` | The HTTP request, on HTTP transports | The HTTP request, on HTTP transports |
 
 ```swift
 /// A tool that reports how its request was served.
 func registerEraTool(on server: Server) async {
-    await server.withMethodHandler(CallTool.self) { _ in
-        let context = Server.currentHandlerContext
-        let era = context?.isStateless == true ? "stateless" : "handshake"
-        let text = "\(context?.protocolVersion ?? "unknown") (\(era))"
-        return CallTool.Result(content: [.text(text: text)])
+    await server.setHandler(for: CallTool.self) { _, context in
+        let era = context.isStateless ? "stateless" : "handshake"
+        let text = "\(context.protocolVersion ?? "unknown") (\(era))"
+        return CallTool.Result(content: [.text(text)])
     }
 }
 ```
@@ -185,7 +187,7 @@ For a stateless request, the server also:
   `resources/read` and `server/discover`, when the result does not set them.
   The values come from `Configuration.cacheHints[method]`, else
   `Configuration.defaultCacheHint` (`.uncached`: 0 ms, private);
-- sends a `log(level:logger:data:)` notification only when the request's
+- sends a `context.log(level:logger:data:)` notification only when the request's
   `_meta` log level is set and the message is at or above it;
 - refuses `requestSampling`, `requestElicitation` and `listRoots` with -32600.
   Handlers return an input-required result instead; see
@@ -208,18 +210,18 @@ let automaticMode = Client.Configuration(protocolMode: .automatic)
 let handshakeMode = Client.Configuration(protocolMode: .handshake)
 
 /// `server/discover` only, starting at 2026-07-28: no fallback.
-let pinnedMode = Client.Configuration(protocolMode: .stateless(Version.v2026_07_28))
+let pinnedMode = Client.Configuration(protocolMode: .stateless(version: Version.v2026_07_28))
 ```
 
 | Mode | First request | Fallback |
 |---|---|---|
 | `.automatic` (default) | `server/discover` at `Version.stateless[0]` (2026-07-28) | `initialize` |
 | `.handshake` | `initialize` at `Version.latestHandshake` | none |
-| `.stateless(version)` | `server/discover` at `version` | none; `connect` throws |
+| `.stateless(version: version)` | `server/discover` at `version` | none; `connect` throws |
 
 ### Negotiation and fallback
 
-For `.automatic` and `.stateless(_:)`, the client sends `server/discover` with
+For `.automatic` and `.stateless(version:)`, the client sends `server/discover` with
 the `_meta` envelope of the requested version, then:
 
 1. On success, it uses the requested version when `supportedVersions` lists
@@ -250,21 +252,21 @@ the `_meta` envelope of the requested version, then:
 /// Connects in automatic mode and reports the outcome.
 func connectAutomatically(over transport: any Transport) async throws -> (Client, String, Bool) {
     let client = Client(
-        name: "app", version: "1.0.0", configuration: .init(protocolMode: .automatic))
+        info: .init(name: "app", version: "1.0.0"), configuration: .init(protocolMode: .automatic))
     let result = try await client.connect(transport: transport)
-    // The same value as `client.negotiatedProtocolVersion`.
+    // The same value as `client.connectionInfo?.protocolVersion`.
     let version = result.protocolVersion
     // `true` after `server/discover`: every request then carries `_meta`.
-    let stateless = await client.isStateless
+    let stateless = await client.connectionInfo?.isStateless ?? false
     return (client, version, stateless)
 }
 ```
 
-After `connect`, `negotiatedProtocolVersion`, `serverInfo`,
-`serverCapabilities` and `isStateless` describe the connection, and `connect`
-returns the same in a `Client.ConnectionInfo`. On a stateless connection,
-`serverInfo` comes from the `_meta` of the `server/discover` result and is
-`nil` when the server sent none.
+After `connect`, `client.connectionInfo` holds a `Client.ConnectionInfo`
+describing the connection (`protocolVersion`, `serverInfo`, `capabilities`,
+`instructions` and `isStateless`), the same value `connect` returns. On a
+stateless connection, `serverInfo` comes from the `_meta` of the
+`server/discover` result and is `nil` when the server sent none.
 
 ### Stateless connections
 
@@ -338,7 +340,7 @@ an `.automatic` client connects at 2026-07-28.
 
 ### Clients
 
-A `.handshake` client never sends `server/discover`. A `.stateless(_:)` client
+A `.handshake` client never sends `server/discover`. A `.stateless(version:)` client
 never sends `initialize`. An `.automatic` client costs one extra request per
 connection to a server that serves only the handshake (`server/discover`,
 then `initialize`); the client does not remember which servers those are, so

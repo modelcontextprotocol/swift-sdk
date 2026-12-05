@@ -207,12 +207,11 @@ struct LoggingTests {
     @Test("Client setLoggingLevel sends correct request")
     @available(*, deprecated, message: "Tests the deprecated logging API (SEP-2577)")
     func testClientSetLoggingLevel() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init(logging: .init())
         )
 
@@ -225,7 +224,7 @@ struct LoggingTests {
         let state = TestState()
 
         // Register handler for setLoggingLevel on server
-        await server.withMethodHandler(SetLoggingLevel.self) { params in
+        await server.setHandler(for: SetLoggingLevel.self) { params, _ in
             await state.setLevel(params.level)
             return Empty()
         }
@@ -249,12 +248,11 @@ struct LoggingTests {
     @Test("Client setLoggingLevel fails without logging capability")
     @available(*, deprecated, message: "Tests the deprecated logging API (SEP-2577)")
     func testClientSetLoggingLevelFailsWithoutCapability() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .strictHandshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .strictHandshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init()  // No logging capability
         )
 
@@ -278,12 +276,11 @@ struct LoggingTests {
     @Test("Server log method sends notification")
     @available(*, deprecated, message: "Tests the deprecated logging API (SEP-2577)")
     func testServerLogMethod() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init(logging: .init())
         )
 
@@ -298,7 +295,7 @@ struct LoggingTests {
         let state = TestState()
 
         // Register handler for log notifications on client
-        await client.onNotification(LogMessageNotification.self) { message in
+        await client.addNotificationHandler(for: LogMessageNotification.self) { message in
             await state.addLog(
                 level: message.params.level,
                 logger: message.params.logger,
@@ -340,12 +337,11 @@ struct LoggingTests {
             let code: Int
         }
 
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init(logging: .init())
         )
 
@@ -360,7 +356,7 @@ struct LoggingTests {
         let state = TestState()
 
         // Register handler for log notifications on client
-        await client.onNotification(LogMessageNotification.self) { message in
+        await client.addNotificationHandler(for: LogMessageNotification.self) { message in
             await state.addLog(
                 level: message.params.level,
                 logger: message.params.logger,
@@ -405,12 +401,11 @@ struct LoggingTests {
     @Test("Server log without logger name")
     @available(*, deprecated, message: "Tests the deprecated logging API (SEP-2577)")
     func testServerLogWithoutLoggerName() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init(logging: .init())
         )
 
@@ -425,7 +420,7 @@ struct LoggingTests {
         let state = TestState()
 
         // Register handler for log notifications on client
-        await client.onNotification(LogMessageNotification.self) { message in
+        await client.addNotificationHandler(for: LogMessageNotification.self) { message in
             await state.addLog(
                 level: message.params.level,
                 logger: message.params.logger,
@@ -456,12 +451,11 @@ struct LoggingTests {
     @Test("Multiple log levels sent correctly")
     @available(*, deprecated, message: "Tests the deprecated logging API (SEP-2577)")
     func testMultipleLogLevels() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         let server = Server(
-            name: "TestServer",
-            version: "1.0",
+            info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init(logging: .init())
         )
 
@@ -476,7 +470,7 @@ struct LoggingTests {
         let state = TestState()
 
         // Register handler for log notifications on client
-        await client.onNotification(LogMessageNotification.self) { message in
+        await client.addNotificationHandler(for: LogMessageNotification.self) { message in
             await state.addLog(
                 level: message.params.level,
                 logger: message.params.logger,

@@ -13,9 +13,9 @@ import MCP
     /// throws when reading stdin fails.
     func runStdioServer() async throws {
         // snippet: transport-stdio-server
-        let server = Server(name: "example", version: "1.0.0", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "example", version: "1.0.0"), capabilities: .init(tools: .init()))
         try await server.start(transport: StdioTransport())
-        try await server.waitUntilCompleted()
+        try await server.waitUntilFinished()
         // endsnippet
     }
 #endif
@@ -35,7 +35,7 @@ import MCP
         let transport = StdioTransport(
             input: FileDescriptor(rawValue: fromServer.fileHandleForReading.fileDescriptor),
             output: FileDescriptor(rawValue: toServer.fileHandleForWriting.fileDescriptor))
-        let client = Client(name: "example-client", version: "1.0.0")
+        let client = Client(info: .init(name: "example-client", version: "1.0.0"))
         try await client.connect(transport: transport)
         // endsnippet
         return client
@@ -47,11 +47,11 @@ func connectOverHTTP(endpoint: URL) async throws -> Client {
     // snippet: transport-http-client
     let transport = HTTPClientTransport(
         endpoint: endpoint,  // for example http://localhost:3000/mcp
-        streaming: true,  // open the GET stream on handshake connections
+        opensStandaloneStream: true,  // open the GET stream on handshake connections
         requestModifier: { request in
             request.setValue("example/1.0", forHTTPHeaderField: "User-Agent")
         })
-    let client = Client(name: "example-client", version: "1.0.0")
+    let client = Client(info: .init(name: "example-client", version: "1.0.0"))
     try await client.connect(transport: transport)
     // endsnippet
     return client
@@ -59,8 +59,8 @@ func connectOverHTTP(endpoint: URL) async throws -> Client {
 
 /// Builds a server. Each HTTP session gets its own instance.
 @Sendable func makeHTTPServer() async -> Server {
-    let server = Server(name: "example", version: "1.0.0", capabilities: .init(tools: .init()))
-    await server.withMethodHandler(ListTools.self) { _ in .init(tools: []) }
+    let server = Server(info: .init(name: "example", version: "1.0.0"), capabilities: .init(tools: .init()))
+    await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
     return server
 }
 
@@ -73,7 +73,7 @@ actor SessionRouter {
     private var sessions: [String: (server: Server, transport: StatefulHTTPServerTransport)] = [:]
 
     func handle(_ request: HTTPRequest) async -> HTTPResponse {
-        if let id = request.header(HTTPHeaderName.sessionID) {
+        if let id = request.value(forHeader: HTTPHeaderName.sessionID) {
             guard let session = sessions[id] else {
                 return .error(statusCode: 404, .invalidRequest("Session not found"))
             }
@@ -139,7 +139,7 @@ func statelessListToolsRequest() throws -> HTTPRequest {
     var meta = Metadata()
     meta.protocolVersion = Version.v2026_07_28
     meta.clientCapabilities = Client.Capabilities()
-    let body = try JSONEncoder().encode(ListTools.request(.init(), _meta: meta))
+    let body = try JSONEncoder().encode(ListTools.request(.init(), meta: meta))
 
     let request = HTTPRequest(
         method: "POST",
@@ -147,7 +147,7 @@ func statelessListToolsRequest() throws -> HTTPRequest {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
             HTTPHeaderName.protocolVersion: Version.v2026_07_28,
-            MCPRequestHeaders.method: ListTools.name,
+            HTTPHeaderName.mcpMethod: ListTools.name,
         ],
         body: body,
         path: "/mcp")
@@ -155,8 +155,8 @@ func statelessListToolsRequest() throws -> HTTPRequest {
     return request
 }
 
-/// The SEP-2243 header values for a `tools/call` request.
-func callToolHeaders() throws -> [String: String] {
+/// Inspects the SEP-2243 header parameters declared by a tool's schema.
+func toolHeaderParameters() throws -> [Tool.HeaderParameter] {
     // snippet: transport-request-headers
     let tool = Tool(
         name: "deploy", description: "Deploy a service",
@@ -167,22 +167,21 @@ func callToolHeaders() throws -> [String: String] {
                 "service": ["type": "string"],
             ],
         ])
-    let parameters = try tool.headerParameters()  // throws for invalid annotations
-    let headers = MCPRequestHeaders.parameterHeaders(
-        parameters, arguments: ["region": "eu-west", "service": "api"])
-    print(headers)  // ["Mcp-Param-Region": "eu-west"]
-
-    print(MCPRequestHeaders.encode("Zürich"))  // =?base64?WsO8cmljaA==?=
+    let parameters = try tool.headerParameters()  // throws Tool.HeaderParameter.InvalidAnnotation
+    for parameter in parameters {
+        print("\(parameter.headerName) (\(parameter.type)) <- \(parameter.path.joined(separator: "."))")
+    }
+    // Mcp-Param-Region (string) <- region
     // endsnippet
-    return headers
+    return parameters
 }
 
 /// A client and server in one process.
 func connectInMemory() async throws -> (Client, Server) {
     // snippet: transport-in-memory
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
-    let server = Server(name: "example", version: "1.0.0")
-    let client = Client(name: "example-client", version: "1.0.0")
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+    let server = Server(info: .init(name: "example", version: "1.0.0"))
+    let client = Client(info: .init(name: "example-client", version: "1.0.0"))
     try await server.start(transport: serverTransport)
     try await client.connect(transport: clientTransport)
     // endsnippet
@@ -212,8 +211,11 @@ actor StreamTransport: Transport {
 
     /// A transport serves one connection: it can't connect twice, or after `disconnect()`.
     func connect() async throws {
-        guard state == .idle else { throw MCPError.internalError("Transport already used") }
-        state = .connected
+        switch state {
+        case .idle: state = .connected
+        case .connected: throw MCPError.alreadyConnected
+        case .closed: throw MCPError.connectionClosed
+        }
     }
 
     /// Finishes the stream `receive()` returns; calling it again does nothing more.
@@ -228,7 +230,7 @@ actor StreamTransport: Transport {
     /// transports use.
     func send(_ data: Data, options: TransportSendOptions) async throws {
         switch state {
-        case .idle: throw MCPError.internalError("Transport not connected")
+        case .idle: throw MCPError.notConnected
         case .connected: outgoing.yield(data)
         case .closed: throw MCPError.connectionClosed
         }
@@ -242,13 +244,12 @@ actor StreamTransport: Transport {
 /// Registers a handler that hands its context to detached work.
 func registerDetachedWork(on server: Server) async {
     // snippet: transport-task-local
-    await server.withMethodHandler(CallTool.self) { params in
-        // Task-locals do not flow into detached tasks: capture first.
-        let context = Server.currentHandlerContext
+    await server.setHandler(for: CallTool.self) { _, context in
+        // Pass the context into detached work: its properties stay readable.
         let userAgent = await Task.detached {
-            context?.httpContext?.header("User-Agent") ?? "unknown"
+            context.httpRequest?.value(forHeader: "User-Agent") ?? "unknown"
         }.value
-        return .init(content: [.text(text: userAgent)])
+        return .init(content: [.text(userAgent)])
     }
     // endsnippet
 }

@@ -6,9 +6,7 @@ import MCP
 // snippet: create-server
 func makeServer() -> Server {
     Server(
-        name: "weather",
-        version: "1.0.0",
-        title: "Weather",
+        info: .init(name: "weather", version: "1.0.0", title: "Weather"),
         instructions: "Use get_weather for current conditions.",
         capabilities: .init(
             logging: .init(),
@@ -23,11 +21,10 @@ func makeServer() -> Server {
 /// before `initialize`.
 func makeHandshakeOnlyServer() -> Server {
     Server(
-        name: "legacy",
-        version: "1.0.0",
+        info: .init(name: "legacy", version: "1.0.0"),
         capabilities: .init(tools: .init()),
         configuration: .init(
-            strict: true,
+            isStrict: true,
             protocolVersions: Version.handshake))
 }
 // endsnippet
@@ -36,16 +33,26 @@ func makeHandshakeOnlyServer() -> Server {
 /// Serves until the transport closes or, when the calling task is cancelled, until the
 /// server is stopped. Throws the transport's error when its receive stream fails.
 func serve(_ server: Server, on transport: any Transport) async throws {
-    try await server.start(transport: transport) { clientInfo, capabilities in
-        // Runs for `initialize` only. 2026-07-28 clients never send it.
-        guard clientInfo.name != "blocked-client" else {
-            throw MCPError.invalidRequest("This client is not allowed")
-        }
-    }
+    try await server.start(transport: transport)
     try await withTaskCancellationHandler {
-        try await server.waitUntilCompleted()
+        try await server.waitUntilFinished()
     } onCancel: {
         Task { await server.stop() }
     }
+}
+// endsnippet
+
+// snippet: lifecycle-admission-check
+/// Creates a server with an admission check that runs for `initialize` and stateless requests.
+func makeAdmittedServer() -> Server {
+    Server(
+        info: .init(name: "example", version: "1.0.0"),
+        capabilities: .init(tools: .init()),
+        admissionCheck: { context in
+            guard context.clientInfo?.name != "blocked-client" else {
+                throw MCPError.invalidRequest("This client is not allowed")
+            }
+        }
+    )
 }
 // endsnippet

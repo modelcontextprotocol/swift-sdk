@@ -42,7 +42,7 @@ struct GateValidator: HTTPRequestValidator {
     /// A validator that holds the requests with HTTP method `method`.
     init(_ gate: ValidationGate, method: String) {
         self.gate = gate
-        self.applies = { _, context in context.httpMethod == method }
+        self.applies = { _, context in context.method == method }
     }
 
     init(_ gate: ValidationGate, applies: @escaping @Sendable (HTTPRequest, HTTPValidationContext) -> Bool) {

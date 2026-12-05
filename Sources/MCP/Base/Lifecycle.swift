@@ -19,24 +19,37 @@ public enum Initialize: Method {
     /// The parameters of `initialize`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The protocol revision the client requests.
-        public let protocolVersion: String
+        public var protocolVersion: String
         /// The capabilities the client supports.
-        public let capabilities: Client.Capabilities
+        public var capabilities: Client.Capabilities
         /// The name and version of the client implementation.
-        public let clientInfo: Client.Info
+        public var clientInfo: Implementation
 
         /// Creates `initialize` parameters.
         ///
         /// `protocolVersion` defaults to ``Version/latestHandshake``.
+        ///
+        /// - Parameters:
+        ///   - capabilities: See ``capabilities``.
+        ///   - clientInfo: See ``clientInfo``.
+        ///   - protocolVersion: See ``protocolVersion``.
+        public init(
+            capabilities: Client.Capabilities,
+            clientInfo: Implementation,
+            protocolVersion: String = Version.latestHandshake
+        ) {
+            self.capabilities = capabilities
+            self.clientInfo = clientInfo
+            self.protocolVersion = protocolVersion
+        }
+
+        /// Replaced by ``init(capabilities:clientInfo:protocolVersion:)``.
+        @available(*, unavailable, message: "Pass protocolVersion: last")
         public init(
             protocolVersion: String = Version.latestHandshake,
             capabilities: Client.Capabilities,
-            clientInfo: Client.Info
-        ) {
-            self.protocolVersion = protocolVersion
-            self.capabilities = capabilities
-            self.clientInfo = clientInfo
-        }
+            clientInfo: Implementation
+        ) { fatalError() }
 
         private enum CodingKeys: String, CodingKey {
             case protocolVersion, capabilities, clientInfo
@@ -51,7 +64,7 @@ public enum Initialize: Method {
                 try container.decodeIfPresent(Client.Capabilities.self, forKey: .capabilities)
                 ?? .init()
             clientInfo =
-                try container.decodeIfPresent(Client.Info.self, forKey: .clientInfo)
+                try container.decodeIfPresent(Implementation.self, forKey: .clientInfo)
                 ?? .init(name: "unknown", version: "0.0.0")
         }
     }
@@ -59,33 +72,48 @@ public enum Initialize: Method {
     /// The result of `initialize`.
     public struct Result: Hashable, Codable, Sendable {
         /// The protocol revision the server chose for the session.
-        public let protocolVersion: String
+        public var protocolVersion: String
         /// The capabilities the server supports.
-        public let capabilities: Server.Capabilities
+        public var capabilities: Server.Capabilities
         /// The name and version of the server implementation.
-        public let serverInfo: Server.Info
+        public var serverInfo: Implementation
         /// How to use the server, for inclusion in a model prompt.
-        public let instructions: String?
+        public var instructions: String?
         /// Result metadata.
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
 
         /// Creates an `initialize` result.
+        ///
+        /// - Parameters:
+        ///   - protocolVersion: See ``protocolVersion``.
+        ///   - capabilities: See ``capabilities``.
+        ///   - serverInfo: See ``serverInfo``.
+        ///   - instructions: See ``instructions``.
+        ///   - meta: See ``meta``.
         public init(
             protocolVersion: String,
             capabilities: Server.Capabilities,
-            serverInfo: Server.Info,
+            serverInfo: Implementation,
             instructions: String? = nil,
-            _meta: Metadata? = nil
+            meta: Metadata? = nil
         ) {
             self.protocolVersion = protocolVersion
             self.capabilities = capabilities
             self.serverInfo = serverInfo
             self.instructions = instructions
-            self._meta = _meta
+            self.meta = meta
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
-            case protocolVersion, capabilities, serverInfo, instructions, _meta
+            case protocolVersion, capabilities, serverInfo, instructions
+            case meta = "_meta"
         }
 
         public func encode(to encoder: Encoder) throws {
@@ -94,16 +122,16 @@ public enum Initialize: Method {
             try container.encode(capabilities, forKey: .capabilities)
             try container.encode(serverInfo, forKey: .serverInfo)
             try container.encodeIfPresent(instructions, forKey: .instructions)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
+            try container.encodeIfPresent(meta, forKey: .meta)
         }
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             protocolVersion = try container.decode(String.self, forKey: .protocolVersion)
             capabilities = try container.decode(Server.Capabilities.self, forKey: .capabilities)
-            serverInfo = try container.decode(Server.Info.self, forKey: .serverInfo)
+            serverInfo = try container.decode(Implementation.self, forKey: .serverInfo)
             instructions = try container.decodeIfPresent(String.self, forKey: .instructions)
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
         }
     }
 }
@@ -117,6 +145,6 @@ public enum Initialize: Method {
 ///
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle#initialization
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/changelog
-public struct InitializedNotification: Notification {
+public enum InitializedNotification: Notification {
     public static let name: String = "notifications/initialized"
 }

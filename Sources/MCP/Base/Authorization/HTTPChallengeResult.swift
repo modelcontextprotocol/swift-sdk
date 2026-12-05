@@ -3,7 +3,9 @@ import Foundation
 /// How ``HTTPClientTransport`` answers an authorization challenge: the result of
 /// ``HTTPClientAuthorizer/handleChallenge(_:session:)``.
 ///
-/// - SeeAlso: https://www.rfc-editor.org/rfc/rfc9449#section-9
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#step-up-authorization-flow
+/// - SeeAlso: https://www.rfc-editor.org/rfc/rfc9449.html#section-8
+/// - SeeAlso: https://www.rfc-editor.org/rfc/rfc9449.html#section-9
 public struct HTTPChallengeResult: Hashable, Sendable {
     /// Whether to send the challenged request again, with the authorizer's new headers.
     public var shouldRetry: Bool
@@ -12,7 +14,7 @@ public struct HTTPChallengeResult: Hashable, Sendable {
     /// challenge with the nonce it sent, keeping the token (RFC 9449 §9).
     ///
     /// ``HTTPClientTransport`` allows one such retry per request without
-    /// counting it against ``HTTPClientAuthorizer/maxAuthorizationAttempts``;
+    /// counting it against ``HTTPClientAuthorizer/maximumAuthorizationAttempts``;
     /// a second one fails the request. The transport ignores this value when
     /// ``shouldRetry`` is `false`.
     public var isDPoPNonceRetry: Bool
@@ -36,7 +38,7 @@ public struct HTTPChallengeResult: Hashable, Sendable {
     /// nonce, keeping the token (RFC 9449 §9).
     ///
     /// The transport allows one such retry per request, not counted against
-    /// ``HTTPClientAuthorizer/maxAuthorizationAttempts``.
+    /// ``HTTPClientAuthorizer/maximumAuthorizationAttempts``.
     public static let retryWithDPoPNonce = HTTPChallengeResult(shouldRetry: true, isDPoPNonceRetry: true)
 
     /// A result that doesn't send the request again: the request fails with the

@@ -17,7 +17,7 @@ actor Workspace {
 func connectWithRoots(transport: any Transport, workspace: Workspace) async throws -> Client {
     // snippet: roots
     let client = Client(
-        name: "my-client", version: "1.0.0",
+        info: .init(name: "my-client", version: "1.0.0"),
         capabilities: .init(roots: .init(listChanged: true)))
     await client.withRootsHandler {
         await workspace.roots
@@ -43,12 +43,12 @@ func generate(_ prompt: String, system: String?, maxTokens: Int) async throws ->
 func connectWithSampling(transport: any Transport) async throws -> Client {
     // snippet: sampling
     let client = Client(
-        name: "my-client", version: "1.0.0",
+        info: .init(name: "my-client", version: "1.0.0"),
         capabilities: .init(sampling: .init()))
     await client.withSamplingHandler { params in
         // Show the request to the user here, and let them edit or reject it.
         let prompt = params.messages.flatMap { message in
-            message.content.asArray.compactMap { block -> String? in
+            message.content.blocks.compactMap { block -> String? in
                 if case .text(let text) = block { return text }
                 return nil
             }
@@ -67,7 +67,7 @@ func connectWithSampling(transport: any Transport) async throws -> Client {
 // MARK: - Elicitation
 
 /// A stand-in for the application's UI: the user accepts with a name.
-func showForm(_ message: String, _ schema: Elicitation.RequestSchema) async -> [String: Value]? {
+func showForm(_ message: String, _ schema: Elicitation.RequestedSchema) async -> [String: Value]? {
     var answers: [String: Value] = [:]
     for (name, property) in schema.properties {
         answers[name] = property.objectValue?["default"] ?? "Ada"
@@ -82,9 +82,9 @@ func userAgreesToOpen(_ url: String, _ message: String) async -> Bool { true }
 func connectWithElicitation(transport: any Transport) async throws -> Client {
     // snippet: elicitation
     let client = Client(
-        name: "my-client", version: "1.0.0",
+        info: .init(name: "my-client", version: "1.0.0"),
         capabilities: .init(elicitation: .init(form: .init(), url: .init())))
-    await client.withElicitationHandler { params in
+    await client.setElicitationHandler { params, _ in
         switch params {
         case .form(let form):
             // `requestedSchema.properties` holds one flat JSON Schema per field.
@@ -113,14 +113,14 @@ func connectWithElicitation(transport: any Transport) async throws -> Client {
 func callAfterURLElicitation(_ client: Client) async throws -> [URLElicitationInfo] {
     // snippet: url-elicitation-required
     var pending: [URLElicitationInfo] = []
-    await client.onNotification(ElicitationCompleteNotification.self) { message in
+    await client.addNotificationHandler(for: ElicitationCompleteNotification.self) { message in
         // The server finished the out-of-band flow; retry the request now.
-        print("completed: \(message.params.elicitationId)")
+        print("completed: \(message.params.elicitationID)")
     }
     do {
         let content = try await client.callTool(name: "connect-calendar").content
         print(content)
-    } catch let error as MCPError where error.errorCode == .urlElicitationRequired {
+    } catch let error as MCPError where error.code == .urlElicitationRequired {
         print(error.localizedDescription)
         for item in error.data?.objectValue?["elicitations"]?.arrayValue ?? [] {
             guard let fields = item.objectValue,
@@ -129,9 +129,9 @@ func callAfterURLElicitation(_ client: Client) async throws -> [URLElicitationIn
                 let url = fields["url"]?.stringValue,
                 let message = fields["message"]?.stringValue
             else { continue }
-            let elicitation = URLElicitationInfo(elicitationId: id, url: url, message: message)
+            let elicitation = URLElicitationInfo(elicitationID: id, url: url, message: message)
             // Ask the user, then open elicitation.url in a browser.
-            print(elicitation.elicitationId, elicitation.url)
+            print(elicitation.elicitationID, elicitation.url)
             pending.append(elicitation)
         }
     }

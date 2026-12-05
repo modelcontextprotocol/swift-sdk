@@ -65,10 +65,6 @@ struct ToolTests {
         let partialAnnotations = Tool.Annotations(title: "Partial Test")
         #expect(!partialAnnotations.isEmpty)
         #expect(partialAnnotations.title == "Partial Test")
-
-        // Initialize with nil literal
-        let nilAnnotations: Tool.Annotations = nil
-        #expect(nilAnnotations.isEmpty)
     }
 
     @Test("Tool Annotations encoding and decoding")
@@ -171,13 +167,13 @@ struct ToolTests {
         }
     }
 
-    @Test("Tool with nil literal annotations")
-    func testToolWithNilLiteralAnnotations() throws {
+    @Test("Tool with explicit empty annotations")
+    func testToolWithExplicitEmptyAnnotations() throws {
         let tool = Tool(
             name: "test_tool",
             description: "Test tool description",
             inputSchema: [:],
-            annotations: nil
+            annotations: .init()
         )
 
         #expect(tool.annotations.isEmpty)
@@ -185,7 +181,7 @@ struct ToolTests {
         let encoder = JSONEncoder()
         let data = try encoder.encode(tool)
 
-        // Verify that nil literal annotations are not included in the JSON
+        // Verify that empty annotations are not included in the JSON
         let jsonString = String(data: data, encoding: .utf8)!
         #expect(!jsonString.contains("\"annotations\""))
     }
@@ -218,7 +214,6 @@ struct ToolTests {
     func testToolEncodingDecodingWithTitleAndOutputSchema() throws {
         let tool = Tool(
             name: "test_tool",
-            title: "Readable Test Tool",
             description: "Test tool description",
             inputSchema: .object([
                 "type": .string("object"),
@@ -226,6 +221,7 @@ struct ToolTests {
                     "param1": .string("String parameter")
                 ]),
             ]),
+            title: "Readable Test Tool",
             outputSchema: .object([
                 "type": .string("object"),
                 "properties": .object([
@@ -250,7 +246,7 @@ struct ToolTests {
 
     @Test("Text content encoding and decoding")
     func testToolContentTextEncoding() throws {
-        let content = Tool.Content.text(text: "Hello, world!")
+        let content = Tool.Content.text("Hello, world!")
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
 
@@ -270,7 +266,7 @@ struct ToolTests {
             Data("image bytes".utf8),
             mimeType: "image/png",
             annotations: nil,
-            _meta: nil
+            meta: nil
         )
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
@@ -293,19 +289,19 @@ struct ToolTests {
             uri: "file://test.txt",
             mimeType: "text/plain"
         )
-        let content = Tool.Content.resource(resource: resourceContent, annotations: nil, _meta: nil)
+        let content = Tool.Content.resource(resourceContent, annotations: nil, meta: nil)
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
 
         let data = try encoder.encode(content)
         let decoded = try decoder.decode(Tool.Content.self, from: data)
 
-        if case .resource(let resource, let annotations, let _meta) = decoded {
+        if case .resource(let resource, let annotations, let meta) = decoded {
             #expect(resource.uri == "file://test.txt")
             #expect(resource.mimeType == "text/plain")
             #expect(resource.body == .text("Sample text"))
             #expect(annotations == nil)
-            #expect(_meta == nil)
+            #expect(meta == nil)
         } else {
             #expect(Bool(false), "Expected resource content")
         }
@@ -314,11 +310,13 @@ struct ToolTests {
     @Test("Resource link content includes title")
     func testToolContentResourceLinkEncoding() throws {
         let content = Tool.Content.resourceLink(
-            uri: "file://resource.txt",
-            name: "resource_name",
-            title: "Resource Title",
-            description: "Resource description",
-            mimeType: "text/plain"
+            Resource(
+                name: "resource_name",
+                uri: "file://resource.txt",
+                title: "Resource Title",
+                description: "Resource description",
+                mimeType: "text/plain"
+            )
         )
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
@@ -328,17 +326,61 @@ struct ToolTests {
         #expect(jsonString.contains("\"title\":\"Resource Title\""))
 
         let decoded = try decoder.decode(Tool.Content.self, from: data)
-        if case .resourceLink(
-            let uri, let name, let title, let description, let mimeType, let annotations
-        ) = decoded {
-            #expect(uri == "file://resource.txt")
-            #expect(name == "resource_name")
-            #expect(title == "Resource Title")
-            #expect(description == "Resource description")
-            #expect(mimeType == "text/plain")
-            #expect(annotations == nil)
+        if case .resourceLink(let resource) = decoded {
+            #expect(resource.uri == "file://resource.txt")
+            #expect(resource.name == "resource_name")
+            #expect(resource.title == "Resource Title")
+            #expect(resource.description == "Resource description")
+            #expect(resource.mimeType == "text/plain")
+            #expect(resource.annotations == nil)
         } else {
             #expect(Bool(false), "Expected resourceLink content")
+        }
+    }
+
+    @Test("Resource link content round-trips all Resource fields on the wire")
+    func testToolContentResourceLinkRoundTripsFullResource() throws {
+        let annotations = Annotations(
+            audience: [.user, .assistant],
+            priority: 0.8,
+            lastModified: "2026-01-04T12:00:00Z"
+        )
+        let icons = [
+            Icon(src: "https://example.com/icon.png", mimeType: "image/png", sizes: ["48x48"], theme: .dark)
+        ]
+        let meta = Metadata(fields: ["vendor.example/origin": .string("link")])
+        let resource = Resource(
+            name: "report",
+            uri: "file:///report.pdf",
+            title: "Quarterly Report",
+            description: "Q1 summary",
+            mimeType: "application/pdf",
+            size: 4096,
+            annotations: annotations,
+            icons: icons,
+            meta: meta
+        )
+        let content = ContentBlock.resourceLink(resource)
+
+        let wire = try wireString(content)
+        let wireObject = try JSONDecoder().decode(Value.self, from: Data(wire.utf8)).objectValue
+        #expect(wireObject?["type"] == "resource_link")
+        #expect(wireObject?["name"] == "report")
+        #expect(wireObject?["uri"] == "file:///report.pdf")
+        #expect(wireObject?["title"] == "Quarterly Report")
+        #expect(wireObject?["description"] == "Q1 summary")
+        #expect(wireObject?["mimeType"] == "application/pdf")
+        #expect(wireObject?["size"] == 4096)
+        #expect(wireObject?["annotations"] != nil)
+        #expect(wireObject?["icons"] != nil)
+        #expect(wireObject?["_meta"] == ["vendor.example/origin": "link"])
+
+        let decoded = try JSONDecoder().decode(ContentBlock.self, from: Data(wire.utf8))
+        #expect(decoded == content)
+        if case .resourceLink(let decodedResource) = decoded {
+            #expect(decodedResource == resource)
+        } else {
+            Issue.record("Expected resourceLink content")
         }
     }
 
@@ -348,7 +390,7 @@ struct ToolTests {
             Data("audio bytes".utf8),
             mimeType: "audio/wav",
             annotations: nil,
-            _meta: nil
+            meta: nil
         )
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
@@ -366,18 +408,18 @@ struct ToolTests {
 
     @Test("Text content encoding includes annotations and meta fields")
     func testToolContentTextEncodingIncludesAnnotationsAndMeta() throws {
-        let annotations = Resource.Annotations(
+        let annotations = Annotations(
             audience: [.assistant],
             priority: 0.75,
             lastModified: "2026-01-01T00:00:00Z"
         )
-        let meta = Metadata(additionalFields: [
+        let meta = Metadata(fields: [
             "vendor.example/source": .string("tool-text")
         ])
         let expected = Tool.Content.text(
-            text: "Hello with metadata",
+            "Hello with metadata",
             annotations: annotations,
-            _meta: meta
+            meta: meta
         )
 
         let data = try JSONEncoder().encode(expected)
@@ -387,19 +429,19 @@ struct ToolTests {
 
     @Test("Image content encoding includes annotations and meta fields")
     func testToolContentImageEncodingIncludesAnnotationsAndMeta() throws {
-        let annotations = Resource.Annotations(
+        let annotations = Annotations(
             audience: [.user],
             priority: 0.9,
             lastModified: "2026-01-02T00:00:00Z"
         )
-        let meta = Metadata(additionalFields: [
+        let meta = Metadata(fields: [
             "vendor.example/source": .string("tool-image")
         ])
         let expected = Tool.Content.image(
             Data([0xFF, 0xD8, 0xFF]),
             mimeType: "image/jpeg",
             annotations: annotations,
-            _meta: meta
+            meta: meta
         )
 
         let data = try JSONEncoder().encode(expected)
@@ -409,19 +451,19 @@ struct ToolTests {
 
     @Test("Audio content encoding includes annotations and meta fields")
     func testToolContentAudioEncodingIncludesAnnotationsAndMeta() throws {
-        let annotations = Resource.Annotations(
+        let annotations = Annotations(
             audience: [.assistant],
             priority: 0.4,
             lastModified: "2026-01-03T00:00:00Z"
         )
-        let meta = Metadata(additionalFields: [
+        let meta = Metadata(fields: [
             "vendor.example/source": .string("tool-audio")
         ])
         let expected = Tool.Content.audio(
             Data([0x49, 0x44, 0x33]),
             mimeType: "audio/mp3",
             annotations: annotations,
-            _meta: meta
+            meta: meta
         )
 
         let data = try JSONEncoder().encode(expected)
@@ -465,23 +507,23 @@ struct ToolTests {
         #expect(codingPath(of: error) == ["data"])
     }
 
-    @Test("A tool result with a non-base64 image fails with ResponseDecodingError")
+    @Test("A tool result with a non-base64 image fails with ResultDecodingError")
     func clientRefusesInvalidImage() async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(RawResult<CallTool>.self) { _ in
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
+        await server.setHandler(for: RawResult<CallTool>.self) { _, _ in
             ["content": [["type": "image", "data": "%%%", "mimeType": "image/png"]]]
         }
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(name: "c", version: "1")
+        let client = Client(info: .init(name: "c", version: "1"))
         try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect(); await server.stop() } }
 
         do {
             _ = try await client.callTool(name: "t")
             Issue.record("Expected a response decoding error")
-        } catch let error as ResponseDecodingError {
-            #expect(error.expectedType == String(reflecting: CallTool.Result.self))
+        } catch let error as ResultDecodingError {
+            #expect(error.expectedTypeName == String(reflecting: CallTool.Result.self))
             #expect(codingPath(of: error.underlyingError) == ["content", "0", "data"])
             #expect(!error.description.contains("%%%"))
         }
@@ -556,13 +598,13 @@ struct ToolTests {
     @Test("CallTool success result validation")
     func testCallToolResult() throws {
         let content = [
-            Tool.Content.text(text: "Result 1"),
-            Tool.Content.text(text: "Result 2"),
+            Tool.Content.text("Result 1"),
+            Tool.Content.text("Result 2"),
         ]
 
         let result = CallTool.Result(content: content)
         #expect(result.content.count == 2)
-        #expect(result.isError == nil)
+        #expect(result.isError == false)
 
         if case .text(let text, _, _) = result.content[0] {
             #expect(text == "Result 1")
@@ -573,7 +615,7 @@ struct ToolTests {
 
     @Test("CallTool error result validation")
     func testCallToolErrorResult() throws {
-        let errorContent = [Tool.Content.text(text: "Error message")]
+        let errorContent = [Tool.Content.text("Error message")]
         let errorResult = CallTool.Result(content: errorContent, isError: true)
         #expect(errorResult.content.count == 1)
         #expect(errorResult.isError == true)
@@ -583,6 +625,25 @@ struct ToolTests {
         } else {
             #expect(Bool(false), "Expected error text content")
         }
+    }
+
+    @Test("CallTool.Result(structuredContent:) disambiguates Value? and Encodable overloads")
+    func testCallToolResultStructuredContentOverloads() throws {
+        // Value literal and nil pick the non-throwing Value? overload (no `try` required).
+        let literal = CallTool.Result(structuredContent: ["a": 1])
+        #expect(literal.structuredContent == .object(["a": .int(1)]))
+
+        let empty = CallTool.Result(structuredContent: nil)
+        #expect(empty.structuredContent == nil)
+
+        // An Encodable-only struct picks the throwing `some Encodable` overload.
+        struct EncodableOnly: Encodable {
+            let answer: Int
+            let label: String
+        }
+        let encoded = try CallTool.Result(structuredContent: EncodableOnly(answer: 42, label: "ok"))
+        #expect(encoded.structuredContent == .object(["answer": .int(42), "label": .string("ok")]))
+        #expect(try wireString(encoded) == #"{"content":[],"structuredContent":{"answer":42,"label":"ok"}}"#)
     }
 
     @Test("ToolListChanged notification name validation")
@@ -599,7 +660,7 @@ struct ToolTests {
 
         let anyRequest = try JSONDecoder().decode(AnyRequest.self, from: jsonData)
 
-        let handler = TypedRequestHandler<ListTools> { request in
+        let handler = RequestHandlerBox<Void> { (request: Request<ListTools>, _: Void) -> Response<ListTools> in
             #expect(request.method == ListTools.name)
             #expect(request.id == 1)
             #expect(request.params.cursor == nil)
@@ -612,7 +673,7 @@ struct ToolTests {
             return ListTools.response(id: request.id, result: ListTools.Result(tools: [testTool]))
         }
 
-        let response = try await handler(anyRequest)
+        let response = try await handler(anyRequest, context: ())
 
         if case .success(let value) = response.result {
             let encoder = JSONEncoder()
@@ -642,5 +703,36 @@ struct ToolTests {
         #expect(tool.name == "test_tool")
         #expect(tool.description == nil)
         #expect(tool.inputSchema == [:])
+    }
+
+    @Test("CallTool.Result isError omits false on the wire, defaults missing/null to false, and rejects non-booleans")
+    func testCallToolResultIsErrorFlagCodec() throws {
+        let decoder = JSONDecoder()
+
+        #expect(try wireString(CallTool.Result(content: [])) == #"{"content":[]}"#)
+        #expect(try wireString(CallTool.Result(content: [], isError: false)) == #"{"content":[]}"#)
+        #expect(try wireString(CallTool.Result(content: [], isError: true)) == #"{"content":[],"isError":true}"#)
+
+        for json in [
+            #"{"content":[]}"#,
+            #"{"content":[],"isError":false}"#,
+            #"{"content":[],"isError":null}"#,
+        ] {
+            let decoded = try decoder.decode(CallTool.Result.self, from: Data(json.utf8))
+            #expect(decoded.isError == false)
+        }
+
+        let errorResult = try decoder.decode(
+            CallTool.Result.self, from: Data(#"{"content":[],"isError":true}"#.utf8))
+        #expect(errorResult.isError == true)
+
+        for bad in [
+            #"{"content":[],"isError":"yes"}"#,
+            #"{"content":[],"isError":1}"#,
+        ] {
+            #expect(throws: DecodingError.self) {
+                try decoder.decode(CallTool.Result.self, from: Data(bad.utf8))
+            }
+        }
     }
 }

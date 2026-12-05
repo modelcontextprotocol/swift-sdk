@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Guidance for AI coding agents, and the humans driving them, working on the Swift SDK for the
-[Model Context Protocol](https://modelcontextprotocol.io). Read this file before changing code.
+[Model Context Protocol](https://modelcontextprotocol.io/docs/2026-07-28/getting-started/intro). Read this file before changing code.
 [CLAUDE.md](CLAUDE.md) has the architecture notes (protocol versions, stateless serving, the
 request lifecycle, the conformance ratchet).
 
@@ -58,7 +58,7 @@ swift-sdk/
 ├── Sources/MCP/                     # The `MCP` library product
 │   ├── Base/                          # JSON-RPC types, lifecycle, versioning, errors, `Transport`,
 │   │   │                              # wire types of tasks, skills, apps and server cards
-│   │   ├── Utilities/                 # Ping, cancellation, progress, `_meta`, `RequestContext`
+│   │   ├── Utilities/                 # Ping, cancellation, progress, `_meta`, `RequestHandle`
 │   │   ├── Transports/                # stdio, HTTP client, HTTP server (stateful and stateless),
 │   │   │                              # Network.framework, in-memory
 │   │   └── Authorization/             # OAuth 2.1 client support for `HTTPClientTransport`
@@ -166,20 +166,33 @@ defines it: from 1.0.0, a breaking change to the public API needs a major releas
   major release:
 
 ```swift
-/// The newest handshake revision.
-@available(*, deprecated, renamed: "latestHandshake", message: "The newest revision is Version.stateless[0]")
-public static var latest: String { latestHandshake }
+// A 1.x minor release renames a method: the old name forwards to the new one.
+/// Lists the server's tools.
+@available(*, deprecated, renamed: "listTools(cursor:)")
+public func tools(cursor: String? = nil) async throws -> ListTools.Result {
+    try await listTools(cursor: cursor)
+}
 ```
 
 - **Pre-1.0 and major breaking changes**: remove flawed or superseded APIs cleanly rather than
   carrying callable 0.x compatibility shims through the whole next major version. For symbols that
   shipped in the previous release (such as `0.12.1` moving to `1.0.0`), add an
   `@available(*, unavailable, renamed:/message:)` tombstone so call sites fail with a targeted
-  compiler diagnostic or fix-it — omit the tombstone when it would collide with an internal name,
-  create overload ambiguity, or when the symbol only existed in prereleases/alphas (cover those in
-  [docs/migration.md](docs/migration.md)). Protocol features deprecated by the MCP specification
-  (such as SEP-2577 / SEP-2596) remain `@available(*, deprecated)` so they keep working on
-  revisions that include them.
+  compiler diagnostic or fix-it — use `renamed:` only when the old call maps label for label, and
+  `message:` otherwise. Omit the tombstone when it would collide with an internal name, create
+  overload ambiguity, when the removed API is a pattern (a pattern cannot have a stub), or when
+  the symbol only existed in prereleases/alphas (cover those in
+  [docs/migration.md](docs/migration.md)):
+
+```swift
+/// Renamed to ``latestHandshake``. The newest revision the SDK implements
+/// is `stateless[0]`.
+@available(*, unavailable, renamed: "latestHandshake", message: "The newest revision is Version.stateless[0]")
+public static var latest: String { fatalError() }
+```
+
+  Protocol features deprecated by the MCP specification (such as SEP-2577 / SEP-2596) remain
+  `@available(*, deprecated)` so they keep working on revisions that include them.
 
 - Every public enum is frozen, extensible, or an open type, as
   [VERSIONING.md](VERSIONING.md#enums-and-open-types) decides. Follow that rule for new enums.
@@ -200,10 +213,10 @@ public static var latest: String { latestHandshake }
 
 ```swift
 /// To discover available tools, clients send a `tools/list` request.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools/#listing-tools
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools#listing-tools
 ```
 
-- Use spec field names as wire keys, including `_meta`. Decode leniently: use `decodeIfPresent` with
+- Use spec field names as wire keys, including `_meta` as the `CodingKeys` raw value. Decode leniently: use `decodeIfPresent` with
   sensible defaults for optional fields, so messages from other implementations still parse.
 - Gate capability-dependent behavior through the existing `validateServerCapability` /
   `validateClientCapability` helpers. Don't add ad-hoc checks.
@@ -230,7 +243,7 @@ public struct ListWidgetsRequest: Codable {
 
 ```swift
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/...
-public enum ListWidgets: Method {
+public enum ListWidgets: MCP.Method {
     public static let name = "widgets/list"
 
     public struct Parameters: NotRequired, Hashable, Codable, Sendable {
@@ -243,31 +256,40 @@ public enum ListWidgets: Method {
     public struct Result: Hashable, Codable, Sendable {
         public let widgets: [Widget]
         public let nextCursor: String?
-        public var _meta: Metadata?
+        public var meta: Metadata?
 
-        public init(widgets: [Widget], nextCursor: String? = nil, _meta: Metadata? = nil) { ... }
+        public init(widgets: [Widget], nextCursor: String? = nil, meta: Metadata? = nil) { ... }
+
+        private enum CodingKeys: String, CodingKey {
+            case widgets, nextCursor
+            case meta = "_meta"
+        }
     }
 }
 
-public struct WidgetListChangedNotification: Notification {
+public enum WidgetListChangedNotification: MCP.Notification {
     public static let name: String = "notifications/widgets/list_changed"
 }
 ```
 
+Outside `Sources/MCP`, in files that import Foundation, qualify `MCP.Method` and
+`MCP.Notification` (Foundation declares `Notification`, and Apple platforms bring in
+`ObjectiveC.Method`).
+
 - Use `Empty` (the default) or `public typealias Parameters = Empty` for methods without
   parameters. Conform `Parameters` to `NotRequired` when clients may omit `params` entirely.
-- Expose `_meta` as `public var _meta: Metadata?`, with a `_meta: Metadata? = nil` initializer
-  parameter.
+- Expose `_meta` as `public var meta: Metadata?` with the wire key `_meta` in `CodingKeys`, and a
+  `meta: Metadata? = nil` initializer parameter.
 - Group related types in a namespace `enum` when a feature has many types (see `Sampling`,
   `Elicitation`).
 - Add a typed convenience method to `Client` or `Server` that callers use instead of building
   requests by hand. Requests are sent with `try await send(request).value`.
-- Server handlers are registered with `withMethodHandler(_:handler:)`, which replaces any existing
-  handler for that method. Notification handlers registered with `onNotification(_:handler:)` are
-  appended. `Server.start` registers default handlers (`initialize`, `ping`, `server/discover`,
-  `subscriptions/listen`, `logging/setLevel`), and `withTasks(_:)` and
-  `withSkills(_:listInResources:)` register those of their feature; an application handler for
-  the same method replaces the default.
+- Server handlers are registered with `setHandler(for:_:)`, which replaces any existing handler for
+  that method. Notification handlers registered with `addNotificationHandler(for:_:)` are appended
+  and return a `NotificationHandlerRegistration`. `Server.start` registers default handlers
+  (`initialize`, `ping`, `server/discover`, `subscriptions/listen`, `logging/setLevel`), and
+  `serveTasks(with:)` and `serveSkills(from:listsInResources:)` register those of their feature; an
+  application handler for the same method replaces the default.
 
 ### 4. Concurrency
 
@@ -322,8 +344,8 @@ the only Linux check most contributors get.
 struct ToolTests {
     @Test("ListTools result round-trips with _meta")
     func testListToolsResultRoundTrip() throws {
-        let meta = Metadata(additionalFields: ["vendor.example/key": .string("value")])
-        let result = ListTools.Result(tools: [], _meta: meta)
+        let meta = Metadata(fields: ["vendor.example/key": .string("value")])
+        let result = ListTools.Result(tools: [], meta: meta)
         let data = try JSONEncoder().encode(result)
         let decoded = try JSONDecoder().decode(ListTools.Result.self, from: data)
         #expect(decoded == result)
@@ -337,12 +359,12 @@ struct ToolTests {
 - **Client/server behavior**: use a real pair over `InMemoryTransport`:
 
 ```swift
-let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
-let server = Server(name: "test", version: "1.0", capabilities: .init(tools: .init()))
-await server.withMethodHandler(ListTools.self) { _ in .init(tools: []) }
+let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+let server = Server(info: .init(name: "test", version: "1.0"), capabilities: .init(tools: .init()))
+await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
 try await server.start(transport: serverTransport)
 
-let client = Client(name: "test", version: "1.0")
+let client = Client(info: .init(name: "test", version: "1.0"))
 _ = try await client.connect(transport: clientTransport)
 // ... exercise and assert ...
 await client.disconnect()

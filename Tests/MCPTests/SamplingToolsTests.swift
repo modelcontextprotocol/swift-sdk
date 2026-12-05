@@ -33,12 +33,12 @@ private func use(_ id: String, _ city: String) -> Sampling.Message.Content.Conte
 }
 
 private func result(_ id: String, _ text: String = "ok") -> Sampling.Message.Content.ContentBlock {
-    .toolResult(.init(toolUseId: id, content: [.text(text)]))
+    .toolResult(.init(toolUseID: id, content: [.text(text)]))
 }
 
 /// The user message with one tool result for each tool use in `content`.
 private func toolResults(for content: Sampling.Message.Content) -> Sampling.Message {
-    let results = content.asArray.compactMap { block -> Sampling.Message.Content.ContentBlock? in
+    let results = content.blocks.compactMap { block -> Sampling.Message.Content.ContentBlock? in
         guard case .toolUse(let call) = block else { return nil }
         return result(call.id, weather(call.input["city"]?.stringValue ?? ""))
     }
@@ -65,18 +65,17 @@ private func modelAnswer(_ params: CreateSamplingMessage.Parameters) -> CreateSa
 @available(*, deprecated, message: "Uses the deprecated sampling API (SEP-2577)")
 private func makeServer(configuration: Server.Configuration = .default) async -> Server {
     let server = Server(
-        name: "sampler", version: "1.0", capabilities: .init(tools: .init()), configuration: configuration)
-    await server.withMethodHandler(CallTool.self) { [weak server] params in
-        guard let server else { throw MCPError.internalError("gone") }
+        info: .init(name: "sampler", version: "1.0"), capabilities: .init(tools: .init()), configuration: configuration)
+    await server.setHandler(for: CallTool.self) { params, context in
         switch params.name {
         case "direct":
             var history: [Sampling.Message] = [.user(.text(question))]
-            let first = try await server.requestSampling(
+            let first = try await context.requestSampling(
                 messages: history, maxTokens: 1000, tools: [weatherTool], toolChoice: .init(mode: .auto))
             history.append(.assistant(first.content))
             history.append(toolResults(for: first.content))
-            let second = try await server.requestSampling(messages: history, maxTokens: 1000, tools: [weatherTool])
-            return .init(content: [.text(text: second.content.asArray.first.flatMap(textOf) ?? "")])
+            let second = try await context.requestSampling(messages: history, maxTokens: 1000, tools: [weatherTool])
+            return .init(content: [.text(second.content.blocks.first.flatMap(textOf) ?? "")])
         case "agent":
             var history: [Sampling.Message] = [.user(.text(question))]
             if let state = params.requestState {
@@ -84,30 +83,31 @@ private func makeServer(configuration: Server.Configuration = .default) async ->
             }
             if let reply = params.inputResponses?["model"]?.sampling {
                 guard reply.stopReason == .toolUse else {
-                    return .init(content: [.text(text: reply.content.asArray.first.flatMap(textOf) ?? "")])
+                    return .init(content: [.text(reply.content.blocks.first.flatMap(textOf) ?? "")])
                 }
                 history.append(.assistant(reply.content))
                 history.append(toolResults(for: reply.content))
             }
             let state = String(decoding: try JSONEncoder().encode(history), as: UTF8.self)
             return .inputRequired(
-                [
-                    "model": .sampling(
-                        .init(
-                            messages: history, maxTokens: 1000, tools: [weatherTool],
-                            toolChoice: history.count == 1 ? .init(mode: .auto) : nil))
-                ],
-                requestState: state)
+                .requests(
+                    [
+                        "model": .sampling(
+                            .init(
+                                messages: history, maxTokens: 1000, tools: [weatherTool],
+                                toolChoice: history.count == 1 ? .init(mode: .auto) : nil))
+                    ],
+                    requestState: state))
         case "sample":
             let raw = params.arguments?["params"] ?? [:]
             let sampling = try CreateSamplingMessage.Parameters(decoding: raw)
-            _ = try await server.requestSampling(
+            _ = try await context.requestSampling(
                 messages: sampling.messages, includeContext: sampling.includeContext,
                 maxTokens: sampling.maxTokens, tools: sampling.tools, toolChoice: sampling.toolChoice)
-            return .init(content: [.text(text: "sent")])
+            return .init(content: [.text("sent")])
         case "ask":
             let raw = params.arguments?["params"] ?? [:]
-            return .inputRequired(["model": .sampling(try CreateSamplingMessage.Parameters(decoding: raw))])
+            return .inputRequired(.requests(["model": .sampling(try CreateSamplingMessage.Parameters(decoding: raw))]))
         default:
             throw MCPError.invalidParams("Unknown tool \(params.name)")
         }
@@ -125,10 +125,10 @@ private func connect(
     _ server: Server, mode: Client.ProtocolMode, capabilities: Client.Capabilities,
     samplings: Counter = Counter()
 ) async throws -> Client {
-    let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+    let (clientEnd, serverEnd) = InMemoryTransport.makePair()
     try await server.start(transport: serverEnd)
     let client = Client(
-        name: "c", version: "1", capabilities: capabilities, configuration: .init(protocolMode: mode))
+        info: .init(name: "c", version: "1"), capabilities: capabilities, configuration: .init(protocolMode: mode))
     await client.withSamplingHandler { params in
         await samplings.increment()
         return modelAnswer(params)
@@ -143,7 +143,7 @@ private func callText(_ result: CallTool.Result) -> String? {
 }
 
 private func sampleArguments(_ params: CreateSamplingMessage.Parameters) throws -> [String: Value] {
-    ["params": try Value(params)]
+    ["params": try Value(encoding: params)]
 }
 
 private let toolsCapability = Client.Capabilities(sampling: .init(tools: .init()))
@@ -220,25 +220,12 @@ struct SamplingToolMessageRuleTests {
                 == "messages[1] has tool results, which belong in a user message")
     }
 
-    @Test("ToolChoice(mode: nil) is the auto mode, also after a round trip")
-    @available(*, deprecated, message: "Tests the deprecated ToolChoice(mode: Mode?)")
-    func toolChoiceNil() throws {
-        typealias ToolChoice = CreateSamplingMessage.ToolChoice
-        let choice = ToolChoice(mode: nil as ToolChoice.Mode?)
-        #expect(choice == ToolChoice(mode: .auto))
-        #expect(choice.mode == .auto)
-        let data = try JSONEncoder().encode(choice)
-        #expect(try JSONDecoder().decode(Value.self, from: data) == [:])
-        #expect(try JSONDecoder().decode(ToolChoice.self, from: data) == choice)
-        #expect(ToolChoice(mode: ToolChoice.Mode?.some(.none)).mode == ToolChoice.Mode.none)
-    }
-
     @Test("ToolChoice(mode: .none) is the none mode, not the default")
     func toolChoiceNone() throws {
         #expect(CreateSamplingMessage.ToolChoice(mode: .none).mode == CreateSamplingMessage.ToolChoice.Mode.none)
-        #expect(try Value(CreateSamplingMessage.ToolChoice(mode: .none)) == ["mode": "none"])
-        #expect(try Value(CreateSamplingMessage.ToolChoice(mode: .required)) == ["mode": "required"])
-        #expect(try Value(CreateSamplingMessage.ToolChoice()) == [:])
+        #expect(try Value(encoding: CreateSamplingMessage.ToolChoice(mode: .none)) == ["mode": "none"])
+        #expect(try Value(encoding: CreateSamplingMessage.ToolChoice(mode: .required)) == ["mode": "required"])
+        #expect(try Value(encoding: CreateSamplingMessage.ToolChoice()) == [:])
     }
 
     @Test("Tools and context need their sub-capabilities")
@@ -398,6 +385,113 @@ struct SamplingToolWireTests {
             done[0],
             matches: try wireJSON(#"{"id":3,"result":{"resultType":"complete","content":[{"type":"text","text":"Paris is warmer."}]}}"#))
     }
+
+    @Test("Sampling.ToolResultContent isError omits false on the wire, defaults missing/null to false, and rejects non-booleans")
+    func toolResultIsErrorFlagCodec() throws {
+        let decoder = JSONDecoder()
+
+        #expect(
+            try wireString(Sampling.ToolResultContent(toolUseID: "1", content: []))
+                == #"{"content":[],"toolUseId":"1"}"#)
+        #expect(
+            try wireString(Sampling.ToolResultContent(toolUseID: "1", content: [], isError: false))
+                == #"{"content":[],"toolUseId":"1"}"#)
+        #expect(
+            try wireString(Sampling.ToolResultContent(toolUseID: "1", content: [], isError: true))
+                == #"{"content":[],"isError":true,"toolUseId":"1"}"#)
+
+        let falseBlock = Sampling.Message.Content.ContentBlock.toolResult(
+            Sampling.ToolResultContent(toolUseID: "1", content: [], isError: false))
+        #expect(try wireString(falseBlock) == #"{"content":[],"toolUseId":"1","type":"tool_result"}"#)
+
+        let trueBlock = Sampling.Message.Content.ContentBlock.toolResult(
+            Sampling.ToolResultContent(toolUseID: "1", content: [], isError: true))
+        #expect(try wireString(trueBlock) == #"{"content":[],"isError":true,"toolUseId":"1","type":"tool_result"}"#)
+
+        for json in [
+            #"{"toolUseId":"1","content":[]}"#,
+            #"{"toolUseId":"1","content":[],"isError":false}"#,
+            #"{"toolUseId":"1","content":[],"isError":null}"#,
+        ] {
+            let decoded = try decoder.decode(Sampling.ToolResultContent.self, from: Data(json.utf8))
+            #expect(decoded.isError == false)
+        }
+        let decodedTrue = try decoder.decode(
+            Sampling.ToolResultContent.self, from: Data(#"{"toolUseId":"1","content":[],"isError":true}"#.utf8))
+        #expect(decodedTrue.isError == true)
+
+        for json in [
+            #"{"type":"tool_result","toolUseId":"1","content":[]}"#,
+            #"{"type":"tool_result","toolUseId":"1","content":[],"isError":false}"#,
+            #"{"type":"tool_result","toolUseId":"1","content":[],"isError":null}"#,
+        ] {
+            let block = try decoder.decode(Sampling.Message.Content.ContentBlock.self, from: Data(json.utf8))
+            guard case .toolResult(let result) = block else {
+                Issue.record("Expected .toolResult, got \(block)")
+                return
+            }
+            #expect(result.isError == false)
+        }
+        let trueDecodedBlock = try decoder.decode(
+            Sampling.Message.Content.ContentBlock.self,
+            from: Data(#"{"type":"tool_result","toolUseId":"1","content":[],"isError":true}"#.utf8))
+        guard case .toolResult(let trueDecodedResult) = trueDecodedBlock else {
+            Issue.record("Expected .toolResult, got \(trueDecodedBlock)")
+            return
+        }
+        #expect(trueDecodedResult.isError == true)
+
+        for bad in [
+            #"{"toolUseId":"1","content":[],"isError":"yes"}"#,
+            #"{"toolUseId":"1","content":[],"isError":1}"#,
+        ] {
+            #expect(throws: DecodingError.self) {
+                try decoder.decode(Sampling.ToolResultContent.self, from: Data(bad.utf8))
+            }
+        }
+        for bad in [
+            #"{"type":"tool_result","toolUseId":"1","content":[],"isError":"yes"}"#,
+            #"{"type":"tool_result","toolUseId":"1","content":[],"isError":1}"#,
+        ] {
+            #expect(throws: DecodingError.self) {
+                try decoder.decode(Sampling.Message.Content.ContentBlock.self, from: Data(bad.utf8))
+            }
+        }
+    }
+
+    @Test("Sampling.ToolResultContent round-trips unified ContentBlock annotations, meta, and resourceLink fields")
+    func toolResultContentBlockRoundTrip() throws {
+        let annotations = Annotations(
+            audience: [.assistant],
+            priority: 0.6,
+            lastModified: "2026-01-06T08:00:00Z"
+        )
+        let meta = Metadata(fields: ["vendor.example/step": .int(2)])
+        let resource = Resource(
+            name: "artifact",
+            uri: "file:///artifact.json",
+            title: "Build Artifact",
+            description: "Serialized output",
+            mimeType: "application/json",
+            size: 2048,
+            annotations: annotations,
+            icons: [Icon(src: "https://example.com/artifact.svg", mimeType: "image/svg+xml")],
+            meta: meta
+        )
+        let toolResult = Sampling.ToolResultContent(
+            toolUseID: "call_1",
+            content: [
+                .text("result text", annotations: annotations, meta: meta),
+                .image(Data([0x89, 0x50, 0x4E, 0x47]), mimeType: "image/png", annotations: annotations, meta: meta),
+                .audio(Data("RIFF".utf8), mimeType: "audio/wav", annotations: annotations, meta: meta),
+                .resourceLink(resource),
+            ]
+        )
+
+        let wire = try wireString(toolResult)
+        let decoded = try JSONDecoder().decode(Sampling.ToolResultContent.self, from: Data(wire.utf8))
+        #expect(decoded == toolResult)
+    }
 }
 
 // MARK: - Capabilities and refusals
@@ -544,11 +638,11 @@ private struct ScriptedServer {
 
     @available(*, deprecated, message: "Uses the deprecated sampling API (SEP-2577)")
     static func connect(capabilities: Client.Capabilities) async throws -> ScriptedServer {
-        let (clientEnd, serverEnd) = await InMemoryTransport.createConnectedPair()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         try await serverEnd.connect()
         var incoming = await serverEnd.receive().makeAsyncIterator()
         let samplings = Counter()
-        let client = Client(name: "c", version: "1", capabilities: capabilities, configuration: .handshake)
+        let client = Client(info: .init(name: "c", version: "1"), capabilities: capabilities, configuration: .handshake)
         await client.withSamplingHandler { params in
             await samplings.increment()
             return modelAnswer(params)
@@ -638,14 +732,18 @@ struct SamplingToolClientTests {
     func statelessRefusal() async throws {
         // A server built on another SDK could ask anyway; the Swift server
         // answers -32021 first, so decode the input request here.
-        let client = Client(name: "c", version: "1", capabilities: .init(sampling: .init()))
+        let client = Client(info: .init(name: "c", version: "1"), capabilities: .init(sampling: .init()))
         let samplings = Counter()
         await client.withSamplingHandler { params in
             await samplings.increment()
             return modelAnswer(params)
         }
         let request = InputRequest.sampling(.init(messages: [.user("Hi")], maxTokens: 10, tools: [weatherTool]))
-        await #expect(throws: MCPError.self) { _ = try await client.fulfillInputRequests(["model": request]) }
+        await #expect(throws: MCPError.self) {
+            _ = try await client.fulfillInputRequests(["model": request]) { key in
+                .inputRequest(key: key, requestID: 1)
+            }
+        }
         #expect(await samplings.value == 0)
     }
 }

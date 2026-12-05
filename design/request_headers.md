@@ -25,8 +25,10 @@ The server must reject a request whose headers are missing or disagree with the 
 
 ### Codec: `MCPRequestHeaders`
 
-`Sources/MCP/Base/Transports/MCPRequestHeaders.swift` holds names, value encoding and the
-annotation rules. It is public so that custom transports and proxies can use it.
+`Sources/MCP/Base/Transports/MCPRequestHeaders.swift` holds the internal value encoding and
+annotation rules. The public surface is `HTTPHeaderName` (`mcpMethod`, `mcpName`,
+`mcpParameterPrefix`) and `Tool.HeaderParameter` (`Tool.headerParameters()`,
+`Tool.HeaderParameter.InvalidAnnotation`).
 
 Encoding (`encode(_:)`): a value is sent as-is when it is non-empty, printable ASCII
 (0x20–0x7E), has no leading or trailing space, and does not itself look like the wrapper.
@@ -50,8 +52,8 @@ numbers, arrays and objects have no header form.
 
 - It walks `properties` from the root, recursively, in sorted key order. `$ref` is not followed;
   other composition keywords are not searched.
-- Each property with `x-mcp-header` yields a `Parameter(headerName:path:type:)`.
-- Invalid annotations throw `InvalidAnnotation`: a non-string or empty name, a name that is not an
+- Each property with `x-mcp-header` yields a `Tool.HeaderParameter(headerName:path:type:)`.
+- Invalid annotations throw `Tool.HeaderParameter.InvalidAnnotation`: a non-string or empty name, a name that is not an
   RFC 9110 token, a property type other than `string`, `integer` or `boolean`, or a name that
   duplicates another case-insensitively.
 
@@ -61,10 +63,9 @@ numbers, arrays and objects have no header form.
 
 | Step | Where | What |
 |---|---|---|
-| Standard headers | `HTTPClientTransport.post` | When `Version.profile(for: version).usesStandardHeaders`, set `Mcp-Method` and, where defined, `Mcp-Name` (encoded). The version comes from the message's `_meta`. |
 | Schema cache | `Client.dispatch` → `recordTools` | Every `tools/list` result on a stateless connection fills `toolHeaderParameters[tool.name]`. Tools with invalid annotations are removed from the result returned to the caller, and their cache entry is cleared. A warning is logged. |
-| Parameter headers | `Client.dispatch` | For `tools/call` on a stateless connection, `MCPRequestHeaders.parameterHeaders` builds `Mcp-Param-*` from the cached parameters and the call's arguments. Absent, `null` and non-primitive arguments send no header. |
-| Sending | `TransportSendOptions.headers` of `Transport.send(_:options:)` | Empty when there are no headers. `HTTPClientTransport` sends them on the request's POST; other transports ignore them. A `TransportWrapper` forwards them unless it overrides `send(_:options:)` and drops `options`. |
+| Standard and parameter headers | `Client.dispatch` | When `Version.profile(for: version).usesStandardHeaders`, `Client` sets `Mcp-Method`, where defined `Mcp-Name` (encoded), and for `tools/call` `Mcp-Param-*` (from the cached parameters and the call's arguments; absent, `null` and non-primitive arguments send no header). |
+| Sending | `TransportSendOptions.headers` of `Transport.send(_:options:)` | Empty when there are no headers. `HTTPClientTransport` sends `options.headers` as given on the request's POST; other transports ignore them. A `TransportWrapper` forwards them unless it overrides `send(_:options:)` and drops `options`. |
 
 The cache is filled only by `tools/list` results the client has received. A `tools/call` for a
 tool that was never listed sends no `Mcp-Param-*` headers.
@@ -134,7 +135,7 @@ header that disagrees with `_meta` ([stateless.md](stateless.md)).
   everyone else: a tool listed only for another caller was refused. The cost is one pass per
   `tools/call` that has arguments or headers (and per call on a server with tasks).
 - **Checking parameter headers in the transport.** The transport has no access to handlers.
-  The check runs in `Server`, where `HandlerContext.httpContext` provides the headers.
+  The check runs in `Server`, where `HandlerContext.httpRequest` provides the headers.
 - **Downcasting to `HTTPClientTransport`.** Replaced by `TransportSendOptions.headers`.
   With the downcast, a wrapping transport (a logger, a decorator) or a custom Streamable HTTP
   transport received a `tools/call` without its headers, and a conforming server answered -32020.

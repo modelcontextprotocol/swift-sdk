@@ -7,9 +7,11 @@ import Foundation
 /// header fields without their values and leave out ``sentAuthorization``, so
 /// logging a challenge reveals no token.
 ///
-/// - SeeAlso: https://www.rfc-editor.org/rfc/rfc6750#section-3
-/// - SeeAlso: https://www.rfc-editor.org/rfc/rfc9449#section-7.1
+/// - SeeAlso: https://www.rfc-editor.org/rfc/rfc6750.html#section-3
+/// - SeeAlso: https://www.rfc-editor.org/rfc/rfc9449.html#section-7.1
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#error-handling
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#scope-challenge-handling
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#runtime-insufficient-scope-errors
 public struct HTTPAuthorizationChallenge: Hashable, Sendable {
     /// The HTTP status code, `401` or `403`.
     public let statusCode: Int
@@ -20,10 +22,11 @@ public struct HTTPAuthorizationChallenge: Hashable, Sendable {
     /// The MCP endpoint the challenged request was sent to.
     public let endpoint: URL
 
-    /// The JSON-RPC method of the challenged request, such as `tools/call`, or `nil`
-    /// for a request that carries none, such as the GET stream.
+    /// The JSON-RPC method of the challenged request, followed for `tools/call` by a space
+    /// and the tool name (for example `"tools/call fetch"`), or `nil` for a request that
+    /// carries none, such as the GET stream.
     ///
-    /// ``OAuthAuthorizer`` counts scope step-ups per resource, method and scope set.
+    /// ``OAuthAuthorizer`` counts scope step-ups per resource, operation and scope set.
     public let operationKey: String?
 
     /// The `Authorization` header the challenged request carried, or `nil`.
@@ -51,12 +54,44 @@ public struct HTTPAuthorizationChallenge: Hashable, Sendable {
         self.sentAuthorization = sentAuthorization
     }
 
-    /// The value of the header `name`, compared case-insensitively.
+    /// Returns the value of the header `name`, compared case-insensitively.
     ///
     /// - Parameter name: The header name, such as `WWW-Authenticate`.
     /// - Returns: The header's value, or `nil` when the response has none.
     public func value(forHeader name: String) -> String? {
         headers.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
+    }
+}
+
+// MARK: - Parsed Challenges
+
+extension HTTPAuthorizationChallenge {
+    /// The `Bearer` challenge of the `WWW-Authenticate` header, or `nil` when the response has none.
+    ///
+    /// Its ``OAuthBearerChallenge/parameters`` hold the auth-params, with quoted values
+    /// unescaped and names lowercased; ``OAuthBearerChallenge/scopes``,
+    /// ``OAuthBearerChallenge/error``, and ``OAuthBearerChallenge/resourceMetadataURL`` read
+    /// the common ones.
+    ///
+    /// - Complexity: O(*n*), where *n* is the length of the `WWW-Authenticate` header; the
+    ///   header is parsed on each access.
+    /// - SeeAlso: https://www.rfc-editor.org/rfc/rfc6750.html#section-3
+    public var bearerChallenge: OAuthBearerChallenge? {
+        WWWAuthenticateParser().parseChallenge(scheme: OAuthTokenType.bearer, from: headers)
+    }
+
+    /// The `DPoP` challenge of the `WWW-Authenticate` header, or `nil` when the response has none.
+    ///
+    /// Its ``OAuthBearerChallenge/parameters`` hold the auth-params, with quoted values
+    /// unescaped and names lowercased; ``OAuthBearerChallenge/scopes``,
+    /// ``OAuthBearerChallenge/error``, and ``OAuthBearerChallenge/resourceMetadataURL`` read
+    /// the common ones.
+    ///
+    /// - Complexity: O(*n*), where *n* is the length of the `WWW-Authenticate` header; the
+    ///   header is parsed on each access.
+    /// - SeeAlso: https://www.rfc-editor.org/rfc/rfc9449.html#section-7.1
+    public var dpopChallenge: OAuthBearerChallenge? {
+        WWWAuthenticateParser().parseChallenge(scheme: OAuthTokenType.dpop, from: headers)
     }
 }
 
@@ -82,7 +117,7 @@ extension HTTPAuthorizationChallenge: CustomStringConvertible, CustomDebugString
     }
 
     /// The endpoint without user information, query and fragment, which can carry secrets.
-    private var redactedEndpoint: String { OAuthURLValidator.redacted(endpoint) }
+    private var redactedEndpoint: String { OAuthURLPolicy.redacted(endpoint) }
 }
 
 extension HTTPAuthorizationChallenge: CustomReflectable {

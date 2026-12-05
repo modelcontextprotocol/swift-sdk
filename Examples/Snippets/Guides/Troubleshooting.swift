@@ -13,10 +13,10 @@ func makeDebugLogger(label: String = "mcp") -> Logger {
     return logger
 }
 
-func makeLoggedTransports() async -> (StdioTransport, InMemoryTransport, InMemoryTransport) {
+func makeLoggedTransports() -> (StdioTransport, InMemoryTransport, InMemoryTransport) {
     let logger = makeDebugLogger()
     let stdio = StdioTransport(logger: logger)
-    let (client, server) = await InMemoryTransport.createConnectedPair(logger: logger)
+    let (client, server) = InMemoryTransport.makePair(logger: logger)
     return (stdio, client, server)
 }
 // endsnippet
@@ -97,7 +97,7 @@ func callTool(
     let request = try await client.startToolCall(name: name)
     let timer = Task {
         try await Task.sleep(for: limit)
-        try await client.cancelRequest(request.requestID, reason: "Timed out after \(limit)")
+        try await client.cancelRequest(request.id, reason: "Timed out after \(limit)")
     }
     defer { timer.cancel() }
     return try await request.value
@@ -109,12 +109,12 @@ func callTool(
 /// answers the input request; for `initialize` clients the server sends
 /// `elicitation/create` itself and calls the handler again.
 func registerConfirmTool(on server: Server) async {
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, _ in
         guard let answer = params.inputResponses?["confirm"]?.elicitation else {
-            return .inputRequired(["confirm": .elicitation(message: "Delete the file?")])
+            return .inputRequired(.requests(["confirm": .elicitation(message: "Delete the file?")]))
         }
         let text = answer.action == .accept ? "Deleted" : "Kept"
-        return CallTool.Result(content: [.text(text: text)])
+        return CallTool.Result(content: [.text(text)])
     }
 }
 // endsnippet

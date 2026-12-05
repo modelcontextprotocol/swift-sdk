@@ -99,9 +99,9 @@ Every public enum is one of three kinds, and its documentation says which:
 
 | Kind | Types |
 |---|---|
-| Frozen | `ID`, `ProgressToken`, `Value`, `LogLevel`, `Prompt.Message.Role`, `Sampling.Message.Role`, `Resource.Annotations.Audience`, `Resource.Content.Body`, `CreateElicitation.Result.Action`, `Sampling.ContextInclusion`, `Elicitation.RequestSchema.SchemaType`, `Icon.Theme`, `CompletionReference`, `Sampling.Message.Content`, `OAuthConfiguration.ApplicationType`, `OAuthConfiguration.PrivateKeyJWTAssertionError`, `OAuthConfiguration.EnterpriseIdentityProvider.Endpoint`, `Client.ProtocolMode`, `HTTPResponse`, `AcceptHeaderValidator.Mode`, `ServerCard.FetchResult` |
-| `unknown` case | `Tool.Content`, `Prompt.Message.Content`, `Sampling.Message.Content.ContentBlock`, `Sampling.ToolResultContent.ContentBlock`, `InputRequest`, `InputResponse`, `CreateElicitation.Parameters`; `MCPError`, where `serverError(code:message:data:)` plays that role; `Skill.Resources`, where `unrecognized(_:)` plays that role |
-| Open | `OAuthAuthorizationError` and its `Code`, `MCPError.Code`, `OAuthConfiguration.GrantType`, `OAuthConfiguration.TokenEndpointAuthentication`, `OAuthConfiguration.PrivateKeyJWTSigningAlgorithm`, `BearerTokenValidationResult`, `Elicitation.Mode`, `CreateSamplingMessage.ToolChoice.Mode`, `ResultType`, `CacheScope`, `TaskStatus`, `TaskSupport`, `ServerCard.Remote.TransportType`, `ServerCard.Input.Format` |
+| Frozen | `ID`, `ProgressToken`, `Value`, `LogLevel`, `Role`, `Resource.Content.Body`, `CreateElicitation.Result.Action`, `Sampling.ContextInclusion`, `Elicitation.RequestedSchema.SchemaType`, `Icon.Theme`, `CompletionReference`, `Sampling.Message.Content`, `OAuthConfiguration.ApplicationType`, `OAuthConfiguration.EnterpriseIdentityProvider.Endpoint`, `Client.ProtocolMode`, `Client.HandlerContext.Origin`, `Client.ToolCallSubmission`, `InputRequirement`, `AESGCMRequestStateCodec.KeyError`, `HTTPResponse.Body`, `AcceptHeaderValidator.Mode`, `ServerCard.FetchResult` |
+| `unknown` case | `ContentBlock`, `Sampling.Message.Content.ContentBlock`, `InputRequest`, `InputResponse`, `CreateElicitation.Parameters`; `MCPError`, where `serverError(code:message:data:)` plays that role; `Skill.Resources`, where `unknown(_:)` plays that role |
+| Open | `OAuthAuthorizationError` and its `Code`, `MCPError.Code`, `OAuthConfiguration.GrantType`, `OAuthConfiguration.TokenEndpointAuthentication`, `OAuthAccessToken.TokenType`, `OAuthTokenExchange.TokenType`, `BearerTokenValidator.Result`, `Elicitation.Mode`, `Sampling.StopReason`, `CreateSamplingMessage.ToolChoice.Mode`, `ResultType`, `CacheScope`, `Client.Configuration.TaskOptions.Augmentation`, `TaskStatus`, `TaskSupport`, `Tool.HeaderParameter.ParameterType`, `ServerCard.Remote.TransportType`, `ServerCard.Input.Format`, `ServerCardError.Reason`, `ServerCard.Mismatch.Field`, `SkillVerificationError.Reason`, `AppResourceError.Reason`, `UIToolMetadata.Visibility`, `Server.Capabilities.Capability`, `Client.Capabilities.Capability`, `Server.Configuration.Option`, `Client.Configuration.Option`, `TaskManager.Configuration.Option`, `UIResourceMetadata.CSP.Directive`, `UIResourceMetadata.Permissions.Permission`, `SubscriptionFilter.Entry`, `Tool.Annotations.Hint` |
 
 How a type is classified:
 
@@ -113,7 +113,7 @@ How a type is classified:
 4. An extensible type that users pattern-match with associated values (errors, content): an
    enum with an `unknown` case, which keeps those patterns working.
 
-Enums without cases (`Version`, `MetaKey`, `HTTPHeaderName`, the `Method` types) are
+Enums without cases (`Version`, `MetaKey`, `HTTPHeaderName`, the `Method` and `Notification` types) are
 namespaces; new members are additions. A type added in 1.x for a growing set starts as an open
 type.
 
@@ -191,7 +191,8 @@ release notes say when an extension changes stage.
 ## Deprecation
 
 - In minor releases, a public API on its way out is marked `@available(*, deprecated, message:)`
-  with its replacement (for example `Version.latest`, replaced by `Version.latestHandshake`).
+  with its replacement (for example, a method renamed in a minor release keeps its old name as a
+  deprecated method that calls the new one).
 - A deprecated API keeps working for at least one minor release and is removed only in a major.
   A deprecated API of a Beta extension may stop working before then, when the peer no longer
   sends what it reads ([Extensions](#extensions)).

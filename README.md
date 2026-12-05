@@ -2,7 +2,7 @@
 
 # MCP Swift SDK
 
-A Swift SDK for the [Model Context Protocol](https://modelcontextprotocol.io)
+A Swift SDK for the [Model Context Protocol](https://modelcontextprotocol.io/docs/2026-07-28/getting-started/intro)
 (MCP): clients, servers and transports for building tools, prompts and
 resources that language-model applications can use.
 
@@ -64,11 +64,10 @@ import Foundation
 import MCP
 
 let server = Server(
-    name: "hello-server",
-    version: "1.0.0",
+    info: .init(name: "hello-server", version: "1.0.0"),
     capabilities: .init(tools: .init()))
 
-await server.withMethodHandler(ListTools.self) { _ in
+await server.setHandler(for: ListTools.self) { _, _ in
     ListTools.Result(tools: [
         Tool(
             name: "greet",
@@ -81,18 +80,18 @@ await server.withMethodHandler(ListTools.self) { _ in
     ])
 }
 
-await server.withMethodHandler(CallTool.self) { params in
+await server.setHandler(for: CallTool.self) { params, _ in
     guard params.name == "greet" else {
         throw MCPError.invalidParams("Unknown tool: \(params.name)")
     }
     let name = params.arguments?["name"]?.stringValue ?? "world"
-    return CallTool.Result(content: [.text(text: "Hello, \(name)!")])
+    return CallTool.Result(content: [.text("Hello, \(name)!")])
 }
 
 try await server.start(transport: StdioTransport())
 do {
     // Returns when standard input closes; throws when reading it fails.
-    try await server.waitUntilCompleted()
+    try await server.waitUntilFinished()
 } catch {
     FileHandle.standardError.write(Data("hello-server: \(error)\n".utf8))
     exit(1)
@@ -105,10 +104,10 @@ A client calls it the same way in either era:
 /// Connects a client to a server in the same process and calls `greet`.
 func greetInProcess() async throws -> String {
     let server = await makeGreetServer()
-    let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
 
-    let client = Client(name: "hello-client", version: "1.0.0")
+    let client = Client(info: .init(name: "hello-client", version: "1.0.0"))
     try await client.connect(transport: clientTransport)
     let content = try await client.callTool(name: "greet", arguments: ["name": "Swift"]).content
 

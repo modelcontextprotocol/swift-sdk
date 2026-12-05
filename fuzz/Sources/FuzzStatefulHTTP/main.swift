@@ -38,8 +38,9 @@ public func fuzz(_ start: UnsafeRawPointer, _ count: Int) -> CInt {
     let box = Box()
     Task {
         let server = Server(
-            name: "fuzz", version: "1.0.0", capabilities: .init(logging: .init(), tools: .init()))
-        await server.withMethodHandler(CallTool.self) { _ in .init(content: [.text(text: "ok")]) }
+            info: .init(name: "fuzz", version: "1.0.0"),
+            capabilities: .init(logging: .init(), tools: .init()))
+        await server.setHandler(for: CallTool.self) { _, _ in .init(content: [.text("ok")]) }
         let transport = StatefulHTTPServerTransport()
         try? await server.start(transport: transport)
         var headers = [

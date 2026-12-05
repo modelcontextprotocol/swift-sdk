@@ -12,18 +12,34 @@ extension ExtensionID {
 
 /// The settings of the skills extension in a server's
 /// `capabilities.extensions`.
-public struct SkillsSettings: Hashable, Codable, Sendable {
+public struct SkillsExtensionSettings: Hashable, Codable, Sendable {
     /// Whether the server implements `resources/directory/read`.
     public var directoryRead: Bool?
 
     /// Creates the settings.
+    ///
+    /// - Parameter directoryRead: See ``directoryRead``.
     public init(directoryRead: Bool? = nil) {
         self.directoryRead = directoryRead
     }
 
-    /// The settings `capabilities` declares, or `nil` when it does not
-    /// declare the extension with an object.
-    public init?(_ extensions: [String: Value]?) {
+    /// Skills extension settings with no optional flags declared.
+    public static let enabled = SkillsExtensionSettings()
+
+    /// Creates skills extension settings with the given `directoryRead` flag.
+    ///
+    /// - Parameter directoryRead: Whether the server implements
+    ///   `resources/directory/read`.
+    /// - Returns: Settings declaring the skills extension with `directoryRead`.
+    public static func enabled(directoryRead: Bool) -> SkillsExtensionSettings {
+        SkillsExtensionSettings(directoryRead: directoryRead)
+    }
+
+    /// Creates settings from a capabilities `extensions` dictionary, or returns
+    /// `nil` when it does not declare the extension with an object.
+    ///
+    /// - Parameter extensions: The capabilities `extensions` dictionary to read from.
+    public init?(extensions: [String: Value]?) {
         guard let value = extensions?[ExtensionID.skills]?.objectValue else { return nil }
         directoryRead = value["directoryRead"]?.boolValue
     }
@@ -46,16 +62,22 @@ public struct Skill: Hashable, Codable, Sendable {
     /// The skill's files.
     public var resources: Resources
     /// Metadata of the entry.
-    public var _meta: Metadata?
+    public var meta: Metadata?
 
     /// Creates a skill entry.
+    ///
+    /// - Parameters:
+    ///   - uri: See ``uri``.
+    ///   - frontmatter: See ``frontmatter``.
+    ///   - resources: See ``resources``.
+    ///   - meta: See ``meta``.
     public init(
-        uri: String, frontmatter: [String: Value], resources: Resources, _meta: Metadata? = nil
+        uri: String, frontmatter: [String: Value], resources: Resources, meta: Metadata? = nil
     ) {
         self.uri = uri
         self.frontmatter = frontmatter
         self.resources = resources
-        self._meta = _meta
+        self.meta = meta
     }
 
     /// The skill's name, from its frontmatter.
@@ -72,14 +94,14 @@ public struct Skill: Hashable, Codable, Sendable {
     public static let manifestFileName = "SKILL.md"
 
     /// The most files a host must accept in one skill, `SKILL.md` included.
-    public static let maximumResources = 512
+    public static let maximumResourceCount = 512
     /// The most bytes a host must accept in one skill: 16 MiB.
-    public static let maximumTotalSize = 16 * 1024 * 1024
+    public static let maximumTotalByteCount = 16 * 1024 * 1024
 
     /// The files of a skill.
     ///
     /// No other case is added in 1.x: a form from a later revision of the
-    /// extension is ``unrecognized(_:)``.
+    /// extension is ``unknown(_:)``.
     public enum Resources: Hashable, Sendable {
         /// Every file of the skill, `SKILL.md` included, each once, with its
         /// digest and size.
@@ -89,11 +111,12 @@ public struct Skill: Hashable, Codable, Sendable {
         /// A value that is neither: an invalid entry, or a form from a later
         /// revision of the extension. A host does not load it. Kept so that
         /// one such entry does not fail a listing.
-        case unrecognized(Value)
+        case unknown(Value)
     }
 
     private enum CodingKeys: String, CodingKey {
-        case uri, frontmatter, resources, _meta
+        case uri, frontmatter, resources
+        case meta = "_meta"
     }
 
     public init(from decoder: Decoder) throws {
@@ -103,11 +126,11 @@ public struct Skill: Hashable, Codable, Sendable {
         if let manifest = try? container.decode([SkillResource].self, forKey: .resources) {
             resources = .manifest(manifest)
         } else if let value = try container.decodeIfPresent(Value.self, forKey: .resources) {
-            resources = value == "dynamic" ? .dynamic : .unrecognized(value)
+            resources = value == "dynamic" ? .dynamic : .unknown(value)
         } else {
-            resources = .unrecognized(.null)
+            resources = .unknown(.null)
         }
-        _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+        meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -117,10 +140,10 @@ public struct Skill: Hashable, Codable, Sendable {
         switch resources {
         case .manifest(let files): try container.encode(files, forKey: .resources)
         case .dynamic: try container.encode("dynamic", forKey: .resources)
-        case .unrecognized(.null): break
-        case .unrecognized(let value): try container.encode(value, forKey: .resources)
+        case .unknown(.null): break
+        case .unknown(let value): try container.encode(value, forKey: .resources)
         }
-        try container.encodeIfPresent(_meta, forKey: ._meta)
+        try container.encodeIfPresent(meta, forKey: .meta)
     }
 }
 
@@ -135,18 +158,32 @@ public struct SkillResource: Hashable, Codable, Sendable {
     public var size: Int
 
     /// Creates a file entry.
+    ///
+    /// - Parameters:
+    ///   - uri: See ``uri``.
+    ///   - digest: See ``digest``.
+    ///   - size: See ``size``.
     public init(uri: String, digest: String, size: Int) {
         self.uri = uri
         self.digest = digest
         self.size = size
     }
 
-    /// The entry of `data`, a file at `uri`.
+    /// Creates a file entry for `data` at `uri`, computing its SHA-256 digest
+    /// and byte count.
+    ///
+    /// - Parameters:
+    ///   - uri: See ``uri``.
+    ///   - data: The raw file bytes used to compute ``digest`` and ``size``.
     public init(uri: String, data: Data) {
         self.init(uri: uri, digest: Self.digest(of: data), size: data.count)
     }
 
-    /// The digest of `data`: `sha256:` and its SHA-256 in lowercase hexadecimal.
+    /// Computes the digest of `data` as `sha256:` followed by its SHA-256 hash
+    /// in lowercase hexadecimal.
+    ///
+    /// - Parameter data: The bytes to hash.
+    /// - Returns: A digest string formatted as `sha256:<64 hex digits>`.
     public static func digest(of data: Data) -> String {
         "sha256:" + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
@@ -168,6 +205,8 @@ public enum ListSkills: Method {
         public init() {}
 
         /// Creates the parameters of a request for the page at `cursor`.
+        ///
+        /// - Parameter cursor: See ``cursor``.
         public init(cursor: String?) {
             self.cursor = cursor
         }
@@ -180,34 +219,43 @@ public enum ListSkills: Method {
         /// The cursor of the next page, or `nil` on the last page.
         public var nextCursor: String?
         /// Metadata of the result.
-        public var _meta: Metadata?
-        /// How long the result may be reused, in milliseconds (SEP-2549).
-        public var ttlMs: Int?
+        public var meta: Metadata?
+        /// How long the result may be reused (SEP-2549).
+        public var timeToLive: Duration?
         /// Who may reuse the result (SEP-2549).
         public var cacheScope: CacheScope?
 
         /// Creates the result of a `skills/list` request.
+        ///
+        /// - Parameters:
+        ///   - skills: See ``skills``.
+        ///   - nextCursor: See ``nextCursor``.
+        ///   - meta: See ``meta``.
+        ///   - timeToLive: See ``timeToLive``.
+        ///   - cacheScope: See ``cacheScope``.
         public init(
-            skills: [Skill], nextCursor: String? = nil, _meta: Metadata? = nil, ttlMs: Int? = nil,
+            skills: [Skill], nextCursor: String? = nil, meta: Metadata? = nil, timeToLive: Duration? = nil,
             cacheScope: CacheScope? = nil
         ) {
             self.skills = skills
             self.nextCursor = nextCursor
-            self._meta = _meta
-            self.ttlMs = ttlMs
+            self.meta = meta
+            self.timeToLive = timeToLive
             self.cacheScope = cacheScope
         }
 
         private enum CodingKeys: String, CodingKey {
-            case skills, nextCursor, _meta, ttlMs, cacheScope
+            case skills, nextCursor, cacheScope
+            case meta = "_meta"
+            case timeToLive = "ttlMs"
         }
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             skills = try container.decode([Skill].self, forKey: .skills)
             nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor)
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-            ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
+            timeToLive = container.decodeDuration(forKey: .timeToLive)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
 
@@ -215,8 +263,8 @@ public enum ListSkills: Method {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(skills, forKey: .skills)
             try container.encodeIfPresent(nextCursor, forKey: .nextCursor)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
-            try container.encodeIfPresent(ttlMs, forKey: .ttlMs)
+            try container.encodeIfPresent(meta, forKey: .meta)
+            try container.encodeMilliseconds(timeToLive, forKey: .timeToLive)
             try container.encodeIfPresent(cacheScope, forKey: .cacheScope)
         }
     }
@@ -233,6 +281,8 @@ public enum GetSkill: Method {
         public var uri: String
 
         /// Creates the parameters of a `skills/get` request.
+        ///
+        /// - Parameter uri: See ``uri``.
         public init(uri: String) {
             self.uri = uri
         }
@@ -243,37 +293,45 @@ public enum GetSkill: Method {
         /// The skill's entry.
         public var skill: Skill
         /// Metadata of the result.
-        public var _meta: Metadata?
-        /// How long the result may be reused, in milliseconds (SEP-2549).
-        public var ttlMs: Int?
+        public var meta: Metadata?
+        /// How long the result may be reused (SEP-2549).
+        public var timeToLive: Duration?
         /// Who may reuse the result (SEP-2549).
         public var cacheScope: CacheScope?
 
         /// Creates the result of a `skills/get` request.
-        public init(skill: Skill, _meta: Metadata? = nil, ttlMs: Int? = nil, cacheScope: CacheScope? = nil) {
+        ///
+        /// - Parameters:
+        ///   - skill: See ``skill``.
+        ///   - meta: See ``meta``.
+        ///   - timeToLive: See ``timeToLive``.
+        ///   - cacheScope: See ``cacheScope``.
+        public init(skill: Skill, meta: Metadata? = nil, timeToLive: Duration? = nil, cacheScope: CacheScope? = nil) {
             self.skill = skill
-            self._meta = _meta
-            self.ttlMs = ttlMs
+            self.meta = meta
+            self.timeToLive = timeToLive
             self.cacheScope = cacheScope
         }
 
         private enum CodingKeys: String, CodingKey {
-            case skill, _meta, ttlMs, cacheScope
+            case skill, cacheScope
+            case meta = "_meta"
+            case timeToLive = "ttlMs"
         }
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             skill = try container.decode(Skill.self, forKey: .skill)
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-            ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
+            timeToLive = container.decodeDuration(forKey: .timeToLive)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
 
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(skill, forKey: .skill)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
-            try container.encodeIfPresent(ttlMs, forKey: .ttlMs)
+            try container.encodeIfPresent(meta, forKey: .meta)
+            try container.encodeMilliseconds(timeToLive, forKey: .timeToLive)
             try container.encodeIfPresent(cacheScope, forKey: .cacheScope)
         }
     }
@@ -286,7 +344,7 @@ public enum ReadResourceDirectory: Method {
     public static let name = "resources/directory/read"
 
     /// The MIME type of a directory resource.
-    public static let directoryMimeType = "inode/directory"
+    public static let directoryMIMEType = "inode/directory"
 
     /// The parameters of `resources/directory/read`.
     public struct Parameters: Hashable, Codable, Sendable {
@@ -296,6 +354,10 @@ public enum ReadResourceDirectory: Method {
         public var cursor: String?
 
         /// Creates the parameters of a `resources/directory/read` request.
+        ///
+        /// - Parameters:
+        ///   - uri: See ``uri``.
+        ///   - cursor: See ``cursor``.
         public init(uri: String, cursor: String? = nil) {
             self.uri = uri
             self.cursor = cursor
@@ -305,18 +367,28 @@ public enum ReadResourceDirectory: Method {
     /// The result of `resources/directory/read`.
     public struct Result: Hashable, Codable, Sendable {
         /// The directory's children on this page: files, and subdirectories
-        /// with the MIME type ``ReadResourceDirectory/directoryMimeType``.
+        /// with the MIME type ``ReadResourceDirectory/directoryMIMEType``.
         public var resources: [Resource]
         /// The cursor of the next page, or `nil` on the last page.
         public var nextCursor: String?
         /// Metadata of the result.
-        public var _meta: Metadata?
+        public var meta: Metadata?
 
         /// Creates the result of a `resources/directory/read` request.
-        public init(resources: [Resource], nextCursor: String? = nil, _meta: Metadata? = nil) {
+        ///
+        /// - Parameters:
+        ///   - resources: See ``resources``.
+        ///   - nextCursor: See ``nextCursor``.
+        ///   - meta: See ``meta``.
+        public init(resources: [Resource], nextCursor: String? = nil, meta: Metadata? = nil) {
             self.resources = resources
             self.nextCursor = nextCursor
-            self._meta = _meta
+            self.meta = meta
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case resources, nextCursor
+            case meta = "_meta"
         }
     }
 }

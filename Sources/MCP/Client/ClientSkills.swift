@@ -13,35 +13,46 @@ import Foundation
 /// which also revokes any approval bound to the old entry.
 public struct SkillVerificationError: Swift.Error, Hashable, Sendable, CustomStringConvertible {
     /// Why verification failed.
-    public struct Reason: Hashable, Sendable, CustomStringConvertible {
+    public struct Reason: RawRepresentable, Hashable, Sendable, CustomStringConvertible,
+        ExpressibleByStringLiteral
+    {
         /// The reason's identifier.
         public let rawValue: String
 
-        init(_ rawValue: String) { self.rawValue = rawValue }
+        /// Creates a verification-error reason from its identifier.
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        /// Creates a verification-error reason from a string literal.
+        public init(stringLiteral value: String) { self.rawValue = value }
 
         public var description: String { rawValue }
 
+        /// Matches any ``SkillVerificationError`` whose ``SkillVerificationError/reason`` equals `reason`.
+        public static func ~= (reason: Self, error: any Swift.Error) -> Bool {
+            (error as? SkillVerificationError)?.reason == reason
+        }
+
         /// The read has a different length than the entry's `size`.
-        public static let sizeMismatch = Reason("sizeMismatch")
+        public static let sizeMismatch: Reason = "sizeMismatch"
         /// The read's SHA-256 is not the entry's `digest`.
-        public static let digestMismatch = Reason("digestMismatch")
+        public static let digestMismatch: Reason = "digestMismatch"
         /// The `SKILL.md` frontmatter differs from the entry's, or cannot be parsed.
-        public static let frontmatterMismatch = Reason("frontmatterMismatch")
+        public static let frontmatterMismatch: Reason = "frontmatterMismatch"
         /// The file is not listed in the entry's `resources`, or is outside the skill.
-        public static let unlistedFile = Reason("unlistedFile")
+        public static let unlistedFile: Reason = "unlistedFile"
         /// The entry is not loadable: its `resources` is neither a manifest nor
         /// `dynamic`, its manifest does not list its `SKILL.md`, lists a file
         /// outside the skill's root or a negative size, or its URI is not a
         /// `SKILL.md` below a skill path (a root with an empty, `.` or `..`
         /// segment, or an encoded `/`, is not one).
-        public static let invalidEntry = Reason("invalidEntry")
+        public static let invalidEntry: Reason = "invalidEntry"
         /// The entry's `resources` is `dynamic`, which offers no integrity, and
-        /// ``Client/SkillLoading/allowsDynamic`` is off.
-        public static let dynamicSkill = Reason("dynamicSkill")
+        /// ``Client/SkillLoadingOptions/allowsDynamic`` is off.
+        public static let dynamicSkill: Reason = "dynamicSkill"
         /// The skill exceeds 512 files or 16 MiB.
-        public static let tooLarge = Reason("tooLarge")
+        public static let tooLarge: Reason = "tooLarge"
         /// The read returned no content for the URI.
-        public static let unreadable = Reason("unreadable")
+        public static let unreadable: Reason = "unreadable"
     }
 
     /// Why verification failed.
@@ -51,7 +62,12 @@ public struct SkillVerificationError: Swift.Error, Hashable, Sendable, CustomStr
     /// What happened.
     public let message: String
 
-    /// Creates the error.
+    /// Creates a skill verification error.
+    ///
+    /// - Parameters:
+    ///   - reason: Why verification failed.
+    ///   - uri: The URI of the file or skill concerned.
+    ///   - message: A human-readable description of the failure.
     public init(_ reason: Reason, uri: String, message: String) {
         self.reason = reason
         self.uri = uri
@@ -65,6 +81,8 @@ extension Skill {
     /// A SHA-256 over the entry's files and digests, for binding an approval
     /// to the content approved: it changes when any file does. `nil` when
     /// `resources` is not a manifest.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of files in the manifest.
     public var manifestFingerprint: String? {
         guard case .manifest(let files) = resources else { return nil }
         let lines = files.map { "\($0.uri)\u{0}\($0.digest)\n" }.sorted().joined()
@@ -72,11 +90,29 @@ extension Skill {
     }
 }
 
+/// The direct children of a directory within a loaded skill's manifest.
+public struct SkillDirectoryContents: Hashable, Sendable {
+    /// The files directly in the directory, in manifest order.
+    public var files: [SkillResource]
+    /// The names of the directory's direct subdirectories, sorted lexicographically.
+    public var directories: [String]
+
+    /// Creates directory contents from direct child files and subdirectory names.
+    ///
+    /// - Parameters:
+    ///   - files: The files directly in the directory, in manifest order.
+    ///   - directories: The names of the directory's direct subdirectories.
+    public init(files: [SkillResource] = [], directories: [String] = []) {
+        self.files = files
+        self.directories = directories
+    }
+}
+
 /// A skill loaded under an entry: its verified `SKILL.md`, and reads of its
 /// other files, each fetched when asked for and verified against the entry.
 ///
 /// Get one from ``Client/loadSkill(_:options:)``. Nothing beyond `SKILL.md`
-/// is fetched until ``read(_:)``.
+/// is fetched until ``read(path:)``.
 public actor LoadedSkill {
     /// The entry the skill was loaded under.
     public nonisolated let skill: Skill
@@ -86,11 +122,11 @@ public actor LoadedSkill {
     public nonisolated let rootURI: String
 
     private let client: Client
-    private let options: Client.SkillLoading
+    private let options: Client.SkillLoadingOptions
     /// Bytes read so far, for a dynamic skill's budget.
     private var bytesRead: Int
 
-    init(skill: Skill, content: String, rootURI: String, client: Client, options: Client.SkillLoading, bytesRead: Int) {
+    init(skill: Skill, content: String, rootURI: String, client: Client, options: Client.SkillLoadingOptions, bytesRead: Int) {
         self.skill = skill
         self.content = content
         self.rootURI = rootURI
@@ -105,12 +141,17 @@ public actor LoadedSkill {
         return nil
     }
 
-    /// The URI of `path`, relative to the skill's root (`references/FORMS.md`):
-    /// the URI the entry lists for it, when it lists the file.
+    /// Resolves `path`, relative to the skill's root (`references/FORMS.md`),
+    /// to its resource URI.
     ///
+    /// Returns the URI the entry lists for the file when it is listed in the
+    /// manifest, or resolves the path against ``rootURI`` otherwise.
+    ///
+    /// - Parameter path: A path relative to the skill's root directory.
+    /// - Returns: The resolved resource URI.
     /// - Throws: ``SkillVerificationError`` with
-    ///   ``SkillVerificationError/Reason/unlistedFile`` for a path that leaves
-    ///   the skill.
+    ///   ``SkillVerificationError/Reason/unlistedFile`` when `path` escapes
+    ///   the skill's root or names the root itself.
     public nonisolated func uri(of path: String) throws -> String {
         let components = try Self.components(of: path)
         guard !components.isEmpty else {
@@ -154,15 +195,28 @@ public actor LoadedSkill {
     /// Reads the file at `path`, relative to the skill's root, and verifies
     /// it against the entry.
     ///
-    /// - Throws: ``SkillVerificationError``, for a file the entry does not
-    ///   list (without reading it) or content that does not match; or the
-    ///   error of the read.
-    public func read(_ path: String) async throws -> Data {
+    /// - Parameter path: A path relative to the skill's root directory.
+    /// - Returns: The verified bytes of the file.
+    /// - Throws: ``SkillVerificationError`` when `path` escapes the skill,
+    ///   names a file the entry does not list (without reading it), fails
+    ///   verification, or exceeds ``Skill/maximumTotalByteCount`` for a
+    ///   dynamic skill; or any ``MCPError``, transport, or cancellation error
+    ///   from reading the resource.
+    public func read(path: String) async throws -> Data {
         try await read(uri: uri(of: path))
     }
 
-    /// Reads the file at `uri`, which must be one of the skill's, and
-    /// verifies it against the entry.
+    /// Reads the file at `uri`, which must belong to the skill, and verifies
+    /// it against the entry.
+    ///
+    /// - Parameter uri: The resource URI of the file to read.
+    /// - Returns: The verified bytes of the file.
+    /// - Throws: ``SkillVerificationError`` when `uri` is not listed in the
+    ///   manifest (or is outside ``rootURI`` for a dynamic skill), fails size
+    ///   or digest verification, exceeds ``Skill/maximumTotalByteCount`` for a
+    ///   dynamic skill, or the entry has invalid resources; or any
+    ///   ``MCPError``, transport, or cancellation error from reading the
+    ///   resource.
     public func read(uri: String) async throws -> Data {
         switch skill.resources {
         case .manifest(let files):
@@ -178,21 +232,30 @@ public actor LoadedSkill {
             }
             let data = try await Client.fetch(uri, client: client)
             bytesRead += data.count
-            if options.enforcesLimits, bytesRead > Skill.maximumTotalSize {
+            if options.enforcesLimits, bytesRead > Skill.maximumTotalByteCount {
                 throw SkillVerificationError(
-                    .tooLarge, uri: skill.uri, message: "\(skill.uri) exceeds \(Skill.maximumTotalSize) bytes")
+                    .tooLarge, uri: skill.uri, message: "\(skill.uri) exceeds \(Skill.maximumTotalByteCount) bytes")
             }
             return data
-        case .unrecognized:
+        case .unknown:
             throw SkillVerificationError(.invalidEntry, uri: skill.uri, message: "\(skill.uri) has no valid resources")
         }
     }
 
-    /// The direct children of the directory at `path` (empty, `.` or `/` for
-    /// the root), from the entry: files as their entries, subdirectories by
-    /// name.
-    public nonisolated func directory(_ path: String = "") throws -> (files: [SkillResource], directories: [String]) {
-        guard let files else { return ([], []) }
+    /// Lists the direct children of the directory at `path` from the skill's
+    /// manifest.
+    ///
+    /// Pass an empty string, `.`, or `/` for the skill's root directory.
+    /// Returns an empty listing for a dynamic skill.
+    ///
+    /// - Parameter path: A directory path relative to the skill's root.
+    /// - Returns: The direct child files in manifest order and direct
+    ///   subdirectory names sorted lexicographically.
+    /// - Throws: ``SkillVerificationError`` with
+    ///   ``SkillVerificationError/Reason/unlistedFile`` when `path` escapes
+    ///   the skill's root.
+    public nonisolated func contents(ofDirectory path: String = "") throws -> SkillDirectoryContents {
+        guard let files else { return SkillDirectoryContents() }
         let components = try Self.components(of: path)
         var children: [SkillResource] = []
         var directories = Set<String>()
@@ -206,79 +269,77 @@ public actor LoadedSkill {
                 directories.insert(rest[components.count])
             }
         }
-        return (children, directories.sorted())
+        return SkillDirectoryContents(files: children, directories: directories.sorted())
     }
 }
 
 extension Client {
     /// How ``loadSkill(_:options:)`` treats a skill.
-    public struct SkillLoading: Hashable, Sendable {
-        /// Load skills whose `resources` is `dynamic`, which have no digests:
-        /// their content cannot be verified or bound to an approval.
+    public struct SkillLoadingOptions: Hashable, Sendable {
+        /// Whether to load skills whose `resources` is `dynamic`, which have no
+        /// digests so their content cannot be verified or bound to an approval.
         public var allowsDynamic: Bool
-        /// Also accept frontmatter that matches the entry when read as YAML
-        /// 1.1, as from a server that used PyYAML (`yes` for `true`).
+        /// Whether to also accept frontmatter that matches the entry when read
+        /// as YAML 1.1, as from a server that used PyYAML (`yes` for `true`).
         public var acceptsYAML11Frontmatter: Bool
-        /// Refuse skills of more than 512 files or 16 MiB, which hosts need
-        /// not accept.
+        /// Whether to refuse skills of more than 512 files or 16 MiB, which
+        /// hosts need not accept.
         public var enforcesLimits: Bool
 
-        /// Creates the options.
+        /// Creates skill-loading options.
+        ///
+        /// - Parameters:
+        ///   - allowsDynamic: Whether to allow skills with `dynamic` resources;
+        ///     defaults to `false`.
+        ///   - acceptsYAML11Frontmatter: Whether to also accept YAML 1.1
+        ///     frontmatter; defaults to `false`.
+        ///   - enforcesLimits: Whether to enforce the 512-file and 16 MiB size
+        ///     limits; defaults to `true`.
         public init(allowsDynamic: Bool = false, acceptsYAML11Frontmatter: Bool = false, enforcesLimits: Bool = true) {
             self.allowsDynamic = allowsDynamic
             self.acceptsYAML11Frontmatter = acceptsYAML11Frontmatter
             self.enforcesLimits = enforcesLimits
         }
+
+        /// The default skill-loading options: dynamic skills disallowed,
+        /// strict YAML 1.2 frontmatter, and size and file-count limits enforced.
+        public static let `default` = SkillLoadingOptions()
     }
 
-    /// The skills extension settings the server declared, or `nil`.
-    public var serverSkills: SkillsSettings? {
-        SkillsSettings(serverCapabilities?.extensions)
-    }
-
-    private func requireSkills(_ method: String) throws -> SkillsSettings {
-        guard let settings = serverSkills else {
+    private func requireSkills(_ method: String) throws -> SkillsExtensionSettings {
+        guard let settings = serverCapabilities?.skills else {
             throw MCPError.methodNotFound("\(method): the server does not declare \(ExtensionID.skills)")
         }
         return settings
     }
 
-    /// Lists one page of the server's skills (`skills/list`). The listing may
-    /// be empty or partial: a skill that is not listed can still be loaded by
-    /// URI.
+    /// Lists one page of the server's skills (`skills/list`).
     ///
-    /// - Throws: -32601, without a request, when the server does not declare
-    ///   the skills extension.
+    /// The listing may be empty or partial: a skill that is not listed can
+    /// still be loaded by URI.
+    ///
+    /// - Parameter cursor: The pagination cursor from a previous result's
+    ///   `nextCursor`, or `nil` for the first page.
+    /// - Returns: One page of skills and an optional `nextCursor`.
+    /// - Throws: ``MCPError/methodNotFound(_:)`` without sending a request
+    ///   when the server does not declare the skills extension;
+    ///   ``MCPError/notConnected`` when the client is not connected; or any
+    ///   transport, cancellation, or server error.
     public func listSkills(cursor: String? = nil) async throws -> ListSkills.Result {
         _ = try requireSkills(ListSkills.name)
         return try await send(ListSkills.request(.init(cursor: cursor))).value
     }
 
-    /// Lists every skill, following `nextCursor` until the last page. Stops
-    /// at a cursor seen before, or after 1000 pages: the listing is then
-    /// partial, as any listing may be. Page with ``listSkills(cursor:)`` to
-    /// read a larger catalog.
-    public func listAllSkills() async throws -> [Skill] {
-        var skills: [Skill] = []
-        var cursor: String?
-        var seen = Set<String>()
-        var pages = 0
-        repeat {
-            let page = try await listSkills(cursor: cursor)
-            pages += 1
-            skills += page.skills
-            cursor = page.nextCursor.flatMap { $0.isEmpty || !seen.insert($0).inserted ? nil : $0 }
-        } while cursor != nil && pages < Self.maximumSkillPages
-        return skills
-    }
-
-    /// The most pages ``listAllSkills()`` reads.
-    static let maximumSkillPages = 1_000
-
-    /// Gets the entry of the skill whose `SKILL.md` is at `uri`
-    /// (`skills/get`), listed or not.
+    /// Gets the entry of the skill whose `SKILL.md` is at `uri` (`skills/get`),
+    /// listed or not.
     ///
-    /// - Throws: -32602 from the server when it serves no such skill.
+    /// - Parameter uri: The URI of the skill's `SKILL.md`.
+    /// - Returns: The server's ``Skill`` entry.
+    /// - Throws: ``MCPError/methodNotFound(_:)`` without sending a request
+    ///   when the server does not declare the skills extension;
+    ///   ``MCPError/invalidParams(_:)`` from the server when it serves no such
+    ///   skill; ``MCPError/notConnected`` when the client is not connected; or
+    ///   any transport, cancellation, or server error.
     public func getSkill(uri: String) async throws -> Skill {
         _ = try requireSkills(GetSkill.name)
         return try await send(GetSkill.request(.init(uri: uri))).value.skill
@@ -287,8 +348,15 @@ extension Client {
     /// Lists the direct children of a directory resource
     /// (`resources/directory/read`).
     ///
-    /// - Throws: -32601, without a request, when the server does not declare
-    ///   `directoryRead`.
+    /// - Parameters:
+    ///   - uri: The URI of the directory resource to read.
+    ///   - cursor: The pagination cursor from a previous result's
+    ///     `nextCursor`, or `nil` for the first page.
+    /// - Returns: One page of directory entries and an optional `nextCursor`.
+    /// - Throws: ``MCPError/methodNotFound(_:)`` without sending a request
+    ///   when the server does not declare the skills extension with
+    ///   `directoryRead`; ``MCPError/notConnected`` when the client is not
+    ///   connected; or any transport, cancellation, or server error.
     public func readResourceDirectory(uri: String, cursor: String? = nil) async throws
         -> ReadResourceDirectory.Result
     {
@@ -299,7 +367,16 @@ extension Client {
     }
 
     /// Gets the entry of the skill at `uri` and loads the skill under it.
-    public func loadSkill(uri: String, options: SkillLoading = .init()) async throws -> LoadedSkill {
+    ///
+    /// - Parameters:
+    ///   - uri: The URI of the skill's `SKILL.md`.
+    ///   - options: Options controlling how the skill is validated and loaded.
+    /// - Returns: The verified ``LoadedSkill``.
+    /// - Throws: Any error thrown by ``getSkill(uri:)`` or
+    ///   ``loadSkill(_:options:)``, including ``MCPError/methodNotFound(_:)``
+    ///   when the server does not declare skills and
+    ///   ``SkillVerificationError`` when verification fails.
+    public func loadSkill(uri: String, options: SkillLoadingOptions = .default) async throws -> LoadedSkill {
         try await loadSkill(try await getSkill(uri: uri), options: options)
     }
 
@@ -310,14 +387,19 @@ extension Client {
     /// SEP-2640 requires: its length against the entry's `size`, its SHA-256
     /// against the `digest`, then its YAML frontmatter, field by field,
     /// against the entry's `frontmatter`. Other files are read with
-    /// ``LoadedSkill/read(_:)``, each verified when it is read.
+    /// ``LoadedSkill/read(path:)``, each verified when it is read.
     ///
     /// Loading is the host's skill-loading path: deciding whether the user
     /// approves the skill, and showing where it comes from, is the host's.
     ///
-    /// - Throws: ``SkillVerificationError`` when the content is not the
-    ///   entry's or the entry cannot be loaded; the error of the read.
-    public func loadSkill(_ skill: Skill, options: SkillLoading = .init()) async throws -> LoadedSkill {
+    /// - Parameters:
+    ///   - skill: The skill entry to load and verify against.
+    ///   - options: Options controlling how the skill is validated and loaded.
+    /// - Returns: The verified ``LoadedSkill``.
+    /// - Throws: ``SkillVerificationError`` when the entry cannot be loaded or
+    ///   `SKILL.md` fails size, digest, or frontmatter verification; or any
+    ///   ``MCPError``, transport, or cancellation error from reading `SKILL.md`.
+    public func loadSkill(_ skill: Skill, options: SkillLoadingOptions = .default) async throws -> LoadedSkill {
         guard let rootURI = skill.rootURI, Self.isSkillRoot(rootURI) else {
             throw SkillVerificationError(
                 .invalidEntry, uri: skill.uri, message: "\(skill.uri) is not the URI of a \(Skill.manifestFileName)")
@@ -326,10 +408,10 @@ extension Client {
         switch skill.resources {
         case .manifest(let files):
             // The sizes are the server's: checked one by one before they are added.
-            if options.enforcesLimits, files.count > Skill.maximumResources {
+            if options.enforcesLimits, files.count > Skill.maximumResourceCount {
                 throw SkillVerificationError(
                     .tooLarge, uri: skill.uri,
-                    message: "\(skill.uri) has \(files.count) files; the limit is \(Skill.maximumResources)")
+                    message: "\(skill.uri) has \(files.count) files; the limit is \(Skill.maximumResourceCount)")
             }
             if let file = files.first(where: { $0.size < 0 || !Self.isInside($0.uri, root: rootURI) }) {
                 throw SkillVerificationError(
@@ -342,10 +424,10 @@ extension Client {
                 var total = 0
                 for file in files {
                     let (sum, overflow) = total.addingReportingOverflow(file.size)
-                    guard !overflow, sum <= Skill.maximumTotalSize else {
+                    guard !overflow, sum <= Skill.maximumTotalByteCount else {
                         throw SkillVerificationError(
                             .tooLarge, uri: skill.uri,
-                            message: "\(skill.uri) has more than \(Skill.maximumTotalSize) bytes")
+                            message: "\(skill.uri) has more than \(Skill.maximumTotalByteCount) bytes")
                     }
                     total = sum
                 }
@@ -361,11 +443,11 @@ extension Client {
                     .dynamicSkill, uri: skill.uri, message: "\(skill.uri) is dynamic: its content cannot be verified")
             }
             data = try await Self.fetch(skill.uri, client: self)
-            if options.enforcesLimits, data.count > Skill.maximumTotalSize {
+            if options.enforcesLimits, data.count > Skill.maximumTotalByteCount {
                 throw SkillVerificationError(
-                    .tooLarge, uri: skill.uri, message: "\(skill.uri) exceeds \(Skill.maximumTotalSize) bytes")
+                    .tooLarge, uri: skill.uri, message: "\(skill.uri) exceeds \(Skill.maximumTotalByteCount) bytes")
             }
-        case .unrecognized:
+        case .unknown:
             throw SkillVerificationError(.invalidEntry, uri: skill.uri, message: "\(skill.uri) has no valid resources")
         }
         guard let content = String(data: data, encoding: .utf8) else {
@@ -379,14 +461,14 @@ extension Client {
     /// Parses off the client's executor: the parser's thread is waited for
     /// without blocking it.
     private static func verifyFrontmatter(
-        of document: String, against skill: Skill, options: SkillLoading
+        of document: String, against skill: Skill, options: SkillLoadingOptions
     ) async throws {
         let core: [String: Value]
         do {
-            core = try await SkillFrontmatter.parseInBackground(document: document)
+            core = try await SkillFrontmatter.parse(document: document)
         } catch {
             if options.acceptsYAML11Frontmatter,
-                let legacy = try? await SkillFrontmatter.parseInBackground(document: document, schema: .yaml11),
+                let legacy = try? await SkillFrontmatter.parse(document: document, schema: .yaml11),
                 SkillFrontmatter.matches(legacy, skill.frontmatter)
             {
                 return
@@ -395,7 +477,7 @@ extension Client {
         }
         if SkillFrontmatter.matches(core, skill.frontmatter) { return }
         if options.acceptsYAML11Frontmatter,
-            let legacy = try? await SkillFrontmatter.parseInBackground(document: document, schema: .yaml11),
+            let legacy = try? await SkillFrontmatter.parse(document: document, schema: .yaml11),
             SkillFrontmatter.matches(legacy, skill.frontmatter)
         {
             return

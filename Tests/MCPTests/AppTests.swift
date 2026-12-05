@@ -26,7 +26,7 @@ private func statelessMessage(id: Int, method: String, params: [String: Value] =
 
 private let dashboardURI = "ui://weather-server/dashboard-template"
 
-private let weatherMeta = UIResourceMeta(
+private let weatherMeta = UIResourceMetadata(
     csp: .init(connectDomains: ["https://api.openweathermap.org"], resourceDomains: ["https://cdn.jsdelivr.net"]),
     prefersBorder: true)
 
@@ -40,7 +40,7 @@ struct AppWireTests {
              "_meta": {"ui": {"resourceUri": "\(dashboardURI)", "visibility": ["model", "app"]}}}
             """
         let tool = try decode(Tool.self, json)
-        #expect(tool.ui == ToolUIMeta(resourceUri: dashboardURI, visibility: [.model, .app]))
+        #expect(tool.ui == UIToolMetadata(resourceURI: dashboardURI, visibility: [.model, .app]))
         #expect(tool.isVisibleToModel)
         #expect(tool.isCallableFromApp)
         #expect(try encoded(tool) == decode(Value.self, json))
@@ -62,13 +62,13 @@ struct AppWireTests {
     func visibility() {
         var tool = Tool(name: "t", description: nil, inputSchema: ["type": "object"])
         #expect(tool.ui == nil && tool.isVisibleToModel && tool.isCallableFromApp)
-        tool.ui = ToolUIMeta(resourceUri: dashboardURI)
+        tool.ui = UIToolMetadata(resourceURI: dashboardURI)
         #expect(tool.isVisibleToModel && tool.isCallableFromApp)
-        tool.ui = ToolUIMeta(visibility: [.model])
+        tool.ui = UIToolMetadata(visibility: [.model])
         #expect(tool.isVisibleToModel && !tool.isCallableFromApp)
-        tool.ui = ToolUIMeta(visibility: [])
+        tool.ui = UIToolMetadata(visibility: [])
         #expect(!tool.isVisibleToModel && !tool.isCallableFromApp)
-        tool.ui = ToolUIMeta(visibility: ["agent"])
+        tool.ui = UIToolMetadata(visibility: ["agent"])
         #expect(tool.ui?.visibility == ["agent"])
         #expect(!tool.isVisibleToModel && !tool.isCallableFromApp)
     }
@@ -78,22 +78,22 @@ struct AppWireTests {
         var tool = try decode(
             Tool.self,
             #"{"name": "t", "inputSchema": {"type": "object"}, "_meta": {"ui/resourceUri": "ui://old", "x": 1}}"#)
-        #expect(tool.ui == ToolUIMeta(resourceUri: "ui://old"))
+        #expect(tool.ui == UIToolMetadata(resourceURI: "ui://old"))
 
         let both = try decode(
             Tool.self,
             #"{"name": "t", "inputSchema": {"type": "object"}, "_meta": {"ui/resourceUri": "ui://old", "ui": {"resourceUri": "ui://new", "visibility": ["app"]}}}"#
         )
-        #expect(both.ui == ToolUIMeta(resourceUri: "ui://new", visibility: [.app]))
+        #expect(both.ui == UIToolMetadata(resourceURI: "ui://new", visibility: [.app]))
 
         let visibilityOnly = try decode(
             Tool.self,
             #"{"name": "t", "inputSchema": {"type": "object"}, "_meta": {"ui/resourceUri": "ui://old", "ui": {"visibility": ["app"]}}}"#
         )
-        #expect(visibilityOnly.ui == ToolUIMeta(resourceUri: "ui://old", visibility: [.app]))
+        #expect(visibilityOnly.ui == UIToolMetadata(resourceURI: "ui://old", visibility: [.app]))
 
-        tool.ui = ToolUIMeta(resourceUri: "ui://new")
-        #expect(tool._meta?.fields == ["ui": ["resourceUri": "ui://new"], "x": 1])
+        tool.ui = UIToolMetadata(resourceURI: "ui://new")
+        #expect(tool.meta?.fields == ["ui": ["resourceUri": "ui://new"], "x": 1])
     }
 
     @Test("Setters keep unknown keys of _meta and of _meta.ui; nil removes _meta.ui")
@@ -102,16 +102,16 @@ struct AppWireTests {
             Tool.self,
             #"{"name": "t", "inputSchema": {"type": "object"}, "_meta": {"other": true, "ui": {"future": 1, "visibility": ["app"]}}}"#
         )
-        tool.ui = ToolUIMeta(resourceUri: "ui://v")
-        #expect(tool._meta?.fields == ["other": true, "ui": ["future": 1, "resourceUri": "ui://v"]])
+        tool.ui = UIToolMetadata(resourceURI: "ui://v")
+        #expect(tool.meta?.fields == ["other": true, "ui": ["future": 1, "resourceUri": "ui://v"]])
         tool.ui = nil
-        #expect(tool._meta?.fields == ["other": true])
+        #expect(tool.meta?.fields == ["other": true])
 
         var resource = Resource(name: "r", uri: "ui://v")
-        resource.ui = UIResourceMeta(prefersBorder: false)
-        #expect(resource._meta?.fields == ["ui": ["prefersBorder": false]])
+        resource.ui = UIResourceMetadata(prefersBorder: false)
+        #expect(resource.meta?.fields == ["ui": ["prefersBorder": false]])
         resource.ui = nil
-        #expect(resource._meta == nil)
+        #expect(resource.meta == nil)
     }
 
     @Test("Resource metadata on the listing and on the content item (Metadata Location example)")
@@ -138,7 +138,7 @@ struct AppWireTests {
     @Test("Permissions are presence flags; domain is kept as is")
     func permissions() throws {
         let meta = try decode(
-            UIResourceMeta.self,
+            UIResourceMetadata.self,
             #"{"permissions": {"camera": {}, "clipboardWrite": true, "microphone": null, "geolocation": false}, "domain": "a904794854a047f6.claudemcpcontent.com"}"#
         )
         #expect(meta.permissions == .init(camera: true, clipboardWrite: true))
@@ -155,13 +155,13 @@ struct AppWireTests {
     @Test("Decoding is lenient: a field of the wrong type is absent")
     func lenientDecoding() throws {
         let meta = try decode(
-            UIResourceMeta.self,
+            UIResourceMetadata.self,
             #"{"csp": {"connectDomains": ["https://a.example", 1], "frameDomains": "x"}, "prefersBorder": "yes", "domain": 3}"#
         )
-        #expect(meta == UIResourceMeta(csp: .init(connectDomains: ["https://a.example"])))
+        #expect(meta == UIResourceMetadata(csp: .init(connectDomains: ["https://a.example"])))
         let tool = try decode(
             Tool.self, #"{"name": "t", "inputSchema": {"type": "object"}, "_meta": {"ui": {"resourceUri": 1, "visibility": "app"}}}"#)
-        #expect(tool.ui == ToolUIMeta())
+        #expect(tool.ui == UIToolMetadata())
         #expect(tool.isVisibleToModel)
         let notObject = try decode(Tool.self, #"{"name": "t", "inputSchema": {"type": "object"}, "_meta": {"ui": "x"}}"#)
         #expect(notObject.ui == nil)
@@ -180,12 +180,12 @@ struct AppWireTests {
         capabilities.ui = nil
         #expect(capabilities.extensions == nil)
 
-        let lenient = UIExtensionSettings([ExtensionID.ui: ["mimeTypes": ["text/html;profile=mcp-app", 1]]])
+        let lenient = UIExtensionSettings(extensions: [ExtensionID.ui: ["mimeTypes": ["text/html;profile=mcp-app", 1]]])
         #expect(lenient?.mimeTypes == [UIResource.mimeType])
-        #expect(UIExtensionSettings([ExtensionID.ui: [:]])?.mimeTypes == [])
-        #expect(UIExtensionSettings([ExtensionID.tasks: [:]]) == nil)
+        #expect(UIExtensionSettings(extensions: [ExtensionID.ui: [:]])?.mimeTypes == [])
+        #expect(UIExtensionSettings(extensions: [ExtensionID.tasks: [:]]) == nil)
         for value: Value in [.null, false, true, "ui", []] {
-            #expect(UIExtensionSettings([ExtensionID.ui: value]) == nil, "\(value)")
+            #expect(UIExtensionSettings(extensions: [ExtensionID.ui: value]) == nil, "\(value)")
         }
     }
 
@@ -195,17 +195,17 @@ struct AppWireTests {
             try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(value))
         }
         var tool = Tool(name: "t", description: nil, inputSchema: ["type": "object"])
-        tool.ui = ToolUIMeta(visibility: ["data:,custom", .app])
+        tool.ui = UIToolMetadata(visibility: ["data:,custom", .app])
         #expect(try wire(tool).objectValue?["_meta"] == ["ui": ["visibility": ["data:,custom", "app"]]])
         #expect(tool.ui?.visibility == ["data:,custom", .app])
         #expect(tool.isCallableFromApp)
 
         var resource = Resource(name: "r", uri: "ui://v")
-        resource.ui = UIResourceMeta(csp: .init(connectDomains: ["data:,x"]), domain: "data:,d")
+        resource.ui = UIResourceMetadata(csp: .init(connectDomains: ["data:,x"]), domain: "data:,d")
         #expect(
             try wire(resource).objectValue?["_meta"]
                 == ["ui": ["csp": ["connectDomains": ["data:,x"]], "domain": "data:,d"]])
-        #expect(resource.ui == UIResourceMeta(csp: .init(connectDomains: ["data:,x"]), domain: "data:,d"))
+        #expect(resource.ui == UIResourceMetadata(csp: .init(connectDomains: ["data:,x"]), domain: "data:,d"))
     }
 }
 
@@ -214,20 +214,20 @@ struct AppCSPTests {
     @Test("Without csp, the restrictive default of the specification")
     func restrictiveDefault() {
         #expect(
-            UIResourceMeta.CSP.restrictiveDefault
+            UIResourceMetadata.CSP.restrictiveDefault
                 == "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
                 + "img-src 'self' data:; media-src 'self' data:; object-src 'none'; connect-src 'none'")
-        #expect(UIResourceMeta().contentSecurityPolicy == UIResourceMeta.CSP.restrictiveDefault)
+        #expect(UIResourceMetadata().contentSecurityPolicy == UIResourceMetadata.CSP.restrictiveDefault)
     }
 
     @Test("With csp, the construction of the specification")
     func construction() {
-        let csp = UIResourceMeta.CSP(
+        let csp = UIResourceMetadata.CSP(
             connectDomains: ["https://api.weather.com", "wss://realtime.service.com"],
             resourceDomains: ["https://cdn.jsdelivr.net", "https://*.cloudflare.com"],
-            frameDomains: ["https://www.youtube.com"], baseUriDomains: ["https://cdn.example.com"])
+            frameDomains: ["https://www.youtube.com"], baseURIDomains: ["https://cdn.example.com"])
         #expect(
-            csp.policy()
+            csp.contentSecurityPolicy
                 == "default-src 'none'; "
                 + "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://*.cloudflare.com; "
                 + "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://*.cloudflare.com; "
@@ -237,7 +237,7 @@ struct AppCSPTests {
                 + "media-src 'self' data: https://cdn.jsdelivr.net https://*.cloudflare.com; "
                 + "frame-src https://www.youtube.com; object-src 'none'; base-uri https://cdn.example.com")
         #expect(
-            UIResourceMeta.CSP().policy()
+            UIResourceMetadata.CSP().contentSecurityPolicy
                 == "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
                 + "connect-src 'self'; img-src 'self' data:; font-src 'self'; media-src 'self' data:; "
                 + "frame-src 'none'; object-src 'none'; base-uri 'self'")
@@ -245,13 +245,13 @@ struct AppCSPTests {
 
     @Test("An origin that could add a keyword or a directive is dropped")
     func injection() {
-        let csp = UIResourceMeta.CSP(
+        let csp = UIResourceMetadata.CSP(
             connectDomains: [
                 "https://ok.example", "https://a.example; script-src *", "'unsafe-eval'", "https://b.example c",
                 "https://c.example,d", "\"x\"", "https://d.example\n", "", "https://e.example\u{0}",
             ],
             frameDomains: ["'self'; img-src *"])
-        let policy = csp.policy()
+        let policy = csp.contentSecurityPolicy
         #expect(policy.contains("connect-src 'self' https://ok.example;"))
         #expect(policy.contains("frame-src 'none';"))
         #expect(!policy.contains("unsafe-eval") && !policy.contains("*") && !policy.contains("b.example"))
@@ -264,33 +264,33 @@ struct AppServerTests {
         -> UIResource
     {
         try UIResource(
-            uri: uri, name: "weather_dashboard", description: "Interactive weather dashboard view", html: html,
-            meta: weatherMeta)
+            uri: uri, name: "weather_dashboard", html: html, description: "Interactive weather dashboard view",
+            ui: weatherMeta)
     }
 
     private func server(
         views: [UIResource], listInResources: Bool = true, appResources: [Resource]? = nil, skills: Bool = false
     ) async throws -> WireExchange {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
         if let appResources {
-            await server.withMethodHandler(ListResources.self) { params in
+            await server.setHandler(for: ListResources.self) { params, _ in
                 let start = Int(params.cursor ?? "0") ?? 0
                 let end = min(appResources.count, start + 1)
                 return .init(
                     resources: Array(appResources[start..<end]), nextCursor: end < appResources.count ? "\(end)" : nil)
             }
-            await server.withMethodHandler(ReadResource.self) { params in
+            await server.setHandler(for: ReadResource.self) { params, _ in
                 guard params.uri == "ui://dynamic" else { throw MCPError.resourceNotFound(uri: params.uri) }
                 return .init(contents: [.text("<html>dynamic</html>", uri: params.uri, mimeType: UIResource.mimeType)])
             }
         }
         if skills {
-            await server.withSkills(
-                InMemorySkillCatalog([
+            await server.serveSkills(
+                from: InMemorySkillCatalog([
                     try SkillPackage(path: "pdf", files: ["SKILL.md": Data("---\nname: pdf\ndescription: d\n---\n".utf8)])
                 ]))
         }
-        await server.withAppResources(views, listInResources: listInResources)
+        await server.serveAppResources(views, listsInResources: listInResources)
         let wire = WireExchange(server: server)
         try await wire.start()
         return wire
@@ -323,7 +323,7 @@ struct AppServerTests {
     func discover() async throws {
         let wire = try await server(views: [try view()])
         defer { Task { await wire.stop() } }
-        let capabilities = try await result(wire, ServerDiscover.name).objectValue?["capabilities"]
+        let capabilities = try await result(wire, DiscoverServer.name).objectValue?["capabilities"]
         expectWire(try #require(capabilities), matches: ["extensions": [ExtensionID.ui: [:]], "resources": [:]])
     }
 
@@ -375,9 +375,9 @@ struct AppServerTests {
     func bodyIsContentBody() throws {
         #expect(UIResource.Body.self == Resource.Content.Body.self)
         let view = try UIResource(uri: "ui://b", name: "b", body: .blob(Data("<html>é</html>".utf8)))
-        #expect(view.contents.body == view.body)
+        #expect(view.content.body == view.body)
         #expect(
-            try wireString(view.contents)
+            try wireString(view.content)
                 == #"{"blob":"PGh0bWw+w6k8L2h0bWw+","mimeType":"text/html;profile=mcp-app","uri":"ui://b"}"#)
     }
 
@@ -427,32 +427,41 @@ struct AppServerTests {
 
     /// A skill catalog whose `resources/list` page has caching hints.
     private struct HintedSkillCatalog: SkillCatalog {
-        let ttlMs: Int
+        let timeToLive: Duration
         let cacheScope: CacheScope
 
-        func listSkills(cursor: String?) async throws -> ListSkills.Result { .init(skills: []) }
-        func skill(uri: String) async throws -> Skill? { nil }
-        func readResource(uri: String) async throws -> ReadResource.Result? { nil }
-        func listResources(cursor: String?) async throws -> ListResources.Result {
-            .init(resources: [Resource(name: "s", uri: "skill://s/SKILL.md")], ttlMs: ttlMs, cacheScope: cacheScope)
+        func listSkills(cursor: String?, context: Server.HandlerContext) async throws -> ListSkills.Result { .init(skills: []) }
+        func skill(uri: String, context: Server.HandlerContext) async throws -> Skill? { nil }
+        func readResource(uri: String, context: Server.HandlerContext) async throws -> ReadResource.Result? { nil }
+        func listResources(cursor: String?, context: Server.HandlerContext) async throws -> ListResources.Result {
+            .init(
+                resources: [Resource(name: "s", uri: "skill://s/SKILL.md")],
+                timeToLive: timeToLive,
+                cacheScope: cacheScope)
         }
     }
 
     @Test(
         "A merged page has the shortest ttlMs and is private when any page is",
-        arguments: [(3600, CacheScope.public, 60, CacheScope.private), (60, .private, 3600, .public)])
-    func mergedCacheHints(application: Int, applicationScope: CacheScope, skills: Int, skillsScope: CacheScope)
+        arguments: [
+            (Duration.milliseconds(3600), CacheScope.public, Duration.milliseconds(60), CacheScope.private),
+            (.milliseconds(60), .private, .milliseconds(3600), .public),
+        ])
+    func mergedCacheHints(application: Duration, applicationScope: CacheScope, skills: Duration, skillsScope: CacheScope)
         async throws
     {
         // The views' page has no hints: it counts with the server's hint.
         let server = Server(
-            name: "s", version: "1", capabilities: .init(tools: .init()),
-            configuration: .init(cacheHints: [ListResources.name: .init(ttlMs: 7200, scope: .public)]))
-        await server.withMethodHandler(ListResources.self) { _ in
-            .init(resources: [Resource(name: "one", uri: "app://1")], ttlMs: application, cacheScope: applicationScope)
+            info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()),
+            configuration: .init(cacheHints: [ListResources.name: .init(timeToLive: .milliseconds(7200), scope: .public)]))
+        await server.setHandler(for: ListResources.self) { _, _ in
+            .init(
+                resources: [Resource(name: "one", uri: "app://1")],
+                timeToLive: application,
+                cacheScope: applicationScope)
         }
-        await server.withSkills(HintedSkillCatalog(ttlMs: skills, cacheScope: skillsScope))
-        await server.withAppResources([try view()])
+        await server.serveSkills(from: HintedSkillCatalog(timeToLive: skills, cacheScope: skillsScope))
+        await server.serveAppResources([try view()])
         let wire = WireExchange(server: server)
         try await wire.start()
         defer { Task { await wire.stop() } }
@@ -465,18 +474,18 @@ struct AppServerTests {
     @Test(
         "An application page without hints counts with the server's hint in a merged page",
         arguments: [
-            (nil, 0, "private"), (CacheHint(ttlMs: 600, scope: .public), 600, "public"),
-            (CacheHint(ttlMs: 7200, scope: .public), 3600, "public"),
+            (nil, 0, "private"), (CacheHint(timeToLive: .milliseconds(600), scope: .public), 600, "public"),
+            (CacheHint(timeToLive: .milliseconds(7200), scope: .public), 3600, "public"),
         ])
     func mergedCacheHintsDefault(hint: CacheHint?, ttlMs: Int, cacheScope: String) async throws {
         let server = Server(
-            name: "s", version: "1", capabilities: .init(tools: .init()),
+            info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()),
             configuration: .init(cacheHints: hint.map { [ListResources.name: $0] } ?? [:]))
-        await server.withMethodHandler(ListResources.self) { _ in
+        await server.setHandler(for: ListResources.self) { _, _ in
             .init(resources: [Resource(name: "one", uri: "app://1")])
         }
-        await server.withSkills(HintedSkillCatalog(ttlMs: 3600, cacheScope: .public))
-        await server.withAppResources([try view()], listInResources: false)
+        await server.serveSkills(from: HintedSkillCatalog(timeToLive: .milliseconds(3600), cacheScope: .public))
+        await server.serveAppResources([try view()], listsInResources: false)
         let wire = WireExchange(server: server)
         try await wire.start()
         defer { Task { await wire.stop() } }
@@ -497,15 +506,15 @@ struct AppServerTests {
         #expect(skill.objectValue?["contents"]?.arrayValue?.count == 1)
     }
 
-    @Test("A second withAppResources replaces the views; the views stay before the skills", arguments: [true, false])
+    @Test("A second serveAppResources replaces the views; the views stay before the skills", arguments: [true, false])
     func replaced(listSecond: Bool) async throws {
-        let server = Server(name: "s", version: "1", capabilities: .init(tools: .init()))
-        await server.withAppResources([try view("ui://old")])
-        await server.withSkills(
-            InMemorySkillCatalog([
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
+        await server.serveAppResources([try view("ui://old")])
+        await server.serveSkills(
+            from: InMemorySkillCatalog([
                 try SkillPackage(path: "pdf", files: ["SKILL.md": Data("---\nname: pdf\ndescription: d\n---\n".utf8)])
             ]))
-        await server.withAppResources([try view("ui://new", html: "new")], listInResources: listSecond)
+        await server.serveAppResources([try view("ui://new", html: "new")], listsInResources: listSecond)
         let wire = WireExchange(server: server)
         try await wire.start()
         defer { Task { await wire.stop() } }
@@ -523,12 +532,12 @@ struct AppClientTests {
         views: [UIResource] = [], configuration: Client.Configuration = .default,
         capabilities: Client.Capabilities = .init(), customize: (Server) async -> Void = { _ in }
     ) async throws -> (Client, Server) {
-        let server = Server(name: "s", version: "1", capabilities: .init(resources: .init(), tools: .init()))
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(resources: .init(), tools: .init()))
         await customize(server)
-        if !views.isEmpty { await server.withAppResources(views) }
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        if !views.isEmpty { await server.serveAppResources(views) }
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(name: "c", version: "1", capabilities: capabilities, configuration: configuration)
+        let client = Client(info: .init(name: "c", version: "1"), capabilities: capabilities, configuration: configuration)
         try await client.connect(transport: clientTransport)
         return (client, server)
     }
@@ -536,30 +545,30 @@ struct AppClientTests {
     @Test("The HTML and the content item's meta, as text and as a blob")
     func read() async throws {
         let (client, server) = try await connect(views: [
-            try UIResource(uri: "ui://t", name: "t", html: "<html>t</html>", meta: weatherMeta),
+            try UIResource(uri: "ui://t", name: "t", html: "<html>t</html>", ui: weatherMeta),
             try UIResource(uri: "ui://b", name: "b", body: .blob(Data("<html>é</html>".utf8))),
         ])
         defer { Task { await client.disconnect(); await server.stop() } }
         let text = try await client.readAppResource(uri: "ui://t")
         #expect(text.html == "<html>t</html>")
-        #expect(text.meta == weatherMeta)
-        #expect(text.contentSecurityPolicy == weatherMeta.csp?.policy())
+        #expect(text.ui == weatherMeta)
+        #expect(text.contentSecurityPolicy == weatherMeta.csp?.contentSecurityPolicy)
         let blob = try await client.readAppResource(uri: "ui://b")
         #expect(blob.html == "<html>é</html>")
-        #expect(blob.meta == nil)
-        #expect(blob.contentSecurityPolicy == UIResourceMeta.CSP.restrictiveDefault)
+        #expect(blob.ui == nil)
+        #expect(blob.contentSecurityPolicy == UIResourceMetadata.CSP.restrictiveDefault)
     }
 
     /// A server whose read has no meta and whose listing has `listed`, over
     /// two pages.
-    private func listingOnlyServer(_ server: Server, listed: UIResourceMeta, content: UIResourceMeta? = nil) async {
-        await server.withMethodHandler(ListResources.self) { params in
+    private func listingOnlyServer(_ server: Server, listed: UIResourceMetadata, content: UIResourceMetadata? = nil) async {
+        await server.setHandler(for: ListResources.self) { params, _ in
             var entry = Resource(name: "v", uri: "ui://v", mimeType: UIResource.mimeType)
             entry.ui = listed
             return params.cursor == nil
                 ? .init(resources: [Resource(name: "x", uri: "app://x")], nextCursor: "2") : .init(resources: [entry])
         }
-        await server.withMethodHandler(ReadResource.self) { params in
+        await server.setHandler(for: ReadResource.self) { params, _ in
             var item = Resource.Content.text("<html></html>", uri: params.uri, mimeType: "text/html; profile=mcp-app")
             item.ui = content
             return .init(contents: [item])
@@ -568,13 +577,13 @@ struct AppClientTests {
 
     @Test("The content item's meta takes precedence over the listing's")
     func contentWins() async throws {
-        let content = UIResourceMeta(prefersBorder: false)
+        let content = UIResourceMetadata(prefersBorder: false)
         let (client, server) = try await connect { await listingOnlyServer($0, listed: weatherMeta, content: content) }
         defer { Task { await client.disconnect(); await server.stop() } }
         var entry = Resource(name: "v", uri: "ui://v")
         entry.ui = weatherMeta
-        #expect(try await client.readAppResource(uri: "ui://v", listing: entry).meta == content)
-        #expect(try await client.readAppResource(uri: "ui://v").meta == content)
+        #expect(try await client.readAppResource(uri: "ui://v", listing: entry).ui == content)
+        #expect(try await client.readAppResource(uri: "ui://v").ui == content)
     }
 
     @Test("Without meta on the content item: the given listing entry, else the server's listing")
@@ -582,34 +591,34 @@ struct AppClientTests {
         let (client, server) = try await connect { await listingOnlyServer($0, listed: weatherMeta) }
         defer { Task { await client.disconnect(); await server.stop() } }
         var entry = Resource(name: "v", uri: "ui://v")
-        entry.ui = UIResourceMeta(domain: "given.example")
-        #expect(try await client.readAppResource(uri: "ui://v", listing: entry).meta?.domain == "given.example")
-        #expect(try await client.readAppResource(uri: "ui://v").meta == weatherMeta)
-        let otherEntry = Resource(name: "o", uri: "ui://other", _meta: entry._meta)
-        #expect(try await client.readAppResource(uri: "ui://v", listing: otherEntry).meta == weatherMeta)
+        entry.ui = UIResourceMetadata(domain: "given.example")
+        #expect(try await client.readAppResource(uri: "ui://v", listing: entry).ui?.domain == "given.example")
+        #expect(try await client.readAppResource(uri: "ui://v").ui == weatherMeta)
+        let otherEntry = Resource(name: "o", uri: "ui://other", meta: entry.meta)
+        #expect(try await client.readAppResource(uri: "ui://v", listing: otherEntry).ui == weatherMeta)
     }
 
     @Test("A listing that fails gives the view no meta instead of failing the read")
     func listingFails() async throws {
         let (client, server) = try await connect { server in
             await listingOnlyServer(server, listed: weatherMeta)
-            await server.withMethodHandler(ListResources.self) { _ in throw MCPError.internalError("no listing") }
+            await server.setHandler(for: ListResources.self) { _, _ in throw MCPError.internalError("no listing") }
         }
         defer { Task { await client.disconnect(); await server.stop() } }
         let view = try await client.readAppResource(uri: "ui://v")
         #expect(view.html == "<html></html>")
-        #expect(view.meta == nil)
-        #expect(view.contentSecurityPolicy == UIResourceMeta.CSP.restrictiveDefault)
+        #expect(view.ui == nil)
+        #expect(view.contentSecurityPolicy == UIResourceMetadata.CSP.restrictiveDefault)
     }
 
     @Test("A content item's _meta.ui that is not an object gives no meta; a null one, the listing's")
     func malformedContentMeta() async throws {
-        for (ui, expected) in [(Value.int(5), UIResourceMeta?.none), (.null, weatherMeta)] {
+        for (ui, expected) in [(Value.int(5), UIResourceMetadata?.none), (.null, weatherMeta)] {
             let (client, server) = try await connect { server in
                 await listingOnlyServer(server, listed: weatherMeta)
-                await server.withMethodHandler(ReadResource.self) { params in
+                await server.setHandler(for: ReadResource.self) { params, _ in
                     var item = Resource.Content.text("<html></html>", uri: params.uri, mimeType: UIResource.mimeType)
-                    item._meta = Metadata(additionalFields: ["ui": ui])
+                    item.meta = Metadata(fields: ["ui": ui])
                     return .init(contents: [item])
                 }
             }
@@ -617,9 +626,9 @@ struct AppClientTests {
             var entry = Resource(name: "v", uri: "ui://v")
             entry.ui = weatherMeta
             let given = try await client.readAppResource(uri: "ui://v", listing: entry)
-            #expect(given.meta == expected, "\(ui)")
+            #expect(given.ui == expected, "\(ui)")
             let found = try await client.readAppResource(uri: "ui://v")
-            #expect(found.meta == expected, "\(ui)")
+            #expect(found.ui == expected, "\(ui)")
             #expect(found.contentSecurityPolicy == (expected ?? .init()).contentSecurityPolicy)
         }
     }
@@ -627,7 +636,7 @@ struct AppClientTests {
     @Test("Errors: not a ui:// URI, no content for the URI, another MIME type, no HTML")
     func errors() async throws {
         let (client, server) = try await connect { server in
-            await server.withMethodHandler(ReadResource.self) { params in
+            await server.setHandler(for: ReadResource.self) { params, _ in
                 switch params.uri {
                 case "ui://other": return .init(contents: [.text("x", uri: "ui://elsewhere", mimeType: UIResource.mimeType)])
                 case "ui://plain": return .init(contents: [.text("x", uri: params.uri, mimeType: "text/html")])
@@ -640,7 +649,7 @@ struct AppClientTests {
         let cases: [(String, AppResourceError.Reason)] = [
             ("https://x", .notUIResource), ("ui://", .notUIResource), ("UI://Upper", .notUIResource),
             ("ui://other", .missingContent),
-            ("ui://plain", .unsupportedMimeType), ("ui://none", .unsupportedMimeType), ("ui://bytes", .invalidContent),
+            ("ui://plain", .unsupportedMIMEType), ("ui://none", .unsupportedMIMEType), ("ui://bytes", .invalidContent),
         ]
         for (uri, reason) in cases {
             do {
@@ -654,7 +663,7 @@ struct AppClientTests {
     }
 
     @Test(
-        "A malformed content item fails readAppResource with ResponseDecodingError",
+        "A malformed content item fails readAppResource with ResultDecodingError",
         arguments: [
             (Value.object([:]), "text"), (["text": "<html></html>", "blob": "PGh0bWw+"], "blob"),
             (["blob": "PGh0bWw+!"], "blob"),
@@ -665,14 +674,14 @@ struct AppClientTests {
         item["mimeType"] = .string(UIResource.mimeType)
         let reply: Value = ["contents": [.object(item)]]
         let (client, server) = try await connect { server in
-            await server.withMethodHandler(RawResult<ReadResource>.self) { _ in reply }
+            await server.setHandler(for: RawResult<ReadResource>.self) { _, _ in reply }
         }
         defer { Task { await client.disconnect(); await server.stop() } }
         do {
             _ = try await client.readAppResource(uri: "ui://v")
             Issue.record("\(body) was read")
-        } catch let error as ResponseDecodingError {
-            #expect(error.expectedType == String(reflecting: ReadResource.Result.self))
+        } catch let error as ResultDecodingError {
+            #expect(error.expectedTypeName == String(reflecting: ReadResource.Result.self))
             #expect(codingPath(of: error.underlyingError) == ["contents", "0", key])
         }
     }
@@ -680,7 +689,7 @@ struct AppClientTests {
     @Test("A blob that is not UTF-8 is invalidContent")
     func blobNotUTF8() async throws {
         let (client, server) = try await connect { server in
-            await server.withMethodHandler(ReadResource.self) { params in
+            await server.setHandler(for: ReadResource.self) { params, _ in
                 .init(contents: [.binary(Data([0xC3, 0x28]), uri: params.uri, mimeType: UIResource.mimeType)])
             }
         }
@@ -717,16 +726,16 @@ struct AppClientTests {
         let (client, server) = try await connect(
             configuration: handshake ? .handshake : .default, capabilities: capabilities
         ) { server in
-            await server.withMethodHandler(ListTools.self) { _ in
+            await server.setHandler(for: ListTools.self) { _, context in
                 var tool = Tool(name: "weather", description: "Weather", inputSchema: ["type": "object"])
-                if Server.currentHandlerContext?.clientUISettings?.supports() == true {
-                    tool.ui = ToolUIMeta(resourceUri: dashboardURI)
+                if context.clientUISettings?.supports() == true {
+                    tool.ui = UIToolMetadata(resourceURI: dashboardURI)
                 }
                 return .init(tools: [tool])
             }
-            await server.withMethodHandler(CallTool.self) { _ in .init(content: [.text(text: "sunny")]) }
+            await server.setHandler(for: CallTool.self) { _, _ in .init(content: [.text("sunny")]) }
         }
         defer { Task { await client.disconnect(); await server.stop() } }
-        #expect(try await client.listTools().tools.first?.ui?.resourceUri == dashboardURI)
+        #expect(try await client.listTools().tools.first?.ui?.resourceURI == dashboardURI)
     }
 }

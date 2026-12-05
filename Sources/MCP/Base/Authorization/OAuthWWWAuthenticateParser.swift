@@ -5,11 +5,11 @@ import Foundation
 /// Parses the `WWW-Authenticate` response header to extract challenge parameters.
 ///
 /// ``OAuthAuthorizer`` uses this protocol to inspect 401 and 403 responses from the server.
-/// Override the default ``DefaultOAuthWWWAuthenticateParser`` to handle custom challenge formats.
+/// Override the default ``WWWAuthenticateParser`` to handle custom challenge formats.
 /// Conforming types are `Sendable`: ``OAuthAuthorizer`` calls them from several tasks at once.
 ///
-/// - SeeAlso: https://www.rfc-editor.org/rfc/rfc6750#section-3
-public protocol OAuthWWWAuthenticateParsing: Sendable {
+/// - SeeAlso: https://www.rfc-editor.org/rfc/rfc6750.html#section-3
+protocol WWWAuthenticateParsing: Sendable {
     /// Parses the `WWW-Authenticate` header from a response header dictionary.
     ///
     /// - Parameter headers: The full set of HTTP response headers (case-insensitive lookup is expected).
@@ -26,38 +26,38 @@ public protocol OAuthWWWAuthenticateParsing: Sendable {
     func parseChallenge(scheme: String, from headers: [String: String]) -> OAuthBearerChallenge?
 }
 
-extension OAuthWWWAuthenticateParsing {
-    /// Parses the challenge with ``DefaultOAuthWWWAuthenticateParser``.
-    public func parseChallenge(scheme: String, from headers: [String: String])
+extension WWWAuthenticateParsing {
+    /// Parses the challenge with ``WWWAuthenticateParser``.
+    func parseChallenge(scheme: String, from headers: [String: String])
         -> OAuthBearerChallenge?
     {
-        DefaultOAuthWWWAuthenticateParser().parseChallenge(scheme: scheme, from: headers)
+        WWWAuthenticateParser().parseChallenge(scheme: scheme, from: headers)
     }
 }
 
 // MARK: - Default Implementation
 
-/// Default ``OAuthWWWAuthenticateParsing`` implementation.
+/// Default ``WWWAuthenticateParsing`` implementation.
 ///
 /// Parses `WWW-Authenticate` headers following RFC 6750 §3, handling:
 /// - Multiple challenge schemes in a single header value (e.g., `Bearer …, Basic …`)
 /// - Quoted-string parameter values with backslash escaping
 /// - Case-insensitive scheme and parameter key matching
-public struct DefaultOAuthWWWAuthenticateParser: OAuthWWWAuthenticateParsing {
+struct WWWAuthenticateParser: WWWAuthenticateParsing {
     /// Creates the default challenge parser.
-    public init() {}
+    init() {}
     private let tokenCharacters = CharacterSet(
         charactersIn: "!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
     )
 
     /// Parses the `Bearer` challenge.
-    public func parseBearer(from headers: [String: String]) -> OAuthBearerChallenge? {
+    func parseBearer(from headers: [String: String]) -> OAuthBearerChallenge? {
         parseChallenge(scheme: OAuthTokenType.bearer, from: headers)
     }
 
     /// Parses the challenge of `scheme` from the `WWW-Authenticate` header,
     /// looked up case-insensitively.
-    public func parseChallenge(scheme: String, from headers: [String: String])
+    func parseChallenge(scheme: String, from headers: [String: String])
         -> OAuthBearerChallenge?
     {
         guard let value = headers.first(where: {
@@ -232,4 +232,12 @@ public struct DefaultOAuthWWWAuthenticateParser: OAuthWWWAuthenticateParsing {
         return components.filter { !$0.isEmpty }
     }
 }
+
+/// Removed in 1.0: read `HTTPAuthorizationChallenge.bearerChallenge` or `dpopChallenge` instead.
+@available(*, unavailable, message: "Read HTTPAuthorizationChallenge.bearerChallenge or .dpopChallenge instead")
+public protocol OAuthWWWAuthenticateParsing: Sendable {}
+
+/// Removed in 1.0: read `HTTPAuthorizationChallenge.bearerChallenge` or `dpopChallenge` instead.
+@available(*, unavailable, message: "Read HTTPAuthorizationChallenge.bearerChallenge or .dpopChallenge instead")
+public struct DefaultOAuthWWWAuthenticateParser: Sendable {}
 

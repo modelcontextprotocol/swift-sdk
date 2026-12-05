@@ -11,21 +11,21 @@ import Synchronization
 ///
 /// Use the built-in ``OAuthAuthorizer`` for MCP authorization (OAuth 2.1), or
 /// implement this protocol for another token source. A class, a struct or an actor
-/// can conform; an actor declares ``maxAuthorizationAttempts`` `nonisolated`.
+/// can conform; an actor declares ``maximumAuthorizationAttempts`` `nonisolated`.
 ///
 /// For each POST and each GET stream, the transport requires its endpoint to be
 /// `https`, or `http` on a loopback host, without a fragment, and otherwise fails
 /// the request with ``MCPError/transportError(_:)`` wrapping
-/// ``OAuthAuthorizationError/insecureOAuthEndpoint(context:url:)``
-/// (``OAuthAuthorizationError/invalidResourceURI(_:)`` for a fragment) before it
+/// ``OAuthAuthorizationError/insecureEndpoint``
+/// (``OAuthAuthorizationError/invalidResourceURI`` for a fragment) before it
 /// calls the authorizer. Then it calls ``prepare(for:session:)``, builds the
 /// request, runs its `requestModifier`, checks the final URL in the same way, and
 /// sets the headers of
 /// ``authorizationHeaders(for:method:)``. It passes the headers of every response to
 /// ``didReceiveResponse(headers:for:)``. On a `401` or `403` it calls
 /// ``handleChallenge(_:session:)`` and retries the request while the result says
-/// so, up to ``maxAuthorizationAttempts`` total attempts (the initial request plus
-/// up to `maxAuthorizationAttempts - 1` retries).
+/// so, up to ``maximumAuthorizationAttempts`` total attempts (the initial request plus
+/// up to `maximumAuthorizationAttempts - 1` retries).
 ///
 /// The transport follows redirects. For a redirect to the same origin (scheme, host
 /// and port) it calls ``authorizationHeaders(for:method:)`` again, with the target URL
@@ -37,7 +37,7 @@ import Synchronization
 /// of the authorizer. A redirect to another origin gets no credentials, and neither
 /// does any later hop, one back to the origin included; a `401` or `403` it leads to
 /// is not passed to ``handleChallenge(_:session:)``: the request fails with
-/// ``OAuthAuthorizationError/protectedResourceMismatch(expected:actual:)``.
+/// ``OAuthAuthorizationError/protectedResourceMismatch``.
 ///
 /// Requests of one transport run concurrently, so these methods are called from
 /// several tasks at once. An error thrown by any of them fails the request with
@@ -50,7 +50,7 @@ public protocol HTTPClientAuthorizer: Sendable {
     /// allows the initial attempt plus up to `2` retries).
     ///
     /// A retry that ``HTTPChallengeResult/isDPoPNonceRetry`` marks is not counted.
-    var maxAuthorizationAttempts: Int { get }
+    var maximumAuthorizationAttempts: Int { get }
 
     /// Prepares the authorization of a request to `endpoint`, before the request is built.
     ///
@@ -124,6 +124,7 @@ extension HTTPClientAuthorizer {
     /// - Parameters:
     ///   - endpoint: The MCP endpoint the request goes to.
     ///   - session: Not used.
+    /// - Throws: Does not throw in the default implementation.
     public func prepare(for endpoint: URL, session: URLSession) async throws {}
 
     /// Does nothing.
@@ -132,6 +133,10 @@ extension HTTPClientAuthorizer {
     ///   - headers: The response headers.
     ///   - url: The URL that answered, after any redirects.
     public func didReceiveResponse(headers: [String: String], for url: URL) async {}
+
+    /// Renamed to ``maximumAuthorizationAttempts``.
+    @available(*, unavailable, renamed: "maximumAuthorizationAttempts")
+    public var maxAuthorizationAttempts: Int { fatalError() }
 
     /// Removed in 1.0: ``HTTPClientTransport`` validates endpoint security automatically.
     @available(*, unavailable, message: "HTTPClientTransport validates endpoint security automatically before calling the authorizer")
@@ -180,7 +185,7 @@ extension HTTPClientAuthorizer {
 /// 3. **Dynamic Client Registration** (RFC 7591) — registers the client if no credentials are
 ///    pre-configured and the AS advertises a registration endpoint.
 /// 4. **Token acquisition** — performs the configured grant flow (`authorization_code` with PKCE,
-///    or `client_credentials`), binding tokens to the resource indicator (RFC 8707).
+///    or `client_credentials`, RFC 6749), binding tokens to the resource indicator (RFC 8707).
 /// 5. **Token refresh** — attempts a `refresh_token` grant before a full re-authorization.
 /// 6. **Scope step-up** — handles `403 insufficient_scope` challenges by re-requesting with
 ///    the union of existing and required scopes.
@@ -191,8 +196,7 @@ extension HTTPClientAuthorizer {
 /// Pass an instance to `HTTPClientTransport(authorizer:)` to enable automatic authorization:
 ///
 /// ```swift
-/// let config = OAuthConfiguration(
-///     grantType: .clientCredentials,
+/// let config = OAuthConfiguration.clientCredentials(
 ///     authentication: .clientSecretBasic(clientID: "my-app", clientSecret: "s3cr3t")
 /// )
 /// let authorizer = OAuthAuthorizer(configuration: config)
@@ -207,6 +211,11 @@ extension HTTPClientAuthorizer {
 ///   kept per resource (see ``OAuthTokenStorage``), so one storage can serve
 ///   authorizers for several servers. One authorizer serves one MCP server: use
 ///   one per server, and the same one for every transport to that server.
+///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#authorization-flow-steps
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#token-handling
+/// - SeeAlso: [RFC 6749](https://www.rfc-editor.org/rfc/rfc6749.html)
+/// - SeeAlso: [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707.html)
 public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
 
     // MARK: - Mutable State
@@ -216,7 +225,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     private struct State {
         var configuration: OAuthConfiguration
         var selectedAuthorizationServer: URL?
-        var protectedResourceMetadata: OAuthProtectedResourceMetadata?
+        var protectedResourceMetadata: DiscoveredProtectedResourceMetadata?
         var authorizationServerMetadata: OAuthAuthorizationServerMetadata?
         var cachedProtectedResourceMetadataURL: URL?
         var stepUpAttempts: [String: Int] = [:]
@@ -229,7 +238,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         var refreshedTokenValue: String?
         var completedChallenges = 0
         var lastChallengeError: (any Error)?
-        var storedTokenLifetime: (value: String, seconds: TimeInterval)?
+        var storedTokenLifetime: (value: String, lifetime: Duration)?
         var proactivelyRenewedToken: String?
         /// The MCP endpoint of the last `prepare(for:session:)` or challenge.
         var servedEndpoint: URL?
@@ -255,7 +264,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         get { state.withLock { $0.selectedAuthorizationServer } }
         set { state.withLock { $0.selectedAuthorizationServer = newValue } }
     }
-    private var protectedResourceMetadata: OAuthProtectedResourceMetadata? {
+    private var protectedResourceMetadata: DiscoveredProtectedResourceMetadata? {
         get { state.withLock { $0.protectedResourceMetadata } }
         set { state.withLock { $0.protectedResourceMetadata = newValue } }
     }
@@ -287,7 +296,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         }
     }
     /// The `expires_in` of the token this authorizer stored last.
-    private var storedTokenLifetime: (value: String, seconds: TimeInterval)? {
+    private var storedTokenLifetime: (value: String, lifetime: Duration)? {
         get { state.withLock { $0.storedTokenLifetime } }
         set { state.withLock { $0.storedTokenLifetime = newValue } }
     }
@@ -319,7 +328,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     // MARK: - Composable Dependencies
 
     private let scopeSelector: any OAuthScopeSelecting
-    private let challengeParser: any OAuthWWWAuthenticateParsing
+    private let challengeParser: any WWWAuthenticateParsing
     private let urlValidator: any OAuthURLValidating
     private let discoveryClient: any OAuthDiscoveryFetching
     private let tokenEndpointClient: any OAuthTokenRequesting
@@ -338,18 +347,15 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     ///     Keychain-backed implementation to persist tokens across sessions.
     ///   - scopeSelector: Strategy for selecting OAuth scopes from challenge and metadata hints.
     ///     Defaults to ``DefaultOAuthScopeSelector``.
-    ///   - challengeParser: Parses `WWW-Authenticate: Bearer` challenge headers.
-    ///     Defaults to ``DefaultOAuthWWWAuthenticateParser``.
     ///   - metadataDiscovery: Constructs well-known discovery URLs and validates resource URI matching.
     ///     Defaults to ``DefaultOAuthMetadataDiscovery``.
     public convenience init(
         configuration: OAuthConfiguration,
         tokenStorage: any OAuthTokenStorage = InMemoryOAuthTokenStorage(),
         scopeSelector: any OAuthScopeSelecting = DefaultOAuthScopeSelector(),
-        challengeParser: any OAuthWWWAuthenticateParsing = DefaultOAuthWWWAuthenticateParser(),
         metadataDiscovery: any OAuthMetadataDiscovering = DefaultOAuthMetadataDiscovery()
     ) {
-        let urlValidator = OAuthURLValidator(
+        let urlValidator = OAuthURLPolicy(
             allowLoopbackHTTPForAuthorizationServer:
                 configuration.allowLoopbackHTTPAuthorizationServerEndpoints
         )
@@ -357,7 +363,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             configuration: configuration,
             tokenStorage: tokenStorage,
             scopeSelector: scopeSelector,
-            challengeParser: challengeParser,
+            challengeParser: WWWAuthenticateParser(),
             urlValidator: urlValidator,
             discoveryClient: OAuthDiscoveryClient(
                 metadataDiscovery: metadataDiscovery,
@@ -365,15 +371,25 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             ),
             tokenEndpointClient: OAuthTokenEndpointClient(urlValidator: urlValidator),
             clientRegistrar: OAuthClientRegistrar(urlValidator: urlValidator),
-            authCodeFlow: OAuthAuthorizationCodeFlow()
+            authCodeFlow: AuthorizationCodeFlow()
         )
     }
+
+    /// Removed in 1.0: `OAuthAuthorizer` parses `WWW-Authenticate` itself.
+    @available(*, unavailable, message: "Remove challengeParser:; the authorizer parses WWW-Authenticate itself")
+    public convenience init(
+        configuration: OAuthConfiguration,
+        tokenStorage: any OAuthTokenStorage = InMemoryOAuthTokenStorage(),
+        scopeSelector: any OAuthScopeSelecting = DefaultOAuthScopeSelector(),
+        challengeParser: any OAuthWWWAuthenticateParsing,
+        metadataDiscovery: any OAuthMetadataDiscovering = DefaultOAuthMetadataDiscovery()
+    ) { fatalError() }
 
     init(
         configuration: OAuthConfiguration,
         tokenStorage: any OAuthTokenStorage = InMemoryOAuthTokenStorage(),
         scopeSelector: any OAuthScopeSelecting = DefaultOAuthScopeSelector(),
-        challengeParser: any OAuthWWWAuthenticateParsing = DefaultOAuthWWWAuthenticateParser(),
+        challengeParser: any WWWAuthenticateParsing = WWWAuthenticateParser(),
         urlValidator: any OAuthURLValidating,
         discoveryClient: any OAuthDiscoveryFetching,
         tokenEndpointClient: any OAuthTokenRequesting,
@@ -395,9 +411,9 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
 
     // MARK: - HTTPClientAuthorizer
 
-    /// The `maxAuthorizationAttempts` of the configuration's ``OAuthConfiguration/retryPolicy``.
-    public var maxAuthorizationAttempts: Int {
-        configuration.retryPolicy.maxAuthorizationAttempts
+    /// The `maximumAuthorizationAttempts` of the configuration's ``OAuthConfiguration/retryPolicy``.
+    public var maximumAuthorizationAttempts: Int {
+        configuration.retryPolicy.maximumAuthorizationAttempts
     }
 
     /// Requires the MCP endpoint to use HTTPS, or HTTP on a loopback host, without a fragment.
@@ -416,7 +432,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     ///   - url: The request URL.
     ///   - method: The HTTP method, such as `POST` or `GET`.
     /// - Returns: The headers, or none without a valid token.
-    /// - Throws: ``OAuthAuthorizationError/protectedResourceMismatch(expected:actual:)``
+    /// - Throws: ``OAuthAuthorizationError/protectedResourceMismatch``
     ///   for a URL the named resource doesn't cover, or, when nothing names a
     ///   resource, a URL on another origin than the endpoint, once the metadata
     ///   has been read; an error of the token storage; or an error of the DPoP key.
@@ -470,7 +486,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         let (selected, configured, metadata) = state.withLock {
             (
                 $0.selectedAuthorizationServer,
-                $0.configuration.endpointOverrides.authorizationServerURL,
+                $0.configuration.endpointOverrides.authorizationServer,
                 $0.protectedResourceMetadata
             )
         }
@@ -481,11 +497,11 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     }
 
     /// Whether a server that `metadata` lists issued `token`, or, with
-    /// `endpointOverrides.authorizationServerURL`, the configured server. A
+    /// `endpointOverrides.authorizationServer`, the configured server. A
     /// token that records no server was issued by none.
-    private func isIssued(_ token: OAuthAccessToken, byServerOf metadata: OAuthProtectedResourceMetadata) -> Bool {
+    private func isIssued(_ token: OAuthAccessToken, byServerOf metadata: DiscoveredProtectedResourceMetadata) -> Bool {
         guard let issuer = token.authorizationServer else { return false }
-        if let configured = configuration.endpointOverrides.authorizationServerURL {
+        if let configured = configuration.endpointOverrides.authorizationServer {
             return authorizationServersMatch(issuer, configured)
         }
         return metadata.authorizationServers.contains { authorizationServersMatch(issuer, $0) }
@@ -495,7 +511,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     /// used: a server the metadata lists issued it, it is not from another
     /// server than the active constraint, it is not bound to another DPoP key,
     /// and it is DPoP-bound when the resource requires DPoP.
-    private func isUsableAfterKeyChange(_ token: OAuthAccessToken, metadata: OAuthProtectedResourceMetadata) -> Bool {
+    private func isUsableAfterKeyChange(_ token: OAuthAccessToken, metadata: DiscoveredProtectedResourceMetadata) -> Bool {
         isIssued(token, byServerOf: metadata) && !isFromAnotherAuthorizationServer(token)
             && !isBoundToAnotherKey(token)
             && (metadata.dpopBoundAccessTokensRequired != true || token.isDPoPBound)
@@ -626,7 +642,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     /// ``HTTPAuthorizationChallenge/sentAuthorization`` is answered (RFC 9449 §7.2).
     ///
     /// Step-up attempts per resource, operation and scope set are limited by
-    /// ``OAuthConfiguration/RetryPolicy/maxScopeUpgradeAttempts``.
+    /// ``OAuthConfiguration/RetryPolicy/maximumScopeUpgradeAttempts``.
     ///
     /// - Parameters:
     ///   - challenge: The `401` or `403` response.
@@ -810,7 +826,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                 // Refresh first, at the server that issued the token; read the
                 // resource metadata again only when that does not help.
                 let requestedScopes = scopeSelector.selectScopes(
-                    challengeScope: challenge?.scope,
+                    challengeScope: challenge?.parameters["scope"],
                     scopesSupported: protectedResourceMetadata?.scopesSupported
                 )
                 if try await refreshAccessToken(
@@ -882,7 +898,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                     try await refreshAccessToken(
                         rejected, refreshToken: refreshToken, resource: resource,
                         requestedScopes: scopeSelector.selectScopes(
-                            challengeScope: challenge?.scope, scopesSupported: current.scopesSupported),
+                            challengeScope: challenge?.parameters["scope"], scopesSupported: current.scopesSupported),
                         asMetadata: asMetadata, session: session)
                 {
                     await clearSuperseded(superseded, for: supersededKey)
@@ -898,7 +914,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                 session: session
             )
             let requestedScopes = scopeSelector.selectScopes(
-                challengeScope: challenge?.scope,
+                challengeScope: challenge?.parameters["scope"],
                 scopesSupported: metadata.scopesSupported
             )
 
@@ -942,7 +958,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             )
             let requiredScopes =
                 scopeSelector.selectScopes(
-                    challengeScope: challenge?.scope,
+                    challengeScope: challenge?.parameters["scope"],
                     scopesSupported: metadata.scopesSupported
                 ) ?? []
 
@@ -992,7 +1008,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                 "\(resourceKey)|\(operationAttemptKey)|\(upgradedScopes.sorted().joined(separator: " "))"
             let allowed = state.withLock { state in
                 let attempts = state.stepUpAttempts[attemptKey, default: 0]
-                guard attempts < state.configuration.retryPolicy.maxScopeUpgradeAttempts else { return false }
+                guard attempts < state.configuration.retryPolicy.maximumScopeUpgradeAttempts else { return false }
                 state.stepUpAttempts[attemptKey] = attempts + 1
                 return true
             }
@@ -1037,7 +1053,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
 
     /// Requires the MCP endpoint to use HTTPS, or HTTP on a loopback host,
     /// without a fragment, then renews the access token when it expires
-    /// within ``OAuthConfiguration/proactiveRefreshWindowSeconds``: with its
+    /// within ``OAuthConfiguration/proactiveRefreshWindow``: with its
     /// refresh token, or with a new `client_credentials` or `jwt-bearer` grant.
     ///
     /// A failed renewal is ignored; the `401` path recovers.
@@ -1045,13 +1061,14 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     /// - Parameters:
     ///   - endpoint: The MCP endpoint the request goes to.
     ///   - session: The `URLSession` for token requests.
-    /// - Throws: ``OAuthAuthorizationError/insecureOAuthEndpoint(context:url:)`` for an
-    ///   insecure endpoint, an error of the token storage when it can't load the
-    ///   token, or `CancellationError`.
+    /// - Throws: ``OAuthAuthorizationError/insecureEndpoint`` for an
+    ///   insecure endpoint, ``OAuthAuthorizationError/invalidResourceURI`` for a
+    ///   URL with a fragment or missing host, an error of the token storage when
+    ///   it can't load the token, or `CancellationError`.
     public func prepare(for endpoint: URL, session: URLSession) async throws {
         try validateEndpoint(endpoint)
         servedEndpoint = endpoint
-        guard configuration.proactiveRefreshWindowSeconds > 0 else { return }
+        guard configuration.proactiveRefreshWindow > .zero else { return }
         // A resource the endpoint doesn't match has no token to renew; the
         // request reports the mismatch.
         guard let resource = try? canonicalResource(for: endpoint) else { return }
@@ -1064,6 +1081,34 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             guard let token = try await tokens.load(for: resource), !isUnvalidatedAfterKeyChange(token, for: resource),
                 isDueForRenewal(token)
             else { return }
+            if configuration.accessTokenProvider != nil, let metadata = protectedResourceMetadata {
+                proactivelyRenewedToken = token.value
+                var shouldFallThrough = false
+                try await ignoringRenewalFailure {
+                    let providerContext = try await makeAccessTokenProviderContext(
+                        statusCode: 0,
+                        endpoint: endpoint,
+                        challenge: nil,
+                        metadata: metadata,
+                        requestedScopes: token.scopes.isEmpty ? nil : token.scopes,
+                        session: session
+                    )
+                    if let externalToken = try await fetchAccessTokenFromProvider(
+                        context: providerContext,
+                        session: session
+                    ) {
+                        try await storeExternalAccessToken(
+                            externalToken,
+                            requestedScopes: providerContext.requestedScopes,
+                            authorizationServer: providerContext.authorizationServer,
+                            for: providerContext.resource
+                        )
+                    } else {
+                        shouldFallThrough = true
+                    }
+                }
+                guard shouldFallThrough else { return }
+            }
             guard let asMeta = authorizationServerMetadata,
                 configuration.endpointOverrides.tokenEndpoint != nil || asMeta.tokenEndpoint != nil
             else { return }
@@ -1111,21 +1156,24 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     }
 
     /// Whether `prepare(for:session:)` replaces `token`: it expires within
-    /// `proactiveRefreshWindowSeconds`, and it was not tried already. For a
+    /// ``OAuthConfiguration/proactiveRefreshWindow``, and it was not tried already. For a
     /// token this authorizer stored with a lifetime shorter than the window,
     /// the window shrinks to half the time the token is sent (until
-    /// ``OAuthTokenExpirySkew/defaultSeconds`` before it expires), so it is
+    /// 30 seconds before it expires), so it is
     /// not replaced on every request; a token that is never sent is left to
     /// the 401 path.
     private func isDueForRenewal(_ token: OAuthAccessToken) -> Bool {
         guard token.value != proactivelyRenewedToken else { return false }
-        var window = configuration.proactiveRefreshWindowSeconds
-        if let stored = storedTokenLifetime, stored.value == token.value, stored.seconds < window {
-            let skew = OAuthTokenExpirySkew.defaultSeconds
-            guard stored.seconds > skew else { return false }
-            window = (stored.seconds + skew) / 2
+        var window = configuration.proactiveRefreshWindow
+        if let stored = storedTokenLifetime, stored.value == token.value {
+            let lifetime = stored.lifetime
+            if lifetime < window {
+                let skew = OAuthAccessToken.defaultExpirySkew
+                guard lifetime > skew else { return false }
+                window = skew + (lifetime - skew) / 2
+            }
         }
-        return token.isExpired(skewSeconds: window)
+        return token.isExpired(skew: window)
     }
 
     // MARK: - Discovery
@@ -1135,13 +1183,13 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     /// `refresh` is set. A failed or synthesized refetch keeps a fetched
     /// copy. When the selected authorization server is no longer listed, the
     /// selection and the stored token are dropped, unless
-    /// `endpointOverrides.authorizationServerURL` configures the server.
+    /// `endpointOverrides.authorizationServer` configures the server.
     private func discoverProtectedResourceMetadata(
         endpoint: URL,
         challenge: OAuthBearerChallenge?,
         refresh: Bool = false,
         session: URLSession
-    ) async throws -> OAuthProtectedResourceMetadata {
+    ) async throws -> DiscoveredProtectedResourceMetadata {
         let cached = protectedResourceMetadata
         let moved = challenge?.resourceMetadataURL.map { $0 != cachedProtectedResourceMetadataURL } ?? false
         if let cached, !moved, !refresh { return cached }
@@ -1153,7 +1201,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                 challengeURL, context: "Protected resource metadata URL")
             try urlValidator.rejectPrivateIP(
                 challengeURL, context: "Protected resource metadata URL",
-                allowingLoopback: OAuthURLValidator.isLoopback(endpoint))
+                allowingLoopback: OAuthURLPolicy.isLoopback(endpoint))
             candidates.append(challengeURL)
         }
         if let configuredURL = configuration.endpointOverrides.protectedResourceMetadataURL,
@@ -1177,7 +1225,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         let fallbackIssuer =
             cached.map { $0.isFallback } ?? true
             ? try? discoveryClient.metadataDiscovery.authorizationServerFallbackIssuer(from: endpoint) : nil
-        let metadata: OAuthProtectedResourceMetadata
+        let metadata: DiscoveredProtectedResourceMetadata
         do {
             metadata = try await discoveryClient.fetchProtectedResourceMetadata(
                 candidates: candidates, fallbackIssuer: fallbackIssuer, session: session)
@@ -1193,7 +1241,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         // A configured authorization server is used whatever the resource
         // lists, so the resource cannot move away from it.
         var switchedServer = false
-        if configuration.endpointOverrides.authorizationServerURL == nil,
+        if configuration.endpointOverrides.authorizationServer == nil,
             let selected = selectedAuthorizationServer,
             !metadata.authorizationServers.contains(where: { authorizationServersMatch($0, selected) })
         {
@@ -1224,7 +1272,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     }
 
     private func validateProtectedResource(
-        metadata: OAuthProtectedResourceMetadata, endpoint: URL
+        metadata: DiscoveredProtectedResourceMetadata, endpoint: URL
     ) throws {
         guard let resource = metadata.resource?.trimmingCharacters(in: .whitespacesAndNewlines),
             !resource.isEmpty
@@ -1233,7 +1281,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         }
 
         guard let resourceURL = URL(string: resource) else {
-            throw OAuthAuthorizationError.invalidResourceURI(
+            throw OAuthAuthorizationError.makeInvalidResourceURI(
                 "Protected resource metadata contains an invalid resource URI: \(resource)"
             )
         }
@@ -1243,7 +1291,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         guard discoveryClient.metadataDiscovery.protectedResourceMatches(
             resource: actual, endpoint: expected)
         else {
-            throw OAuthAuthorizationError.protectedResourceMismatch(
+            throw OAuthAuthorizationError.makeProtectedResourceMismatch(
                 expected: expected.absoluteString,
                 actual: actual.absoluteString
             )
@@ -1251,7 +1299,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     }
 
     private func resolveAuthorizationServerMetadata(
-        metadata: OAuthProtectedResourceMetadata,
+        metadata: DiscoveredProtectedResourceMetadata,
         endpoint: URL,
         session: URLSession
     ) async throws -> OAuthAuthorizationServerMetadata {
@@ -1260,7 +1308,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         }
 
         let candidates: [URL]
-        if let override = configuration.endpointOverrides.authorizationServerURL {
+        if let override = configuration.endpointOverrides.authorizationServer {
             try urlValidator.validateAuthorizationServer(
                 override, context: "Authorization server issuer")
             candidates = [override]
@@ -1282,15 +1330,15 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         // A server the resource names is on loopback only when the resource
         // is; one the application configures may be.
         let allowsLoopback =
-            configuration.endpointOverrides.authorizationServerURL != nil || OAuthURLValidator.isLoopback(endpoint)
+            configuration.endpointOverrides.authorizationServer != nil || OAuthURLPolicy.isLoopback(endpoint)
 
         // The issuer of a jwt-bearer server is checked even when configured:
         // it is the audience of the assertion (RFC 7523 §3), and the ID-JAG
         // draft (§9.5) forbids metadata whose issuer differs (RFC 8414 §3.3).
         let trustedIssuer =
-            configuration.grantType == .jwtBearer ? nil : configuration.endpointOverrides.authorizationServerURL
+            configuration.grantType == .jwtBearer ? nil : configuration.endpointOverrides.authorizationServer
         let usesDefaultEndpointsFallback =
-            metadata.isFallback && configuration.endpointOverrides.authorizationServerURL == nil
+            metadata.isFallback && configuration.endpointOverrides.authorizationServer == nil
             // The jwt-bearer grant postdates 2025-03-26.
             && configuration.grantType != .jwtBearer
         let server: URL
@@ -1317,14 +1365,14 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     /// Whether the selected authorization server is on a loopback host: only
     /// then may the endpoints its metadata names be on one.
     private var authorizationServerIsLoopback: Bool {
-        OAuthURLValidator.isLoopback(selectedAuthorizationServer)
+        OAuthURLPolicy.isLoopback(selectedAuthorizationServer)
     }
 
     // MARK: - Token Acquisition
 
     private func acquireToken(
         endpoint: URL,
-        metadata: OAuthProtectedResourceMetadata,
+        metadata: DiscoveredProtectedResourceMetadata,
         requestedScopes: Set<String>?,
         session: URLSession
     ) async throws {
@@ -1374,7 +1422,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             throw OAuthAuthorizationError.assertionProviderMissing
         }
         let overrides = configuration.endpointOverrides
-        let pinned = overrides.authorizationServerURL != nil || overrides.tokenEndpoint != nil
+        let pinned = overrides.authorizationServer != nil || overrides.tokenEndpoint != nil
         guard pinned || configuration.allowsDiscoveredAuthorizationServer else {
             throw OAuthAuthorizationError.authorizationServerNotConfigured
         }
@@ -1384,7 +1432,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         }
         let assertion = try await assertionProvider(
             OAuthConfiguration.AssertionContext(
-                audience: audience, resource: resource, tokenEndpoint: tokenEndpoint,
+                audience: audience.absoluteString, resource: resource, tokenEndpoint: tokenEndpoint,
                 requestedScopes: requestedScopes),
             session)
         // A server the MCP server chose gets only an assertion meant for it,
@@ -1393,7 +1441,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             let claimed = Self.audiences(of: assertion) ?? []
             let expected = [audience.absoluteString, tokenEndpoint.absoluteString]
             guard claimed.contains(where: { claim in expected.contains { OAuthIssuer.matches(claim, $0) } }) else {
-                throw OAuthAuthorizationError.assertionAudienceMismatch(expected: expected, actual: claimed)
+                throw OAuthAuthorizationError.makeAssertionAudienceMismatch(expected: expected, actual: claimed)
             }
         }
 
@@ -1407,6 +1455,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         let decoded = try await tokenEndpointClient.request(
             parameters: &bodyParameters,
             endpoint: tokenEndpoint,
+            issuer: audience.absoluteString,
             authentication: configuration.authentication,
             dpop: dpopSigner,
             session: session
@@ -1445,6 +1494,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         let decoded = try await tokenEndpointClient.request(
             parameters: &bodyParameters,
             endpoint: tokenEndpoint,
+            issuer: (asMetadata.issuer ?? selectedAuthorizationServer)?.absoluteString,
             authentication: configuration.authentication,
             dpop: dpopSigner,
             session: session
@@ -1463,17 +1513,20 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         }
         try urlValidator.validateAuthorizationServerAndHost(
             authorizationEndpoint, context: "Authorization endpoint", allowingLoopback: authorizationServerIsLoopback)
-        try urlValidator.validateRedirectURI(configuration.authorizationRedirectURI)
-        try PKCE.checkSupport(in: asMetadata)
+        guard let redirectURI = configuration.authorizationRedirectURI else {
+            throw OAuthAuthorizationError.makeInvalidRedirectURI("")
+        }
+        try urlValidator.validateRedirectURI(redirectURI)
+        try OAuthPKCE.checkSupport(in: asMetadata)
 
-        let verifier = PKCE.makeVerifier()
-        let challenge = try PKCE.makeChallenge(from: verifier)
+        let verifier = OAuthPKCE.makeVerifier()
+        let challenge = try OAuthPKCE.makeChallenge(from: verifier)
         let state = UUID().uuidString
 
         let authorizationURL = try authCodeFlow.buildURL(
             authorizationEndpoint: authorizationEndpoint,
             resource: resource,
-            redirectURI: configuration.authorizationRedirectURI,
+            redirectURI: redirectURI,
             clientID: configuration.authentication.clientID,
             codeChallenge: challenge,
             scopes: requestedScopes,
@@ -1482,13 +1535,13 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         )
 
         let issuer = (asMetadata.issuer ?? selectedAuthorizationServer).map {
-            OAuthAuthorizationCodeFlow.ExpectedIssuer(
+            AuthorizationCodeFlow.ExpectedIssuer(
                 issuer: $0.absoluteString,
                 isRequired: asMetadata.authorizationResponseIssParameterSupported == true)
         }
         let authorizationCode = try await authCodeFlow.perform(
             authorizationURL: authorizationURL,
-            redirectURI: configuration.authorizationRedirectURI,
+            redirectURI: redirectURI,
             state: state,
             issuer: issuer,
             delegate: configuration.authorizationDelegate,
@@ -1500,8 +1553,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         bodyParameters[OAuthParameterName.grantType] = OAuthGrantTypeValue.authorizationCode
         bodyParameters[OAuthParameterName.code] = authorizationCode
         bodyParameters[OAuthParameterName.codeVerifier] = verifier
-        bodyParameters[OAuthParameterName.redirectURI] =
-            configuration.authorizationRedirectURI.absoluteString
+        bodyParameters[OAuthParameterName.redirectURI] = redirectURI.absoluteString
         bodyParameters[OAuthParameterName.resource] = resource.absoluteString
         if let scope = requestedScopes.flatMap(scopeSelector.serialize) {
             bodyParameters[OAuthParameterName.scope] = scope
@@ -1510,6 +1562,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         let decoded = try await tokenEndpointClient.request(
             parameters: &bodyParameters,
             endpoint: tokenEndpoint,
+            issuer: (asMetadata.issuer ?? selectedAuthorizationServer)?.absoluteString,
             authentication: configuration.authentication,
             dpop: dpopSigner,
             session: session
@@ -1520,7 +1573,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     /// RFC 9449 §5.1, §5.2: the resource may require DPoP, and the
     /// authorization server must accept ES256 proofs.
     private func checkDPoPSupport(
-        metadata: OAuthProtectedResourceMetadata,
+        metadata: DiscoveredProtectedResourceMetadata,
         asMetadata: OAuthAuthorizationServerMetadata
     ) throws {
         guard dpopSigner != nil else {
@@ -1532,7 +1585,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         if let algorithms = asMetadata.dpopSigningAlgValuesSupported,
             !algorithms.contains(DPoPProofSigner.algorithm)
         {
-            throw OAuthAuthorizationError.dpopAlgorithmUnsupported(supported: algorithms)
+            throw OAuthAuthorizationError.makeDPoPAlgorithmUnsupported(supported: algorithms)
         }
     }
 
@@ -1560,7 +1613,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             else { return false }
         } else {
             let overrides = configuration.endpointOverrides
-            guard overrides.authorizationServerURL != nil || overrides.tokenEndpoint != nil else { return false }
+            guard overrides.authorizationServer != nil || overrides.tokenEndpoint != nil else { return false }
         }
         let tokenEndpoint: URL
         do {
@@ -1581,6 +1634,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             let decoded = try await tokenEndpointClient.request(
                 parameters: &bodyParameters,
                 endpoint: tokenEndpoint,
+                issuer: (asMetadata.issuer ?? selectedAuthorizationServer)?.absoluteString,
                 authentication: configuration.authentication,
                 dpop: dpopSigner,
                 session: session
@@ -1617,7 +1671,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                 state.clientSecretExpiresAt = nil
                 state.clientRegistrationAttempted = false
                 // Register again: the expired client ID is not reused.
-                state.configuration.authentication = .none(clientID: "")
+                state.configuration.authentication = .dynamicRegistration
             }
             // Registered credentials belong to the server that issued them (SEP-2352).
             if let registrationIssuer = state.registrationIssuer, let selected = state.selectedAuthorizationServer,
@@ -1636,7 +1690,10 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             }
 
             guard !state.clientRegistrationAttempted else { return false }
-            guard case .none = state.configuration.authentication.method else { return false }
+            switch state.configuration.authentication.method {
+            case .publicClient, .dynamicRegistration, .clientIDMetadataDocument: break
+            case .clientSecretBasic, .clientSecretPost, .privateKeyJWT: return false
+            }
             // The assertion identifies the client: nothing to register.
             guard state.configuration.grantType != .jwtBearer else { return false }
 
@@ -1657,7 +1714,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         } catch {
             // Nothing is remembered when registration failed, or when the
             // server cannot register this client (`registrationInformationRequired`,
-            // `cimdNotSupported`, `invalidClientIDMetadataURL`): the next flow checks again.
+            // `clientIDMetadataDocumentNotSupported`, `invalidClientIDMetadataURL`): the next flow checks again.
             state.withLock { state in
                 state.clientRegistrationAttempted = false
                 state.registrationAttemptIssuer = nil
@@ -1709,7 +1766,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         let expiresAt = decoded.expiresIn.map { Date().addingTimeInterval(TimeInterval($0)) }
         let token = OAuthAccessToken(
             value: decoded.accessToken,
-            tokenType: boundKey == nil ? OAuthTokenType.bearer : OAuthTokenType.dpop,
+            tokenType: boundKey == nil ? .bearer : .dpop,
             expiresAt: expiresAt,
             scopes: scopeSet,
             authorizationServer: selectedAuthorizationServer,
@@ -1720,7 +1777,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         )
         try await tokens.save(token, for: resource)
         state.withLock { state in
-            state.storedTokenLifetime = decoded.expiresIn.map { (decoded.accessToken, TimeInterval($0)) }
+            state.storedTokenLifetime = decoded.expiresIn.map { (decoded.accessToken, Duration.seconds($0)) }
             // A stored token is new, even with the value of the one tried.
             state.proactivelyRenewedToken = nil
             if state.pendingKeyChangeResource == resource {
@@ -1758,7 +1815,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     }
 
     private func canonicalResource(
-        for endpoint: URL, using metadata: OAuthProtectedResourceMetadata?
+        for endpoint: URL, using metadata: DiscoveredProtectedResourceMetadata?
     ) throws -> URL {
         let endpointCanonical = try discoveryClient.metadataDiscovery.canonicalResourceURI(
             from: endpoint)
@@ -1769,7 +1826,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             guard discoveryClient.metadataDiscovery.protectedResourceMatches(
                 resource: configuredCanonical, endpoint: endpointCanonical)
             else {
-                throw OAuthAuthorizationError.protectedResourceMismatch(
+                throw OAuthAuthorizationError.makeProtectedResourceMismatch(
                     expected: endpointCanonical.absoluteString,
                     actual: configuredCanonical.absoluteString
                 )
@@ -1787,7 +1844,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             guard discoveryClient.metadataDiscovery.protectedResourceMatches(
                 resource: prmCanonical, endpoint: endpointCanonical)
             else {
-                throw OAuthAuthorizationError.protectedResourceMismatch(
+                throw OAuthAuthorizationError.makeProtectedResourceMismatch(
                     expected: endpointCanonical.absoluteString,
                     actual: prmCanonical.absoluteString
                 )
@@ -1807,7 +1864,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             return servedCanonical
         }
         guard metadata == nil else {
-            throw OAuthAuthorizationError.protectedResourceMismatch(
+            throw OAuthAuthorizationError.makeProtectedResourceMismatch(
                 expected: endpointCanonical.absoluteString,
                 actual: servedCanonical.absoluteString
             )
@@ -1846,30 +1903,35 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     private func fetchAccessTokenFromProvider(
         context: OAuthConfiguration.AccessTokenProviderContext,
         session: URLSession
-    ) async throws -> String? {
+    ) async throws -> OAuthAccessToken? {
         guard let provider = configuration.accessTokenProvider else { return nil }
-        guard let token = try await provider(context, session), !token.isEmpty else { return nil }
+        guard let token = try await provider(context, session), !token.value.isEmpty else { return nil }
         return token
     }
 
     private func storeExternalAccessToken(
-        _ token: String,
+        _ token: OAuthAccessToken,
         requestedScopes: Set<String>?,
         authorizationServer: URL?,
         for resource: URL
     ) async throws {
+        // Tokens from `accessTokenProvider` are always used as Bearer tokens.
         let accessToken = OAuthAccessToken(
-            value: token,
-            tokenType: OAuthTokenType.bearer,
-            expiresAt: nil,
-            scopes: requestedScopes ?? [],
-            authorizationServer: authorizationServer,
-            refreshToken: nil,
-            clientID: nonEmptyClientID()
+            value: token.value,
+            tokenType: .bearer,
+            expiresAt: token.expiresAt,
+            scopes: token.scopes.isEmpty ? (requestedScopes ?? []) : token.scopes,
+            authorizationServer: token.authorizationServer ?? authorizationServer,
+            refreshToken: token.refreshToken,
+            clientID: token.clientID ?? nonEmptyClientID(),
+            keyThumbprint: nil
         )
         try await tokens.save(accessToken, for: resource)
         state.withLock { state in
-            state.proactivelyRenewedToken = nil
+            state.storedTokenLifetime = nil
+            if state.proactivelyRenewedToken != accessToken.value {
+                state.proactivelyRenewedToken = nil
+            }
             if state.pendingKeyChangeResource == resource {
                 state.pendingKeyChangeResource = nil
             }
@@ -1880,7 +1942,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         statusCode: Int,
         endpoint: URL,
         challenge: OAuthBearerChallenge?,
-        metadata: OAuthProtectedResourceMetadata,
+        metadata: DiscoveredProtectedResourceMetadata,
         requestedScopes: Set<String>?,
         session: URLSession
     ) async throws -> OAuthConfiguration.AccessTokenProviderContext {
@@ -1893,7 +1955,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         let asMetadata = try await resolveAuthorizationServerMetadata(
             metadata: metadata, endpoint: endpoint, session: session)
         let resource = try canonicalResource(for: endpoint)
-        let authorizationServer = configuration.endpointOverrides.authorizationServerURL
+        let authorizationServer = configuration.endpointOverrides.authorizationServer
             ?? selectedAuthorizationServer
             ?? metadata.authorizationServers.first
         let tokenEndpoint = configuration.endpointOverrides.tokenEndpoint ?? asMetadata.tokenEndpoint
@@ -1906,7 +1968,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             authorizationEndpoint: asMetadata.authorizationEndpoint,
             tokenEndpoint: tokenEndpoint,
             registrationEndpoint: asMetadata.registrationEndpoint,
-            challengedScope: challenge?.scope,
+            challengedScopes: challenge?.scopes,
             scopesSupported: metadata.scopesSupported,
             requestedScopes: requestedScopes
         )

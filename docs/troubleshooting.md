@@ -24,10 +24,10 @@ func makeDebugLogger(label: String = "mcp") -> Logger {
     return logger
 }
 
-func makeLoggedTransports() async -> (StdioTransport, InMemoryTransport, InMemoryTransport) {
+func makeLoggedTransports() -> (StdioTransport, InMemoryTransport, InMemoryTransport) {
     let logger = makeDebugLogger()
     let stdio = StdioTransport(logger: logger)
-    let (client, server) = await InMemoryTransport.createConnectedPair(logger: logger)
+    let (client, server) = InMemoryTransport.makePair(logger: logger)
     return (stdio, client, server)
 }
 ```
@@ -161,11 +161,11 @@ reaches the peer as -32603 with the error's description.
 | Detail | Cause | Fix |
 |---|---|---|
 | `<method> is not available at protocol version 2026-07-28` | The method was removed at 2026-07-28: `initialize`, `ping`, `logging/setLevel`, `resources/subscribe`, `resources/unsubscribe`. | Use the client methods, which switch per era: `ping()` sends `server/discover`, `setLoggingLevel(_:)` sets the `_meta` level, `subscribeToResource(uri:)` opens a listen stream. |
-| `<method>: capability not declared by the server` | A stateless request for a feature whose capability the server does not declare. | Declare the capability in `Server(capabilities:)`. |
+| `<method>: capability not declared by the server` | A stateless request for a feature whose capability the server does not declare. | Declare the capability in `Server(info:capabilities:)`. |
 | `<method> requires protocol version 2026-07-28 or later` | `server/discover` or `subscriptions/listen` in the handshake era. | Connect with `.automatic`, the default; see [protocol_versions.md](protocol_versions.md#protocol-modes). |
-| `Unknown method: <method>` | No handler is registered. `Server` has no built-in handler for `logging/setLevel`, `resources/subscribe` or `resources/unsubscribe`. On the client, a server request without a client handler: for example an elicitation the server sends for an input-required result. | Register the handler with `withMethodHandler(_:handler:)`, or on the client `withElicitationHandler`, `withSamplingHandler`, `withRootsHandler`. |
-| `<Feature> is not supported by the server` | A `strict` client checked the server's capabilities before sending. | Check `serverCapabilities` first, or use the default configuration. |
-| `<Feature> is not supported by the client` | A `strict` server checked the client's capabilities before a server request. | Declare the capability in `Client(capabilities:)`. |
+| `Unknown method: <method>` | No handler is registered. `Server` has no built-in handler for `resources/subscribe` or `resources/unsubscribe` (it registers `logging/setLevel` automatically only when `capabilities.logging` is declared). On the client, a server request without a client handler: for example an elicitation the server sends for an input-required result. | Register the handler with `setHandler(for:_:)`, or on the client `setElicitationHandler(_:)`, `withSamplingHandler`, `withRootsHandler`. |
+| `<Feature> is not supported by the server` | A `.strict` client checked the server's capabilities before sending. | Check `connectionInfo?.capabilities` first, or use the default configuration. |
+| `<Feature> is not supported by the client` | A `.strict` server checked the client's capabilities before a server request. | Declare the capability in `Client(info:capabilities:)`. |
 | `No handler registered for <method>` | The client received an input request it has no handler for. | Register the handler. |
 
 ### -32602 Invalid params
@@ -176,7 +176,7 @@ reaches the peer as -32603 with the error's description.
 | `Missing or invalid _meta field "io.modelcontextprotocol/clientCapabilities"` | A stateless request without valid client capabilities. Also `Invalid _meta field` for a bad `protocolVersion` or `clientInfo`. | Send the full `_meta` envelope; `Client` does this. |
 | `Missing _meta field "io.modelcontextprotocol/protocolVersion"` | An HTTP request whose `MCP-Protocol-Version` header names a stateless revision, without the version in `_meta`. | Send both. |
 | `params._meta["io.modelcontextprotocol/protocolVersion"] is required` | A request without a `_meta` version to a server that serves no handshake revision (`protocolVersions: Version.stateless`); `data.supported` lists the versions it serves. | Send the `_meta` envelope; an `.automatic` `Client` does this. |
-| `params._meta.progressToken must be a string or an integer` | A `progressToken` that is `null`, a boolean, a fraction, an array or an object, in any revision. | Use a string or an integer; `ProgressToken.unique()` makes one. |
+| `params._meta.progressToken must be a string or an integer` | A `progressToken` that is `null`, a boolean, a fraction, an array or an object, in any revision. | Use a string or an integer; `ProgressToken.random` makes one. |
 | `Invalid or expired requestState` | The `requestState` of an input-required round did not verify. The server logs the reason at `warning` (`requestState rejected`). | See below. |
 | A message with `data.uri` | The resource does not exist: the client decodes it as `MCPError.resourceNotFound(uri:message:)`. Servers throw that case. | Match `resourceNotFound`. |
 
@@ -190,19 +190,21 @@ A sealed `requestState` fails to verify when:
   audience or principal.
 
 For several instances, or across restarts, give every instance the same keys
-with `RequestStateProtection(keys:)`. After a rejection, the client must start
+with `RequestStateProtection(keys:)` (which throws
+`AESGCMRequestStateCodec.KeyError` for an empty list, a key shorter than 32
+bytes, or a duplicate key). After a rejection, the client must start
 the request again without `requestState`. See [server.md](server.md#protecting-requeststate).
 
 ### -32600 Invalid request
 
 | Detail | Cause | Fix |
 |---|---|---|
-| `<method> cannot be sent at protocol version 2026-07-28` | A handler of a stateless request called `requestSampling`, `requestElicitation` or `listRoots`, or code outside a handler did, on a connection that served a stateless request or a server that serves no handshake revision. | Return an input-required result; see [Era mix-ups](#era-mix-ups). |
-| `<method> cannot be sent outside a client request: the transport has no stream for it` | Code outside a handler called `requestSampling`, `requestElicitation` or `listRoots` behind a `StatelessHTTPServerTransport`. | Call it from the handler of the request that needs the answer. |
+| `<method> cannot be sent at protocol version 2026-07-28` | A handler of a stateless request called `context.requestSampling` or `context.requestElicitation`, or code outside a handler called `Server.requestSampling`, `Server.requestElicitation` or `Server.listRoots` on a connection that served a stateless request or a server that serves no handshake revision. | Return an input-required result; see [Era mix-ups](#era-mix-ups). |
+| `<method> cannot be sent outside a client request: the transport has no stream for it` | Code called `Server.requestSampling`, `Server.requestElicitation` or `Server.listRoots` behind a `StatelessHTTPServerTransport`. | Call `context.requestSampling` or `context.requestElicitation` from the handler of the request that needs the answer. |
 | `Server is already initialized` | A second `initialize` reached the same `Server` on a connection or session. | Use one `Server` per session or connection. |
-| `Server is not initialized` | A `strict` server received a request before `initialize`. | Connect with `connect(transport:)`, which initializes. |
+| `Server is not initialized` | A `.strict` server received a request before `initialize`. | Connect with `connect(transport:)`, which initializes. |
 | `<method> requires input; enable Configuration.multiRoundTrip or use send(_:)` | `callTool`, `getPrompt` or `readResource` received an input-required result while `multiRoundTrip.isEnabled` is `false`. | Enable it, or call `send(_:)` and run the rounds. |
-| `subscriptions/listen requires protocol version 2026-07-28 or later` | `Client.listen(_:)` on a handshake connection. | Register list-changed handlers instead; the server sends the notifications on the connection. |
+| `subscriptions/listen requires protocol version 2026-07-28 or later` | `Client.listen(for:)` on a handshake connection. | Register list-changed handlers instead; the server sends the notifications on the connection. |
 
 ### -32020 Header mismatch
 
@@ -223,14 +225,14 @@ The schemas come from your `tools/list`
 handler, called for each such `tools/call` with the caller's context: a tool
 missing from the list that caller sees is refused when headers are sent.
 
-`Client` with `HTTPClientTransport` sends these headers itself. A mismatch
-usually means a proxy changed or removed headers, or a hand-built request.
-A custom or wrapping transport receives the `Mcp-Param-*` headers in
-`options.headers` of `send(_:options:)`, and must pass `options` on; a wrapper
-that adopts `TransportWrapper` and doesn't implement `send(_:options:)` forwards
-them unchanged.
-Values that are not printable ASCII are sent as `=?base64?<Base64>?=`; build
-them with `MCPRequestHeaders.encode(_:)`.
+`Client` computes these headers into `options.headers` of `send(_:options:)`,
+and `HTTPClientTransport` sends them. A mismatch usually means a proxy changed
+or removed headers, or a hand-built request. A custom or wrapping transport
+receives `Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*` in `options.headers` of
+`send(_:options:)`, and must pass `options` on; a wrapper that adopts
+`TransportWrapper` and doesn't implement `send(_:options:)` forwards them
+unchanged. Values that are not printable ASCII are sent as
+`=?base64?<Base64>?=`.
 
 ### -32021 Missing required client capabilities
 
@@ -240,9 +242,9 @@ or roots. `data.requiredCapabilities` lists them, and
 `MCPError.missingRequiredClientCapabilities` carries them as
 `Client.Capabilities`.
 
-- Client: declare the capability in `Client(capabilities:)` and register the
+- Client: declare the capability in `Client(info:capabilities:)` and register the
   matching handler.
-- Server: check `Server.currentHandlerContext?.clientCapabilities` before
+- Server: check `context.clientCapabilities` before
   asking, and return a result that works without the input.
 
 In the handshake era the server sends the request itself; a client without a
@@ -257,7 +259,7 @@ handler answers -32601.
 | `StatefulHTTPServerTransport` | A request whose header names a stateless revision; the data lists `Version.handshake`. |
 
 `data.supported` lists the versions the server serves. A `.automatic` client
-retries with one of them, or falls back to `initialize`; a `.stateless(_:)`
+retries with one of them, or falls back to `initialize`; a `.stateless(version:)`
 client throws. Over HTTP, route requests with a
 stateless `MCP-Protocol-Version` to a `StatelessHTTPServerTransport`
 (`HTTPRequest.statelessProtocolVersion`). See
@@ -285,7 +287,7 @@ Server transports:
 | 503 | stateful | A POST, GET or DELETE whose session was created, or dropped by a refused `initialize`, during each of three runs of its validators. |
 
 The stateless transport's default validators are `OriginValidator.localhost()`,
-`AcceptHeaderValidator(mode: .jsonOnly)`, `ContentTypeValidator()` and
+`AcceptHeaderValidator(mode: .requiresJSON)`, `ContentTypeValidator()` and
 `ProtocolVersionValidator()`. Behind a proxy or on a public host, pass
 `validators:` with `OriginValidator(allowedHosts:allowedOrigins:)` listing the
 public host names and the browser origins you allow. A server behind a proxy
@@ -325,7 +327,7 @@ Each era has features the other lacks; see
 | Symptom | Cause | Fix |
 |---|---|---|
 | `requestSampling`, `requestElicitation` or `listRoots` fails with -32600 | The handler serves a stateless request. | Return an input-required result, which works in both eras (below). |
-| A raw `logging/setLevel` fails with -32601 at 2026-07-28 | The method was removed. | Call `Client.setLoggingLevel(_:)`, or set `Configuration.logLevel`. Servers read `currentHandlerContext?.logLevel`. |
+| A raw `logging/setLevel` fails with -32601 at 2026-07-28 | The method was removed. | Call `Client.setLoggingLevel(_:)`, or set `Configuration.logLevel`. Servers read `context.logLevel`. |
 | `logging/setLevel` fails with -32601 in the handshake era | The server does not declare the `logging` capability. | Declare it; the server then answers `logging/setLevel`. |
 | No log notifications at 2026-07-28 | The request's `_meta` has no log level, or the message is below it. | Set `Client.Configuration.logLevel`. |
 | No list-changed notifications at 2026-07-28 | They are sent only on listen streams. | Register the list-changed handler on the client, declare `listChanged` on the server, and send with `server.notify(_:)`. |
@@ -338,12 +340,12 @@ A handler that asks for input in both eras:
 /// answers the input request; for `initialize` clients the server sends
 /// `elicitation/create` itself and calls the handler again.
 func registerConfirmTool(on server: Server) async {
-    await server.withMethodHandler(CallTool.self) { params in
+    await server.setHandler(for: CallTool.self) { params, _ in
         guard let answer = params.inputResponses?["confirm"]?.elicitation else {
-            return .inputRequired(["confirm": .elicitation(message: "Delete the file?")])
+            return .inputRequired(.requests(["confirm": .elicitation(message: "Delete the file?")]))
         }
         let text = answer.action == .accept ? "Deleted" : "Kept"
-        return CallTool.Result(content: [.text(text: text)])
+        return CallTool.Result(content: [.text(text)])
     }
 }
 ```
@@ -365,7 +367,7 @@ as `Authentication required` and `Access forbidden`).
 
 | Description starts with | Code | Cause |
 |---|---|---|
-| `Authorization server issuer mismatch` | `authorizationServerIssuerMismatch` | The metadata's `issuer` differs from the issuer its URL was built from (RFC 8414 §3.3), for example by case or a trailing slash on a path. Only a trailing slash on a root issuer is tolerated. To trust such a server, set it in `endpointOverrides.authorizationServerURL`; with `.jwtBearer`, a configured server must name itself too, since its issuer is the audience of the assertion. |
+| `Authorization server issuer mismatch` | `authorizationServerIssuerMismatch` | The metadata's `issuer` differs from the issuer its URL was built from (RFC 8414 §3.3), for example by case or a trailing slash on a path. Only a trailing slash on a root issuer is tolerated. To trust such a server, set it in `endpointOverrides.authorizationServer`; with `.jwtBearer`, a configured server must name itself too, since its issuer is the audience of the assertion. |
 | `Authorization metadata at <url> is unavailable: ...` | — | Discovery got a network error, a timeout or a status other than 404 and 410. Nothing is cached; the next request tries again. |
 | `Authorization response issuer mismatch` | `authorizationResponseIssuerMismatch` | The redirect's `iss` differs from the metadata's `issuer`. The comparison is exact. |
 | `Authorization response is missing the iss parameter` | `authorizationResponseMissingIssuer` | The server advertises `authorization_response_iss_parameter_supported`, and the redirect has no `iss`. |
@@ -373,7 +375,7 @@ as `Authentication required` and `Access forbidden`).
 | `Authorization server metadata must support PKCE S256` | `pkceS256NotSupported` | The metadata lists PKCE methods without `S256`. |
 | `No authorization server was found` | `missingAuthorizationServer` | The protected resource metadata names no authorization server. |
 | `The jwt-bearer grant requires an assertion provider` | `assertionProviderMissing` | `grantType` is `.jwtBearer` and `assertionProvider` is `nil`. |
-| `The jwt-bearer grant needs endpointOverrides.authorizationServerURL or tokenEndpoint` | `authorizationServerNotConfigured` | `.jwtBearer` without a configured authorization server or token endpoint, or `enterpriseManaged` with `authorizationServer: nil`, and `allowsDiscoveredAuthorizationServer` is off. Configure the server, or set the option to let the MCP server's metadata choose it. |
+| `The jwt-bearer grant needs endpointOverrides.authorizationServer or tokenEndpoint` | `authorizationServerNotConfigured` | `.jwtBearer` without a configured authorization server or token endpoint, or `enterpriseManaged` with `authorizationServer: nil`, and `allowsDiscoveredAuthorizationServer` is off. Configure the server, or set the option to let the MCP server's metadata choose it. |
 | `The assertion audience` | `assertionAudienceMismatch` | With `allowsDiscoveredAuthorizationServer`, the assertion's `aud` is neither the discovered issuer nor its token endpoint, or the assertion is not a JWT with an `aud` claim. It is not sent. Return an assertion for `context.audience`. |
 | `Token exchange issued` | `issuedTokenTypeMismatch` | The identity provider returned another token type than requested, for example an access token instead of an ID-JAG. |
 | `Token request failed with status 400 (oauth_error: invalid_grant)` | `tokenRequestFailed` | With `.jwtBearer`: the assertion is expired, has the wrong audience, or is not trusted. The request is not retried. |
@@ -433,7 +435,7 @@ func callTool(
     let request = try await client.startToolCall(name: name)
     let timer = Task {
         try await Task.sleep(for: limit)
-        try await client.cancelRequest(request.requestID, reason: "Timed out after \(limit)")
+        try await client.cancelRequest(request.id, reason: "Timed out after \(limit)")
     }
     defer { timer.cancel() }
     return try await request.value
@@ -451,7 +453,7 @@ Other causes of requests that do not complete:
   decode those lines and logs `Unexpected message received by client` at
   `warning`.
 - `URLSessionConfiguration.timeoutIntervalForRequest` bounds HTTP requests,
-  and `HTTPClientTransport(sseInitializationTimeout:)` (10 seconds) bounds the
+  and `HTTPClientTransport(sessionIDWaitTimeout:)` (10 seconds) bounds the
   wait for a session ID before the GET stream opens.
 - A custom `URLSessionConfiguration` with the system's per-host connection
   limit (6 on Apple platforms). At 2025-11-25 over HTTP/1.1, concurrent calls
@@ -461,5 +463,5 @@ Other causes of requests that do not complete:
   `httpMaximumConnectionsPerHost` above the number of concurrent requests
   plus one.
 - Input-required rounds that carry only `requestState` are retried after
-  50 ms, doubling up to 250 ms. After `multiRoundTrip.maxRounds` (10) retries
+  50 ms, doubling up to 250 ms. After `multiRoundTrip.maximumRounds` (10) retries
   the call fails with -32603.

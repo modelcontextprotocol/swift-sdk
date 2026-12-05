@@ -42,18 +42,18 @@ suspend is validated again, and none reaches a terminated session.
 `Origin` that is not a loopback origin (403): the defense against DNS rebinding and cross-origin
 POSTs. A deployed server replaces it with its own hosts and origins. `AcceptHeaderValidator`, `ContentTypeValidator` and `ProtocolVersionValidator` reject what
 the transport would misread. The stateful transport adds `SessionValidator`. Authorization is
-opt-in: `BearerTokenValidator` and `ProtectedResourceMetadataValidator`.
+opt-in: `BearerTokenValidator` and `ProtectedResourceMetadataResponder`.
 
-**Era confusion.** A request with a 2026-07-28 `_meta` version cannot bypass `initializeHook` or
-`strict`. With a hook and no `statelessRequestHook`, stateless requests are refused with -32022, as
-they are by the stateful transport. The stateless transport answers a header that differs from
+**Era confusion.** A request with a 2026-07-28 `_meta` version cannot bypass `admissionCheck`:
+the check runs in the dispatcher before `initialize` (including custom handlers), every 2026-07-28
+request, and every sessionless handshake request. The stateless transport answers a header that differs from
 `_meta` with -32020. Methods removed at 2026-07-28 are -32601 there, so a stateless request cannot change
 per-connection state ([stateless.md](stateless.md)).
 
 **Cross-client isolation.** `StatelessHTTPServerTransport` replaces each request id with
 `mcp-http-<uuid>` and restores it on the way out, so a client cannot address another's response,
-cancellation or listen stream. `withSubscriptionAuthorizer` narrows or refuses a listen filter, and
-`notify(_:to:)` targets callers ([subscriptions.md](subscriptions.md)).
+cancellation or listen stream. `setSubscriptionAuthorizer` narrows or refuses a listen filter, and
+`notify(_:where:)` targets callers ([subscriptions.md](subscriptions.md)).
 
 **`requestState`.** Sealed with AES-GCM under a random nonce; the key id and version prefix are
 authenticated. It is bound to the method, the name or URI, a hash of the arguments, the audience
@@ -70,9 +70,9 @@ schema cannot be resolved. Tool schemas are cached per `tools/list` handler
 
 | What | Bound |
 |---|---|
-| Messages buffered per stateless exchange | `StatelessHTTPServerTransport.maxBufferedMessages` (1024) |
+| Messages buffered per stateless exchange | `StatelessHTTPServerTransport.maximumBufferedMessages` (1024) |
 | Replay store per stateful session | 1000 events and 16 MiB (`eventStoreCapacity`, `eventStoreByteCapacity`) |
-| Listen streams per server, URIs per stream | `maxSubscriptionStreams` (1000), `maxResourceSubscriptions` (256), 4096-byte URIs |
+| Listen streams per server, URIs per stream | `maximumSubscriptionStreams` (1000), `maximumResourceSubscriptions` (256), 4096-byte URIs |
 | `x-mcp-header` annotations, schema depth | 64, 32 |
 | `tools/list` pages read to resolve a schema | 100 |
 | Bridged multi round-trip rounds | 10 |
@@ -82,11 +82,11 @@ framework does. `Examples/http-server` shows a body limit (4 MiB) and a session 
 
 ## Client side
 
-**Server-to-client requests.** At most `maxConcurrentServerRequests` (4) run at once and 64 more
+**Server-to-client requests.** At most `maximumConcurrentServerRequests` (4) run at once and 64 more
 are queued; the rest, a duplicate in-flight id, and any such request at 2026-07-28 are refused.
 `cancelRequest` and `disconnect` cancel them.
 
-**Multi round-trip.** At most `maxRounds` (10) rounds and `maxInputRequests` (16) input requests per
+**Multi round-trip.** At most `maximumRounds` (10) rounds and `maximumInputRequests` (16) input requests per
 round. Cancelling the call cancels the round in progress.
 
 **HTTP responses.** An SSE line longer than 16 MiB fails the stream, and an `application/json`
@@ -105,7 +105,7 @@ See [auth.md](auth.md). In short:
   the final URL of each request after its `requestModifier`, so neither a custom
   `HTTPClientAuthorizer` nor a modifier can send a token in the clear. URLs a server names are refused when their
   host is a private, link-local or reserved IP literal, in any spelling (`isPrivateIPHost` parses
-  with `inet_pton`), and when their host is loopback (`OAuthURLValidator.isLoopbackHost`) unless
+  with `inet_pton`), and when their host is loopback (`OAuthURLPolicy.isLoopbackHost`) unless
   the server that named them is on loopback too. URLs set in `endpointOverrides` may be on
   loopback.
 - Discovery follows redirects only to URLs that pass the same checks; token, registration and

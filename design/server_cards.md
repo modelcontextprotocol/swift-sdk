@@ -13,8 +13,8 @@ the serving rules. The tests use the repository's examples, copied by
 ## The document
 
 `ServerCard` (`Base/ServerCard.swift`) has the fields of `schema.ts`: `$schema` (only
-`ServerCard.schemaURL`), `name`, `version`, `description`, `title`, `websiteUrl`, `repository`,
-`icons` (the SDK's `Icon`), `remotes` and `_meta`. Decoding needs the four required fields and
+`ServerCard.schemaURL`), `name`, `version`, `description`, `title`, `websiteURL`, `repository`,
+`icons` (the SDK's `Icon`), `remotes` and `meta`. Decoding needs the four required fields and
 ignores unknown ones. `Remote.TransportType` and `Input.Format` are open structs.
 
 `validate()` checks what decoding does not: the `$schema` value, the name pattern
@@ -25,7 +25,7 @@ clients.
 
 ## Serving
 
-`ServerCardValidator` (`HTTPServer/ServerCardValidator.swift`) validates the card when it is
+`ServerCardResponder` (`HTTPServer/ServerCardResponder.swift`) validates the card when it is
 created and answers `<endpointPath>/server-card`:
 
 | Request | Response |
@@ -41,27 +41,27 @@ Every answer has `Access-Control-Allow-Origin: *`, `Access-Control-Allow-Methods
 ETag`, as `discovery.md` requires. The ETag is the first 16 bytes of the SHA-256 of the encoded
 card. `If-None-Match` uses the weak comparison of RFC 9110 and accepts `*`.
 
-The validator does not check `Accept`: RFC 9110 lets a server ignore it, and a 406 would gain
+The responder does not check `Accept`: RFC 9110 lets a server ignore it, and a 406 would gain
 nothing for a document with one representation.
 
 An application calls `response(to:)` before its MCP endpoint. As an `HTTPRequestValidator` it
-also works first in a transport's pipeline, like `ProtectedResourceMetadataValidator`; for that,
+also works first in a transport's pipeline, like `ProtectedResourceMetadataResponder`; for that,
 `StatelessHTTPServerTransport` passes a validator's 304 for methods other than POST, and
 `StatefulHTTPServerTransport` runs the validators for methods other than GET, POST and DELETE
 (the preflight, HEAD), and returns their 2xx and 304 answers.
 
 A card that does not encode as JSON (a non-finite number in `_meta`) is refused when the
-validator is created, like one that breaks the format.
+responder is created, like one that breaks the format.
 
 `ServerCard(info:endpoint:protocolVersions:name:description:)` builds a card from
-`Server.Info`. `Server.Info.name` is often not reverse-DNS, and `Server.init` sets no
+`Implementation`. `Implementation.name` is often not reverse-DNS, and `Server.init` sets no
 description, so both can be passed.
 
 ## Fetching
 
 `ServerCard.fetch(from:ifNoneMatch:session:)` sends `Accept: application/mcp-server-card+json`
 and `If-None-Match` when given; requires a host and `https`, or `http` on a loopback host, for
-the URL, and refuses a private or reserved IP literal host (`OAuthURLValidator.isPrivateIPHost`,
+the URL, and refuses a private or reserved IP literal host (`OAuthURLPolicy.isPrivateIPHost`,
 which allows loopback), as for a redirect target: the URL can come from an AI Catalog. Host names
 are not resolved (no DNS rebinding protection). It decodes and validates. Errors are
 `ServerCardError` with an open-struct `Reason`.
@@ -77,7 +77,7 @@ are not resolved (no DNS rebinding protection). It decodes and validates. Errors
   configuration and a `StreamingSessionDelegate` that applies the redirect check; it gets the
   session's `httpAdditionalHeaders`, so `URLProtocol` mocks see them.
 
-`cardURL(forEndpoint:)` appends `/server-card` to the endpoint path (kept percent-encoded),
+`url(forEndpoint:)` appends `/server-card` to the endpoint path (kept percent-encoded),
 without query or fragment.
 `Remote.url(resolving:)` fills `{variable}` placeholders: the given value, then the variable's
 `value`, then its `default`; a required or undeclared variable without a value throws. Values

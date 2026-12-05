@@ -23,11 +23,16 @@ private actor Calls {
     }
 }
 
-private func makeServer(_ calls: Calls, configuration: Server.Configuration = .default) async -> Server {
+private func makeServer(
+    _ calls: Calls,
+    configuration: Server.Configuration = .default,
+    admissionCheck: Server.AdmissionCheck? = nil
+) async -> Server {
     let server = Server(
-        name: "gated", version: "1", capabilities: .init(tools: .init()), configuration: configuration)
-    await server.withMethodHandler(CallTool.self) { _ in
-        await calls.record(Server.currentHandlerContext?.clientInfo?.name)
+        info: .init(name: "gated", version: "1"), capabilities: .init(tools: .init()), configuration: configuration,
+        admissionCheck: admissionCheck)
+    await server.setHandler(for: CallTool.self) { _, context in
+        await calls.record(context.clientInfo?.name)
         return .init(content: [])
     }
     return server
@@ -50,52 +55,312 @@ private func exchange(_ transport: MockTransport, _ message: String) async throw
 
 @Suite("Stateless request gating")
 struct StatelessGatingTests {
-    @Test("An initialize hook without a stateless hook refuses stateless requests with -32022")
-    func initializeHookRefusesStateless() async throws {
+    @Test("An admission check runs before each stateless request and can refuse it")
+    func admissionCheckGatesStateless() async throws {
         let calls = Calls()
-        let server = await makeServer(calls)
-        let transport = MockTransport()
-        try await server.start(transport: transport) { _, _ in
-            throw MCPError.invalidRequest("This client is not allowed")
+        let server = await makeServer(calls) { context in
+            #expect(context.isStateless == true)
+            guard context.clientInfo?.name == "allowed" else {
+                throw MCPError.invalidRequest("This client is not allowed")
+            }
         }
-        defer { Task { await server.stop() } }
-
-        let reply = try await exchange(transport, call(id: 1))
-        expectWire(
-            reply,
-            matches: try wireJSON(
-                #"{"id":1,"error":{"code":-32022,"data":{"supported":["2025-11-25","2025-06-18","2025-03-26","2024-11-05"],"requested":"2026-07-28"}}}"#
-            ))
-        let discover = try await exchange(
-            transport,
-            #"{"jsonrpc":"2.0","id":2,"method":"server/discover","params":{\#(meta)}}"#)
-        expectWire(discover, matches: try wireJSON(#"{"id":2,"error":{"code":-32022}}"#))
-        #expect(await calls.count == 0)
-    }
-
-    @Test("A stateless hook runs before each stateless request and can refuse it")
-    func statelessHookGates() async throws {
-        let calls = Calls()
-        let server = await makeServer(calls)
         let transport = MockTransport()
-        try await server.start(
-            transport: transport,
-            initializeHook: { _, _ in },
-            statelessRequestHook: { info, _ in
-                guard info?.name == "allowed" else { throw MCPError.invalidRequest("This client is not allowed") }
-                #expect(Server.currentHandlerContext?.isStateless == true)
-            })
+        try await server.start(transport: transport)
         defer { Task { await server.stop() } }
 
         let refused = try await exchange(transport, call(id: 3, client: "other"))
         expectWire(refused, matches: try wireJSON(#"{"id":3,"error":{"code":-32600}}"#))
         #expect(refused.objectValue?["error"]?.objectValue?["message"]?.stringValue?.contains("not allowed") == true)
+        let discover = try await exchange(
+            transport,
+            #"{"jsonrpc":"2.0","id":2,"method":"server/discover","params":{\#(meta.replacingOccurrences(of: "NAME", with: "other"))}}"#)
+        expectWire(discover, matches: try wireJSON(#"{"id":2,"error":{"code":-32600}}"#))
         let allowed = try await exchange(transport, call(id: 4, client: "allowed"))
         expectWire(allowed, matches: try wireJSON(#"{"id":4,"result":{"content":[]}}"#))
         #expect(await calls.clients == ["allowed"])
     }
 
-    @Test("Without hooks stateless requests are served")
+    @Test("An admission check gates initialize with its parameters, runs before custom Initialize handlers, and skips initialized session requests")
+    func admissionCheckInitializeAndSession() async throws {
+        struct PlainError: Error, LocalizedError {
+            var errorDescription: String? { "plain refusal" }
+        }
+        actor Seen {
+            var methods: [String] = []
+            var clients: [String?] = []
+            var hadSampling: [Bool] = []
+            func record(_ context: Server.HandlerContext) {
+                methods.append(context.method)
+                clients.append(context.clientInfo?.name)
+                hadSampling.append(context.clientCapabilities?.sampling != nil)
+            }
+        }
+
+        // 1. Built-in initialize: MCPError keeps its code; non-MCPError maps to -32600;
+        //    later requests of the initialized session skip the admission check.
+        let seen = Seen()
+        let calls = Calls()
+        let server = await makeServer(calls) { context in
+            await seen.record(context)
+            switch context.clientInfo?.name {
+            case "mcp-refused":
+                throw MCPError.invalidParams("bad client")
+            case "plain-refused":
+                throw PlainError()
+            default:
+                return
+            }
+        }
+        let transport = MockTransport()
+        try await server.start(transport: transport)
+        defer { Task { await server.stop() } }
+
+        func initMessage(id: Int, client: String) -> String {
+            #"{"jsonrpc":"2.0","id":\#(id),"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"sampling":{}},"clientInfo":{"name":"\#(client)","version":"1"}}}"#
+        }
+
+        let mcpRefused = try await exchange(transport, initMessage(id: 1, client: "mcp-refused"))
+        expectWire(mcpRefused, matches: try wireJSON(#"{"id":1,"error":{"code":-32602}}"#))
+
+        let plainRefused = try await exchange(transport, initMessage(id: 2, client: "plain-refused"))
+        expectWire(plainRefused, matches: try wireJSON(#"{"id":2,"error":{"code":-32600}}"#))
+        #expect(plainRefused.objectValue?["error"]?.objectValue?["message"]?.stringValue?.contains("plain refusal") == true)
+
+        let ok = try await exchange(transport, initMessage(id: 3, client: "ok-client"))
+        #expect(ok.objectValue?["result"] != nil)
+
+        // Subsequent handshake request on the initialized session does NOT re-run admissionCheck.
+        let sessionCall = try await exchange(
+            transport, #"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"echo"}}"#)
+        #expect(sessionCall.objectValue?["result"] != nil)
+        #expect(await seen.methods == ["initialize", "initialize", "initialize"])
+        #expect(await seen.clients == ["mcp-refused", "plain-refused", "ok-client"])
+        #expect(await seen.hadSampling == [true, true, true])
+        #expect(await calls.count == 1)
+
+        // 2. An application Initialize handler is still gated by admissionCheck, and
+        // once it succeeds, follow-up session requests inherit session state and skip admissionCheck.
+        let customHandlerRan = Calls()
+        let customToolCalls = Calls()
+        let customSeen = Seen()
+        let customServer = Server(
+            info: .init(name: "custom", version: "1"),
+            capabilities: .init(tools: .init()),
+            admissionCheck: { context in
+                await customSeen.record(context)
+                guard context.clientInfo?.name == "allowed" else {
+                    throw MCPError.invalidRequest("Blocked before custom initialize")
+                }
+            })
+        await customServer.setHandler(for: Initialize.self) { params, _ in
+            await customHandlerRan.record(params.clientInfo.name)
+            return .init(
+                protocolVersion: params.protocolVersion,
+                capabilities: .init(tools: .init()),
+                serverInfo: .init(name: "custom", version: "1"))
+        }
+        await customServer.setHandler(for: CallTool.self) { _, context in
+            await customToolCalls.record(context.clientInfo?.name)
+            return .init(content: [.text("ok")])
+        }
+        let customTransport = MockTransport()
+        try await customServer.start(transport: customTransport)
+        defer { Task { await customServer.stop() } }
+
+        let customRefused = try await exchange(customTransport, initMessage(id: 10, client: "blocked"))
+        expectWire(customRefused, matches: try wireJSON(#"{"id":10,"error":{"code":-32600}}"#))
+        #expect(await customHandlerRan.count == 0)
+
+        let customAllowed = try await exchange(customTransport, initMessage(id: 11, client: "allowed"))
+        #expect(customAllowed.objectValue?["result"] != nil)
+        #expect(await customHandlerRan.clients == ["allowed"])
+
+        let customSessionCall = try await exchange(
+            customTransport, #"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"echo"}}"#)
+        #expect(customSessionCall.objectValue?["result"] != nil)
+        #expect(await customToolCalls.clients == ["allowed"])
+        #expect(await customSeen.methods == ["initialize", "initialize"])
+    }
+
+    @Test("Cancelled or restarted initialize does not poison session initialization state")
+    func cancelledOrRestartedInitializeDoesNotPoisonSession() async throws {
+        // 1. A cancelled `initialize` (cancelled while suspended in admissionCheck) must not set isInitialized.
+        let (enteredCheck, signalEntered) = AsyncStream<Void>.makeStream()
+        let (cancelledCheck, signalCancelled) = AsyncStream<Void>.makeStream()
+        let (releaseCheck, signalRelease) = AsyncStream<Void>.makeStream()
+        let (finishedCheck, signalFinished) = AsyncStream<Void>.makeStream()
+        actor Gate {
+            var armed = true
+            func consumeFirst() -> Bool {
+                guard armed else { return false }
+                armed = false
+                return true
+            }
+        }
+        let gate = Gate()
+        let calls = Calls()
+        let server = await makeServer(calls) { context in
+            if context.method == Initialize.name, await gate.consumeFirst() {
+                defer {
+                    signalFinished.yield()
+                    signalFinished.finish()
+                }
+                await withTaskCancellationHandler {
+                    signalEntered.yield()
+                    signalEntered.finish()
+                    for await _ in releaseCheck { break }
+                } onCancel: {
+                    signalCancelled.yield()
+                    signalCancelled.finish()
+                }
+                return
+            }
+            guard context.clientInfo?.name == "allowed" else {
+                throw MCPError.invalidRequest("Admission required")
+            }
+        }
+        let transport = MockTransport()
+        try await server.start(transport: transport)
+        defer { Task { await server.stop() } }
+
+        await transport.queue(
+            data: Data(
+                #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"cancelled-client","version":"1"}}}"#
+                    .utf8))
+        for await _ in enteredCheck { break }
+        await transport.queue(
+            data: Data(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#.utf8))
+        for await _ in cancelledCheck { break }
+        signalRelease.yield()
+        signalRelease.finish()
+        for await _ in finishedCheck { break }
+
+        let afterCancelledInit = try await exchange(
+            transport, #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo"}}"#)
+        expectWire(afterCancelledInit, matches: try wireJSON(#"{"id":2,"error":{"code":-32600}}"#))
+        #expect(await calls.count == 0)
+
+        // 2. After an initialized server stops and starts again on a new transport,
+        // `isInitialized` is reset so uninitialized requests are gated again.
+        let allowedInit = try await exchange(
+            transport,
+            #"{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"allowed","version":"1"}}}"#)
+        #expect(allowedInit.objectValue?["result"] != nil)
+        let firstSessionCall = try await exchange(
+            transport, #"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"echo"}}"#)
+        #expect(firstSessionCall.objectValue?["result"] != nil)
+        #expect(await calls.count == 1)
+
+        await server.stop()
+
+        let restartedTransport = MockTransport()
+        try await server.start(transport: restartedTransport)
+        let uninitializedAfterRestart = try await exchange(
+            restartedTransport, #"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"echo"}}"#)
+        expectWire(uninitializedAfterRestart, matches: try wireJSON(#"{"id":5,"error":{"code":-32600}}"#))
+        #expect(await calls.count == 1)
+    }
+
+    @Test("An admission check gates uninitialized handshake requests on non-strict servers and uninitialized pings")
+    func admissionCheckGatesUninitializedHandshakeRequests() async throws {
+        actor Seen {
+            var methods: [String] = []
+            func record(_ method: String) { methods.append(method) }
+        }
+        let seen = Seen()
+        let calls = Calls()
+        let server = await makeServer(calls) { context in
+            await seen.record(context.method)
+            guard context.clientInfo?.name == "allowed" else {
+                throw MCPError.invalidRequest("Admission required")
+            }
+        }
+        let transport = MockTransport()
+        try await server.start(transport: transport)
+        defer { Task { await server.stop() } }
+
+        // 1. Handshake request before `initialize` on default non-strict server must still be gated.
+        let beforeInit = try await exchange(
+            transport, #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo"}}"#)
+        expectWire(beforeInit, matches: try wireJSON(#"{"id":1,"error":{"code":-32600}}"#))
+        #expect(await calls.count == 0)
+
+        // 2. Rejected `initialize` leaves the server uninitialized, so follow-up requests stay gated.
+        let deniedInit = try await exchange(
+            transport,
+            #"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"denied","version":"1"}}}"#)
+        expectWire(deniedInit, matches: try wireJSON(#"{"id":2,"error":{"code":-32600}}"#))
+
+        let afterDeniedInit = try await exchange(
+            transport, #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo"}}"#)
+        expectWire(afterDeniedInit, matches: try wireJSON(#"{"id":3,"error":{"code":-32600}}"#))
+        #expect(await calls.count == 0)
+
+        // 3. Once `initialize` succeeds, subsequent session requests skip admissionCheck.
+        let allowedInit = try await exchange(
+            transport,
+            #"{"jsonrpc":"2.0","id":4,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"allowed","version":"1"}}}"#)
+        #expect(allowedInit.objectValue?["result"] != nil)
+
+        let afterAllowedInit = try await exchange(
+            transport, #"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"echo"}}"#)
+        #expect(afterAllowedInit.objectValue?["result"] != nil)
+        #expect(await calls.count == 1)
+        #expect(await seen.methods == ["tools/call", "initialize", "tools/call", "initialize"])
+
+        // 4. Even on a strict server, uninitialized `ping` is gated by admissionCheck.
+        let strictSeen = Seen()
+        let strictServer = await makeServer(Calls(), configuration: .strict) { context in
+            await strictSeen.record(context.method)
+            throw MCPError.invalidRequest("Ping denied before init")
+        }
+        let strictTransport = MockTransport()
+        try await strictServer.start(transport: strictTransport)
+        defer { Task { await strictServer.stop() } }
+
+        let pingReply = try await exchange(strictTransport, #"{"jsonrpc":"2.0","id":6,"method":"ping"}"#)
+        expectWire(pingReply, matches: try wireJSON(#"{"id":6,"error":{"code":-32600}}"#))
+        #expect(await strictSeen.methods == ["ping"])
+    }
+
+    @Test("A rejected 2026-07-28 request does not disarm strict pre-initialize notification gating")
+    func rejectedStatelessRequestDoesNotEnableNotifications() async throws {
+        let notifications = Calls()
+        let calls = Calls()
+        let server = await makeServer(calls, configuration: .strict) { context in
+            guard context.clientInfo?.name == "allowed" else {
+                throw MCPError.invalidRequest("Admission required")
+            }
+        }
+        await server.addNotificationHandler(for: RootsListChangedNotification.self) { _ in
+            await notifications.record(nil)
+        }
+        let transport = MockTransport()
+        try await server.start(transport: transport)
+        defer { Task { await server.stop() } }
+
+        let denied = try await exchange(transport, call(id: 1, client: "denied"))
+        expectWire(denied, matches: try wireJSON(#"{"id":1,"error":{"code":-32600}}"#))
+        #expect(await calls.count == 0)
+
+        // A notification sent after the rejected stateless request must still be ignored.
+        await transport.queue(data: Data(#"{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}"#.utf8))
+        let barrier1 = try await exchange(transport, #"{"jsonrpc":"2.0","id":2,"method":"ping"}"#)
+        expectWire(barrier1, matches: try wireJSON(#"{"id":2,"error":{"code":-32600}}"#))
+        #expect(await notifications.count == 0)
+
+        // Once a stateless request passes admissionCheck, subsequent notifications are delivered.
+        let allowed = try await exchange(transport, call(id: 3, client: "allowed"))
+        expectWire(allowed, matches: try wireJSON(#"{"id":3,"result":{}}"#))
+        #expect(await calls.count == 1)
+
+        await transport.queue(data: Data(#"{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}"#.utf8))
+        let barrier2 = try await exchange(transport, call(id: 4, client: "allowed"))
+        expectWire(barrier2, matches: try wireJSON(#"{"id":4,"result":{}}"#))
+        #expect(await notifications.count == 1)
+    }
+
+    @Test("Without an admission check stateless requests are served")
     func servedWithoutHooks() async throws {
         let calls = Calls()
         let server = await makeServer(calls, configuration: .strict)
@@ -291,8 +556,8 @@ struct StatelessGatingTests {
     @Test("A server/discover result with unknown cache hints still decodes")
     func lenientDiscoverResult() throws {
         let json = #"{"supportedVersions":["2026-07-28"],"capabilities":{},"ttlMs":"x","cacheScope":"team"}"#
-        let result = try JSONDecoder().decode(ServerDiscover.Result.self, from: Data(json.utf8))
-        #expect(result.ttlMs == nil)
+        let result = try JSONDecoder().decode(DiscoverServer.Result.self, from: Data(json.utf8))
+        #expect(result.timeToLive == nil)
         #expect(result.cacheScope == "team")
     }
 }
@@ -412,8 +677,8 @@ struct StatefulStatelessBoundaryTests {
 
     @Test("An empty _meta version on a session reaches the server and is -32602")
     func emptyMetaVersion() async throws {
-        let server = Server(name: "empty", version: "1", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(ListTools.self) { _ in .init(tools: []) }
+        let server = Server(info: .init(name: "empty", version: "1"), capabilities: .init(tools: .init()))
+        await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
         let transport = StatefulHTTPServerTransport(validators: [])
         try await server.start(transport: transport)
         defer { Task { await server.stop() } }
@@ -424,7 +689,7 @@ struct StatefulStatelessBoundaryTests {
         let body =
             #"{"jsonrpc":"2.0","id":"e","method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"","io.modelcontextprotocol/clientCapabilities":{}}}}"#
         let response = await transport.handleRequest(post(body, sessionID: sessionID, version: "2025-11-25"))
-        guard case .stream(let stream, _) = response else {
+        guard case .stream(let stream) = response.body else {
             Issue.record("Expected the request to reach the server, got \(response.statusCode)")
             return
         }
@@ -608,7 +873,7 @@ struct StatelessTransportExchangeTests {
         try await transport.send(
             Data(#"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"x"}}"#.utf8),
             options: TransportSendOptions(relatedRequestID: .string(internalID)))
-        guard case .stream(let stream, _) = await pending.value else {
+        guard case .stream(let stream) = await pending.value.body else {
             Issue.record("Expected an SSE stream")
             return
         }
@@ -655,8 +920,8 @@ struct StatelessTransportExchangeTests {
     @Test("A request cancelled with notifications/cancelled stops its handler and returns")
     func cancellationStopsHandler() async throws {
         let observed = CancellationObserved()
-        let server = Server(name: "cancel", version: "1", capabilities: .init(tools: .init()))
-        await server.withMethodHandler(CallTool.self) { _ in
+        let server = Server(info: .init(name: "cancel", version: "1"), capabilities: .init(tools: .init()))
+        await server.setHandler(for: CallTool.self) { _, _ in
             await observed.started()
             do {
                 try await Task.sleep(for: .seconds(30))
@@ -695,7 +960,7 @@ struct StatelessTransportExchangeTests {
         let internalID = try #require(forwarded.objectValue?["id"]?.stringValue)
         let notification = Data(#"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"x"}}"#.utf8)
         try await transport.send(notification, options: TransportSendOptions(relatedRequestID: .string(internalID)))
-        guard case .stream(let stream, _) = await pending.value else {
+        guard case .stream(let stream) = await pending.value.body else {
             Issue.record("Expected an SSE stream")
             return
         }
@@ -708,16 +973,16 @@ struct StatelessTransportExchangeTests {
         var chunks: [String] = []
         for try await chunk in stream { chunks.append(String(decoding: chunk, as: UTF8.self)) }
         // Two bounded stages: the request's queue and the response stream.
-        #expect(chunks.count <= 2 * StatelessHTTPServerTransport.maxBufferedMessages + 1)
+        #expect(chunks.count <= 2 * StatelessHTTPServerTransport.maximumBufferedMessages + 1)
         #expect(chunks.last?.contains(#""result""#) == true)
     }
 
     @Test("A GET answered by a validator is served; any other GET is 405")
     func getRunsAnsweringValidators() async throws {
-        let prm = ProtectedResourceMetadataValidator(
-            metadata: OAuthProtectedResourceServerMetadata(
+        let prm = ProtectedResourceMetadataResponder(
+            metadata: OAuthProtectedResourceMetadata(
                 resource: "https://mcp.example.com/mcp",
-                authorizationServers: [URL(string: "https://as.example.com")!]))
+                authorizationServers: ["https://as.example.com"]))
         let transport = try await makeTransport([prm])
         defer { Task { await transport.disconnect() } }
 
@@ -735,16 +1000,34 @@ struct ServerConfigurationCodingTests {
     func decodesOldConfiguration() throws {
         let configuration = try JSONDecoder().decode(
             Server.Configuration.self, from: Data(#"{"strict":true}"#.utf8))
-        #expect(configuration == Server.Configuration(strict: true))
+        #expect(configuration == Server.Configuration(isStrict: true))
     }
 
     @Test("A configuration round-trips")
     func roundTrips() throws {
         let configuration = Server.Configuration(
-            strict: true, protocolVersions: Version.handshake,
-            cacheHints: ["tools/list": CacheHint(ttlMs: 1000, scope: .public)],
-            defaultCacheHint: CacheHint(ttlMs: 5, scope: .private))
+            isStrict: true, protocolVersions: Version.handshake,
+            cacheHints: ["tools/list": CacheHint(timeToLive: .seconds(1), scope: .public)],
+            defaultCacheHint: CacheHint(timeToLive: .milliseconds(5), scope: .private))
         let data = try JSONEncoder().encode(configuration)
         #expect(try JSONDecoder().decode(Server.Configuration.self, from: data) == configuration)
+    }
+
+    @Test("Server.Configuration preserves saved wire keys for isStrict and subscription limits")
+    func preservesSavedWireKeys() throws {
+        let configuration = Server.Configuration(
+            isStrict: true,
+            maximumSubscriptionStreams: 8,
+            maximumResourceSubscriptions: 32
+        )
+        let wire = try wireString(configuration)
+        #expect(wire.contains(#""strict":true"#))
+        #expect(wire.contains(#""maxSubscriptionStreams":8"#))
+        #expect(wire.contains(#""maxResourceSubscriptions":32"#))
+        let decoded = try JSONDecoder().decode(Server.Configuration.self, from: Data(wire.utf8))
+        #expect(decoded == configuration)
+        #expect(decoded.isStrict)
+        #expect(decoded.maximumSubscriptionStreams == 8)
+        #expect(decoded.maximumResourceSubscriptions == 32)
     }
 }

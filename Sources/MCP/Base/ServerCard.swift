@@ -17,9 +17,9 @@ import Foundation
 /// disagree (``mismatches(with:)``).
 ///
 /// - Server: build a card with ``init(info:endpoint:protocolVersions:name:description:)``
-///   and serve it with ``ServerCardValidator``.
+///   and serve it with ``ServerCardResponder``.
 /// - Client: get a card with ``fetch(from:session:)``. Find its URL in an AI
-///   Catalog, or use ``cardURL(forEndpoint:)`` for the recommended location.
+///   Catalog, or use ``url(forEndpoint:)`` for the recommended location.
 public struct ServerCard: Hashable, Codable, Sendable {
     /// The media type of a Server Card: `application/mcp-server-card+json`.
     public static let mediaType = "application/mcp-server-card+json"
@@ -39,7 +39,7 @@ public struct ServerCard: Hashable, Codable, Sendable {
     /// A display name, in 1 to 100 characters.
     public var title: String?
     /// The server's homepage or documentation.
-    public var websiteUrl: String?
+    public var websiteURL: String?
     /// Where the source code is.
     public var repository: Repository?
     /// Icons for a user interface.
@@ -47,30 +47,41 @@ public struct ServerCard: Hashable, Codable, Sendable {
     /// The HTTP endpoints of the server.
     public var remotes: [Remote]?
     /// Vendor metadata, with reverse-DNS keys. Not for capabilities.
-    public var _meta: Metadata?
+    public var meta: Metadata?
 
     /// Creates a card.
+    ///
+    /// - Parameters:
+    ///   - name: See ``name``.
+    ///   - version: See ``version``.
+    ///   - description: See ``description``.
+    ///   - title: See ``title``.
+    ///   - websiteURL: See ``websiteURL``.
+    ///   - repository: See ``repository``.
+    ///   - icons: See ``icons``.
+    ///   - remotes: See ``remotes``.
+    ///   - meta: See ``meta``.
     public init(
         name: String,
         version: String,
         description: String,
         title: String? = nil,
-        websiteUrl: String? = nil,
+        websiteURL: String? = nil,
         repository: Repository? = nil,
         icons: [Icon]? = nil,
         remotes: [Remote]? = nil,
-        _meta: Metadata? = nil
+        meta: Metadata? = nil
     ) {
         self.schema = Self.schemaURL
         self.name = name
         self.version = version
         self.description = description
         self.title = title
-        self.websiteUrl = websiteUrl
+        self.websiteURL = websiteURL
         self.repository = repository
         self.icons = icons
         self.remotes = remotes
-        self._meta = _meta
+        self.meta = meta
     }
 
     /// Creates the card of a server from its implementation information.
@@ -81,8 +92,15 @@ public struct ServerCard: Hashable, Codable, Sendable {
     /// default to the information's; a card needs both, and the name must be
     /// in reverse-DNS format. Use the same name in `info`: a client compares
     /// the card with the `serverInfo` it gets when it connects.
+    ///
+    /// - Parameters:
+    ///   - info: The server's implementation metadata.
+    ///   - endpoint: The server's Streamable HTTP endpoint URL.
+    ///   - protocolVersions: The protocol versions the endpoint serves.
+    ///   - name: Optional reverse-DNS server name overriding `info.name`.
+    ///   - description: Optional server description overriding `info.description`.
     public init(
-        info: Server.Info,
+        info: Implementation,
         endpoint: URL,
         protocolVersions: [String],
         name: String? = nil,
@@ -93,14 +111,16 @@ public struct ServerCard: Hashable, Codable, Sendable {
             version: info.version,
             description: description ?? info.description ?? "",
             title: info.title,
-            websiteUrl: info.websiteUrl,
+            websiteURL: info.websiteURL,
             icons: info.icons,
             remotes: [Remote(type: .streamableHTTP, url: endpoint.absoluteString, supportedProtocolVersions: protocolVersions)])
     }
 
     private enum CodingKeys: String, CodingKey {
         case schema = "$schema"
-        case name, version, description, title, websiteUrl, repository, icons, remotes, _meta
+        case name, version, description, title, repository, icons, remotes
+        case websiteURL = "websiteUrl"
+        case meta = "_meta"
     }
 }
 
@@ -119,6 +139,12 @@ extension ServerCard {
         public var id: String?
 
         /// Creates repository metadata.
+        ///
+        /// - Parameters:
+        ///   - url: See ``url``.
+        ///   - source: See ``source``.
+        ///   - subfolder: See ``subfolder``.
+        ///   - id: See ``id``.
         public init(url: String, source: String, subfolder: String? = nil, id: String? = nil) {
             self.url = url
             self.source = source
@@ -133,16 +159,22 @@ extension ServerCard {
         ///
         /// New types can appear in a later revision, so a `switch` needs a
         /// `default`. A type the SDK does not know decodes as itself.
-        public struct TransportType: RawRepresentable, Hashable, Codable, Sendable, CustomStringConvertible {
+        public struct TransportType: RawRepresentable, Hashable, Codable, Sendable,
+            CustomStringConvertible, ExpressibleByStringLiteral
+        {
             public let rawValue: String
             public init(rawValue: String) { self.rawValue = rawValue }
+            /// Creates a transport type from a string literal.
+            ///
+            /// - Parameter value: The transport type string.
+            public init(stringLiteral value: String) { self.rawValue = value }
             public var description: String { rawValue }
 
             /// Streamable HTTP.
-            public static let streamableHTTP = TransportType(rawValue: "streamable-http")
+            public static let streamableHTTP: TransportType = "streamable-http"
             /// HTTP+SSE, from 2024-11-05. Deprecated by the specification
             /// (SEP-2596); the SDK does not implement it.
-            public static let sse = TransportType(rawValue: "sse")
+            public static let sse: TransportType = "sse"
         }
 
         /// The transport.
@@ -157,6 +189,13 @@ extension ServerCard {
         public var supportedProtocolVersions: [String]?
 
         /// Creates an endpoint.
+        ///
+        /// - Parameters:
+        ///   - type: See ``type``.
+        ///   - url: See ``url``.
+        ///   - headers: See ``headers``.
+        ///   - variables: See ``variables``.
+        ///   - supportedProtocolVersions: See ``supportedProtocolVersions``.
         public init(
             type: TransportType, url: String, headers: [KeyValueInput]? = nil,
             variables: [String: Input]? = nil, supportedProtocolVersions: [String]? = nil
@@ -168,7 +207,7 @@ extension ServerCard {
             self.supportedProtocolVersions = supportedProtocolVersions
         }
 
-        /// The URL with each `{variable}` replaced.
+        /// Returns the URL with each `{variable}` placeholder replaced.
         ///
         /// A variable takes its value from `values`, then its `value`, then its
         /// `default`. A variable without a value is an error when it is
@@ -186,10 +225,12 @@ extension ServerCard {
         /// covers the card, not its remotes. Check the scheme before you
         /// connect when the connection needs TLS.
         ///
+        /// - Parameter values: Substitutions for `{variable}` placeholders, keyed by variable name.
+        /// - Returns: The resolved `http` or `https` endpoint URL.
         /// - Throws: ``ServerCardError`` with ``ServerCardError/Reason/missingVariable``
         ///   or ``ServerCardError/Reason/invalidCard`` when the result is not an
         ///   `http` or `https` URL.
-        public func url(resolving values: [String: String] = [:]) throws -> URL {
+        public func url(resolving values: [String: String] = [:]) throws(ServerCardError) -> URL {
             var result = ""
             var rest = Substring(url)
             while let open = rest.firstIndex(of: "{") {
@@ -235,19 +276,25 @@ extension ServerCard {
         ///
         /// New formats can appear in a later revision, so a `switch` needs a
         /// `default`. A format the SDK does not know decodes as itself.
-        public struct Format: RawRepresentable, Hashable, Codable, Sendable, CustomStringConvertible {
+        public struct Format: RawRepresentable, Hashable, Codable, Sendable,
+            CustomStringConvertible, ExpressibleByStringLiteral
+        {
             public let rawValue: String
             public init(rawValue: String) { self.rawValue = rawValue }
+            /// Creates an input format from a string literal.
+            ///
+            /// - Parameter value: The input format string.
+            public init(stringLiteral value: String) { self.rawValue = value }
             public var description: String { rawValue }
 
             /// A string.
-            public static let string = Format(rawValue: "string")
+            public static let string: Format = "string"
             /// A decimal number.
-            public static let number = Format(rawValue: "number")
+            public static let number: Format = "number"
             /// `true` or `false`.
-            public static let boolean = Format(rawValue: "boolean")
+            public static let boolean: Format = "boolean"
             /// A path to a file of the user.
-            public static let filepath = Format(rawValue: "filepath")
+            public static let filepath: Format = "filepath"
         }
 
         /// What the input is.
@@ -268,6 +315,16 @@ extension ServerCard {
         public var choices: [String]?
 
         /// Creates an input.
+        ///
+        /// - Parameters:
+        ///   - description: See ``description``.
+        ///   - isRequired: See ``isRequired``.
+        ///   - isSecret: See ``isSecret``.
+        ///   - format: See ``format``.
+        ///   - default: The default value.
+        ///   - placeholder: See ``placeholder``.
+        ///   - value: See ``value``.
+        ///   - choices: See ``choices``.
         public init(
             description: String? = nil, isRequired: Bool? = nil, isSecret: Bool? = nil, format: Format? = nil,
             default: String? = nil, placeholder: String? = nil, value: String? = nil, choices: [String]? = nil
@@ -308,6 +365,18 @@ extension ServerCard {
         public var variables: [String: Input]?
 
         /// Creates a header input.
+        ///
+        /// - Parameters:
+        ///   - name: See ``name``.
+        ///   - description: See ``description``.
+        ///   - isRequired: See ``isRequired``.
+        ///   - isSecret: See ``isSecret``.
+        ///   - format: See ``format``.
+        ///   - default: The default value.
+        ///   - placeholder: See ``placeholder``.
+        ///   - value: See ``value``.
+        ///   - choices: See ``choices``.
+        ///   - variables: See ``variables``.
         public init(
             name: String, description: String? = nil, isRequired: Bool? = nil, isSecret: Bool? = nil,
             format: Input.Format? = nil, default: String? = nil, placeholder: String? = nil, value: String? = nil,
@@ -332,29 +401,50 @@ extension ServerCard {
 /// A Server Card that cannot be fetched or does not follow the format.
 public struct ServerCardError: LocalizedError, Hashable, Sendable, CustomStringConvertible {
     /// Why the card was refused.
-    public struct Reason: Hashable, Sendable, CustomStringConvertible {
+    public struct Reason: RawRepresentable, Hashable, Sendable, CustomStringConvertible,
+        ExpressibleByStringLiteral
+    {
         /// The reason's identifier.
         public let rawValue: String
 
-        init(_ rawValue: String) { self.rawValue = rawValue }
+        /// Creates a reason from its identifier.
+        ///
+        /// - Parameter rawValue: The reason's string identifier.
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        /// Creates a reason from a string literal.
+        ///
+        /// - Parameter value: The reason's string identifier.
+        public init(stringLiteral value: String) { self.rawValue = value }
 
         public var description: String { rawValue }
 
+        /// Returns whether `error` is a ``ServerCardError`` whose ``ServerCardError/reason``
+        /// equals `reason`.
+        ///
+        /// - Parameters:
+        ///   - reason: The reason to match.
+        ///   - error: The error to check.
+        /// - Returns: `true` if `error` is a ``ServerCardError`` with `reason`; otherwise, `false`.
+        public static func ~= (reason: Self, error: any Swift.Error) -> Bool {
+            (error as? ServerCardError)?.reason == reason
+        }
+
         /// The URL has no host, is not `https` and not `http` on a loopback
         /// host, or has a private IP address; or a redirect was refused.
-        public static let insecureURL = Reason("insecureURL")
+        public static let insecureURL: Reason = "insecureURL"
         /// The server answered with a status other than 200 or 304.
-        public static let httpStatus = Reason("httpStatus")
+        public static let httpStatus: Reason = "httpStatus"
         /// The card is larger than 1 MiB.
-        public static let tooLarge = Reason("tooLarge")
+        public static let tooLarge: Reason = "tooLarge"
         /// The body is not a card: it does not decode, or a required field is
         /// missing.
-        public static let notACard = Reason("notACard")
+        public static let notACard: Reason = "notACard"
         /// The card does not follow the format: a field is too long, or does
         /// not have the required pattern.
-        public static let invalidCard = Reason("invalidCard")
+        public static let invalidCard: Reason = "invalidCard"
         /// A URL variable without a value.
-        public static let missingVariable = Reason("missingVariable")
+        public static let missingVariable: Reason = "missingVariable"
     }
 
     /// Why the card was refused.
@@ -363,6 +453,10 @@ public struct ServerCardError: LocalizedError, Hashable, Sendable, CustomStringC
     public let message: String
 
     /// Creates the error.
+    ///
+    /// - Parameters:
+    ///   - reason: See ``reason``.
+    ///   - message: See ``message``.
     public init(_ reason: Reason, _ message: String) {
         self.reason = reason
         self.message = message
@@ -381,7 +475,7 @@ extension ServerCard {
     ///
     /// - Throws: ``ServerCardError`` with ``ServerCardError/Reason/invalidCard``
     ///   and the first problem.
-    public func validate() throws {
+    public func validate() throws(ServerCardError) {
         if let problem = problems().first {
             throw ServerCardError(.invalidCard, problem)
         }
@@ -409,8 +503,8 @@ extension ServerCard {
         if let title, !(1...100).contains(title.unicodeScalars.count) {
             problems.append("title must have 1 to 100 characters")
         }
-        if let websiteUrl, !Self.isAbsoluteURI(websiteUrl) {
-            problems.append("websiteUrl is not a URI: \(websiteUrl)")
+        if let websiteURL, !Self.isAbsoluteURI(websiteURL) {
+            problems.append("websiteUrl is not a URI: \(websiteURL)")
         }
         if let repository, !Self.isAbsoluteURI(repository.url) {
             problems.append("repository.url is not a URI: \(repository.url)")
@@ -468,11 +562,14 @@ extension ServerCard {
 
 extension ServerCard {
     /// The largest card ``fetch(from:session:)`` reads: 1 MiB.
-    public static let maximumSize = 1 << 20
+    public static let maximumByteCount = 1 << 20
 
-    /// The recommended location of the card of the server at `endpoint`:
+    /// Returns the recommended location of the card for the server at `endpoint`:
     /// `<endpoint>/server-card`.
-    public static func cardURL(forEndpoint endpoint: URL) -> URL {
+    ///
+    /// - Parameter endpoint: The server's MCP endpoint URL.
+    /// - Returns: The derived Server Card URL with query and fragment removed.
+    public static func url(forEndpoint endpoint: URL) -> URL {
         guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: true) else {
             return endpoint.appendingPathComponent("server-card")
         }
@@ -504,7 +601,7 @@ extension ServerCard {
     /// URL, or from loopback `http` to loopback `http`; it goes to a loopback
     /// host only from a loopback host, and never to a private IP literal. Host
     /// names are not resolved: a name whose address is private is fetched. The
-    /// body is read up to ``maximumSize``.
+    /// body is read up to ``maximumByteCount``.
     ///
     /// An `Authorization`, `Proxy-Authorization`, `Cookie`, `Mcp-Session-Id` or
     /// `DPoP` in the `httpAdditionalHeaders` of `session`'s configuration is
@@ -516,6 +613,10 @@ extension ServerCard {
     /// `session`, except `urlSession(_:didBecomeInvalidWithError:)`: the fetch
     /// invalidates the session it made before it returns.
     ///
+    /// - Parameters:
+    ///   - url: The URL of the Server Card document.
+    ///   - session: The `URLSession` used to perform the request.
+    /// - Returns: The decoded and validated ``ServerCard``.
     /// - Throws: ``ServerCardError``, or the error of the session.
     public static func fetch(from url: URL, session: URLSession = .shared) async throws -> ServerCard {
         switch try await fetch(from: url, ifNoneMatch: nil, session: session) {
@@ -531,6 +632,13 @@ extension ServerCard {
     /// Send the `etag` of the last fetch to revalidate a cached card: the
     /// server answers 304 when the card did not change.
     ///
+    /// - Parameters:
+    ///   - url: The URL of the Server Card document.
+    ///   - etag: The `ETag` from a previous fetch to send in `If-None-Match`, or `nil`
+    ///     for an unconditional fetch.
+    ///   - session: The `URLSession` used to perform the request.
+    /// - Returns: ``FetchResult/card(_:etag:)`` with the validated card and its `ETag`,
+    ///   or ``FetchResult/notModified`` when the server responds with HTTP 304.
     /// - Throws: ``ServerCardError``, or the error of the session.
     public static func fetch(from url: URL, ifNoneMatch etag: String?, session: URLSession = .shared)
         async throws -> FetchResult
@@ -577,7 +685,7 @@ extension ServerCard {
         configuration: URLSessionConfiguration
     ) async throws -> FetchResult {
         // Each hop is checked before it is requested, as for OAuth discovery.
-        let redirects = OAuthRedirectGuard(policy: .validated, validator: OAuthURLValidator())
+        let redirects = OAuthRedirectGuard(policy: .validated, validator: OAuthURLPolicy())
         let streaming = StreamingSession(configuration: configuration, redirects: redirects)
         defer { streaming.invalidate() }
         let (body, response) = try await session.responseBody(for: request, streaming: streaming)
@@ -602,13 +710,13 @@ extension ServerCard {
         guard http.statusCode == 200 else {
             throw ServerCardError(.httpStatus, "The server answered \(http.statusCode) for \(url.absoluteString)")
         }
-        guard http.expectedContentLength <= Int64(maximumSize) else {
+        guard http.expectedContentLength <= Int64(maximumByteCount) else {
             throw ServerCardError(
-                .tooLarge, "The card has \(http.expectedContentLength) bytes, more than \(maximumSize)")
+                .tooLarge, "The card has \(http.expectedContentLength) bytes, more than \(maximumByteCount)")
         }
-        let data = try await body.collect(limit: maximumSize + 1)
-        guard data.count <= maximumSize else {
-            throw ServerCardError(.tooLarge, "The card has more than \(maximumSize) bytes")
+        let data = try await body.collect(limit: maximumByteCount + 1)
+        guard data.count <= maximumByteCount else {
+            throw ServerCardError(.tooLarge, "The card has more than \(maximumByteCount) bytes")
         }
         let card: ServerCard
         do {
@@ -627,7 +735,7 @@ extension ServerCard {
         if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
             let scheme = components.scheme?.lowercased(),
             let host = components.host?.lowercased(), !host.isEmpty,
-            !OAuthURLValidator().isPrivateIPHost(host),
+            !OAuthURLPolicy().isPrivateIPHost(host),
             scheme == "https" || (scheme == "http" && OAuthLoopbackHost.isLoopback(host))
         {
             return
@@ -644,51 +752,65 @@ extension ServerCard {
     /// A value of the card that the live server contradicts.
     public struct Mismatch: Hashable, Sendable, CustomStringConvertible {
         /// The field of a mismatch.
-        public struct Field: Hashable, Sendable, CustomStringConvertible {
+        public struct Field: RawRepresentable, Hashable, Sendable, CustomStringConvertible,
+            ExpressibleByStringLiteral
+        {
             /// The field's identifier.
             public let rawValue: String
 
-            init(_ rawValue: String) { self.rawValue = rawValue }
+            /// Creates a mismatch field from its identifier.
+            ///
+            /// - Parameter rawValue: The field's string identifier.
+            public init(rawValue: String) { self.rawValue = rawValue }
+
+            /// Creates a mismatch field from a string literal.
+            ///
+            /// - Parameter value: The field's string identifier.
+            public init(stringLiteral value: String) { self.rawValue = value }
 
             public var description: String { rawValue }
 
             /// `name`, against `serverInfo.name`.
-            public static let name = Field("name")
+            public static let name: Field = "name"
             /// `version`, against `serverInfo.version`.
-            public static let version = Field("version")
+            public static let version: Field = "version"
             /// `title`, against `serverInfo.title`.
-            public static let title = Field("title")
+            public static let title: Field = "title"
             /// A version in a remote's `supportedProtocolVersions` that the
             /// server does not serve.
-            public static let protocolVersion = Field("protocolVersion")
+            public static let protocolVersion: Field = "protocolVersion"
         }
 
         /// The field.
         public let field: Field
         /// The card's value.
-        public let card: String
+        public let cardValue: String
         /// The live value; `nil` when the server does not have it.
-        public let server: String?
+        public let serverValue: String?
 
         public var description: String {
-            "\(field): the card says \(card), the server says \(server ?? "nothing")"
+            "\(field): the card says \(cardValue), the server says \(serverValue ?? "nothing")"
         }
     }
 
-    /// The values of the card that the `server/discover` result contradicts.
+    /// Returns the values of the card that the `server/discover` result contradicts.
     ///
     /// A card is advisory. Prefer the live values when the two disagree.
     /// Fields the server does not report, such as a `serverInfo` it does not
     /// send, are not compared.
-    public func mismatches(with discovery: ServerDiscover.Result) -> [Mismatch] {
+    ///
+    /// - Parameter discovery: The live `server/discover` result to compare against.
+    /// - Returns: The mismatches found between this card and `discovery`, or an empty
+    ///   array when they agree.
+    public func mismatches(with discovery: DiscoverServer.Result) -> [Mismatch] {
         var result: [Mismatch] = []
-        if let info = discovery._meta?.serverInfo {
-            if info.name != name { result.append(Mismatch(field: .name, card: name, server: info.name)) }
+        if let info = discovery.meta?.serverInfo {
+            if info.name != name { result.append(Mismatch(field: .name, cardValue: name, serverValue: info.name)) }
             if info.version != version {
-                result.append(Mismatch(field: .version, card: version, server: info.version))
+                result.append(Mismatch(field: .version, cardValue: version, serverValue: info.version))
             }
             if let title, let live = info.title, live != title {
-                result.append(Mismatch(field: .title, card: title, server: live))
+                result.append(Mismatch(field: .title, cardValue: title, serverValue: live))
             }
         }
         let served = Set(discovery.supportedVersions)
@@ -696,7 +818,7 @@ extension ServerCard {
         for remote in remotes ?? [] {
             for version in remote.supportedProtocolVersions ?? [] where !served.contains(version) {
                 if reported.insert(version).inserted {
-                    result.append(Mismatch(field: .protocolVersion, card: version, server: nil))
+                    result.append(Mismatch(field: .protocolVersion, cardValue: version, serverValue: nil))
                 }
             }
         }

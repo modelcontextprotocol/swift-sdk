@@ -36,15 +36,14 @@ struct RoundtripTests {
         )
 
         let server = Server(
-            name: "TestServer",
-            version: "1.0.0",
+            info: .init(name: "TestServer", version: "1.0.0"),
             capabilities: .init(
                 prompts: .init(),
                 resources: .init(),
                 tools: .init()
             )
         )
-        await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             return ListTools.Result(tools: [
                 Tool(
                     name: "add",
@@ -55,23 +54,23 @@ struct RoundtripTests {
                     ])
             ])
         }
-        await server.withMethodHandler(CallTool.self) { request in
+        await server.setHandler(for: CallTool.self) { request, _ in
             guard request.name == "add" else {
-                return CallTool.Result(content: [.text(text: "Invalid tool name")], isError: true)
+                return CallTool.Result(content: [.text("Invalid tool name")], isError: true)
             }
 
             guard let a = request.arguments?["a"]?.intValue,
                 let b = request.arguments?["b"]?.intValue
             else {
                 return CallTool.Result(
-                    content: [.text(text: "Did not receive valid arguments")], isError: true)
+                    content: [.text("Did not receive valid arguments")], isError: true)
             }
 
-            return CallTool.Result(content: [.text(text: "\(a + b)")])
+            return CallTool.Result(content: [.text("\(a + b)")])
         }
 
         // Add resource handlers to server
-        await server.withMethodHandler(ListResources.self) { _ in
+        await server.setHandler(for: ListResources.self) { _, _ in
             return ListResources.Result(resources: [
                 Resource(
                     name: "Example Text",
@@ -88,7 +87,7 @@ struct RoundtripTests {
             ])
         }
 
-        await server.withMethodHandler(ReadResource.self) { request in
+        await server.setHandler(for: ReadResource.self) { request, _ in
             guard request.uri == "test://example.txt" else {
                 return ReadResource.Result(contents: [.text("Resource not found", uri: request.uri)]
                 )
@@ -96,7 +95,7 @@ struct RoundtripTests {
             return ReadResource.Result(contents: [.text("Hello, World!", uri: request.uri)])
         }
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         try await server.start(transport: serverTransport)
 
@@ -118,8 +117,8 @@ struct RoundtripTests {
         #expect(tools.count == 1)
         #expect(tools.first?.name == "add")
         let call = try await calledTool
-        #expect(call.isError == nil)
-        #expect(call.content == [.text(text: "3")])
+        #expect(call.isError == false)
+        #expect(call.content == [.text("3")])
 
         async let listedResources = client.listResources()
         async let readResource = client.readResource(uri: "test://example.txt")

@@ -160,7 +160,7 @@ import Logging
         /// With reconnection on:
         ///
         /// - ``NetworkTransport/connect()`` retries a connection that fails (`.failed`) on a new
-        ///   connection after a backoff, up to ``maxAttempts`` times. A connection that waits for
+        ///   connection after a backoff, up to ``maximumAttempts`` times. A connection that waits for
         ///   a network path (`.waiting`) uses no attempt.
         /// - When the connection is lost after it was ready, the transport dials again under the
         ///   same rules. If that fails, the receive stream finishes with the error.
@@ -175,45 +175,75 @@ import Logging
         /// `NWListener` would dial the remote client's ephemeral port.
         public struct ReconnectionConfiguration: Hashable, Sendable {
             /// Whether the transport dials a new connection after a failure.
-            public let enabled: Bool
+            public let isEnabled: Bool
             /// The most times one dial retries a failed connection.
-            public let maxAttempts: Int
+            public let maximumAttempts: Int
             /// Multiplier for exponential backoff on reconnect.
             public let backoffMultiplier: Double
 
             /// Creates a new reconnection configuration.
             ///
             /// - Parameters:
-            ///   - enabled: Whether the transport dials a new connection after a failure
+            ///   - isEnabled: Whether the transport dials a new connection after a failure
             ///     (default: true)
-            ///   - maxAttempts: The most times one dial retries a failed connection (default: 5)
+            ///   - maximumAttempts: The most times one dial retries a failed connection (default: 5)
             ///   - backoffMultiplier: Multiplier for exponential backoff on reconnect (default: 1.5)
             public init(
-                enabled: Bool = true,
-                maxAttempts: Int = 5,
+                isEnabled: Bool = true,
+                maximumAttempts: Int = 5,
                 backoffMultiplier: Double = 1.5
             ) {
-                self.enabled = enabled
-                self.maxAttempts = maxAttempts
+                self.isEnabled = isEnabled
+                self.maximumAttempts = maximumAttempts
                 self.backoffMultiplier = backoffMultiplier
             }
 
             /// Reconnection on, with up to 5 retries and a backoff multiplier of 1.5.
             ///
-            /// Despite its name, this isn't the transport's default, which is ``disabled``.
-            public static let `default` = ReconnectionConfiguration()
+            /// Reconnection is off by default on ``NetworkTransport`` (``disabled``); pass
+            /// `.enabled` to turn it on with the default retry and backoff settings.
+            public static let enabled = ReconnectionConfiguration()
 
             /// Configuration with reconnection disabled: the transport's default.
-            public static let disabled = ReconnectionConfiguration(enabled: false)
+            public static let disabled = ReconnectionConfiguration(isEnabled: false)
 
             /// Calculates the backoff delay for a given attempt number.
             ///
+            /// Non-finite or non-positive results clamp to `.zero`; values above 100 years clamp to
+            /// 100 years so `Duration` conversion cannot trap.
+            ///
             /// - Parameter attempt: The current attempt number (1-based)
-            /// - Returns: The delay in seconds before the next attempt
-            public func backoffDelay(for attempt: Int) -> TimeInterval {
+            /// - Returns: The delay before the next attempt
+            public func backoffDelay(forAttempt attempt: Int) -> Duration {
                 let baseDelay = 0.5  // 500ms
-                return baseDelay * pow(backoffMultiplier, Double(attempt - 1))
+                let seconds = baseDelay * pow(backoffMultiplier, Double(attempt - 1))
+                guard !seconds.isNaN, seconds > 0 else { return .zero }
+                guard seconds.isFinite, seconds < NetworkTransport.maxTimeoutSeconds else {
+                    return NetworkTransport.maxTimeoutDuration
+                }
+                return .seconds(seconds)
             }
+
+            /// Renamed to ``enabled``.
+            @available(
+                *, unavailable, renamed: "enabled",
+                message: "Reconnection is off by default (.disabled); .enabled is the old .default"
+            )
+            public static var `default`: ReconnectionConfiguration { fatalError() }
+
+            /// Renamed to ``init(isEnabled:maximumAttempts:backoffMultiplier:)``.
+            @available(*, unavailable, renamed: "init(isEnabled:maximumAttempts:backoffMultiplier:)")
+            public init(enabled: Bool = true, maxAttempts: Int = 5, backoffMultiplier: Double = 1.5) {
+                fatalError()
+            }
+
+            /// Renamed to ``maximumAttempts``.
+            @available(*, unavailable, renamed: "maximumAttempts")
+            public var maxAttempts: Int { fatalError() }
+
+            /// Replaced by ``backoffDelay(forAttempt:)``.
+            @available(*, unavailable, message: "Use backoffDelay(forAttempt:), which returns a Duration")
+            public func backoffDelay(for attempt: Int) -> TimeInterval { fatalError() }
         }
 
         /// What one read from the connection brought.
@@ -380,7 +410,7 @@ import Logging
             connection: NWConnection,
             logger: Logger? = nil,
             heartbeatConfig: HeartbeatConfiguration = .default,
-            reconnectionConfig: ReconnectionConfiguration = .default,
+            reconnectionConfig: ReconnectionConfiguration = .enabled,
             bufferConfig: BufferConfiguration = .default
         ) {
             fatalError()
@@ -441,21 +471,22 @@ import Logging
         ///
         /// - Throws: The connection's `NWError` when it fails and no attempt is left, or the last
         ///   `NWError` it saw (`ETIMEDOUT` when there was none) once `connectionTimeout` passes;
-        ///   ``MCPError/connectionClosed`` when ``disconnect()`` runs meanwhile;
-        ///   `CancellationError` when the task is cancelled; `MCPError.internalError` when the
-        ///   transport is already connected (also while it reconnects after a lost
-        ///   connection), was disconnected, or another `connect()` is still in progress.
+        ///   ``MCPError/connectionClosed`` when ``disconnect()`` runs meanwhile, after
+        ///   ``disconnect()``, or once the connection ended; `CancellationError` when the task is
+        ///   cancelled; or ``MCPError/alreadyConnected`` when the transport is already connected
+        ///   (also while it reconnects after a lost connection) or another `connect()` is still
+        ///   in progress.
         public func connect() async throws {
             guard !isConnected, !isReconnecting else {
-                throw MCPError.internalError("Transport already connected")
+                throw MCPError.alreadyConnected
             }
             guard !isClosed else {
-                throw MCPError.internalError("Transport disconnected; create a new transport to reconnect")
+                throw MCPError.connectionClosed
             }
             // A second connect() while one is dialing would cancel and replace the connection the
             // first is waiting on, and the two would go on cancelling each other's attempts.
             guard !isConnecting else {
-                throw MCPError.internalError("connect() already in progress")
+                throw MCPError.alreadyConnected
             }
             isConnecting = true
             defer { isConnecting = false }
@@ -498,7 +529,7 @@ import Logging
                     // Release the failed connection, so it does not keep dialing during the
                     // backoff, and a cancelled backoff cannot leak it.
                     connection.cancel()
-                    guard reconnection.enabled, failedAttempts < reconnection.maxAttempts else {
+                    guard reconnection.isEnabled, failedAttempts < reconnection.maximumAttempts else {
                         throw error
                     }
                     failedAttempts += 1
@@ -506,10 +537,10 @@ import Logging
                         "Connection failed; retrying on a new connection",
                         metadata: [
                             "error": "\(error)",
-                            "attempt": "\(failedAttempts)/\(reconnection.maxAttempts)",
+                            "attempt": "\(failedAttempts)/\(reconnection.maximumAttempts)",
                         ])
                     try await backOff(
-                        Self.backoffDuration(seconds: reconnection.backoffDelay(for: failedAttempts)),
+                        reconnection.backoffDelay(forAttempt: failedAttempts),
                         until: deadline)
                     guard ContinuousClock.now < deadline else {
                         throw giveUp(lastError: lastError)
@@ -665,14 +696,6 @@ import Logging
             .now + min(duration, maxTimeoutDuration)
         }
 
-        /// Converts a backoff delay in seconds to a safe `Duration`, clamping non-finite
-        /// or oversized values so `Duration.seconds(_:)` cannot trap.
-        private static func backoffDuration(seconds: TimeInterval) -> Duration {
-            guard !seconds.isNaN, seconds > 0 else { return .zero }
-            guard seconds.isFinite, seconds < maxTimeoutSeconds else { return maxTimeoutDuration }
-            return .seconds(seconds)
-        }
-
         /// Yields `event` to `continuation` at `instant`, unless the returned task is cancelled
         /// first.
         private static func signal(
@@ -718,25 +741,25 @@ import Logging
 
         // MARK: - Sending
 
-        /// Sends data through the network connection
+        /// Sends data through the network connection.
         ///
         /// This sends a JSON-RPC message through the NWConnection, adding a newline
         /// delimiter to mark the end of the message. A failed send doesn't reconnect: the
         /// receive loop sees the same loss.
         ///
         /// - Parameters:
-        ///   - message: The JSON-RPC message to send
+        ///   - message: The JSON-RPC message to send.
         ///   - options: Ignored: the connection has no streams per request and no headers.
         /// - Throws: ``MCPError/connectionClosed`` after ``disconnect()`` or once the
-        ///   connection ended; `MCPError.internalError("Transport not connected")` before
-        ///   ``connect()`` returns, and while the transport reconnects after a lost connection;
-        ///   `MCPError.internalError` with the `NWError` when the connection fails the send.
+        ///   connection ended; ``MCPError/notConnected`` before ``connect()`` returns, and
+        ///   while the transport reconnects after a lost connection;
+        ///   ``MCPError/internalError(_:)`` with the `NWError` when the connection fails the send.
         public func send(_ message: Data, options: TransportSendOptions) async throws {
             guard !isClosed else {
                 throw MCPError.connectionClosed
             }
             guard isConnected else {
-                throw MCPError.internalError("Transport not connected")
+                throw MCPError.notConnected
             }
 
             var messageWithNewline = message
@@ -769,7 +792,7 @@ import Logging
 
         // MARK: - Receiving
 
-        /// Receives data in an async sequence
+        /// Receives data in an async sequence.
         ///
         /// This returns an AsyncThrowingStream that emits Data objects representing
         /// each JSON-RPC message received from the network connection. Every call returns
@@ -780,7 +803,7 @@ import Logging
         /// `maximumMessageLength`, and with `MCPError.transportError` when the connection fails
         /// and reconnection is off or doesn't succeed.
         ///
-        /// - Returns: An AsyncThrowingStream of Data objects
+        /// - Returns: An `AsyncThrowingStream` of `Data` objects.
         public func receive() -> AsyncThrowingStream<Data, Swift.Error> {
             return messageStream
         }
@@ -792,7 +815,7 @@ import Logging
                 guard case .failed(let error) = await readMessages() else { return }
                 guard !isStopping, !Task.isCancelled else { return }
 
-                guard reconnection.enabled else {
+                guard reconnection.isEnabled else {
                     finishReceiving(throwing: MCPError.transportError(error))
                     return
                 }
@@ -820,8 +843,7 @@ import Logging
 
             let deadline = Self.deadline(after: connectionTimeout)
             logger.warning("Connection lost; reconnecting", metadata: ["error": "\(error)"])
-            try await backOff(
-                Self.backoffDuration(seconds: reconnection.backoffDelay(for: 1)), until: deadline)
+            try await backOff(reconnection.backoffDelay(forAttempt: 1), until: deadline)
             guard ContinuousClock.now < deadline else {
                 throw giveUp(lastError: error as? NWError)
             }

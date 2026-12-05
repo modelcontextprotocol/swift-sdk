@@ -31,7 +31,7 @@ import Synchronization
 /// The key follows the URL of each request. When the configuration or the metadata
 /// names a resource, a URL that resource covers uses its key, and after discovery a
 /// URL it doesn't cover fails with
-/// ``OAuthAuthorizationError/protectedResourceMismatch(expected:actual:)``. When
+/// ``OAuthAuthorizationError/protectedResourceMismatch``. When
 /// nothing names one, the resource is the MCP endpoint the authorizer serves, and
 /// every URL on the endpoint's origin, such as one a `requestModifier` gives another
 /// path, uses the endpoint's key; after discovery a URL on another origin fails with
@@ -61,6 +61,7 @@ import Synchronization
 ///
 /// The default ``InMemoryOAuthTokenStorage`` loses its tokens when the process exits.
 ///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#token-handling
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#resource-parameter-implementation
 public protocol OAuthTokenStorage: Sendable {
     /// Returns the token stored for `resource`, or `nil` when there is none.
@@ -91,6 +92,8 @@ public protocol OAuthTokenStorage: Sendable {
 ///
 /// The tokens are lost when the process exits. Its methods are synchronous and
 /// never throw; they can be called from several tasks at once.
+///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#token-handling
 public final class InMemoryOAuthTokenStorage: OAuthTokenStorage {
     private let tokens = Mutex<[URL: OAuthAccessToken]>([:])
 

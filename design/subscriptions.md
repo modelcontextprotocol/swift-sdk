@@ -30,13 +30,13 @@ JSON-RPC id of the listen request. Over HTTP the client ends the stream by closi
 
 ```swift
 public struct SubscriptionFilter: Hashable, Codable, Sendable {
-    public var toolsListChanged: Bool?
-    public var promptsListChanged: Bool?
-    public var resourcesListChanged: Bool?
+    public var toolsListChanged: Bool
+    public var promptsListChanged: Bool
+    public var resourcesListChanged: Bool
     public var resourceSubscriptions: [String]?
 }
-public enum SubscriptionsListen: Method { /* Parameters(notifications:), Result(_meta:) */ }
-public struct SubscriptionsAcknowledgedNotification: Notification { /* Parameters(notifications:) */ }
+public enum OpenSubscriptionStream: Method { /* Parameters(notifications:), Result(meta:) */ }
+public enum SubscriptionsAcknowledgedNotification: Notification { /* Parameters(notifications:) */ }
 ```
 
 `Metadata.subscriptionID` reads and writes the `_meta` key as an `ID`. The internal
@@ -50,13 +50,13 @@ stateless-only method; a handshake request gets -32601.
 
 1. Compute the honored filter. A list kind is honored when requested and the server declares
    `listChanged` for it. `resourceSubscriptions` is honored when non-empty and the server declares
-   `resources.subscribe`. Unhonored kinds are `nil`.
+   `resources.subscribe`. Unhonored list kinds are `false`; unhonored `resourceSubscriptions` is `nil`.
 2. Create an `AsyncStream<SubscriptionEvent>` with `bufferingNewest(256)` and store it in
    `listeners` under a new token.
 3. Send the acknowledgement with `relatedRequestID` set to the listen request.
 4. Forward each event as a notification with `subscriptionId` set to the request id.
 5. When the event stream finishes, call `Task.checkCancellation()`, then return
-   `SubscriptionsListen.Result` with `subscriptionId` in `_meta`.
+   `OpenSubscriptionStream.Result` with `subscriptionId` in `_meta`.
 6. `defer` removes the listener.
 
 Registration happens before the acknowledgement, so an event published in between is buffered.
@@ -68,7 +68,7 @@ stream.
 - Maps the notification to a `SubscriptionEvent` by method; only `resources/updated` reads its
   parameters. Other notifications are sent as before.
 - Yields the event to every listener whose filter matches (`resourceUpdated` matches by URI).
-  `notify(_:to:)` yields it only to listeners whose `HandlerContext` the closure accepts.
+  `notify(_:where:)` yields it only to listeners whose `HandlerContext` the closure accepts.
 - Sends it on the connection only when the server has completed `initialize`. Without a
   handshake there is no connection-level stream to send it on.
 
@@ -76,7 +76,7 @@ Stream end:
 
 | Trigger | Path | Client sees |
 |---|---|---|
-| `server.closeSubscriptions()` | event streams finish; handler returns; `handleRequest` sends the result, then `notifications/cancelled` for the listen id except on `StatelessHTTPServerTransport` | the result, then (stdio and other message streams) the cancellation; `Subscription.finished()` returns |
+| `server.closeSubscriptions()` | event streams finish; handler returns; `handleRequest` sends the result, then `notifications/cancelled` for the listen id except on `StatelessHTTPServerTransport` | the result, then (stdio and other message streams) the cancellation; `Subscription.waitUntilFinished()` returns |
 | `server.stop()` | as for `closeSubscriptions()`; `stop()` waits for those listen handlers before it cancels the other handlers and disconnects the transport | as for `closeSubscriptions()`, before the connection closes |
 | `notifications/cancelled` for the listen id | handler task cancelled; `for await` ends; `checkCancellation` throws | no result |
 | HTTP client closes the response | `StatelessHTTPServerTransport` SSE `onTermination(.cancelled)` → `abandon` yields `notifications/cancelled` for the internal id | stream closed by the client itself |
@@ -98,29 +98,29 @@ does it in `channelInactive`. The transport refuses a listen POST without `text/
 by default) and proxy timeouts. `HTTPClientTransport` also gives listen POSTs an idle timeout of
 one hour.
 
-### Client: `listen(_:)` and `Subscription`
+### Client: `listen(for:)` and `Subscription`
 
 ```swift
-let subscription = try await client.listen(.init(toolsListChanged: true))
+let subscription = try await client.listen(for: .init(toolsListChanged: true))
 // subscription.notifications is the honored filter
 await subscription.cancel()
 ```
 
 - Throws -32600 on handshake connections.
-- `connect(transport:)` registers an `onNotification` handler for the acknowledgement, which
+- `connect(transport:)` registers an `addNotificationHandler(for:_:)` handler for the acknowledgement, which
   forwards it to the waiter for its `subscriptionId`.
 - `listen` sends the request with `send(_:)`, then waits for the first of two outcomes: the
   acknowledgement, or the request ending first (error or result). Both are yielded into one
   `AsyncStream<Result<SubscriptionFilter, Error>>`.
 - If the caller is cancelled while waiting, the `for await` loop ends, `listen` cancels the
   request and throws `CancellationError`.
-- Notifications on the stream go to the handlers registered with `onNotification`, like any
+- Notifications on the stream go to the handlers registered with `addNotificationHandler(for:_:)`, like any
   other notification.
 - `Subscription.cancel()` calls `Client.cancelRequest(id)`. On a stateless HTTP connection that
   aborts the POST (`Transport.abandonRequest(_:)`, which returns `true` there) and sends no
   `notifications/cancelled`.
   On other transports it sends `notifications/cancelled`.
-- `Subscription.finished()` waits for the request: it returns on a graceful end and throws on
+- `Subscription.waitUntilFinished()` waits for the request: it returns on a graceful end and throws on
   failure or cancellation.
 
 ### Pitfall: waiting with a task group
@@ -138,7 +138,7 @@ separate unstructured task that feeds it.
 One background stream carries everything the client listens for by itself: the list kinds that
 have at least one handler and that the server declares with `listChanged`, and the URIs passed to
 `subscribeToResource(uri:)`. `refreshNotificationStream()` runs after `connect`, when
-`onNotification` registers a list-changed handler, and on subscribe and unsubscribe. It does
+`addNotificationHandler(for:_:)` registers or removes a list-changed handler, and on subscribe and unsubscribe. It does
 nothing on handshake connections.
 
 - If the wanted filter equals the current one (open or opening), nothing happens. Otherwise the
@@ -194,4 +194,4 @@ transport, and again afterwards for a call made while it was closing. After `dis
 - With `bufferingNewest(256)`, a consumer that falls behind on many distinct URIs loses older
   `resources/updated` events, not only duplicates.
 - On handshake connections the SDK does not track `resources/subscribe`. The application
-  registers `ResourceSubscribe` and `ResourceUnsubscribe` handlers and decides whom to notify.
+  registers `SubscribeToResource` and `UnsubscribeFromResource` handlers and decides whom to notify.

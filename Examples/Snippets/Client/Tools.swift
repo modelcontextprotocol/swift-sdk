@@ -34,14 +34,14 @@ func callEchoTool(_ client: Client) async throws -> String {
             print("binary content: \(mimeType)")
         case .resource(let resource, _, _):
             print("embedded resource: \(resource.uri)")
-        case .resourceLink(let uri, let name, _, _, _, _):
-            print("link to \(name): \(uri)")
+        case .resourceLink(let resource):
+            print("link to \(resource.name): \(resource.uri)")
         case .unknown(let type, _):
             // A block from a later revision of the protocol.
             print("unknown content: \(type)")
         }
     }
-    if result.isError == true {
+    if result.isError {
         // The tool ran and failed; `content` describes the failure to the model.
         print("tool error: \(text)")
     }
@@ -78,7 +78,7 @@ func describeHeaderParameters(_ client: Client) async throws -> [String: [String
     let tools = try await client.listTools().tools
     for tool in tools {
         let parameters = try tool.headerParameters()
-        mirrored[tool.name] = parameters.map { "\($0.fieldName) <- \($0.path.joined(separator: "."))" }
+        mirrored[tool.name] = parameters.map { "\($0.headerName) <- \($0.path.joined(separator: "."))" }
     }
     // mirrored["search"] == ["Mcp-Param-Region <- region"]
     // endsnippet
@@ -92,7 +92,7 @@ func renderGreeting(_ client: Client) async throws -> [String] {
     // snippet: prompts
     let prompts = try await client.listPrompts().prompts
     for prompt in prompts {
-        let required = prompt.arguments?.filter { $0.required == true }.map(\.name) ?? []
+        let required = prompt.arguments?.filter(\.isRequired).map(\.name) ?? []
         print("\(prompt.name), required arguments: \(required)")
     }
 
@@ -101,7 +101,7 @@ func renderGreeting(_ client: Client) async throws -> [String] {
     print(prompt.description ?? "")
     var lines: [String] = []
     for message in prompt.messages {
-        if case .text(let text) = message.content {
+        if case .text(let text, _, _) = message.content {
             lines.append("\(message.role.rawValue): \(text)")
         }
     }
@@ -134,8 +134,9 @@ func readNotes(_ client: Client) async throws -> String? {
 func completeLanguage(_ client: Client) async throws -> [String] {
     // snippet: completions
     let completion = try await client.complete(
-        promptName: "review", argumentName: "language", argumentValue: "sw")
-    print(completion.values, completion.hasMore ?? false)
+        promptName: "review", argumentName: "language", argumentValue: "sw"
+    ).completion
+    print(completion.values, completion.hasMore)
     // endsnippet
     return completion.values
 }

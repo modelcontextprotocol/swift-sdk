@@ -6,7 +6,7 @@ import Foundation
 /// such as files, database schemas, or application-specific information.
 /// Each resource is uniquely identified by a URI.
 ///
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources
 public struct Resource: Hashable, Codable, Sendable {
     /// The resource name
     public var name: String
@@ -21,13 +21,31 @@ public struct Resource: Hashable, Codable, Sendable {
     /// Raw content size in bytes
     public var size: Int?
     /// Annotations for this resource
-    public var annotations: Resource.Annotations?
+    public var annotations: MCP.Annotations?
     /// Optional set of sized icons that the client can display in a user interface
     public var icons: [Icon]?
     /// Metadata fields for the resource (see spec for _meta usage)
-    public var _meta: Metadata?
+    public var meta: Metadata?
+
+    /// Renamed to ``meta``.
+    @available(*, unavailable, renamed: "meta")
+    public var _meta: Metadata? {
+        get { fatalError() }
+        set { fatalError() }
+    }
 
     /// Creates a resource.
+    ///
+    /// - Parameters:
+    ///   - name: See ``name``.
+    ///   - uri: See ``uri``.
+    ///   - title: See ``title``.
+    ///   - description: See ``description``.
+    ///   - mimeType: See ``mimeType``.
+    ///   - size: See ``size``.
+    ///   - annotations: See ``annotations``.
+    ///   - icons: See ``icons``.
+    ///   - meta: See ``meta``.
     public init(
         name: String,
         uri: String,
@@ -35,9 +53,9 @@ public struct Resource: Hashable, Codable, Sendable {
         description: String? = nil,
         mimeType: String? = nil,
         size: Int? = nil,
-        annotations: Resource.Annotations? = nil,
+        annotations: MCP.Annotations? = nil,
         icons: [Icon]? = nil,
-        _meta: Metadata? = nil
+        meta: Metadata? = nil
     ) {
         self.name = name
         self.title = title
@@ -47,7 +65,7 @@ public struct Resource: Hashable, Codable, Sendable {
         self.size = size
         self.annotations = annotations
         self.icons = icons
-        self._meta = _meta
+        self.meta = meta
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -59,7 +77,7 @@ public struct Resource: Hashable, Codable, Sendable {
         case size
         case annotations
         case icons
-        case _meta
+        case meta = "_meta"
     }
 
     public init(from decoder: Decoder) throws {
@@ -70,9 +88,9 @@ public struct Resource: Hashable, Codable, Sendable {
         description = try container.decodeIfPresent(String.self, forKey: .description)
         mimeType = try container.decodeIfPresent(String.self, forKey: .mimeType)
         size = try container.decodeIfPresent(Int.self, forKey: .size)
-        annotations = try container.decodeIfPresent(Resource.Annotations.self, forKey: .annotations)
+        annotations = try container.decodeIfPresent(MCP.Annotations.self, forKey: .annotations)
         icons = try container.decodeIfPresent([Icon].self, forKey: .icons)
-        _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+        meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -85,7 +103,7 @@ public struct Resource: Hashable, Codable, Sendable {
         try container.encodeIfPresent(size, forKey: .size)
         try container.encodeIfPresent(annotations, forKey: .annotations)
         try container.encodeIfPresent(icons, forKey: .icons)
-        try container.encodeIfPresent(_meta, forKey: ._meta)
+        try container.encodeIfPresent(meta, forKey: .meta)
     }
 
     /// The contents of a resource: its text or its bytes, with the URI it was read from.
@@ -98,16 +116,23 @@ public struct Resource: Hashable, Codable, Sendable {
     /// An embedded resource in a tool result, a prompt message, or a sampling tool result
     /// decodes the same way, so a malformed item fails decoding of the containing result.
     ///
-    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#resource-contents
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources#resource-contents
     public struct Content: Hashable, Codable, Sendable {
         /// The URI of the resource.
-        public let uri: String
+        public var uri: String
         /// The MIME type of the resource, if known.
-        public let mimeType: String?
+        public var mimeType: String?
         /// The text or the bytes of the resource.
-        public let body: Body
+        public var body: Body
         /// Metadata (`_meta`).
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
 
         /// Replaced by ``body`` (``Body/text(_:)``).
         @available(*, unavailable, message: "Switch on body (.text(String) or .blob(Data)) instead")
@@ -129,31 +154,51 @@ public struct Resource: Hashable, Codable, Sendable {
         }
 
         /// Creates the contents of the resource at `uri`.
-        public init(uri: String, mimeType: String? = nil, body: Body, _meta: Metadata? = nil) {
+        ///
+        /// - Parameters:
+        ///   - uri: See ``uri``.
+        ///   - body: See ``body``.
+        ///   - mimeType: See ``mimeType``.
+        ///   - meta: See ``meta``.
+        public init(uri: String, body: Body, mimeType: String? = nil, meta: Metadata? = nil) {
             self.uri = uri
-            self.mimeType = mimeType
             self.body = body
-            self._meta = _meta
+            self.mimeType = mimeType
+            self.meta = meta
         }
 
         /// Creates the text contents of the resource at `uri`.
+        ///
+        /// - Parameters:
+        ///   - content: The UTF-8 text content of the resource.
+        ///   - uri: See ``uri``.
+        ///   - mimeType: See ``mimeType``.
+        ///   - meta: See ``meta``.
+        /// - Returns: A resource content item with a ``Body/text(_:)`` body.
         public static func text(
             _ content: String,
             uri: String,
             mimeType: String? = nil,
-            _meta: Metadata? = nil
+            meta: Metadata? = nil
         ) -> Self {
-            .init(uri: uri, mimeType: mimeType, body: .text(content), _meta: _meta)
+            .init(uri: uri, body: .text(content), mimeType: mimeType, meta: meta)
         }
 
         /// Creates the binary contents of the resource at `uri`, sent base64-encoded in `blob`.
+        ///
+        /// - Parameters:
+        ///   - data: The raw binary bytes of the resource.
+        ///   - uri: See ``uri``.
+        ///   - mimeType: See ``mimeType``.
+        ///   - meta: See ``meta``.
+        /// - Returns: A resource content item with a ``Body/blob(_:)`` body.
         public static func binary(
             _ data: Data,
             uri: String,
             mimeType: String? = nil,
-            _meta: Metadata? = nil
+            meta: Metadata? = nil
         ) -> Self {
-            .init(uri: uri, mimeType: mimeType, body: .blob(data), _meta: _meta)
+            .init(uri: uri, body: .blob(data), mimeType: mimeType, meta: meta)
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -161,14 +206,14 @@ public struct Resource: Hashable, Codable, Sendable {
             case mimeType
             case text
             case blob
-            case _meta
+            case meta = "_meta"
         }
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             uri = try container.decode(String.self, forKey: .uri)
             mimeType = try container.decodeIfPresent(String.self, forKey: .mimeType)
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             let text = try container.decodeIfPresent(String.self, forKey: .text)
             let blob = try container.decodeBase64IfPresent(forKey: .blob)
             switch (text, blob) {
@@ -197,7 +242,7 @@ public struct Resource: Hashable, Codable, Sendable {
             case .blob(let data):
                 try container.encodeBase64(data, forKey: .blob)
             }
-            try container.encodeIfPresent(_meta, forKey: ._meta)
+            try container.encodeIfPresent(meta, forKey: .meta)
         }
     }
 
@@ -214,22 +259,39 @@ public struct Resource: Hashable, Codable, Sendable {
         /// The resource MIME type
         public var mimeType: String?
         /// Annotations for this template
-        public var annotations: Resource.Annotations?
+        public var annotations: MCP.Annotations?
         /// Optional set of sized icons that the client can display in a user interface
         public var icons: [Icon]?
         /// Metadata fields for the template (see spec for _meta usage)
-        public var _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
 
         /// Creates a resource template.
+        ///
+        /// - Parameters:
+        ///   - uriTemplate: See ``uriTemplate``.
+        ///   - name: See ``name``.
+        ///   - title: See ``title``.
+        ///   - description: See ``description``.
+        ///   - mimeType: See ``mimeType``.
+        ///   - annotations: See ``annotations``.
+        ///   - icons: See ``icons``.
+        ///   - meta: See ``meta``.
         public init(
             uriTemplate: String,
             name: String,
             title: String? = nil,
             description: String? = nil,
             mimeType: String? = nil,
-            annotations: Resource.Annotations? = nil,
+            annotations: MCP.Annotations? = nil,
             icons: [Icon]? = nil,
-            _meta: Metadata? = nil
+            meta: Metadata? = nil
         ) {
             self.uriTemplate = uriTemplate
             self.name = name
@@ -238,54 +300,37 @@ public struct Resource: Hashable, Codable, Sendable {
             self.mimeType = mimeType
             self.annotations = annotations
             self.icons = icons
-            self._meta = _meta
+            self.meta = meta
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case uriTemplate
+            case name
+            case title
+            case description
+            case mimeType
+            case annotations
+            case icons
+            case meta = "_meta"
         }
     }
 
-    // A resource annotation.
-    /// Hints about the audience, importance and age of a resource.
-    public struct Annotations: Hashable, Codable, Sendable {
-        /// The intended audience for this resource.
-        ///
-        /// Frozen: no case is added in 1.x (every revision has `user` and `assistant` only).
-        public enum Audience: String, Hashable, Codable, Sendable {
-            /// Content intended for end users.
-            case user = "user"
-            /// Content intended for AI assistants.
-            case assistant = "assistant"
-        }
-
-        /// An array indicating the intended audience(s) for this resource. For example, `[.user, .assistant]` indicates content useful for both.
-        public let audience: [Audience]?
-        /// A number from 0.0 to 1.0 indicating the importance of this resource. A value of 1 means "most important" (effectively required), while 0 means "least important".
-        public let priority: Double?
-        /// An ISO 8601 formatted timestamp indicating when the resource was last modified (e.g., "2025-01-12T15:00:58Z").
-        public let lastModified: String?
-
-        /// Creates resource annotations.
-        public init(
-            audience: [Audience]? = nil,
-            priority: Double? = nil,
-            lastModified: String? = nil
-        ) {
-            self.audience = audience
-            self.priority = priority
-            self.lastModified = lastModified
-        }
-    }
+    /// Renamed to ``MCP/Annotations``.
+    @available(*, unavailable, renamed: "MCP.Annotations")
+    public typealias Annotations = MCP.Annotations
 }
 
 // MARK: -
 
 /// To discover available resources, clients send a `resources/list` request.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#listing-resources
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources#listing-resources
 public enum ListResources: Method {
     public static let name: String = "resources/list"
 
     /// The parameters of `resources/list`.
     public struct Parameters: NotRequired, Hashable, Codable, Sendable {
         /// The cursor from the `nextCursor` of a previous result, or `nil` for the first page.
-        public let cursor: String?
+        public var cursor: String?
 
         /// Creates the parameters of a request for the first page.
         public init() {
@@ -293,6 +338,8 @@ public enum ListResources: Method {
         }
 
         /// Creates the parameters of a request for the page at `cursor`.
+        ///
+        /// - Parameter cursor: See ``cursor``.
         public init(cursor: String) {
             self.cursor = cursor
         }
@@ -301,41 +348,59 @@ public enum ListResources: Method {
     /// The result of `resources/list`.
     public struct Result: Hashable, Codable, Sendable, CacheableResult {
         /// The resources on this page.
-        public let resources: [Resource]
+        public var resources: [Resource]
         /// The cursor of the next page, or `nil` on the last page.
-        public let nextCursor: String?
+        public var nextCursor: String?
         /// Optional metadata about this result
-        public var _meta: Metadata?
-        /// How long the result may be reused, in milliseconds (SEP-2549).
-        public var ttlMs: Int?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
+
+        /// How long the result may be reused (SEP-2549).
+        public var timeToLive: Duration?
         /// Who may reuse the result (SEP-2549).
         public var cacheScope: CacheScope?
 
         /// Creates the result of a `resources/list` request.
+        ///
+        /// - Parameters:
+        ///   - resources: See ``resources``.
+        ///   - nextCursor: See ``nextCursor``.
+        ///   - meta: See ``meta``.
+        ///   - timeToLive: See ``timeToLive``.
+        ///   - cacheScope: See ``cacheScope``.
         public init(
             resources: [Resource],
             nextCursor: String? = nil,
-            _meta: Metadata? = nil,
-            ttlMs: Int? = nil,
+            meta: Metadata? = nil,
+            timeToLive: Duration? = nil,
             cacheScope: CacheScope? = nil
         ) {
             self.resources = resources
             self.nextCursor = nextCursor
-            self._meta = _meta
-            self.ttlMs = ttlMs
+            self.meta = meta
+            self.timeToLive = timeToLive
             self.cacheScope = cacheScope
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
-            case resources, nextCursor, _meta, ttlMs, cacheScope
+            case resources, nextCursor
+            case meta = "_meta"
+            case timeToLive = "ttlMs"
+            case cacheScope
         }
 
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(resources, forKey: .resources)
             try container.encodeIfPresent(nextCursor, forKey: .nextCursor)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
-            try container.encodeIfPresent(ttlMs, forKey: .ttlMs)
+            try container.encodeIfPresent(meta, forKey: .meta)
+            try container.encodeMilliseconds(timeToLive, forKey: .timeToLive)
             try container.encodeIfPresent(cacheScope, forKey: .cacheScope)
         }
 
@@ -343,22 +408,22 @@ public enum ListResources: Method {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             resources = try container.decode([Resource].self, forKey: .resources)
             nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor)
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-            ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
+            timeToLive = container.decodeDuration(forKey: .timeToLive)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
     }
 }
 
 /// To retrieve resource contents, clients send a `resources/read` request:
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#reading-resources
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources#reading-resources
 public enum ReadResource: Method {
     public static let name: String = "resources/read"
 
     /// The parameters of `resources/read`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The URI of the resource to read.
-        public let uri: String
+        public var uri: String
 
         /// The client's responses to the server's input requests, keyed as
         /// the requests were (2026-07-28, SEP-2322).
@@ -368,6 +433,11 @@ public enum ReadResource: Method {
         public var requestState: String?
 
         /// Creates the parameters of a `resources/read` request.
+        ///
+        /// - Parameters:
+        ///   - uri: See ``uri``.
+        ///   - inputResponses: See ``inputResponses``.
+        ///   - requestState: See ``requestState``.
         public init(
             uri: String,
             inputResponses: [String: InputResponse]? = nil,
@@ -398,53 +468,65 @@ public enum ReadResource: Method {
     }
 
     /// The resource contents, or, at 2026-07-28, a request for more input
-    /// (see `inputRequired(_:requestState:_meta:)`).
+    /// (see ``inputRequired(_:meta:)``).
     public struct Result: Hashable, Codable, Sendable, CacheableResult {
         /// The contents of the resource, empty when the result asks for input.
-        public let contents: [Resource.Content]
+        public var contents: [Resource.Content]
         /// Optional metadata about this result
-        public var _meta: Metadata?
-        /// How long the result may be reused, in milliseconds (SEP-2549).
-        public var ttlMs: Int?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
+
+        /// How long the result may be reused (SEP-2549).
+        public var timeToLive: Duration?
         /// Who may reuse the result (SEP-2549).
         public var cacheScope: CacheScope?
 
-        /// Requests the client must fulfill before the resource can be
-        /// read, keyed by names the server chooses (SEP-2322).
-        public var inputRequests: [String: InputRequest]?
-
-        /// Opaque state the client echoes on the next round. The server
-        /// SDK seals it before it leaves the server.
-        public var requestState: String?
+        /// What the server asks the client for before the resource can be read (SEP-2322).
+        public var inputRequirement: InputRequirement?
 
         private var declaredResultType: ResultType?
 
         /// Creates a result with the resource contents.
+        ///
+        /// - Parameters:
+        ///   - contents: See ``contents``.
+        ///   - meta: See ``meta``.
+        ///   - timeToLive: See ``timeToLive``.
+        ///   - cacheScope: See ``cacheScope``.
         public init(
             contents: [Resource.Content],
-            _meta: Metadata? = nil,
-            ttlMs: Int? = nil,
+            meta: Metadata? = nil,
+            timeToLive: Duration? = nil,
             cacheScope: CacheScope? = nil
         ) {
             self.contents = contents
-            self._meta = _meta
-            self.ttlMs = ttlMs
+            self.meta = meta
+            self.timeToLive = timeToLive
             self.cacheScope = cacheScope
         }
 
-        /// A result that asks the client for input and a retry (SEP-2322).
+        /// Creates a result that asks the client for input and a retry (SEP-2322).
         ///
-        /// Give at least one of `requests` and `requestState`. For clients
-        /// before 2026-07-28 the server sends the requests itself and calls
-        /// the handler again with the responses.
+        /// For clients before 2026-07-28 the server sends the requests itself
+        /// and calls the handler again with the responses.
+        ///
+        /// - Parameters:
+        ///   - requirement: The input requests and optional state for the next round.
+        ///   - meta: See ``meta``.
+        /// - Returns: A `resources/read` result whose ``resultType`` is
+        ///   ``ResultType/inputRequired``.
         public static func inputRequired(
-            _ requests: [String: InputRequest]? = nil,
-            requestState: String? = nil,
-            _meta: Metadata? = nil
+            _ requirement: InputRequirement,
+            meta: Metadata? = nil
         ) -> Result {
-            var result = Result(contents: [], _meta: _meta)
-            result.inputRequests = requests
-            result.requestState = requestState
+            var result = Result(contents: [], meta: meta)
+            result.inputRequirement = requirement
             result.declaredResultType = .inputRequired
             return result
         }
@@ -452,11 +534,14 @@ public enum ReadResource: Method {
         /// ``ResultType/inputRequired`` when the server asks for input.
         public var resultType: ResultType {
             MRTR.resultType(
-                declared: declaredResultType, inputRequests: inputRequests, requestState: requestState)
+                declared: declaredResultType, inputRequirement: inputRequirement)
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
-            case contents, _meta, ttlMs, cacheScope
+            case contents
+            case meta = "_meta"
+            case timeToLive = "ttlMs"
+            case cacheScope
             case resultType, inputRequests, requestState
         }
 
@@ -464,14 +549,14 @@ public enum ReadResource: Method {
             var container = encoder.container(keyedBy: CodingKeys.self)
             if resultType == .inputRequired {
                 try container.encode(resultType, forKey: .resultType)
-                try container.encodeIfPresent(inputRequests, forKey: .inputRequests)
-                try container.encodeIfPresent(requestState, forKey: .requestState)
-                try container.encodeIfPresent(_meta, forKey: ._meta)
+                try container.encodeIfPresent(inputRequirement?.inputRequests, forKey: .inputRequests)
+                try container.encodeIfPresent(inputRequirement?.requestState, forKey: .requestState)
+                try container.encodeIfPresent(meta, forKey: .meta)
                 return
             }
             try container.encode(contents, forKey: .contents)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
-            try container.encodeIfPresent(ttlMs, forKey: .ttlMs)
+            try container.encodeIfPresent(meta, forKey: .meta)
+            try container.encodeMilliseconds(timeToLive, forKey: .timeToLive)
             try container.encodeIfPresent(cacheScope, forKey: .cacheScope)
         }
 
@@ -479,16 +564,18 @@ public enum ReadResource: Method {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             declaredResultType = MRTR.declared(
                 try container.decodeIfPresent(ResultType.self, forKey: .resultType))
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             if declaredResultType == .inputRequired {
-                inputRequests = try container.decodeIfPresent(
-                    [String: InputRequest].self, forKey: .inputRequests)
-                requestState = try container.decodeIfPresent(String.self, forKey: .requestState)
+                inputRequirement = try MRTR.decodeInputRequirement(
+                    from: container,
+                    requestsKey: .inputRequests,
+                    stateKey: .requestState,
+                    resultTypeKey: .resultType)
                 contents = []
                 return
             }
             contents = try container.decode([Resource.Content].self, forKey: .contents)
-            ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
+            timeToLive = container.decodeDuration(forKey: .timeToLive)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
     }
@@ -506,18 +593,18 @@ extension ReadResource.Parameters: InputRespondingParameters {
 }
 
 extension ReadResource.Result: InputRequiringResult {
-    var hasContent: Bool { !contents.isEmpty || ttlMs != nil || cacheScope != nil }
+    var hasContent: Bool { !contents.isEmpty || timeToLive != nil || cacheScope != nil }
 }
 
 /// To discover available resource templates, clients send a `resources/templates/list` request.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#resource-templates
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources#resource-templates
 public enum ListResourceTemplates: Method {
     public static let name: String = "resources/templates/list"
 
     /// The parameters of `resources/templates/list`.
     public struct Parameters: NotRequired, Hashable, Codable, Sendable {
         /// The cursor from the `nextCursor` of a previous result, or `nil` for the first page.
-        public let cursor: String?
+        public var cursor: String?
 
         /// Creates the parameters of a request for the first page.
         public init() {
@@ -525,6 +612,8 @@ public enum ListResourceTemplates: Method {
         }
 
         /// Creates the parameters of a request for the page at `cursor`.
+        ///
+        /// - Parameter cursor: See ``cursor``.
         public init(cursor: String) {
             self.cursor = cursor
         }
@@ -535,43 +624,60 @@ public enum ListResourceTemplates: Method {
         /// The resource templates on this page.
         ///
         /// On the wire this is `resourceTemplates`.
-        public let templates: [Resource.Template]
+        public var templates: [Resource.Template]
         /// The cursor of the next page, or `nil` on the last page.
-        public let nextCursor: String?
+        public var nextCursor: String?
         /// Optional metadata about this result
-        public var _meta: Metadata?
-        /// How long the result may be reused, in milliseconds (SEP-2549).
-        public var ttlMs: Int?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
+
+        /// How long the result may be reused (SEP-2549).
+        public var timeToLive: Duration?
         /// Who may reuse the result (SEP-2549).
         public var cacheScope: CacheScope?
 
         /// Creates the result of a `resources/templates/list` request.
+        ///
+        /// - Parameters:
+        ///   - templates: See ``templates``.
+        ///   - nextCursor: See ``nextCursor``.
+        ///   - meta: See ``meta``.
+        ///   - timeToLive: See ``timeToLive``.
+        ///   - cacheScope: See ``cacheScope``.
         public init(
             templates: [Resource.Template],
             nextCursor: String? = nil,
-            _meta: Metadata? = nil,
-            ttlMs: Int? = nil,
+            meta: Metadata? = nil,
+            timeToLive: Duration? = nil,
             cacheScope: CacheScope? = nil
         ) {
             self.templates = templates
             self.nextCursor = nextCursor
-            self._meta = _meta
-            self.ttlMs = ttlMs
+            self.meta = meta
+            self.timeToLive = timeToLive
             self.cacheScope = cacheScope
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
             case templates = "resourceTemplates"
             case nextCursor
-            case _meta, ttlMs, cacheScope
+            case meta = "_meta"
+            case timeToLive = "ttlMs"
+            case cacheScope
         }
 
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(templates, forKey: .templates)
             try container.encodeIfPresent(nextCursor, forKey: .nextCursor)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
-            try container.encodeIfPresent(ttlMs, forKey: .ttlMs)
+            try container.encodeIfPresent(meta, forKey: .meta)
+            try container.encodeMilliseconds(timeToLive, forKey: .timeToLive)
             try container.encodeIfPresent(cacheScope, forKey: .cacheScope)
         }
 
@@ -579,72 +685,164 @@ public enum ListResourceTemplates: Method {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             templates = try container.decode([Resource.Template].self, forKey: .templates)
             nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor)
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-            ttlMs = container.decodeMilliseconds(forKey: .ttlMs)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
+            timeToLive = container.decodeDuration(forKey: .timeToLive)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
     }
 }
 
 /// When the list of available resources changes, servers that declared the listChanged capability SHOULD send a notification.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#list-changed-notification
-public struct ResourceListChangedNotification: Notification {
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources#list-changed-notification
+public enum ResourceListChangedNotification: Notification {
     public static let name: String = "notifications/resources/list_changed"
 
     public typealias Parameters = Empty
 }
 
 /// Clients can subscribe to specific resources and receive notifications when they change.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#subscriptions
-public enum ResourceSubscribe: Method {
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources#subscriptions
+public enum SubscribeToResource: Method {
     public static let name: String = "resources/subscribe"
 
     /// The parameters of `resources/subscribe`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The URI of the resource to subscribe to.
-        public let uri: String
+        public var uri: String
+        /// Optional request metadata.
+        public var meta: Metadata?
 
         /// Creates the parameters for the resource at `uri`.
-        public init(uri: String) {
+        ///
+        /// - Parameters:
+        ///   - uri: See ``uri``.
+        ///   - meta: See ``meta``.
+        public init(uri: String, meta: Metadata? = nil) {
             self.uri = uri
+            self.meta = meta
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case uri
+            case meta = "_meta"
         }
     }
 
     public typealias Result = Empty
 }
 
+/// Renamed to ``SubscribeToResource``.
+@available(*, unavailable, renamed: "SubscribeToResource")
+public typealias ResourceSubscribe = SubscribeToResource
+
 /// Sent from the client to request cancellation of resources/updated notifications from the server. This should follow a previous resources/subscribe request.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#subscriptions
-public enum ResourceUnsubscribe: Method {
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources#subscriptions
+public enum UnsubscribeFromResource: Method {
     public static let name: String = "resources/unsubscribe"
 
     /// The parameters of `resources/unsubscribe`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The URI of the resource to unsubscribe from.
-        public let uri: String
+        public var uri: String
+        /// Optional request metadata.
+        public var meta: Metadata?
 
         /// Creates the parameters for the resource at `uri`.
-        public init(uri: String) {
+        ///
+        /// - Parameters:
+        ///   - uri: See ``uri``.
+        ///   - meta: See ``meta``.
+        public init(uri: String, meta: Metadata? = nil) {
             self.uri = uri
+            self.meta = meta
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case uri
+            case meta = "_meta"
         }
     }
 
     public typealias Result = Empty
 }
 
+/// Renamed to ``UnsubscribeFromResource``.
+@available(*, unavailable, renamed: "UnsubscribeFromResource")
+public typealias ResourceUnsubscribe = UnsubscribeFromResource
+
 /// When a resource changes, servers that declared the updated capability SHOULD send a notification to subscribed clients.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources/#subscriptions
-public struct ResourceUpdatedNotification: Notification {
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/resources#subscriptions
+public enum ResourceUpdatedNotification: Notification {
     public static let name: String = "notifications/resources/updated"
 
     /// The parameters of `notifications/resources/updated`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The URI of the resource that changed.
-        public let uri: String
+        public var uri: String
 
         /// Creates the parameters for the resource at `uri`.
+        ///
+        /// - Parameter uri: See ``uri``.
         public init(uri: String) {
             self.uri = uri
         }
+    }
+
+    /// Creates a `notifications/resources/updated` notification message for `uri`.
+    ///
+    /// - Parameter uri: The URI of the resource that changed.
+    /// - Returns: A notification message ready to pass to ``Server/notify(_:)``.
+    public static func message(uri: String) -> Message<ResourceUpdatedNotification> {
+        message(Parameters(uri: uri))
+    }
+}
+
+// MARK: - Presets
+
+extension ListResources.Result: ExpressibleByArrayLiteral {
+    /// Creates a `resources/list` result with the given resources.
+    ///
+    /// - Parameter resources: The resources on this page.
+    public init(_ resources: [Resource]) {
+        self.init(resources: resources)
+    }
+
+    /// Creates a `resources/list` result from an array literal of resources.
+    ///
+    /// - Parameter elements: The resources on this page.
+    public init(arrayLiteral elements: Resource...) {
+        self.init(resources: elements)
+    }
+}
+
+extension ListResourceTemplates.Result: ExpressibleByArrayLiteral {
+    /// Creates a `resources/templates/list` result with the given templates.
+    ///
+    /// - Parameter templates: The resource templates on this page.
+    public init(_ templates: [Resource.Template]) {
+        self.init(templates: templates)
+    }
+
+    /// Creates a `resources/templates/list` result from an array literal of templates.
+    ///
+    /// - Parameter elements: The resource templates on this page.
+    public init(arrayLiteral elements: Resource.Template...) {
+        self.init(templates: elements)
+    }
+}
+
+extension ReadResource.Result: ExpressibleByArrayLiteral {
+    /// Creates a `resources/read` result with the given resource contents.
+    ///
+    /// - Parameter contents: The contents of the resource.
+    public init(_ contents: [Resource.Content]) {
+        self.init(contents: contents)
+    }
+
+    /// Creates a `resources/read` result from an array literal of resource contents.
+    ///
+    /// - Parameter elements: The contents of the resource.
+    public init(arrayLiteral elements: Resource.Content...) {
+        self.init(contents: elements)
     }
 }

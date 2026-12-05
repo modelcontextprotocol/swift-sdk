@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Overview
 
 This is the official [Swift SDK](https://github.com/modelcontextprotocol/swift-sdk)
-for the [Model Context Protocol](https://modelcontextprotocol.io) (MCP). The package (`mcp-swift-sdk`)
+for the [Model Context Protocol](https://modelcontextprotocol.io/docs/2026-07-28/getting-started/intro) (MCP). The package (`mcp-swift-sdk`)
 exposes a single library product, `MCP`, implementing both client and server sides of the protocol
 against the [2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25) and 2026-07-28 MCP
 specifications. See `README.md`
@@ -40,7 +40,7 @@ scripts/ci-linux.sh fuzz
 
 **`Sources/MCP/Base/`** — protocol-level building blocks, transport-agnostic:
 - `Messages.swift` defines the generic JSON-RPC envelope (`Request<M>`, `Response<M>`,
-  `Notification<M>`) keyed by a `Method` protocol with associated `Parameters`/`Result` types.
+  `Message<N>`) keyed by a `Method` protocol with associated `Parameters`/`Result` types.
   New MCP methods are added by defining a type conforming to `Method`, not by extending the
   envelope types.
 - `Value.swift` is the dynamic JSON value type used wherever the spec allows arbitrary JSON
@@ -56,7 +56,7 @@ scripts/ci-linux.sh fuzz
   client registration (RFC 7591), PKCE, token endpoint calls, `private_key_jwt` assertions, the
   RFC 7523 jwt-bearer grant (`assertionProvider`, no DCR, no retry), RFC 8693 token exchange
   (`OAuthTokenExchange`), `OAuthConfiguration.enterpriseManaged(...)` (SEP-990) and DPoP
-  (`OAuthConfiguration.dpop`, `OAuthDPoP.swift`, any `DPoPSigningKey`). For each POST and GET the
+  (`OAuthConfiguration.dpop`, `OAuthDPoP.swift`, any `OAuthSigningKey`). For each POST and GET the
   transport checks the endpoint itself (`https` or loopback `http`), awaits
   `prepare(for:session:)` (proactive renewal; an error fails the request), runs the async
   `requestModifier`, checks the final URL the same way, awaits
@@ -77,8 +77,9 @@ scripts/ci-linux.sh fuzz
   traps on a late delegate answer.
   This is opt-in — wired in via an `OAuthAuthorizer` passed to `HTTPClientTransport`.
 - `Utilities/` holds cross-cutting concerns used by both Client and Server: `Cancellation`,
-  `Progress`, `Ping`, and `RequestContext` (the client's handle on a pending request: id and
-  task). Handler context is `Server.currentHandlerContext` (task-local).
+  `Progress`, `Ping`, and `RequestHandle` (the client's handle on a pending request: id, progress,
+  cancellation, and value). Handler contexts are passed explicitly to handlers as
+  `Server.HandlerContext` (`Server/HandlerContext.swift`) and `Client.HandlerContext`.
 
 **`Sources/MCP/Client/Client.swift`** — `Client` is an `actor`. Owns the transport, drives
 `initialize`/capability negotiation, and dispatches outgoing requests/notifications. Also registers
@@ -86,9 +87,9 @@ handlers for the server-initiated request types (sampling, elicitation, roots) s
 some requests to flow server→client.
 
 **`Sources/MCP/Server/Server.swift`** — `Server` is an `actor`. Owns capability negotiation and
-handler registration (`withMethodHandler`). `Tools.swift`, `Resources.swift`, `Prompts.swift`,
+handler registration (`setHandler(for:_:)`). `Tools.swift`, `Resources.swift`, `Prompts.swift`,
 `Completion.swift` and `Logging.swift` define the `Method` types and their wire models.
-`Configuration.strict` controls whether the server rejects requests from a client that hasn't sent
+`Configuration.isStrict` controls whether the server rejects requests from a client that hasn't sent
 `initialize` yet.
 
 **`conformance/everything-{client,server}`** — two executables (`MCPConformanceClient`, `MCPConformanceServer`)
@@ -110,7 +111,7 @@ against `InMemoryTransport` or `Helpers/MockTransport.swift` rather than real so
 - `Version.handshake` (newest first) are the revisions served through `initialize`;
   `Version.stateless` (`2026-07-28`) are served per request with `_meta`.
 - `Version.supported` (both lists) and `Version.latestHandshake` (2025-11-25, what `initialize`
-  requests) are explicit. `latest` is not `max()`. `Version.negotiate` only ever returns a
+  requests) are explicit. `latestHandshake` is not `max()`. `Version.negotiate` only ever returns a
   handshake revision. `StatefulHTTPServerTransport` validates against `Version.handshake`.
 - `Version.profile(for:)` returns a `ProtocolProfile` (`usesInitializeHandshake`,
   `usesRequestMeta`, `usesResultType`, `usesSessions`, `allowsServerRequests`,
@@ -127,8 +128,8 @@ notifications as SSE. Route with `HTTPRequest.statelessProtocolVersion`; the sta
 transport answers such requests with -32022 (handshake versions only).
 
 Client: `Client.Configuration.protocolMode` (`.automatic` default, `.handshake`,
-`.stateless(v)`); `.automatic` retries once on -32022 and falls back to `initialize` on
-other MCP errors; `.stateless(v)` never retries. Tests that exercise the handshake pin
+`.stateless(version: v)`); `.automatic` retries once on -32022 and falls back to `initialize` on
+other MCP errors; `.stateless(version: v)` never retries. Tests that exercise the handshake pin
 `.handshake` (`Tests/MCPTests/Helpers/HandshakeConfiguration.swift`). `send` stamps the `_meta` envelope when
 `isStateless`. Request lifecycle: `register` puts a `ResponseSlot` in `pendingRequests` before
 `send` returns and `transmit` sends from a task (`unsentRequests`); `withBatch(isolation:body:)`
@@ -139,8 +140,8 @@ progress notifications of its own request (`progressTokens`, `parkedResponses`; 
 from a notification handler never wait, via the `isHandlingNotification` task-local). The
 client handles `notifications/cancelled` and the listen acknowledgement itself in the receive
 loop (`handleBuiltIn`). Server-to-client requests run in `incomingRequests` tasks, at most
-`maxConcurrentServerRequests` at once (64 more queued), refused at 2026-07-28 and for a
-duplicate id. Cancelling the task that awaits `RequestContext.value` cancels the request. `HTTPClientTransport` takes `MCP-Protocol-Version` from the message `_meta`,
+`maximumConcurrentServerRequests` at once (64 more queued), refused at 2026-07-28 and for a
+duplicate id. Cancelling the task that awaits `RequestHandle.value` cancels the request. `HTTPClientTransport` takes `MCP-Protocol-Version` from the message `_meta`,
 delivers JSON-RPC error bodies of non-2xx replies, and `didNegotiate(protocolVersion:)` at
 2026-07-28 drops the session and GET stream. `Client` and `Server` reach transport features only
 through `Transport` hooks (`didNegotiate`, `abandonRequest`, `authorizationEnd`, `prepare`,
@@ -150,28 +151,29 @@ with a GET carrying that stream's own `Last-Event-ID` (-32603 when it cannot be)
 connections per host: server-to-client replies need a connection while each call holds
 one. The conformance client picks the mode from `MCP_CONFORMANCE_PROTOCOL_VERSION`.
 
-Request headers (SEP-2243): `MCPRequestHeaders` (`Base/Transports/MCPRequestHeaders.swift`)
-holds the codec and `x-mcp-header` rules. `HTTPClientTransport` adds `Mcp-Method`/`Mcp-Name`
-when the version's profile `usesStandardHeaders`; `Client` mirrors `Mcp-Param-*` from
-tool schemas cached on `tools/list`. `StatelessHTTPServerTransport` checks
-`Mcp-Method`/`Mcp-Name`; `Server` checks `Mcp-Param-*` against the `tools/list` handler's
+Request headers (SEP-2243): `MCPRequestHeaders` (`Base/Transports/MCPRequestHeaders.swift`,
+internal) holds the codec and `x-mcp-header` rules; the public surface is `HTTPHeaderName` and
+`Tool.HeaderParameter`. `Client` computes `Mcp-Method`/`Mcp-Name` and `Mcp-Param-*` (from tool
+schemas cached on `tools/list`) into `TransportSendOptions.headers` when the version's profile
+`usesStandardHeaders`, and `HTTPClientTransport` forwards them. `StatelessHTTPServerTransport`
+checks `Mcp-Method`/`Mcp-Name`; `Server` checks `Mcp-Param-*` against the `tools/list` handler's
 schema and drops tools with invalid annotations at stateless. Stateless HTTP tests must
 send these headers (the `statelessRequest` test helper derives them).
 
 Listen streams (SEP-2575): `Server.serveListen` is the built-in `subscriptions/listen`
 handler (`listeners` registry; ack first; events from `notify`, which sends list-changed and
 resource-updated notifications on the connection only for initialize sessions).
-`withSubscriptionAuthorizer` narrows or refuses filters; `notify(_:to:)` targets callers;
-`maxSubscriptionStreams` / `maxResourceSubscriptions` cap streams and URIs.
+`setSubscriptionAuthorizer` narrows or refuses filters; `notify(_:where:)` targets callers;
+`maximumSubscriptionStreams` / `maximumResourceSubscriptions` cap streams and URIs.
 `StatelessHTTPServerTransport` restores the client id in `subscriptionId`, cancels a request
 whose SSE consumer goes away, refuses listen without SSE (406) and sends `: keep-alive`
-comments. `Client.listen(_:)` returns a `Subscription`; the client keeps one background
+comments. `Client.listen(for:)` returns a `Subscription`; the client keeps one background
 stream (`refreshNotificationStream`) for list-changed handlers and `subscribeToResource` URIs,
 replaced after the successor's ack and reopened with backoff when it fails.
 
 Other 2026-07-28 foundations: `MCPError` has `data` plus `resourceNotFound(uri:)`
 (-32602), `headerMismatch` (-32020), `missingRequiredClientCapabilities` (-32021),
-`unsupportedProtocolVersion` (-32022); `Request._meta` / `Message._meta` merge into
+`unsupportedProtocolVersion` (-32022); `Request.meta` / `Message.meta` merge into
 `params._meta` (`MetaKey` + typed `Metadata` accessors in `MetaKeys.swift`);
 `extensions`/`experimental` on both capability structs; `ResultType`, `CacheScope`,
 `CacheableResult` (`Results.swift`). Golden wire tests use `Tests/MCPTests/Helpers/WireExchange.swift`.
@@ -232,7 +234,7 @@ handshake, `Mcp-Session-Id`, `ping`, `logging/setLevel`,
 `resources/subscribe`/`unsubscribe`, SSE resumability (`Last-Event-ID`), the HTTP GET
 endpoint, and all server-initiated requests. It adds `server/discover`,
 `subscriptions/listen`, a required `resultType` on every result, `CacheableResult`
-(`ttlMs`/`cacheScope`), per-request `_meta` protocol version and capabilities, and
+(`timeToLive`/`cacheScope`), per-request `_meta` protocol version and capabilities, and
 renumbered error codes.
 
 The SDK stays dual-era: a request carrying `io.modelcontextprotocol/protocolVersion` in
@@ -241,7 +243,7 @@ The SDK stays dual-era: a request carrying `io.modelcontextprotocol/protocolVers
 ## Multi round-trip requests (SEP-2322)
 
 `tools/call`, `prompts/get` and `resources/read` handlers may return
-`.inputRequired(requests, requestState:)`.
+`.inputRequired(.requests(requests, requestState: ...))`.
 - Server (`serveRoundTrips` in Server.swift): seals and verifies `requestState` at stateless
   (`RequestStateBoundary`, AES-GCM, failure -32602). It rejects content + input (-32603) and
   undeclared capabilities (-32021). For handshake clients it bridges by sending the requests
@@ -255,7 +257,7 @@ One model, two wire forms (`design/tasks.md`): v1 at 2025-11-25 (`task` param, `
 `tasks/list`) and v2, the `io.modelcontextprotocol/tasks` extension at 2026-07-28 (server
 decides, outcome inlined in `tasks/get`, `tasks/update`). `Base/TaskTypes.swift` has the wire
 types; `TaskSnapshot`'s internal `generation` picks the encoding.
-- Server: `withTasks(manager)`; a `tools/call` handler returns `runAsTask { task in ... }`.
+- Server: `serveTasks(with: manager)`; a `tools/call` handler returns `context.runAsTask { task in ... }`.
   `Server/TaskManager.swift`: `TaskManager` (work, limits, principal, input exchanges, ordered
   observers) over a `TaskStore`. `Server.taskRuntime` reads `execution.taskSupport` from the
   `tools/list` handler (`ToolInfo`, one pass per call) and refuses before the handler (-32601 v1, -32021
@@ -274,8 +276,8 @@ YAML 1.2 core schema the harness's `yaml` npm package uses (`.yaml11` opt-in), o
 thread (Yams recursion), bounded (64 KiB, 10,000 nodes). `scripts/frontmatter-corpus.mjs`
 regenerates `Tests/MCPTests/Generated/FrontmatterCorpus.swift` from the harness install;
 `fuzz/FuzzFrontmatter`. `Base/SkillTypes.swift`: `Skill`, `SkillResource`, `ListSkills`,
-`GetSkill`, `ReadResourceDirectory`, `SkillsSettings`.
-- Server (`Server/Skills.swift`): `withSkills(catalog)`; `SkillCatalog` protocol;
+`GetSkill`, `ReadResourceDirectory`, `SkillsExtensionSettings`.
+- Server (`Server/Skills.swift`): `serveSkills(from: catalog)`; `SkillCatalog` protocol;
   `SkillPackage` (validated, digests); `InMemorySkillCatalog`. `Server.skillResources`
   answers `resources/read` of skill files before the app's handler and merges `resources/list`
   (first page: the app's and the catalog's; `SkillListingCursor` carries both). Gating in `StatelessRequests.isDeclared`; cache hints via
@@ -289,8 +291,8 @@ regenerates `Tests/MCPTests/Generated/FrontmatterCorpus.swift` from the harness 
 
 Outside the protocol (`design/server_cards.md`), pinned to `modelcontextprotocol/ext-server-card`
 at `526201bb`. `Base/ServerCard.swift`: `ServerCard` (the document, `validate()`, `fetch`,
-`cardURL(forEndpoint:)`, `Remote.url(resolving:)`, `mismatches(with:)`), `ServerCardError`.
-`HTTPServer/ServerCardValidator.swift` answers `<endpoint>/server-card` (ETag, 304, HEAD,
+`url(forEndpoint:)`, `Remote.url(resolving:)`, `mismatches(with:)`), `ServerCardError`.
+`HTTPServer/ServerCardResponder.swift` answers `<endpoint>/server-card` (ETag, 304, HEAD,
 CORS preflight); the stateless transport passes its 304, the stateful one runs validators for
 other methods. `scripts/server-card-examples.mjs` regenerates
 `Tests/MCPTests/Generated/ServerCardExamples.swift`. `Examples/http-server` serves a card.
@@ -299,10 +301,10 @@ other methods. `scripts/server-card-examples.mjs` regenerates
 
 `io.modelcontextprotocol/ui` (`design/apps.md`), pinned to `modelcontextprotocol/ext-apps` at
 `v2.0.4` (`7af9a75d`, draft text). `Base/AppTypes.swift`: `ExtensionID.ui`,
-`UIExtensionSettings`, `UIResourceMeta` (`CSP.policy()`, `restrictiveDefault`, `Permissions`),
-`ToolUIMeta`; accessors `Tool.ui` (reads the flat `ui/resourceUri`, never writes it),
+`UIExtensionSettings`, `UIResourceMetadata` (`CSP.contentSecurityPolicy`, `restrictiveDefault`, `Permissions`),
+`UIToolMetadata`; accessors `Tool.ui` (reads the flat `ui/resourceUri`, never writes it),
 `Resource.ui`, `Resource.Content.ui`, `Client.Capabilities.ui`. `Server/Apps.swift`:
-`UIResource`, `withAppResources`, `HandlerContext.clientUISettings`. Views and skills share
+`UIResource`, `serveAppResources`, `HandlerContext.clientUISettings`. Views and skills share
 `Server/BuiltInResources.swift` (ordered sources before the app's handler, one
 `mcp-resources:` listing cursor). `Client/ClientApps.swift`: `readAppResource(uri:listing:)`
 (content `_meta.ui` over the listing's). No View-Host bridge (ROADMAP "Planned").

@@ -70,8 +70,9 @@ link (`unsafeFlags` are refused for dependencies), so if a later toolchain links
 bridge moves to a separate `MCPFoundationModels` product instead (see
 [Alternatives considered](#alternatives-considered)).
 
-Names. `MCP.Tool` and `FoundationModels.Tool` collide in a file that imports both modules. The
-SDK qualifies both everywhere in the bridge; the guides tell users to do the same.
+Names. `MCP.Tool` and `FoundationModels.Tool` (as well as `MCP.Prompt` and
+`FoundationModels.Prompt`) collide in a file that imports both modules. The SDK qualifies both
+everywhere in the bridge; the guides tell users to do the same.
 
 ### Values: `Value` ↔ `GeneratedContent`
 
@@ -115,7 +116,7 @@ let weather = try MCP.Tool(
     description: "Forecast for a city",
     arguments: WeatherQuery.self)
 
-await server.withMethodHandler(CallTool.self) { params in
+await server.setHandler(for: CallTool.self) { params, _ in
     switch params.name {
     case weather.name:
         let query = try params.arguments(as: WeatherQuery.self)
@@ -130,11 +131,11 @@ API, all additive:
 
 | Declaration | Behavior |
 |---|---|
-| `MCP.Tool.init<Arguments: Generable>(name:title:description:arguments:annotations:icons:_meta:execution:) throws` | `inputSchema` is `Arguments.generationSchema` encoded as JSON Schema. Throws `GenerationSchema.JSONSchemaError` when the root is not `type: "object"`, which MCP requires: a `@Generable` enum or a `String` cannot be the arguments. |
+| `MCP.Tool.init<Arguments: Generable>(name:description:arguments:title:annotations:icons:meta:execution:) throws` | `inputSchema` is `Arguments.generationSchema` encoded as JSON Schema. Throws `GenerationSchema.JSONSchemaError` when the root is not `type: "object"`, which MCP requires: a `@Generable` enum or a `String` cannot be the arguments. |
 | The same with `output: Output.Type` (`Output: Generable`) | Also fills `outputSchema`, with the same rule. |
-| `MCP.Tool.init(_ tool: some FoundationModels.Tool, title:annotations:icons:_meta:execution:) throws` | `name`, `description` and `parameters` come from the tool, and `outputSchema` from `Output` when it is a `Generable` object, so one tool serves a local session and MCP. |
+| `MCP.Tool.init(_ tool: some FoundationModels.Tool, title:annotations:icons:meta:execution:) throws` | `name`, `description` and `parameters` come from the tool, and `outputSchema` from `Output` when it is a `Generable` object, so one tool serves a local session and MCP. |
 | `CallTool.Parameters.arguments<T: ConvertibleFromGeneratedContent>(as:) throws -> T` | Missing `arguments` count as `{}`. Rejects `Value.int`s outside IEEE-754 exact `Double` precision (`±2^53`, compared in `Int64`) and non-finite numbers rather than rounding. An integer literal that does not fit in `Int` (above `2^31` on 32-bit watchOS) is decoded by `Value` as a `Double`, already rounded, before the check. A conversion failure throws `MCPError.invalidParams` (-32602); any `MCPError` thrown by `T.init` passes through unchanged. |
-| `CallTool.Result.init(_ output: some ConvertibleToGeneratedContent, isError:_meta:) throws` | A structure becomes `structuredContent`, plus its JSON as one text block (encoded via `Value` and `JSONEncoder`, throwing `EncodingError` on non-finite numbers); null-valued object properties (such as `nil` optionals built with `GeneratedContent(properties:)`) are omitted so `structuredContent` conforms to the non-nullable properties of a `GenerationSchema`. A string becomes one text block and no `structuredContent`. Anything else becomes one text block with its JSON. |
+| `CallTool.Result.init(_ output: some ConvertibleToGeneratedContent, isError:meta:) throws` | A structure becomes `structuredContent`, plus its JSON as one text block (encoded via `Value` and `JSONEncoder`, throwing `EncodingError` on non-finite numbers); null-valued object properties (such as `nil` optionals built with `GeneratedContent(properties:)`) are omitted so `structuredContent` conforms to the non-nullable properties of a `GenerationSchema`. A string becomes one text block and no `structuredContent`. Anything else becomes one text block with its JSON. |
 | `FoundationModels.Tool.call(_ parameters: CallTool.Parameters) async throws -> CallTool.Result`, where `Output: ConvertibleToGeneratedContent` | Decodes the arguments, calls `call(arguments:)` and wraps the output. An error thrown by the tool becomes a result with `isError: true` and `(error as? LocalizedError)?.errorDescription ?? "The tool failed."` as text: the bridged `localizedDescription` of other errors names the module, type and case. `MCPError` and `CancellationError` (including cancelled tasks) are rethrown unchanged. |
 
 Generated schema → JSON Schema. `GenerationSchema` is `Codable`; the bridge encodes it into a
@@ -192,7 +193,7 @@ debug builds never overflow a cooperative thread stack) and `1,024` converted su
 (`maxNodes`, counting inlined expansions so DAGs cannot blow up exponentially).
 
 What cannot be safely loosened throws `GenerationSchema.JSONSchemaError`, a struct with the JSON
-pointer of the offending subschema and a readable reason, like `MCPRequestHeaders.InvalidAnnotation`:
+pointer of the offending subschema and a readable reason, like `Tool.HeaderParameter.InvalidAnnotation`:
 
 - A root, or a choice of a root `anyOf`/`oneOf` (nested choices included), that does not
   resolve to an object, is a schema-valued map, or requires `minProperties > 0` without

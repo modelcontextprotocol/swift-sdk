@@ -62,7 +62,7 @@ private let initializeResult =
 struct AutomaticConnectionFailureTests {
     private func client(timeout: Duration? = .seconds(10), mode: Client.ProtocolMode = .automatic) -> Client {
         Client(
-            name: "probe", version: "1.0",
+            info: .init(name: "probe", version: "1.0"),
             configuration: .init(protocolMode: mode, discoveryTimeout: timeout))
     }
 
@@ -116,7 +116,7 @@ struct AutomaticConnectionFailureTests {
         #expect(initialize["method"] == "initialize")
         try await transport.reply(to: initialize, initializeResult)
         #expect(try await connecting.value.serverInfo?.name == "old")
-        #expect(await !client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == false)
         await client.disconnect()
     }
 
@@ -132,7 +132,7 @@ struct AutomaticConnectionFailureTests {
             #""result":{"supportedVersions":["2026-07-28"],"capabilities":{},"resultType":"complete"}"#)
         try await transport.reply(to: initialize, initializeResult)
         #expect(try await connecting.value.protocolVersion == Version.v2025_11_25)
-        #expect(await !client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == false)
         await client.disconnect()
     }
 
@@ -193,14 +193,14 @@ struct AutomaticConnectionFailureTests {
             _ = try await connecting.value
         }
         #expect(await transport.methods == ["server/discover", "initialize"])
-        #expect(await client.negotiatedProtocolVersion == nil)
+        #expect(await client.connectionInfo == nil)
         await client.disconnect()
     }
 
     @Test("A pinned revision is not retried with another on -32022")
     func pinnedRevisionIsNotRetried() async throws {
         let transport = ScriptedTransport()
-        let client = client(mode: .stateless(Version.v2026_07_28))
+        let client = client(mode: .stateless(version: Version.v2026_07_28))
         let connecting = Task { try await client.connect(transport: transport) }
         let discover = try await transport.message(1)
         try await transport.reply(
@@ -214,7 +214,7 @@ struct AutomaticConnectionFailureTests {
     @Test("A pinned revision the server does not list is not replaced")
     func pinnedRevisionIsNotReplaced() async throws {
         let transport = ScriptedTransport()
-        let client = client(mode: .stateless("2027-01-01"))
+        let client = client(mode: .stateless(version: "2027-01-01"))
         let connecting = Task { try await client.connect(transport: transport) }
         let discover = try await transport.message(1)
         try await transport.reply(
@@ -228,7 +228,7 @@ struct AutomaticConnectionFailureTests {
             }
             return supported == ["2026-07-28"] && requested == "2027-01-01"
         }
-        #expect(await !client.isStateless)
+        #expect(await client.connectionInfo == nil)
         await client.disconnect()
     }
 }
@@ -239,7 +239,7 @@ struct ClientConfigurationCodingTests {
     func decodesOldConfiguration() throws {
         let configuration = try JSONDecoder().decode(
             Client.Configuration.self, from: Data(#"{"strict":true}"#.utf8))
-        #expect(configuration.strict)
+        #expect(configuration.isStrict)
         #expect(configuration.protocolMode == .automatic)
         #expect(configuration.logLevel == nil)
         #expect(configuration.discoveryTimeout == .seconds(10))
@@ -249,7 +249,8 @@ struct ClientConfigurationCodingTests {
     func roundTrips() throws {
         for configuration in [
             Client.Configuration(protocolMode: .automatic, logLevel: .info, discoveryTimeout: nil),
-            Client.Configuration(strict: true, protocolMode: .stateless("2026-07-28"), discoveryTimeout: .seconds(2)),
+            Client.Configuration(
+                isStrict: true, protocolMode: .stateless(version: "2026-07-28"), discoveryTimeout: .seconds(2)),
         ] {
             let data = try JSONEncoder().encode(configuration)
             #expect(try JSONDecoder().decode(Client.Configuration.self, from: data) == configuration)
@@ -348,8 +349,13 @@ struct OutgoingMessageTests {
         let read = OutgoingMessage(
             Data(#"{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"file:///a","name":"x"}}"#.utf8))
         #expect(read.nameValue == "file:///a")
+        #expect(read.operationKey == "resources/read")
         let call = OutgoingMessage(Data(#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo"}}"#.utf8))
         #expect(call.nameValue == "echo")
+        #expect(call.operationKey == "tools/call echo")
+        let blankTool = OutgoingMessage(
+            Data(#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"   "}}"#.utf8))
+        #expect(blankTool.operationKey == "tools/call")
         let batch = OutgoingMessage(Data(#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#.utf8))
         #expect(batch.requestID == nil)
     }
@@ -369,7 +375,7 @@ struct OutgoingMessageTests {
             configuration.protocolClasses = [IsolatedMockURLProtocol.self]
             configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
             await IsolatedMockURLProtocol.setHandler(key: key, handler)
-            return HTTPClientTransport(endpoint: endpoint, configuration: configuration, streaming: false)
+            return HTTPClientTransport(endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
         }
 
         func reply(_ status: Int, _ body: String, session: String? = nil) -> (HTTPURLResponse, Data) {
@@ -464,7 +470,7 @@ struct OutgoingMessageTests {
                 return reply(
                     503, #"{"jsonrpc":"2.0","id":"\#(id)","error":{"code":-32000,"message":"Connection closed"}}"#)
             }
-            let client = Client(name: "probe", version: "1.0", configuration: .init(protocolMode: .automatic))
+            let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
 
             await #expect {
                 try await client.connect(transport: transport)
@@ -472,7 +478,7 @@ struct OutgoingMessageTests {
                 guard case .transportError(let underlying) = error as? MCPError else { return false }
                 return (underlying as? HTTPStatusError)?.statusCode == 503
             }
-            #expect(await methods.sent == [ServerDiscover.name])
+            #expect(await methods.sent == [DiscoverServer.name])
             await client.disconnect()
         }
 
@@ -544,7 +550,7 @@ struct OutgoingMessageTests {
         override func startLoading() {
             let message = (try? JSONSerialization.jsonObject(with: body())) as? [String: Any] ?? [:]
             let method = message["method"] as? String
-            isDiscover = method == ServerDiscover.name
+            isDiscover = method == DiscoverServer.name
             guard !isDiscover else { return }
             var status = 202
             var data = Data()
@@ -592,9 +598,9 @@ struct OutgoingMessageTests {
             configuration.protocolClasses = [UnansweredDiscoverProtocol.self]
             let transport = HTTPClientTransport(
                 endpoint: URL(string: "http://127.0.0.1:9/mcp")!, configuration: configuration,
-                streaming: false)
+                opensStandaloneStream: false)
             let client = Client(
-                name: "probe", version: "1.0",
+                info: .init(name: "probe", version: "1.0"),
                 configuration: .init(protocolMode: .automatic, discoveryTimeout: .milliseconds(100)))
 
             let result = try await client.connect(transport: transport)
@@ -634,7 +640,7 @@ struct OutgoingMessageTests {
                 }
                 #expect(result.protocolVersion == Version.v2026_07_28)
                 #expect(attempt.authorizer.challenges == 1)
-                #expect(ChallengedDiscoverProtocol.state.methods(of: attempt.host) == [ServerDiscover.name])
+                #expect(ChallengedDiscoverProtocol.state.methods(of: attempt.host) == [DiscoverServer.name])
                 await attempt.client.disconnect()
                 return
             }
@@ -660,7 +666,7 @@ struct OutgoingMessageTests {
                 }
                 #expect(result.protocolVersion == Version.v2026_07_28)
                 #expect(attempt.authorizer.challenges == 0)
-                #expect(ChallengedDiscoverProtocol.state.methods(of: attempt.host) == [ServerDiscover.name])
+                #expect(ChallengedDiscoverProtocol.state.methods(of: attempt.host) == [DiscoverServer.name])
                 await attempt.client.disconnect()
                 return
             }
@@ -685,7 +691,7 @@ struct OutgoingMessageTests {
                 }
                 #expect(result.protocolVersion == Version.v2026_07_28)
                 #expect(attempt.authorizer.challenges == 0)
-                #expect(ChallengedDiscoverProtocol.state.methods(of: attempt.host) == [ServerDiscover.name])
+                #expect(ChallengedDiscoverProtocol.state.methods(of: attempt.host) == [DiscoverServer.name])
                 await attempt.client.disconnect()
                 return
             }
@@ -802,7 +808,7 @@ struct OutgoingMessageTests {
             transport = ChallengedDiscoverProtocol.transport(
                 host: host, authorizer: authorizer, requestModifier: signIn)
             client = Client(
-                name: "probe", version: "1.0",
+                info: .init(name: "probe", version: "1.0"),
                 configuration: .init(protocolMode: .automatic, discoveryTimeout: timeout))
             self.timeout = timeout
         }
@@ -898,7 +904,7 @@ struct OutgoingMessageTests {
         var firstSignInStart: ContinuousClock.Instant? { state.withLock { $0.firstChallenge } }
         /// Sign-ins that returned or threw.
         var signInsEnded: Int { state.withLock { $0.endedCount } }
-        var maxAuthorizationAttempts: Int { 2 }
+        var maximumAuthorizationAttempts: Int { 2 }
 
         /// Ends every sign-in, and lets later ones end at once.
         func release() {
@@ -966,7 +972,7 @@ struct OutgoingMessageTests {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [ChallengedDiscoverProtocol.self]
             return HTTPClientTransport(
-                endpoint: URL(string: "https://\(host)/mcp")!, configuration: configuration, streaming: false,
+                endpoint: URL(string: "https://\(host)/mcp")!, configuration: configuration, opensStandaloneStream: false,
                 authorizer: authorizer, requestModifier: requestModifier)
         }
 
@@ -983,9 +989,9 @@ struct OutgoingMessageTests {
             let id = message["id"] as? String ?? ""
             Self.state.record(method, host: host)
             switch method {
-            case ServerDiscover.name where host.hasSuffix(".silent.test"):
+            case DiscoverServer.name where host.hasSuffix(".silent.test"):
                 return
-            case ServerDiscover.name:
+            case DiscoverServer.name:
                 reply(
                     200,
                     #"{"jsonrpc":"2.0","id":"\#(id)","result":{"supportedVersions":["2026-07-28"],"capabilities":{},"resultType":"complete"}}"#

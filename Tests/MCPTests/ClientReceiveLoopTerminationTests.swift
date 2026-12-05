@@ -19,7 +19,7 @@ struct ClientReceiveLoopTerminationTests {
     private static let completionLimit: Duration = .seconds(10)
 
     private func connectedClient(_ transport: EndableTransport) async throws -> Client {
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         try await client.connect(transport: transport)
         return client
     }
@@ -77,7 +77,7 @@ struct ClientReceiveLoopTerminationTests {
         let second = await outcome(within: Self.completionLimit) { try await client.ping() }
         #expect(!second.didTimeOut, "the request never completed on a closed connection")
         // The client is disconnected once the transport has closed the connection.
-        #expect(second.mcpError == .internalError("Client connection not initialized"))
+        #expect(second.mcpError == .notConnected)
 
         await client.disconnect()
     }
@@ -89,15 +89,15 @@ struct ClientReceiveLoopTerminationTests {
         let inFlight = try await client.send(Ping.request())
         try await transport.waitUntilSent(Ping.name)
 
-        var tasks: [Task<Ping.Result, Swift.Error>] = []
+        var tasks: [RequestHandle<Ping.Result>] = []
         await #expect(throws: MCPError.connectionClosed) {
             try await client.withBatch { batch in
-                tasks.append(try await batch.addRequest(Ping.request()))
+                tasks.append(try await batch.add(Ping.request()))
                 await transport.finishStream()
                 // The request in flight fails once the client has handled the close.
                 _ = await outcome(within: Self.completionLimit) { try await inFlight.value }
                 // Adding to a batch of a closed connection throws.
-                tasks.append(try await batch.addRequest(Ping.request()))
+                tasks.append(try await batch.add(Ping.request()))
             }
         }
         #expect(await transport.sentBatchCount == 0)
@@ -144,7 +144,7 @@ struct ClientReceiveLoopTerminationTests {
 
         let result = await outcome(within: Self.completionLimit) { try await context.value }
         #expect(!result.didTimeOut, "a request on the previous connection never completed")
-        #expect(result.mcpError == .internalError("Client disconnected"))
+        #expect(result.mcpError == .connectionClosed)
         #expect(await first.disconnectCount == 1)
 
         await client.disconnect()
@@ -159,7 +159,7 @@ struct ClientReceiveLoopTerminationTests {
         let (reconnected, reconnectedContinuation) = AsyncStream<Void>.makeStream()
         // Not a ping: a ping runs outside the handler slots, while the
         // reconnect must spare the handler in its slot that called it.
-        _ = await client.withMethodHandler(ListRoots.self) { _ in
+        await client.setHandler(for: ListRoots.self) { _, _ in
             try await client.connect(transport: second)
             reconnectedContinuation.yield()
             return .init(roots: [])
@@ -194,7 +194,7 @@ struct ClientReceiveLoopTerminationTests {
         await first.releaseHeldDisconnect()
 
         let result = await outcome(within: Self.completionLimit) { try await connecting.value }
-        #expect(result.mcpError == .internalError("Client disconnected"))
+        #expect(result.mcpError == .connectionClosed)
         #expect(await !second.sentMethods.contains(Initialize.name))
         #expect(await first.disconnectCount == 1)
     }
@@ -250,7 +250,7 @@ struct ClientReceiveLoopTerminationTests {
     @Test("connect() fails when the receive stream ends before initialize is answered")
     func connectFailsWhenStreamEndsDuringInitialize() async throws {
         let transport = EndableTransport(mode: .shared, respondsToInitialize: false)
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         let connecting = Task { try await client.connect(transport: transport) }
         try await transport.waitUntilSent(Initialize.name)
@@ -266,11 +266,11 @@ struct ClientReceiveLoopTerminationTests {
     @Test("A request in flight on a stateless connection fails when the receive stream ends")
     func statelessInFlightRequestFailsWhenStreamEnds() async throws {
         let transport = EndableTransport(mode: .freshPerReceive, servesStateless: true)
-        let client = Client(name: "TestClient", version: "1.0")
+        let client = Client(info: .init(name: "TestClient", version: "1.0"))
         // Opens the background listen stream.
-        await client.onNotification(ToolListChangedNotification.self) { _ in }
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in }
         try await client.connect(transport: transport)
-        #expect(await client.isStateless)
+        #expect(await client.connectionInfo?.isStateless == true)
         let opened = await outcome(within: Self.completionLimit) {
             while await client.notificationStream == nil {
                 try await Task.sleep(for: .milliseconds(5))
@@ -288,7 +288,7 @@ struct ClientReceiveLoopTerminationTests {
         #expect(await client.notificationStream == nil)
         // The failed listen stream is not reopened on the closed connection.
         try await Task.sleep(for: Client.notificationStreamBaseDelay + .milliseconds(300))
-        #expect(await transport.sentMethods.filter { $0 == SubscriptionsListen.name }.count == 1)
+        #expect(await transport.sentMethods.filter { $0 == OpenSubscriptionStream.name }.count == 1)
 
         await client.disconnect()
     }
@@ -296,10 +296,10 @@ struct ClientReceiveLoopTerminationTests {
     @Test("connect() fails when the receive stream ends before server/discover is answered")
     func automaticConnectFailsWhenStreamEndsDuringDiscovery() async throws {
         let transport = EndableTransport(mode: .shared, respondsToInitialize: false)
-        let client = Client(name: "TestClient", version: "1.0")
+        let client = Client(info: .init(name: "TestClient", version: "1.0"))
 
         let connecting = Task { try await client.connect(transport: transport) }
-        try await transport.waitUntilSent(ServerDiscover.name)
+        try await transport.waitUntilSent(DiscoverServer.name)
         await transport.finishStream()
 
         let result = await outcome(within: Self.completionLimit) { try await connecting.value }
@@ -310,7 +310,7 @@ struct ClientReceiveLoopTerminationTests {
         await client.disconnect()
     }
 
-    @Test("disconnect() still fails requests in flight with its own error")
+    @Test("disconnect() fails requests in flight with connectionClosed")
     func disconnectKeepsItsError() async throws {
         let transport = EndableTransport(mode: .freshPerReceive)
         let client = try await connectedClient(transport)
@@ -320,7 +320,7 @@ struct ClientReceiveLoopTerminationTests {
         await client.disconnect()
 
         let result = await outcome(within: Self.completionLimit) { try await context.value }
-        #expect(result.mcpError == .internalError("Client disconnected"))
+        #expect(result.mcpError == .connectionClosed)
     }
 
     @Test("A stdio server closing its output fails the request in flight")
@@ -335,7 +335,7 @@ struct ClientReceiveLoopTerminationTests {
             try? clientInput.close()
         }
         let transport = StdioTransport(input: clientInput, output: clientOutput, logger: nil)
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         // Answers initialize, then reads notifications/initialized and the ping.
         // Its reads block, so it runs off the cooperative pool: on the pool it
@@ -391,7 +391,7 @@ struct ClientReceiveLoopTerminationTests {
         }
         let transport = StdioTransport(
             input: FileDescriptor(rawValue: clientInput), output: clientOutput, logger: nil)
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
         // Answers initialize, reads notifications/initialized and the ping, then resets the
         // connection. Its reads block, so it runs off the cooperative pool.
@@ -428,7 +428,7 @@ struct ClientReceiveLoopTerminationTests {
 
     @Test("An in-memory peer disconnecting fails the request in flight")
     func inMemoryPeerDisconnectFailsInFlightRequest() async throws {
-        let (clientTransport, serverTransport) = await InMemoryTransport.createConnectedPair()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await serverTransport.connect()
 
         // Answers initialize, reads notifications/initialized and the ping,
@@ -442,7 +442,7 @@ struct ClientReceiveLoopTerminationTests {
             await serverTransport.disconnect()
         }
 
-        let client = Client(name: "TestClient", version: "1.0", configuration: .handshake)
+        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
         try await client.connect(transport: clientTransport)
         let context = try await client.send(Ping.request())
 

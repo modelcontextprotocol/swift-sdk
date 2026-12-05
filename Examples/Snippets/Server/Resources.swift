@@ -5,18 +5,18 @@ import MCP
 
 // snippet: resources-register
 func registerResources(on server: Server) async {
-    await server.withMethodHandler(ListResources.self) { _ in
+    await server.setHandler(for: ListResources.self) { _, _ in
         ListResources.Result(resources: [
             Resource(name: "readme", uri: "file:///project/README.md", title: "README", mimeType: "text/markdown"),
             Resource(name: "logo", uri: "file:///project/logo.png", mimeType: "image/png", size: 4),
         ])
     }
-    await server.withMethodHandler(ListResourceTemplates.self) { _ in
+    await server.setHandler(for: ListResourceTemplates.self) { _, _ in
         ListResourceTemplates.Result(templates: [
             Resource.Template(uriTemplate: "file:///project/{path}", name: "project-file", mimeType: "text/plain")
         ])
     }
-    await server.withMethodHandler(ReadResource.self) { params in
+    await server.setHandler(for: ReadResource.self) { params, _ in
         switch params.uri {
         case "file:///project/README.md":
             return ReadResource.Result(contents: [
@@ -50,11 +50,11 @@ actor WatchedResources {
 func registerSubscriptions(on server: Server, watched: WatchedResources) async {
     // 2025-11-25 and earlier. At 2026-07-28 these methods answer -32601 and
     // clients use subscriptions/listen, which the SDK serves.
-    await server.withMethodHandler(ResourceSubscribe.self) { params in
+    await server.setHandler(for: SubscribeToResource.self) { params, _ in
         await watched.add(params.uri)
         return Empty()
     }
-    await server.withMethodHandler(ResourceUnsubscribe.self) { params in
+    await server.setHandler(for: UnsubscribeFromResource.self) { params, _ in
         await watched.remove(params.uri)
         return Empty()
     }

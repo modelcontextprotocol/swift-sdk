@@ -1,7 +1,7 @@
 # MCP Swift SDK documentation
 
 These guides describe the SDK feature by feature, in the order of the
-[MCP specification](https://modelcontextprotocol.io/specification). Every code
+[MCP specification](https://modelcontextprotocol.io/specification/2026-07-28). Every code
 block is copied from compiled code under `Examples/`, so it builds with the
 SDK.
 

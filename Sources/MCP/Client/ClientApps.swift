@@ -6,22 +6,33 @@ import Foundation
 /// A failure to read a view with ``Client/readAppResource(uri:listing:)``.
 public struct AppResourceError: Swift.Error, Hashable, Sendable, CustomStringConvertible {
     /// Why the read failed.
-    public struct Reason: Hashable, Sendable, CustomStringConvertible {
+    public struct Reason: RawRepresentable, Hashable, Sendable, CustomStringConvertible,
+        ExpressibleByStringLiteral
+    {
         /// The reason's identifier.
         public let rawValue: String
 
-        init(_ rawValue: String) { self.rawValue = rawValue }
+        /// Creates an app-resource error reason from its identifier.
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        /// Creates an app-resource error reason from a string literal.
+        public init(stringLiteral value: String) { self.rawValue = value }
 
         public var description: String { rawValue }
 
+        /// Matches any ``AppResourceError`` whose ``AppResourceError/reason`` equals `reason`.
+        public static func ~= (reason: Self, error: any Swift.Error) -> Bool {
+            (error as? AppResourceError)?.reason == reason
+        }
+
         /// The URI does not start with `ui://` in lowercase.
-        public static let notUIResource = Reason("notUIResource")
+        public static let notUIResource: Reason = "notUIResource"
         /// The read returned no content item for the URI.
-        public static let missingContent = Reason("missingContent")
+        public static let missingContent: Reason = "missingContent"
         /// The content item's MIME type is not ``UIResource/mimeType``.
-        public static let unsupportedMimeType = Reason("unsupportedMimeType")
+        public static let unsupportedMIMEType: Reason = "unsupportedMIMEType"
         /// The content item is a blob that is not UTF-8.
-        public static let invalidContent = Reason("invalidContent")
+        public static let invalidContent: Reason = "invalidContent"
     }
 
     /// Why the read failed.
@@ -48,21 +59,29 @@ public struct AppResourceContents: Hashable, Sendable {
     public var html: String
     /// The effective metadata: the content item's `_meta.ui`, or the
     /// `resources/list` entry's when the content item has none.
-    public var meta: UIResourceMeta?
+    public var ui: UIResourceMetadata?
     /// The content item as the server sent it.
     public var content: Resource.Content
 
-    /// Creates the contents of a view.
-    public init(uri: String, html: String, meta: UIResourceMeta? = nil, content: Resource.Content) {
+    /// Creates the contents of an app view.
+    ///
+    /// - Parameters:
+    ///   - uri: The URI of the view.
+    ///   - html: The HTML document.
+    ///   - content: The content item as the server sent it.
+    ///   - ui: The effective UI metadata, if any.
+    public init(uri: String, html: String, content: Resource.Content, ui: UIResourceMetadata? = nil) {
         self.uri = uri
         self.html = html
-        self.meta = meta
         self.content = content
+        self.ui = ui
     }
 
-    /// The Content Security Policy for the view, from ``meta``.
+    /// The Content Security Policy for the view, from ``ui``.
+    ///
+    /// - Complexity: O(*n*), where *n* is the number of declared domains in ``ui``.
     public var contentSecurityPolicy: String {
-        meta?.contentSecurityPolicy ?? UIResourceMeta.CSP.restrictiveDefault
+        ui?.contentSecurityPolicy ?? UIResourceMetadata.CSP.restrictiveDefault
     }
 }
 
@@ -84,11 +103,16 @@ extension Client {
     ///
     /// Render the view in a sandbox with ``AppResourceContents/contentSecurityPolicy``.
     ///
+    /// - Parameters:
+    ///   - uri: The `ui://` URI of the view to read.
+    ///   - listing: The `resources/list` entry for `uri`, if already known.
+    /// - Returns: The view's HTML, raw content item, and effective UI metadata.
     /// - Throws: ``AppResourceError`` when `uri` is not a `ui://` URI (in
     ///   lowercase, as ``UIResource`` requires), or the content is not an
-    ///   HTML view; ``ResponseDecodingError`` when the server's content item
+    ///   HTML view; ``ResultDecodingError`` when the server's content item
     ///   has neither `text` nor `blob`, has both, or has a `blob` that is not
-    ///   base64; the server's error otherwise.
+    ///   base64; or any ``MCPError``, transport, or cancellation error from
+    ///   reading the resource.
     public func readAppResource(uri: String, listing: Resource? = nil) async throws -> AppResourceContents {
         guard uri.count > 5, uri.hasPrefix("ui://") else {
             throw AppResourceError(.notUIResource, uri: uri, message: "\(uri) is not a ui:// URI")
@@ -99,7 +123,7 @@ extension Client {
         }
         guard let mimeType = content.mimeType, Self.isViewMimeType(mimeType) else {
             throw AppResourceError(
-                .unsupportedMimeType, uri: uri,
+                .unsupportedMIMEType, uri: uri,
                 message: "\(uri) has MIME type \(content.mimeType ?? "none"), not \(UIResource.mimeType)")
         }
         let html: String
@@ -114,8 +138,8 @@ extension Client {
         }
         // The listing's only when `_meta.ui` is absent or null, as the
         // specification's `??`.
-        var meta = content.ui
-        if (content._meta?["ui"] ?? .null) == .null {
+        var ui = content.ui
+        if (content.meta?["ui"] ?? .null) == .null {
             let entry: Resource?
             if let listing, listing.uri == uri {
                 entry = listing
@@ -130,9 +154,9 @@ extension Client {
                     entry = nil
                 }
             }
-            meta = entry?.ui
+            ui = entry?.ui
         }
-        return AppResourceContents(uri: uri, html: html, meta: meta, content: content)
+        return AppResourceContents(uri: uri, html: html, content: content, ui: ui)
     }
 
     /// The `resources/list` entry for `uri`, from at most

@@ -12,17 +12,17 @@ The parameters of `Server.init`:
 
 | Parameter | Purpose |
 | --- | --- |
-| `name`, `version`, `title`, `description`, `websiteUrl`, `icons` | Sent as `serverInfo` in the `initialize` result, and as `_meta["io.modelcontextprotocol/serverInfo"]` on every stateless result, icons included: prefer `https` icon URLs to large `data:` URLs, which every result repeats. |
+| `info` | An `Implementation` (`name`, `version`, `title`, `description`, `websiteURL`, `icons`). Sent as `serverInfo` in the `initialize` result, and as `_meta["io.modelcontextprotocol/serverInfo"]` on every stateless result, icons included: prefer `https` icon URLs to large `data:` URLs, which every result repeats. |
 | `instructions` | Usage hints for the client's model. Sent in the `initialize` and `server/discover` results. |
 | `capabilities` | The features the server provides. See [Capabilities and extensions](#capabilities-and-extensions). |
-| `configuration` | `strict`, served protocol versions and cache hints. |
+| `configuration` | `isStrict`, served protocol versions and cache hints. |
 | `requestStateProtection` | How `requestState` is sealed. See [Protecting requestState](#protecting-requeststate). |
 
 `Server.Configuration` has these fields:
 
 | Field | Default | Effect |
 | --- | --- | --- |
-| `strict` | `false` | Handshake era only: requests other than `initialize` and `ping` before `initialize` fail with -32600 "Server is not initialized", and notifications before it are ignored. Server-to-client requests check the client's declared capabilities. No effect behind a `StatelessHTTPServerTransport`. |
+| `isStrict` | `false` | Handshake era only: requests other than `initialize` and `ping` before `initialize` fail with -32600 "Server is not initialized", and notifications before it are ignored. Server-to-client requests check the client's declared capabilities. No effect behind a `StatelessHTTPServerTransport`. |
 | `protocolVersions` | `Version.stateless + Version.handshake` | The revisions the server serves, newest first. `initialize` negotiates among the handshake revisions in this list. With no handshake revision, `initialize` and every handshake-era request fail with -32022. |
 | `cacheHints`, `defaultCacheHint` | `[:]`, `.uncached` | See [Cacheable results](#cacheable-results). |
 
@@ -48,7 +48,7 @@ The two eras behave as follows:
 | Methods of undeclared capabilities | The handler runs if one is registered | -32601 "capability not declared by the server" |
 | Server-to-client requests | Allowed | -32600. Return input requests instead. |
 | Results | As the handler returns them | The SDK adds `resultType`, `_meta.serverInfo` and cache hints |
-| `Configuration.strict` | Applies | Does not apply |
+| `Configuration.isStrict` | Applies | Does not apply |
 
 Classification errors:
 
@@ -92,23 +92,21 @@ The MIME type is `text/plain` for an empty media type, and keeps `;charset=` onl
 
 ### Tool result content
 
-`CallTool.Result.content` is a list of `Tool.Content` blocks:
+`CallTool.Result.content` is a list of `ContentBlock` values (`Tool.Content` is a typealias):
 
 | Case | Wire `type` | Use |
 | --- | --- | --- |
-| `.text(text:annotations:_meta:)` | `text` | Text for the model |
-| `.image(_:mimeType:annotations:_meta:)` | `image` | Image bytes, sent base64 |
-| `.audio(_:mimeType:annotations:_meta:)` | `audio` | Audio bytes, sent base64 |
-| `.resource(resource:annotations:_meta:)` | `resource` | An embedded resource, with its text or bytes |
-| `.resourceLink(uri:name:title:description:mimeType:annotations:)` | `resource_link` | A link the client may read with `resources/read` |
+| `.text(_:annotations:meta:)` | `text` | Text for the model |
+| `.image(_:mimeType:annotations:meta:)` | `image` | Image bytes, sent base64 |
+| `.audio(_:mimeType:annotations:meta:)` | `audio` | Audio bytes, sent base64 |
+| `.resource(_:annotations:meta:)` | `resource` | An embedded resource, with its text or bytes |
+| `.resourceLink(_:)` | `resource_link` | A `Resource` link the client may read with `resources/read` |
 
 %include Examples/Snippets/Server/Tools.swift tools-content
 
-The factories with a `metadata:` label, such as `.text(_:metadata:)`, are deprecated. Use the cases above.
-
 ### Structured content
 
-A tool with an `outputSchema` returns its data in `structuredContent`. `CallTool.Result(content:structuredContent:isError:_meta:)` takes any `Codable` value and throws if it cannot be encoded. It converts the value with `Value(_:)`, which sends strings as written. A `Value` that you pass is kept as is. Send the same data as text too, for clients that read only `content`.
+A tool with an `outputSchema` returns its data in `structuredContent`. `CallTool.Result(content:structuredContent:isError:meta:)` takes any `Codable` value and throws if it cannot be encoded. It converts the value with `Value(encoding:)`, which sends strings as written. A `Value` that you pass is kept as is. Send the same data as text too, for clients that read only `content`.
 
 %include Examples/Snippets/Server/Tools.swift tools-structured
 
@@ -135,14 +133,14 @@ Errors the SDK returns before the handler runs:
 
 ### Header parameters
 
-At 2026-07-28 over HTTP, a client copies selected `tools/call` arguments into `Mcp-Param-<Name>` headers, so that gateways can route on them without reading the body (SEP-2243). Mark the argument in the input schema with `"x-mcp-header": "<Name>"`. Only `string`, `integer` and `boolean` properties reachable through `properties` from the schema root can be mirrored; `$ref` is not followed. An annotation anywhere else (under `items`, `anyOf`, `$defs` or another subschema keyword) makes the tool invalid, as an invalid name does. Header names must be HTTP tokens and unique, case-insensitively. A tool has at most 64 annotations (`MCPRequestHeaders.maxAnnotations`), nested at most 32 `properties` deep (`maxSchemaDepth`). Misplaced annotations are looked for down to the same depth: one under more than 32 levels of subschemas is ignored, not mirrored and not rejected.
+At 2026-07-28 over HTTP, a client copies selected `tools/call` arguments into `Mcp-Param-<Name>` headers, so that gateways can route on them without reading the body (SEP-2243). Mark the argument in the input schema with `"x-mcp-header": "<Name>"`. Only `string`, `integer` and `boolean` properties reachable through `properties` from the schema root can be mirrored; `$ref` is not followed. An annotation anywhere else (under `items`, `anyOf`, `$defs` or another subschema keyword) makes the tool invalid, as an invalid name does. Header names must be HTTP tokens and unique, case-insensitively. A tool has at most 64 annotations, nested at most 32 `properties` deep. Misplaced annotations are looked for down to the same depth: one under more than 32 levels of subschemas is ignored, not mirrored and not rejected.
 
 %include Examples/Snippets/Server/Tools.swift tools-headers
 
 What the SDK does at 2026-07-28:
 
-- On `tools/list`, it drops tools whose annotations are invalid and logs a warning. Handshake clients receive them unchanged. `Tool.headerParameters()` throws `MCPRequestHeaders.InvalidAnnotation` for the same tools, so check your tools at startup.
-- On `tools/call` over an HTTP transport, it compares each `Mcp-Param-*` header with the argument and answers -32020 (HTTP 400) on a mismatch: a missing header, a header for an absent argument, invalid Base64, or a different value. To find the schemas, each call that needs them runs your `tools/list` handler through all its pages, up to 100, after the `statelessRequestHook`, with the call's `Server.currentHandlerContext`: a list that differs per caller is read as that caller sees it. Nothing is kept between calls, so keep the handler cheap. A call without arguments and without `Mcp-Param-*` headers skips the lookup.
+- On `tools/list`, it drops tools whose annotations are invalid and logs a warning. Handshake clients receive them unchanged. `Tool.headerParameters()` throws `Tool.HeaderParameter.InvalidAnnotation` for the same tools, so check your tools at startup.
+- On `tools/call` over an HTTP transport, it compares each `Mcp-Param-*` header with the argument and answers -32020 (HTTP 400) on a mismatch: a missing header, a header for an absent argument, invalid Base64, or a different value. To find the schemas, each call that needs them runs your `tools/list` handler through all its pages, up to 100, after any `admissionCheck`, with the call's `HandlerContext`: a list that differs per caller is read as that caller sees it. Nothing is kept between calls, so keep the handler cheap. A call without arguments and without `Mcp-Param-*` headers skips the lookup.
 - The check fails closed: a call with `Mcp-Param-*` headers gets -32020 when the tool is not in the listing or the listing cannot be read (the handler throws, or there are more than 100 pages), and a call with arguments or `Mcp-Param-*` headers to a tool dropped for an invalid annotation gets -32020. A call with neither has nothing to check and runs.
 - `StatelessHTTPServerTransport` checks `Mcp-Method` and `Mcp-Name` against the body and also answers -32020.
 
@@ -150,19 +148,19 @@ What the SDK does at 2026-07-28:
 
 On macOS 26, iOS 26, visionOS 26 and watchOS 27 and later, a tool's schemas, arguments and results can be [Foundation Models](https://developer.apple.com/documentation/foundationmodels) `Generable` types instead of `Value`s. The API exists only where the framework does: it compiles out on Linux and with SDKs that do not have the framework, and it is unavailable on tvOS. An app that also runs on older systems keeps running there, because the framework is weak-linked; check with `if #available(macOS 26, iOS 26, visionOS 26, watchOS 27, *)` before using it.
 
-A file that imports both `MCP` and `FoundationModels` sees two types named `Tool`: write `MCP.Tool` and `FoundationModels.Tool`.
+A file that imports both `MCP` and `FoundationModels` sees two types named `Tool` and two named `Prompt`: write `MCP.Tool` / `FoundationModels.Tool` and `MCP.Prompt` / `FoundationModels.Prompt`.
 
 %include Examples/Snippets/Server/FoundationModels.swift generable-tool
 
 | API | What it does |
 | --- | --- |
-| `MCP.Tool(name:title:description:arguments:annotations:icons:_meta:execution:)` | `inputSchema` is the generation schema of `arguments`, as JSON Schema. With `output:`, `outputSchema` too. Throws `GenerationSchema.JSONSchemaError` when a schema is not an object, as MCP requires: a `@Generable` enum or a `String` cannot be the arguments. |
+| `MCP.Tool(name:description:arguments:title:annotations:icons:meta:execution:)` | `inputSchema` is the generation schema of `arguments`, as JSON Schema. With `output:`, `outputSchema` too. Throws `GenerationSchema.JSONSchemaError` when a schema is not an object, as MCP requires: a `@Generable` enum or a `String` cannot be the arguments. |
 | `params.arguments(as:)` | Decodes the call's arguments into a `@Generable` type. Arguments that do not match, integers outside IEEE-754 exact `Double` precision (`±2^53`), and non-finite numbers throw `MCPError.invalidParams`, so the client gets -32602. An integer literal too large for `Int` (above `2^31` on 32-bit watchOS) is already a rounded `Double` when it arrives. |
-| `try CallTool.Result(_:isError:_meta:)` | A structure becomes `structuredContent` (omitting null-valued object properties so it matches `outputSchema`), with its JSON as text; a string becomes text. Throws `EncodingError` on non-finite numbers (`NaN` or `Infinity`). |
+| `try CallTool.Result(_:isError:meta:)` | A structure becomes `structuredContent` (omitting null-valued object properties so it matches `outputSchema`), with its JSON as text; a string becomes text. Throws `EncodingError` on non-finite numbers (`NaN` or `Infinity`). |
 
 The schema is the one Foundation Models generates: `@Guide` descriptions and bounds become `description`, `minimum`, `maximum`, `enum`, `pattern`, `minItems` and `maxItems`; nested types are under `$defs`; properties are in declaration order in `x-order`. As for any tool, the SDK does not validate remote arguments against `@Guide` constraints: decoding checks the structure and property types, so check ranges, counts and patterns in the handler.
 
-An existing `FoundationModels.Tool` can be served unchanged. `MCP.Tool(_:title:annotations:icons:_meta:execution:)` takes its name, description and parameters, and an output schema when its `Output` is a `Generable` object. `call(_:)` serves a `tools/call` with it:
+An existing `FoundationModels.Tool` can be served unchanged. `MCP.Tool(_:title:annotations:icons:meta:execution:)` takes its name, description and parameters, and an output schema when its `Output` is a `Generable` object. `call(_:)` serves a `tools/call` with it:
 
 %include Examples/Snippets/Server/FoundationModels.swift foundation-models-tool
 
@@ -177,20 +175,20 @@ A prompt is a message template the user selects in the client. Every prompt has 
 %include Examples/Snippets/Server/Prompts.swift prompts-register
 
 - `params.arguments` is a `[String: String]?`.
-- `Prompt.Argument.required` is information for the client. The SDK does not enforce it. Throw `MCPError.invalidParams` (-32602) for a missing argument or an unknown prompt.
+- `Prompt.Argument.isRequired` is information for the client. The SDK does not enforce it. Throw `MCPError.invalidParams` (-32602) for a missing argument or an unknown prompt.
 - At 2026-07-28 `prompts/get` without the `prompts` capability fails with -32601.
 
 ### Prompt message content
 
-A message is `.user(_:)` or `.assistant(_:)` with one `Prompt.Message.Content`. A string literal is text content.
+A message is `.user(_:)` or `.assistant(_:)` with one `ContentBlock` (`Prompt.Message.Content` is a typealias). A string literal is text content.
 
 | Case | Wire `type` |
 | --- | --- |
-| `.text(text:)` | `text` |
-| `.image(_:mimeType:)` | `image` (bytes, sent base64) |
-| `.audio(_:mimeType:)` | `audio` (bytes, sent base64) |
-| `.resource(resource:annotations:_meta:)` | `resource` |
-| `.resourceLink(uri:name:title:description:mimeType:annotations:)` | `resource_link` |
+| `.text(_:annotations:meta:)` | `text` |
+| `.image(_:mimeType:annotations:meta:)` | `image` (bytes, sent base64) |
+| `.audio(_:mimeType:annotations:meta:)` | `audio` (bytes, sent base64) |
+| `.resource(_:annotations:meta:)` | `resource` |
+| `.resourceLink(_:)` | `resource_link` |
 
 %include Examples/Snippets/Server/Prompts.swift prompts-content
 
@@ -200,13 +198,13 @@ A resource is data identified by a URI that the client can read, such as a file 
 
 %include Examples/Snippets/Server/Resources.swift resources-register
 
-- `Resource` has `name`, `uri`, and optional `title`, `description`, `mimeType`, `size`, `annotations`, `icons` and `_meta`.
+- `Resource` has `name`, `uri`, and optional `title`, `description`, `mimeType`, `size`, `annotations`, `icons` and `meta`.
 - Throw `MCPError.resourceNotFound(uri:)` for an unknown URI. It is -32602 with `data.uri` (SEP-2164).
 - At 2026-07-28 these methods without the `resources` capability fail with -32601.
 
 ### Binary resources
 
-`Resource.Content.text(_:uri:mimeType:_meta:)` sends `text`. `Resource.Content.binary(_:uri:mimeType:_meta:)` takes `Data` and sends it base64-encoded in `blob`. Clients get the bytes from `body`.
+`Resource.Content.text(_:uri:mimeType:meta:)` sends `text`. `Resource.Content.binary(_:uri:mimeType:meta:)` takes `Data` and sends it base64-encoded in `blob`. Clients get the bytes from `body`.
 
 ### Resource templates
 
@@ -236,15 +234,15 @@ A server whose tools, prompts or resources change at run time tells clients with
 
 %include Examples/Snippets/Server/Notifications.swift list-changed
 
-`Server.notify(_:)` delivers a notification as follows:
+`Server.notify(_:)` delivers a notification outside a request:
 
 | Situation | Delivery |
 | --- | --- |
-| The server has an `initialize` session | On the connection. Called from a handler, on the stream of the request being handled (HTTP). |
+| The server has an `initialize` session | On the connection |
 | Stateless clients | Only on `subscriptions/listen` streams whose filter asks for that kind |
-| No transport (before `start` or after `stop`) | Throws -32603 "Server connection not initialized" |
+| No transport (before `start` or after `stop`) | Throws `MCPError.notConnected` |
 
-Other notifications, such as progress and log messages, always go on the connection.
+From inside a handler, call `context.notify(_:)` to send a notification on that request's stream (HTTP); list-changed and resource-updated notifications sent through it are also delivered to matching listen streams. For progress, call `context.reportProgress(_:total:message:)`.
 
 ### Listen streams
 
@@ -263,7 +261,7 @@ At handshake, `subscriptions/listen` fails with -32601 "requires protocol versio
 
 A `tools/call`, `prompts/get` or `resources/read` handler sometimes needs input from the client: a user confirmation, a model completion or the client's roots. At 2026-07-28 a server cannot send requests to the client. Instead, the handler returns an input-required result (SEP-2322):
 
-1. The handler returns `.inputRequired(_:requestState:_meta:)` with input requests keyed by names it chooses, and optional `requestState`.
+1. The handler returns `.inputRequired(_:meta:)` with an `InputRequirement` — `.requests(_:requestState:)` for input requests keyed by names it chooses (with optional `requestState`), or `.requestState(_:)` for state alone.
 2. The client fulfills each request and sends the same request again, with `inputResponses` under the same keys and `requestState` echoed.
 3. The SDK calls the handler again. The handler finds the answers in `params.inputResponses` and the state in `params.requestState`.
 
@@ -273,6 +271,7 @@ The pieces:
 
 | Type | Values |
 | --- | --- |
+| `InputRequirement` | `.requests([String: InputRequest], requestState: String? = nil)`, `.requestState(String)` |
 | `InputRequest` | `.elicitation(_:)` (also `.elicitation(message:requestedSchema:)` for a form), `.sampling(_:)`, `.listRoots` |
 | `InputResponse` | Read with `.elicitation`, `.sampling` or `.roots` |
 | `requestState` | A string the handler writes and reads as plaintext. The SDK seals it on the way out. |
@@ -280,7 +279,7 @@ The pieces:
 
 A `data:` URL string in an answer arrives as a `.string`, as in [tool arguments](#calling-tools): in the `content` of an elicitation, for example text that a user typed into a form, and in the `input` of a sampling tool use. The same applies to the results of `requestElicitation` and `requestSampling`.
 
-A result may carry `requestState` without input requests. The client then retries with the state and no responses, which lets a long operation continue in steps.
+A result may carry `requestState` without input requests (`.inputRequired(.requestState(...))`). The client then retries with the state and no responses, which lets a long operation continue in steps.
 
 ### Several requests in one round
 
@@ -294,13 +293,13 @@ The same handler serves earlier clients. For a handshake client, the SDK fulfill
 
 - The bridge calls the handler at most 10 times. When the 10th call still asks for input, the call fails with -32603 "tools/call asked for input 10 times" (or the method name of the call).
 - A result with only `requestState` is retried after 50 ms, doubling up to 250 ms, as a 2026-07-28 client does.
-- The bridge checks the client's declared capabilities as at 2026-07-28, whatever `strict` says: a request the client cannot fulfill fails the call with -32021 before anything is sent.
+- The bridge checks the client's declared capabilities as at 2026-07-28, whatever `isStrict` says: a request the client cannot fulfill fails the call with -32021 before anything is sent.
 - A failing client request fails the original call with -32603 "The client failed `<method>`: ...".
 - When the client cancels the call, the outstanding requests are withdrawn with `notifications/cancelled`, and the handler is not called again.
 - Batched requests are handled off the receive loop, so a batched call can wait for the client's answers.
 - `inputResponses` and `requestState` sent by a handshake client are not part of its protocol. The SDK drops them before the handler runs.
 
-At 2026-07-28 the client runs the rounds. The Swift client sends at most `Client.Configuration.multiRoundTrip.maxRounds` (10) retries.
+At 2026-07-28 the client runs the rounds. The Swift client sends at most `Client.Configuration.multiRoundTrip.maximumRounds` (10) retries.
 
 ### Client capabilities
 
@@ -322,8 +321,8 @@ A sampling request can give the client's model tools (SEP-1577). The tools need 
 
 | Code | Cause |
 | --- | --- |
-| -32603 | The result has both content and input requests or `requestState`. Content is `content`, `structuredContent` or `isError` for tools; `messages` or `description` for prompts; `contents`, `ttlMs` or `cacheScope` for resources. |
-| -32603 | `.inputRequired()` with neither input requests nor `requestState` |
+| -32603 | The result has both content and input requests or `requestState`. Content is `content`, `structuredContent` or `isError` for tools; `messages` or `description` for prompts; `contents`, `timeToLive` or `cacheScope` for resources. |
+| -32603 | `.inputRequired(.requests([:]))` with no `requestState` |
 | -32603 | (Handshake) The 10th handler call still asks for input |
 | -32603 | (Handshake) The client failed one of the bridged requests |
 | -32603 | A sampling request breaks the rules for tool uses and tool results |
@@ -352,17 +351,17 @@ Servers with several instances share keys of at least 32 random bytes:
 %include Examples/Snippets/Server/MultiRoundTrip.swift mrtr-shared-keys
 
 - `keys[0]` seals; every key verifies. To rotate, deploy `[old, new]` on every instance, then `[new, old]`, then `[new]` one time-to-live later.
-- `RequestStateProtection(keys:)` and `AESGCMRequestStateCodec(keys:)` throw -32600 for an empty list, a key shorter than `AESGCMRequestStateCodec.minimumKeyLength` (32 bytes), or a duplicate key.
-- `principal` receives the `Server.HandlerContext`. Derive it from verified authentication, such as the subject of a validated bearer token, never from a header the client sets. State sealed for one principal fails for another. State sealed with a principal fails when none is returned, and the reverse.
+- `RequestStateProtection(keys:)` and `AESGCMRequestStateCodec(keys:)` throw `AESGCMRequestStateCodec.KeyError` (`.noKeys`, `.keyTooShort(index:byteCount:)`, or `.duplicateKey(index:)`) for an empty list, a key shorter than `AESGCMRequestStateCodec.minimumKeyLength` (32 bytes), or a duplicate key.
+- `principal` is a `PrincipalResolver` receiving the `Server.HandlerContext` (and may be `async`, for example to look up a session). Derive it from verified authentication, such as the subject of a validated bearer token, never from a header the client sets. State sealed for one principal fails for another. State sealed with a principal fails when none is returned, and the reverse.
 - Servers that share keys but must not accept each other's state set different `audience` values.
 
 A token is `v1.` followed by base64url(key id ‖ nonce ‖ ciphertext ‖ tag).
 
-To use your own scheme, for example keys from a key service, implement `RequestStateCodec`. `seal` and `unseal` are synchronous, so cache key material. `unseal` throws `InvalidRequestState` for a token it did not mint unchanged. The SDK still adds and checks the claims (expiry, binding, audience, principal) inside the payload.
+To use your own scheme, for example keys from a key service or server-side storage, implement `RequestStateCodec`. Both `seal` and `unseal` are `async throws`, so an actor or a key-service client can conform directly. `unseal` throws `InvalidRequestStateError` for a token it did not mint unchanged. The SDK still adds and checks the claims (expiry, binding, audience, principal) inside the payload.
 
 %include Examples/Snippets/Server/MultiRoundTrip.swift mrtr-codec
 
-`requestStateProtection: nil` turns protection off. The state crosses the wire as written and comes back unchecked:
+`requestStateProtection: .unprotected` turns protection off (`isEnabled` is `false`). The state crosses the wire as written and comes back unchecked:
 
 %include Examples/Snippets/Server/MultiRoundTrip.swift mrtr-unprotected
 
@@ -379,18 +378,18 @@ A task lets a tool call outlive its request: the server answers at once with a t
 | Tool error (`isError`) | The task fails | The task completes |
 | Listing | `tasks/list`, with a principal | None |
 
-One handler serves both. Set the server up with `withTasks(_:)`, declare each tool's `execution.taskSupport` in `tools/list`, and return `runAsTask` from the `tools/call` handler:
+One handler serves both. Set the server up with `serveTasks(with:)`, declare each tool's `execution.taskSupport` in `tools/list`, and return `context.runAsTask` from the `tools/call` handler:
 
 %include Examples/Snippets/Server/Tasks.swift tasks-server
 
-`runAsTask` creates a task when the client can use one: it declared the extension (2026-07-28) or sent `task` (2025-11-25). The result then describes the task, and the work runs on after the handler returns. Otherwise the work runs inline and its result is returned. The `TaskContext` the work receives:
+`context.runAsTask` creates a task when the client can use one: it declared the extension (2026-07-28) or sent `task` (2025-11-25). The result then describes the task, and the work runs on after the handler returns. Otherwise the work runs inline and its result is returned. The `TaskContext` the work receives:
 
 | Member | Effect |
 |---|---|
-| `requestInput(_:)`, `elicit(message:requestedSchema:)` | Asks the client and waits. In a task the requests are reported with the task; inline they go to the client directly (handshake), or fail with -32021 at 2026-07-28, where inline work cannot ask. The SDK renames a key the task used before. |
+| `requestInput(_:)`, `requestElicitation(message:requestedSchema:meta:)`, `requestElicitation(message:url:elicitationID:meta:)` | Asks the client and waits. In a task the requests are reported with the task; inline they go to the client directly (handshake), or fail with -32021 at 2026-07-28, where inline work cannot ask. The SDK renames a key the task used before. |
 | `setStatusMessage(_:)` | Sets the task's `statusMessage`. |
 | `reportProgress(_:total:message:)` | Progress for the call's token: for the task's lifetime at 2025-11-25, nothing in a 2026-07-28 task. |
-| `isTask`, `taskID`, `request` | Whether the work runs as a task, its id, and the context of the request that started it. |
+| `isTask`, `taskID`, `handlerContext` | Whether the work runs as a task, its id, and the context of the request that started it. |
 
 The work's outcome becomes the task's: a returned result completes it (a 2025-11-25 task with an `isError` result fails), an `MCPError` fails it as is, any other error fails it with -32603, and cancelling the task cancels the work.
 
@@ -406,24 +405,24 @@ Which tools may run as tasks comes from the `tools/list` handler's output, read 
 
 ### Task managers
 
-A `TaskManager` runs the work and keeps the tasks in a `TaskStore` (`InMemoryTaskStore` by default). Give every `Server` of the process the same manager: a stateful HTTP server creates one per session, and a task outlives the session that created it.
+A `TaskManager` runs the work and keeps the tasks in a `TaskStore` (`InMemoryTaskStore` by default). Give every `Server` of the process the same manager: a stateful HTTP server creates one per session, and a task outlives the session that created it. Custom stores can override `records(owner:startingAt:limit:)` for paged `tasks/list` queries and `update(_:ifUnchangedFrom:)` for atomic conditional updates across concurrent writers; both have default implementations.
 
 %include Examples/Snippets/Server/Tasks.swift tasks-manager
 
 | `TaskManager.Configuration` | Default | Effect |
 |---|---|---|
-| `defaultTTL` | 1 hour | A task's lifetime when the client asks for none |
-| `maximumTTL` | 24 hours | A longer lifetime the client asks for is shortened |
+| `defaultTimeToLive` | 1 hour | A task's lifetime when the client asks for none |
+| `maximumTimeToLive` | 24 hours | A longer lifetime the client asks for is shortened |
 | `pollInterval` | 1 second | The interval suggested to clients |
-| `maxActiveTasks` | 1000 | At the limit, a `required` tool or a 2025-11-25 call with `task` fails with -32603 "Too many tasks are running"; any other call runs inline |
-| `maxActiveTasksPerPrincipal` | 100 | The same, per principal; only with a principal |
+| `maximumActiveTasks` | 1000 | At the limit, a `required` tool or a 2025-11-25 call with `task` fails with -32603 "Too many tasks are running"; any other call runs inline |
+| `maximumActiveTasksPerPrincipal` | 100 | The same, per principal; only with a principal |
 | `sendsStatusNotifications` | `true` | 2025-11-25: the server that created a task sends `notifications/tasks/status` when its status changes |
 
-Without `principal`, any client that knows a task id can read, answer and cancel the task. Ids carry 128 random bits, and 2025-11-25 clients cannot list tasks. With one, a task is visible only to the principal that created it (-32602, as for an unknown task, to anyone else), and 2025-11-25 clients may list theirs. A caller `principal` returns `nil` for gets no tasks: a `required` tool fails with -32603, any other runs inline, and it sees and lists none. A task is a durable handle, not durable execution: its work runs in this process. After a restart, a stored task that was working has no work behind it.
+Without `principal` (`PrincipalResolver`), any client that knows a task id can read, answer and cancel the task. Ids carry 128 random bits, and 2025-11-25 clients cannot list tasks. With one, a task is visible only to the principal that created it (-32602, as for an unknown task, to anyone else), and 2025-11-25 clients may list theirs. A caller `principal` returns `nil` for gets no tasks: a `required` tool fails with -32603, any other runs inline, and it sees and lists none. A task is a durable handle, not durable execution: its work runs in this process. After a restart, a stored task that was working has no work behind it.
 
 ### Work outside the task
 
-Work that another system runs, such as a job queue, finishes the task itself with `TaskManager.complete(_:with:)` or `fail(_:with:)`. Both also end the task's work, which waits with `untilFinished()`:
+Work that another system runs, such as a job queue, finishes the task itself with `TaskManager.complete(id:with:)` or `fail(id:with:)`. Both also end the task's work, which waits with `waitUntilFinished()`:
 
 %include Examples/Snippets/Server/Tasks.swift tasks-external
 
@@ -441,11 +440,11 @@ At 2026-07-28 a client that did not declare the extension gets -32021 for `tasks
 
 ### Notifications
 
-At 2025-11-25 the server that created a task sends `notifications/tasks/status` on its connection each time the status changes. At 2026-07-28 a client names tasks in `SubscriptionFilter.taskIds` on a `subscriptions/listen` stream; the acknowledgement keeps the caller's own tasks, and each change arrives as `notifications/tasks` with the task as `tasks/get` returns it. Both are optional for clients, which keep polling.
+At 2025-11-25 the server that created a task sends `notifications/tasks/status` on its connection each time the status changes. At 2026-07-28 a client names tasks in `SubscriptionFilter.taskIDs` on a `subscriptions/listen` stream; the acknowledgement keeps the caller's own tasks, and each change arrives as `notifications/tasks` with the task as `tasks/get` returns it. Both are optional for clients, which keep polling.
 
 ## Skills
 
-A skill is a directory of files with a `SKILL.md` at its root, whose YAML frontmatter has a `name` and a `description` ([Agent Skills](https://agentskills.io/specification)). The skills extension (SEP-2640) serves each file as a resource, at `skill://<skill-path>/<file-path>`, and lists the skills with `skills/list`. `withSkills(_:)` serves a catalog of them:
+A skill is a directory of files with a `SKILL.md` at its root, whose YAML frontmatter has a `name` and a `description` ([Agent Skills](https://agentskills.io/specification)). The skills extension (SEP-2640) serves each file as a resource, at `skill://<skill-path>/<file-path>`, and lists the skills with `skills/list`. `serveSkills(from:)` serves a catalog of them:
 
 %include Examples/Snippets/Server/Skills.swift skills-server
 
@@ -453,8 +452,8 @@ The server then:
 
 - declares `extensions["io.modelcontextprotocol/skills"]`, with `directoryRead` when the catalog reads directories, and the `resources` capability;
 - answers `skills/list`, `skills/get` (-32602 for a URI that is not a skill) and `resources/directory/read` (-32602 for a URI that is not a directory);
-- answers `resources/read` of a skill file from the catalog, before your `resources/read` handler, which serves your other resources and never sees a skill file: an access check in your handler does not cover skills. Check access in the catalog, whose methods run with `Server.currentHandlerContext` set, or refuse the client in the hooks of `start(transport:initializeHook:statelessRequestHook:)`;
-- adds the skills' `SKILL.md` to `resources/list`, with the name and description of their frontmatter: the first page is your handler's first page and the catalog's first page, so a client that reads one page sees both; later pages continue your listing, then the catalog's. The cursors are the server's; your handler sees its own. Pass `listInResources: false` to leave `resources/list` to your handler.
+- answers `resources/read` of a skill file from the catalog, before your `resources/read` handler, which serves your other resources and never sees a skill file: an access check in your handler does not cover skills. Check access in the catalog, or refuse the client in the `admissionCheck` passed to `Server.init`;
+- adds the skills' `SKILL.md` to `resources/list`, with the name and description of their frontmatter: the first page is your handler's first page and the catalog's first page, so a client that reads one page sees both; later pages continue your listing, then the catalog's. The cursors are the server's; your handler sees its own. Pass `listsInResources: false` to leave `resources/list` to your handler.
 
 At 2026-07-28 `skills/list` and `skills/get` carry [cache hints](#cacheable-results), and a client that calls them on a server that does not declare the extension gets -32601. At handshake revisions the same methods are served when the extension is declared.
 
@@ -478,11 +477,11 @@ Creating a package checks the skill and throws `SkillPackage.ValidationError` fo
 
 The package computes the entry: every file with the SHA-256 and length of its bytes, `SKILL.md` first, and the frontmatter as JSON. The frontmatter is read as YAML 1.2 with the core schema, as the other implementations read it: `yes` and `2024-01-01` stay strings. Read from a directory, files whose names start with `.` are skipped, and so are links that lead out of the directory or to a file under such a name inside it. Files are sent as `text` when they are UTF-8 with a textual MIME type, chosen from the extension, and as `blob` otherwise.
 
-`InMemorySkillCatalog` serves packages, 100 to a page, and reads every directory of the namespace: each skill's root and subdirectories, and the prefixes of the paths, such as `skill://acme`. Of packages with the same skill URI, the last one is served. A cursor it did not issue, or past the end, is -32602. After `setSkills(_:)`, send a `ResourceListChangedNotification`, and declare `resources: .init(listChanged: true)`, as the snippet above does: `withSkills` declares `resources` without it, and listen streams carry the notification only when it is declared.
+`InMemorySkillCatalog` serves packages, 100 to a page, and reads every directory of the namespace: each skill's root and subdirectories, and the prefixes of the paths, such as `skill://acme`. Of packages with the same skill URI, the last one is served. A cursor it did not issue, or past the end, is -32602. After `replaceSkills(with:)`, send a `ResourceListChangedNotification`, and declare `resources: .init(listChanged: true)`, as the snippet above does: `serveSkills` declares `resources` without it, and listen streams carry the notification only when it is declared.
 
 ### Custom catalogs
 
-A `SkillCatalog` answers four questions: a page of the listing, the entry of a skill, the contents of a file, and, optionally, the children of a directory. The listing may be empty or partial: a skill that is not listed is still served by URI. A skill generated on each read has no digests to publish; its entry says `resources: "dynamic"`:
+A `SkillCatalog` answers four questions, each with the request's `Server.HandlerContext`: a page of the listing (`listSkills(cursor:context:)`), the entry of a skill (`skill(uri:context:)`), the contents of a file (`readResource(uri:context:)`), and, optionally, the children of a directory (`readDirectory(uri:cursor:context:)`). The listing may be empty or partial: a skill that is not listed is still served by URI. A skill generated on each read has no digests to publish; its entry says `resources: "dynamic"`:
 
 %include Examples/Snippets/Server/Skills.swift skills-catalog
 
@@ -492,15 +491,15 @@ A Server Card is a public JSON document that describes a server before a client 
 
 %include Examples/Snippets/Server/ServerCards.swift server-card
 
-- `ServerCard(info:endpoint:protocolVersions:name:description:)` takes the identity from `Server.Info` and adds one Streamable HTTP remote. A card needs a name in reverse-DNS format with one `/`, such as `com.example/weather`, and a description of 1 to 100 characters. Give the server the same name: a client compares the card with the `serverInfo` it gets when it connects.
-- `ServerCardValidator` checks the card when you create it. It answers GET `<endpointPath>/server-card` with `application/mcp-server-card+json`, an `ETag`, `Cache-Control: public, max-age=3600` (`maxAge:`) and `Access-Control-Allow-Origin: *`. A GET with an `If-None-Match` that matches the `ETag` gets 304 and no body, `HEAD` gets the headers (with `Content-Length`), `OPTIONS` gets 204 for a CORS preflight, and other methods get 405.
-- Call `response(to:)` before the MCP endpoint, as the snippet does. When the card's path reaches a transport, put the validator first in its pipeline instead.
+- `ServerCard(info:endpoint:protocolVersions:name:description:)` takes the identity from `Implementation` and adds one Streamable HTTP remote. A card needs a name in reverse-DNS format with one `/`, such as `com.example/weather`, and a description of 1 to 100 characters. Give the server the same name: a client compares the card with the `serverInfo` it gets when it connects.
+- `ServerCardResponder` checks the card when you create it. It answers GET `<endpointPath>/server-card` with `application/mcp-server-card+json`, an `ETag`, `Cache-Control: public, max-age=3600` (`maxAge:`) and `Access-Control-Allow-Origin: *`. A GET with an `If-None-Match` that matches the `ETag` gets 304 and no body, `HEAD` gets the headers (with `Content-Length`), `OPTIONS` gets 204 for a CORS preflight, and other methods get 405.
+- Call `response(to:)` before the MCP endpoint, as the snippet does. When the card's path reaches a transport, put the responder first in its pipeline instead.
 - A card is public: put no credentials, internal hosts or user data in it, and serve it over https.
-- To publish a changed card, create a new validator.
+- To publish a changed card, create a new responder.
 
 ## MCP Apps
 
-MCP Apps (SEP-1865) lets a tool show its results in an interactive HTML view, which the host renders in a sandboxed frame. A view is a resource with a `ui://` URI and the MIME type `text/html;profile=mcp-app`; a tool refers to it in `_meta.ui`. The SDK follows the `io.modelcontextprotocol/ui` extension at `ext-apps` `v2.0.4` (`7af9a75d`). `withAppResources(_:)` serves the views:
+MCP Apps (SEP-1865) lets a tool show its results in an interactive HTML view, which the host renders in a sandboxed frame. A view is a resource with a `ui://` URI and the MIME type `text/html;profile=mcp-app`; a tool refers to it in `_meta.ui`. The SDK follows the `io.modelcontextprotocol/ui` extension at `ext-apps` `v2.0.4` (`7af9a75d`). `serveAppResources(_:)` serves the views:
 
 %include Examples/Snippets/Server/Apps.swift apps-server
 
@@ -508,22 +507,22 @@ The server then:
 
 - declares `extensions["io.modelcontextprotocol/ui"]` and the `resources` capability;
 - answers `resources/read` of a view before your `resources/read` handler, with the HTML as `text` (or base64 `blob` for `.blob`) and `_meta.ui` on the content item. Other URIs, also other `ui://` URIs, go to your handler, so you can serve views that change;
-- adds the views to `resources/list` with `_meta.ui` on the entry, so a host can review the metadata before it reads a view. The first page is your handler's first page and the views' first page, as for [skills](#skills). At 2026-07-28 a merged page has the shortest `ttlMs` of its pages and is `.private` when any of them is; a page without hints, such as the views', counts with the [cache hint](#cacheable-results) of `resources/list`. Pass `listInResources: false` to leave them out; hosts then find them through the tools.
+- adds the views to `resources/list` with `_meta.ui` on the entry, so a host can review the metadata before it reads a view. The first page is your handler's first page and the views' first page, as for [skills](#skills). At 2026-07-28 a merged page has the shortest `timeToLive` of its pages and is `.private` when any of them is; a page without hints, such as the views', counts with the [cache hint](#cacheable-results) of `resources/list`. Pass `listsInResources: false` to leave them out; hosts then find them through the tools.
 
-`UIResource(uri:name:title:description:html:meta:)` throws `UIResource.ValidationError` for a URI that does not start with `ui://` in lowercase. A later view with the URI of an earlier one replaces it. Call `withAppResources` again to replace the views, then send a `ResourceListChangedNotification`, and declare `resources: .init(listChanged: true)` when you create the server: `withAppResources` declares `resources` without it, and listen streams carry the notification only when it is declared.
+`UIResource(uri:name:html:title:description:ui:)` throws `UIResource.ValidationError` for a URI that does not start with `ui://` in lowercase. A later view with the URI of an earlier one replaces it. Call `serveAppResources` again to replace the views, then send a `ResourceListChangedNotification`, and declare `resources: .init(listChanged: true)` when you create the server: `serveAppResources` declares `resources` without it, and listen streams carry the notification only when it is declared.
 
-`UIResourceMeta` is the view's configuration:
+`UIResourceMetadata` is the view's configuration:
 
 | Field | What the host does with it |
 |---|---|
-| `csp` | Allows the declared origins: `connectDomains` (network requests), `resourceDomains` (scripts, styles, images, fonts, media), `frameDomains` (nested frames), `baseUriDomains`. Without `csp`, the host uses a policy that allows no external origin |
+| `csp` | Allows the declared origins: `connectDomains` (network requests), `resourceDomains` (scripts, styles, images, fonts, media), `frameDomains` (nested frames), `baseURIDomains`. Without `csp`, the host uses a policy that allows no external origin |
 | `permissions` | Can grant the camera, the microphone, the location and clipboard writes. A view must not assume them |
 | `domain` | A dedicated origin for the view, in a format that the host defines |
 | `prefersBorder` | Shows a border and background, or not. Without it, the host decides |
 
-`Tool.ui` is the tool's `ToolUIMeta`: `resourceUri`, and `visibility`. Without `visibility`, the agent and the view can both call the tool. `[.app]` hides the tool from the agent, for tools that only the view calls; `[.model]` keeps the view from calling it. The setter keeps the other keys of `_meta`.
+`Tool.ui` is the tool's `UIToolMetadata`: `resourceURI`, and `visibility`. Without `visibility`, the agent and the view can both call the tool. `[.app]` hides the tool from the agent, for tools that only the view calls; `[.model]` keeps the view from calling it. The setter keeps the other keys of `_meta`.
 
-A tool result must make sense without the view: give it `content` with text, for hosts without views, and put the data that the view reads in `structuredContent`. `Server.currentHandlerContext?.clientUISettings` is the extension settings that the client declared, if any. A server can give tools their `ui` only for clients that render views, but at 2026-07-28 a `tools/list` result that differs by client should have the `.private` [cache scope](#cacheable-results). It is simpler to list the same tools for every client.
+A tool result must make sense without the view: give it `content` with text, for hosts without views, and put the data that the view reads in `structuredContent`. `context.clientUISettings` is the extension settings that the client declared, if any. A server can give tools their `ui` only for clients that render views, but at 2026-07-28 a `tools/list` result that differs by client should have the `.private` [cache scope](#cacheable-results). It is simpler to list the same tools for every client.
 
 The SDK does not implement the View-Host bridge (`ui/initialize` and the other `ui/*` messages between a view and its host).
 
@@ -531,22 +530,23 @@ The SDK does not implement the View-Host bridge (`ui/initialize` and the other `
 
 `requestSampling` and `listRoots` are deprecated by the specification (SEP-2577); elicitation is not. See [Deprecated by the specification](rough_edges.md#deprecated-by-the-specification).
 
-Handshake clients accept requests from the server. `Server` has methods for them:
+Handshake clients accept requests from the server. Inside a handler, call them on `Server.HandlerContext` so they belong to that client request:
 
 | Method | Request | Client capability |
 | --- | --- | --- |
-| `requestSampling(messages:modelPreferences:systemPrompt:includeContext:temperature:maxTokens:stopSequences:tools:toolChoice:_meta:)` | `sampling/createMessage` | `sampling`; `sampling.tools` for `tools` or `toolChoice` |
-| `requestElicitation(message:requestedSchema:mode:_meta:)` | `elicitation/create` (form) | `elicitation` |
-| `requestElicitation(message:url:elicitationId:_meta:)` | `elicitation/create` (URL) | `elicitation` |
-| `listRoots()` | `roots/list` | `roots` |
+| `context.requestSampling(messages:modelPreferences:systemPrompt:includeContext:temperature:maxTokens:stopSequences:tools:toolChoice:meta:)` | `sampling/createMessage` | `sampling`; `sampling.tools` for `tools` or `toolChoice` |
+| `context.requestElicitation(message:requestedSchema:meta:)` | `elicitation/create` (form) | `elicitation` |
+| `context.requestElicitation(message:url:elicitationID:meta:)` | `elicitation/create` (URL) | `elicitation` |
+| `context.requestInput(_:)` | Any mix of elicitation, sampling and roots | The capabilities each entry needs |
+| `server.listRoots()` | `roots/list` | `roots` |
 
 %include Examples/Snippets/Server/MultiRoundTrip.swift server-requests
 
-- Send them from the handler of the request that needs them, as the snippet does. The request then belongs to that client request, as SEP-2260 requires, and over HTTP it goes on that request's stream. A request sent after the handler returned, or from code that handles no request, is sent anyway, because 2025-11-25 allows it; the SDK logs one warning for each method (`sampling/createMessage`, `elicitation/create`). `roots/list` is not checked.
+- Send them through the handler's `context`, as the snippet does. The request then belongs to that client request, as SEP-2260 requires, and over HTTP it goes on that request's stream. Calling a context operation after the handler returned throws `MCPError.requestFinished`, and after the request is cancelled throws `CancellationError`. `Server` also exposes `requestSampling`, `requestElicitation(message:requestedSchema:meta:)`, `requestElicitation(message:url:elicitationID:meta:)` and `listRoots()` for requests not tied to a client request, because 2025-11-25 allows it; the SDK logs one warning for each method (`sampling/createMessage`, `elicitation/create`). `roots/list` is not checked.
 - In strict mode they fail with -32601 when the client did not declare the capability. Otherwise the request is sent, and a client without a handler answers with an error.
 - `requestSampling` with `tools` or `toolChoice` fails with -32601 when the client did not declare `sampling.tools`, also when the server is not strict: the specification forbids the request. It fails with -32602 when the messages break the rules in [Sampling with tools](#sampling-with-tools). It checks both before it sends the request.
-- At 2026-07-28 they throw -32600 "... cannot be sent at protocol version 2026-07-28". Use [multi round-trip requests](#multi-round-trip-requests), which serve both eras. Outside a handler, for example in a detached task or a task body, the connection decides: a request throws once the connection has served a stateless request, or when the server serves no handshake revision.
-- Behind a `StatelessHTTPServerTransport` a request outside a handler throws -32600 "... cannot be sent outside a client request": the transport has no stream for it.
+- At 2026-07-28 they throw -32600 "... cannot be sent at protocol version 2026-07-28". Use [multi round-trip requests](#multi-round-trip-requests), which serve both eras. On `Server` (outside a handler), the connection decides: a request throws once the connection has served a stateless request, or when the server serves no handshake revision.
+- Behind a `StatelessHTTPServerTransport`, calling `Server.requestSampling`, `Server.requestElicitation` or `Server.listRoots` throws -32600 "... cannot be sent outside a client request": the transport has no stream for it.
 
 ### Roots
 
@@ -560,10 +560,10 @@ Handshake clients accept requests from the server. `Server` has methods for them
 
 At 2026-07-28 the results of `tools/list`, `prompts/list`, `resources/list`, `resources/templates/list`, `resources/read` and `server/discover` carry cache hints (SEP-2549):
 
-- `ttlMs`: how long the client may reuse the result, in milliseconds. 0 means stale at once.
+- `timeToLive`: how long the client may reuse the result (encoded as `ttlMs` in whole milliseconds). `.zero` means stale at once.
 - `cacheScope`: `.public` (any client, and shared caches, may reuse it) or `.private` (only this client).
 
-The SDK fills in hints the handler leaves `nil`, from `Configuration.cacheHints` keyed by method name, else `Configuration.defaultCacheHint`. The default is `CacheHint.uncached`: `ttlMs` 0, `.private`.
+The SDK fills in hints the handler leaves `nil`, from `Configuration.cacheHints` keyed by method name, else `Configuration.defaultCacheHint`. The default is `CacheHint.uncached`: `timeToLive` `.zero`, `.private`.
 
 %include Examples/Snippets/Server/Caching.swift cache-configuration
 
@@ -574,11 +574,11 @@ A handler sets its own hints on the result; they win over the configuration:
 - The SDK fills in hints for stateless requests only. Hints a handler sets are encoded for handshake clients too.
 - Input-required results get no hints.
 - Every stateless result also gets `resultType: "complete"` (unless the handler set another) and `_meta["io.modelcontextprotocol/serverInfo"]`.
-- `ttlMs` values below 0 in the configuration are sent as 0.
+- `timeToLive` values below `.zero` in the configuration are sent as 0.
 
 ## Completion
 
-A server can suggest values for prompt arguments and resource template variables as the user types. Declare the `completions` capability and register a `completion/complete` handler. `params.ref` names the prompt (`.prompt`) or template (`.resource`), `params.argument` has the name and the partial value, and `params.context?.arguments` has the arguments already resolved.
+A server can suggest values for prompt arguments and resource template variables as the user types. Declare the `completions` capability and register a `completion/complete` handler. `params.reference` names the prompt (`.prompt`) or template (`.resource`), `params.argument` has the name and the partial value, and `params.context?.arguments` has the arguments already resolved.
 
 %include Examples/Snippets/Server/Utilities.swift completion
 
@@ -589,7 +589,7 @@ A server can suggest values for prompt arguments and resource template variables
 
 Logging is deprecated by the specification (SEP-2577), with roots and sampling. It works on every revision that has it. To migrate, log to stderr (stdio) or use OpenTelemetry. See [Deprecated by the specification](rough_edges.md#deprecated-by-the-specification).
 
-A server sends log messages to the client with `Server.log(level:logger:data:)`. `data` is a `Value` or any `Codable` value. `LogLevel` is `Comparable`, from `.debug` to `.emergency`. Declare the `logging` capability so that clients know they may set a level.
+From a handler, send log messages to the client with `context.log(level:logger:data:)`; outside a handler, `Server.log(level:logger:data:)` sends without attaching to a request. `data` is a `Value` or any `Encodable` (`Codable` on `Server`) value. `LogLevel` is `Comparable`, from `.debug` to `.emergency`. Declare the `logging` capability so that clients know they may set a level.
 
 The eras choose the level differently:
 
@@ -597,26 +597,29 @@ The eras choose the level differently:
 | --- | --- | --- |
 | How the client sets the level | `logging/setLevel` request, once | `_meta["io.modelcontextprotocol/logLevel"]` on each request |
 | Who stores it | The SDK, per connection, when the server declares `logging` | The SDK, per request |
-| Who filters | `log` drops messages below the level; before the client sets one, it sends every message | `log` called from the handler drops messages below the level, and all messages when the request set none |
+| Who filters | `log` drops messages below the level; before the client sets one, it sends every message | `context.log` drops messages below the level, and all messages when the request set none |
 | `logging/setLevel` | Served by the SDK, or by your `SetLoggingLevel` handler; without the `logging` capability, -32601 | -32601 |
 
 %include Examples/Snippets/Server/Utilities.swift logging-level
 
-Outside a handler there is no request: `log` applies the connection's `logging/setLevel` level, if any. The messages are `notifications/message` notifications; called from a handler, they go on the stream of the request being handled.
+Outside a handler, `Server.log(level:logger:data:)` applies the connection's `logging/setLevel` level, if any. The messages are `notifications/message` notifications; called through `context.log`, they go on the stream of the request being handled.
 
 ## Handler context
 
-`Server.currentHandlerContext` is a task-local `Server.HandlerContext`, set while a handler runs and `nil` elsewhere. It describes the request being handled:
+Every request handler receives a `Server.HandlerContext` as its second parameter (`setHandler(for:) { params, context in ... }`). It describes the request being handled and provides the request-scoped operations (`notify`, `reportProgress`, `log`, `requestSampling`, `requestElicitation`, `requestInput`, `runAsTask`):
 
 | Property | Handshake request | Stateless request |
 | --- | --- | --- |
+| `requestID` | The JSON-RPC ID of the request | Same |
+| `method` | The method of the request, such as `tools/call` | Same |
+| `meta` | The request's `_meta`, if any | Same |
 | `protocolVersion` | The version negotiated by `initialize` (`nil` before it) | From `_meta` |
 | `clientCapabilities` | From `initialize` | From `_meta` |
 | `clientInfo` | From `initialize` | From `_meta`, if sent |
 | `logLevel` | `nil` | From `_meta`, if sent |
 | `isStateless` | `false` | `true` |
 | `profile` | `ProtocolProfile` of `protocolVersion`: flags such as `allowsServerRequests`, `usesSubscriptionsListen`, `usesStandardHeaders` | Same |
-| `httpContext` | The `HTTPRequest`, if the transport provides one | Same |
+| `httpRequest` | The `HTTPRequest`, if the transport provides one | Same |
 
 Read capabilities from the context, not from what one client sent earlier: at 2026-07-28 each request declares its own.
 
@@ -624,11 +627,11 @@ Read capabilities from the context, not from what one client sent earlier: at 20
 
 ### HTTP context
 
-`httpContext` is the originating `HTTPRequest` (method, headers, body, path), from the transport's `httpRequest(for:)`. `StatefulHTTPServerTransport` and `StatelessHTTPServerTransport` return it; `StdioTransport` and `InMemoryTransport` return `nil`. `HTTPRequest.header(_:)` looks headers up case-insensitively and joins repeated ones; `headerValues(_:)` returns the value of each field line.
+`httpRequest` is the originating `HTTPRequest` (method, headers, body, path), from the transport's `httpRequest(for:)`. `StatefulHTTPServerTransport` and `StatelessHTTPServerTransport` return it; `StdioTransport` and `InMemoryTransport` return `nil`. `HTTPRequest.value(forHeader:)` looks headers up case-insensitively and joins repeated ones; `values(forHeader:)` returns the value of each field line.
 
 %include Examples/Snippets/Server/Context.swift http-context
 
-`Task.detached` does not inherit task-locals. Capture the context before you detach. A plain `Task { }` started in a handler inherits it.
+Pass `context` explicitly to helpers or into `Task.detached`. Its data properties stay readable after the handler returns; its operations throw `MCPError.requestFinished` once the handler returns, or `CancellationError` if the request is cancelled.
 
 ## Capabilities and extensions
 
@@ -641,8 +644,8 @@ The SDK does not infer capabilities from the handlers you register. Declare them
 | `resources` | `resources/list`, `resources/templates/list`, `resources/read` | `listChanged`, `subscribe` |
 | `completions` | `completion/complete` | |
 | `logging` | `logging/setLevel` (handshake) | |
-| `tasks` (2025-11-25) | `tasks/get`, `tasks/result`, `tasks/cancel`, `tasks/list` | derived by `withTasks(_:)`; see [Tasks](#tasks) |
-| `extensions["io.modelcontextprotocol/skills"]` | `skills/list`, `skills/get`, `resources/directory/read` | set by `withSkills(_:)`; see [Skills](#skills) |
+| `tasks` (2025-11-25) | `tasks/get`, `tasks/result`, `tasks/cancel`, `tasks/list` | derived by `serveTasks(with:)`; see [Tasks](#tasks) |
+| `extensions["io.modelcontextprotocol/skills"]` | `skills/list`, `skills/get`, `resources/directory/read` | set by `serveSkills(from:)`; see [Skills](#skills) |
 
 At 2026-07-28 the SDK answers -32601 for the methods of an undeclared capability, and listen streams honor only the declared `listChanged` and `subscribe` options. At handshake a registered handler runs whether or not the capability is declared, so declare every capability you implement.
 
@@ -662,23 +665,32 @@ At 2026-07-28 the SDK answers -32601 for the methods of an undeclared capability
 
 ## Lifecycle
 
-`start(transport:initializeHook:statelessRequestHook:)` registers the built-in handlers, connects the transport and starts the receive loop. It returns once the loop is running. `waitUntilCompleted()` returns when the loop ends normally: when the transport finishes its receive stream, for example when stdin closes, when the stream throws `MCPError.connectionClosed` because the peer closed the connection, and after `stop()`. It throws any other error the stream throws, for example `MCPError.transportError` when a read from stdin fails, so a stdio server can exit with a failure status. Every caller gets the same outcome, and a call after the end gets it at once. Each `start` begins a new run, after any `stop()` in progress has disconnected its transport: from then on a call waits for that run, and a call before then gets the stopped run's outcome. When `start` throws after beginning a run, for example because the transport fails to connect, the wait throws the same error until the next `start`; a `start` while a run is already active throws without affecting it. A `stop()` while `start` is still connecting ends the run normally instead, and `start` throws. Cancelling the caller doesn't end the wait: to stop the server on cancellation, call `stop()` from a cancellation handler, as below, and the wait returns once `stop()` has disconnected the transport. `stop()` ends the listen streams, cancels the loop, fails pending server-to-client requests with -32603 "Server disconnected" and disconnects the transport. A `stop()` or `start` called while a `stop()` is in progress waits until that one has disconnected the transport.
+`start(transport:)` registers the built-in handlers, connects the transport and starts the receive loop. It returns once the loop is running. `waitUntilFinished()` returns when the loop ends normally: when the transport finishes its receive stream, for example when stdin closes, when the stream throws `MCPError.connectionClosed` because the peer closed the connection, and after `stop()`. It throws any other error the stream throws, for example `MCPError.transportError` when a read from stdin fails, so a stdio server can exit with a failure status. Every caller gets the same outcome, and a call after the end gets it at once. Each `start` begins a new run, after any `stop()` in progress has disconnected its transport: from then on a call waits for that run, and a call before then gets the stopped run's outcome. When `start` throws after beginning a run, for example because the transport fails to connect, the wait throws the same error until the next `start`; a `start` while a run is already active throws `MCPError.alreadyConnected` without affecting it. A `stop()` while `start` is still connecting ends the run normally instead, and `start` throws `MCPError.connectionClosed`. Cancelling the caller doesn't end the wait: to stop the server on cancellation, call `stop()` from a cancellation handler, as below, and the wait returns once `stop()` has disconnected the transport. `stop()` ends the listen streams, cancels the loop, fails pending server-to-client requests with `MCPError.connectionClosed` and disconnects the transport. A `stop()` or `start` called while a `stop()` is in progress waits until that one has disconnected the transport.
 
 %include Examples/Snippets/Server/Server.swift lifecycle-run
 
-### The initialize hook
+### The admission check
 
-The hook runs when a handshake client sends `initialize`, with its `Client.Info` and `Client.Capabilities`, before the server answers. Throw from it to refuse the client: the error goes back as the `initialize` error. Stateless clients never send `initialize`, so the hook never runs for them; check stateless clients with the `statelessRequestHook` of `start(transport:initializeHook:statelessRequestHook:)`, in the handlers, from the handler context, or in the HTTP layer. Without a stateless hook, a server with an initialize hook refuses stateless requests with -32022, and behind a `StatelessHTTPServerTransport`, where no session ties a request to its `initialize`, handshake requests other than `initialize` with -32600.
+Pass an `admissionCheck` (`Server.AdmissionCheck`) to `Server.init` to gate requests not covered by an initialized session:
 
-The `statelessRequestHook` of `start` runs before each stateless request, with `Server.currentHandlerContext` set, so it can read the HTTP request, and gets `nil` client info when the request carries none. Throw from it to refuse the request: an `MCPError` goes back as is, any other error as -32600.
+%include Examples/Snippets/Server/Server.swift lifecycle-admission-check
+
+The check runs in the dispatcher before the handler (including when you replace the built-in `initialize` handler), with the request's `HandlerContext`:
+
+- for `initialize` at the handshake revisions, with `clientInfo` and `clientCapabilities` read from its parameters;
+- for every 2026-07-28 request, with the values from its `_meta`;
+- behind `StatelessHTTPServerTransport`, for every handshake request other than `initialize`, with `nil` client info and capabilities (the request has no session);
+- for any handshake request received before a session is initialized (such as `ping` or requests on a non-strict server), with `nil` client info and capabilities.
+
+It does not run for later requests of an initialized handshake session. Throw from it to refuse the request: an `MCPError` goes back as is, any other error as -32600.
 
 `initialize` errors:
 
 | Code | Cause |
 | --- | --- |
-| -32600 | "Server is already initialized": a second `initialize` on the same connection or session. Behind a `StatelessHTTPServerTransport` every `initialize` is answered. |
+| -32600 | "Server is already initialized": a second `initialize` on the same connection or session. Behind a `StatelessHTTPServerTransport` every `initialize` is answered. Also a non-`MCPError` thrown from `admissionCheck`. |
 | -32022 | `Configuration.protocolVersions` lists no handshake revision |
-| any | The error the hook threw |
+| any | An `MCPError` thrown from `admissionCheck` |
 
 The server answers with the requested version if it is a handshake revision in `Configuration.protocolVersions`, otherwise with the first handshake revision in that list.
 
@@ -686,8 +698,8 @@ The server answers with the requested version if it is a handshake revision in `
 
 `start` registers method handlers for `initialize`, `ping`, `server/discover`, `subscriptions/listen` and, with the `logging` capability, `logging/setLevel`, and adds a notification handler for `notifications/cancelled`. A handler of yours for one of these methods is kept, whether you registered it before or after `start`. Replace a built-in handler only on purpose, as in [protocol_versions.md](protocol_versions.md#stateless-only); a `SetLoggingLevel` handler of yours means `log` no longer knows the level.
 
-- `withMethodHandler(_:handler:)` keeps one handler per method. A second registration for the same method replaces the first.
-- `onNotification(_:handler:)` adds a handler; several handlers for one notification all run. Errors they throw are logged.
+- `setHandler(for:_:)` keeps one handler per method. A second registration for the same method replaces the first.
+- `addNotificationHandler(for:_:)` adds a handler; several handlers for one notification all run. Errors they throw are logged.
 - Register handlers before `start`, so that the first request finds them. Registering later works too.
 - Each request runs in its own task, so handlers run concurrently. The `Server` actor serializes only its own state; protect yours with an actor.
 
@@ -710,14 +722,14 @@ struct MCPService: Service {
         // Returns when the transport closes, or once `stop()` has disconnected it; throws
         // when the transport fails.
         try await withTaskCancellationOrGracefulShutdownHandler {
-            try await server.waitUntilCompleted()
+            try await server.waitUntilFinished()
         } onCancelOrGracefulShutdown: {
             Task { await server.stop() }
         }
     }
 }
 
-let server = Server(name: "MyServer", version: "1.0.0", capabilities: .init(tools: .init()))
+let server = Server(info: .init(name: "MyServer", version: "1.0.0"), capabilities: .init(tools: .init()))
 // Register your handlers here.
 let service = ServiceGroupConfiguration.ServiceConfiguration(
     service: MCPService(server: server),
