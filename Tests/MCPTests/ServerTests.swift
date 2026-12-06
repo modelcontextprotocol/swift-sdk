@@ -1682,6 +1682,753 @@ struct ServerCompletionTests {
     }
 }
 
+@Suite("Dynamic Server Capabilities", .timeLimit(.minutes(2)))
+struct DynamicServerCapabilitiesTests {
+    private enum CustomMethod: MCP.Method {
+        static let name = "vendor.example/custom"
+    }
+
+    @Test("Bare server with no application handlers advertises empty capabilities in both protocol eras")
+    func bareServerAdvertisesEmptyCapabilities() async throws {
+        for server in [
+            Server(name: "bare", version: "1.0"),
+            Server(info: .init(name: "bare", version: "1.0")),
+        ] {
+            // 2025-11-25 handshake
+            do {
+                let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+                try await server.start(transport: serverTransport)
+                let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
+                let info = try await client.connect(transport: clientTransport)
+                #expect(info.capabilities == .init())
+                #expect(try wireString(info.capabilities) == "{}")
+                // Built-in defaults (initialize, ping, server/discover, subscriptions/listen) must not leak,
+                // and logging/setLevel is not installed when logging is neither declared nor derived.
+                do {
+                    _ = try await client.send(SetLoggingLevel.request(.init(level: .info))).value
+                    Issue.record("Expected -32601 for logging/setLevel on bare server")
+                } catch let error as MCPError {
+                    #expect(error.code == .methodNotFound)
+                }
+                await client.disconnect()
+                await server.stop()
+            }
+
+            // 2026-07-28 stateless
+            do {
+                let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+                try await server.start(transport: serverTransport)
+                let client = Client(info: .init(name: "c", version: "1"))
+                let info = try await client.connect(transport: clientTransport)
+                #expect(info.isStateless)
+                #expect(info.capabilities == .init())
+                #expect(try wireString(info.capabilities) == "{}")
+                await client.disconnect()
+                await server.stop()
+            }
+        }
+    }
+
+    @Test("Each individual handler derives only its matching capability")
+    func eachHandlerDerivesOnlyItsCapability() async {
+        func expectOnlyDeclared(_ allowed: Set<String>, in capabilities: Server.Capabilities) {
+            for (method, _) in ServerCapabilityFeature.statelessGatedMethods {
+                #expect(
+                    StatelessRequests.isDeclared(method, in: capabilities) == allowed.contains(method),
+                    "Unexpected StatelessRequests.isDeclared(\(method))"
+                )
+            }
+        }
+
+        let toolMethods: Set<String> = [ListTools.name, CallTool.name]
+        let promptMethods: Set<String> = [ListPrompts.name, GetPrompt.name]
+        let resourceMethods: Set<String> = [ListResources.name, ListResourceTemplates.name, ReadResource.name]
+        let skillMethods: Set<String> = resourceMethods.union([ListSkills.name, GetSkill.name])
+        let skillDirMethods: Set<String> = skillMethods.union([ReadResourceDirectory.name])
+
+        // ListTools
+        let listToolsServer = Server(name: "s", version: "1")
+        await listToolsServer.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
+        let listToolsCaps = await listToolsServer.capabilities
+        #expect(listToolsCaps == .init(tools: .init()))
+        expectOnlyDeclared(toolMethods, in: listToolsCaps)
+
+        // CallTool
+        let callToolServer = Server(name: "s", version: "1")
+        await callToolServer.setHandler(for: CallTool.self) { _, _ in .init(content: []) }
+        let callToolCaps = await callToolServer.capabilities
+        #expect(callToolCaps == .init(tools: .init()))
+        expectOnlyDeclared(toolMethods, in: callToolCaps)
+
+        // ListPrompts
+        let listPromptsServer = Server(name: "s", version: "1")
+        await listPromptsServer.setHandler(for: ListPrompts.self) { _, _ in .init(prompts: []) }
+        let listPromptsCaps = await listPromptsServer.capabilities
+        #expect(listPromptsCaps == .init(prompts: .init()))
+        expectOnlyDeclared(promptMethods, in: listPromptsCaps)
+
+        // GetPrompt
+        let getPromptServer = Server(name: "s", version: "1")
+        await getPromptServer.setHandler(for: GetPrompt.self) { _, _ in .init(messages: []) }
+        let getPromptCaps = await getPromptServer.capabilities
+        #expect(getPromptCaps == .init(prompts: .init()))
+        expectOnlyDeclared(promptMethods, in: getPromptCaps)
+
+        // ListResources
+        let listResourcesServer = Server(name: "s", version: "1")
+        await listResourcesServer.setHandler(for: ListResources.self) { _, _ in .init(resources: []) }
+        let listResourcesCaps = await listResourcesServer.capabilities
+        #expect(listResourcesCaps == .init(resources: .init()))
+        expectOnlyDeclared(resourceMethods, in: listResourcesCaps)
+
+        // ReadResource
+        let readResourceServer = Server(name: "s", version: "1")
+        await readResourceServer.setHandler(for: ReadResource.self) { _, _ in .init(contents: []) }
+        let readResourceCaps = await readResourceServer.capabilities
+        #expect(readResourceCaps == .init(resources: .init()))
+        expectOnlyDeclared(resourceMethods, in: readResourceCaps)
+
+        // ListResourceTemplates
+        let templatesServer = Server(name: "s", version: "1")
+        await templatesServer.setHandler(for: ListResourceTemplates.self) { _, _ in .init(templates: []) }
+        let templatesCaps = await templatesServer.capabilities
+        #expect(templatesCaps == .init(resources: .init()))
+        expectOnlyDeclared(resourceMethods, in: templatesCaps)
+
+        // SubscribeToResource
+        let subscribeServer = Server(name: "s", version: "1")
+        await subscribeServer.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+        let subscribeCaps = await subscribeServer.capabilities
+        #expect(subscribeCaps == .init(resources: .init(subscribe: true)))
+        expectOnlyDeclared(resourceMethods, in: subscribeCaps)
+
+        // UnsubscribeFromResource derives resources without subscribe: true
+        let unsubscribeServer = Server(name: "s", version: "1")
+        await unsubscribeServer.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
+        let unsubscribeCaps = await unsubscribeServer.capabilities
+        #expect(unsubscribeCaps == .init(resources: .init(subscribe: false, listChanged: false)))
+        expectOnlyDeclared(resourceMethods, in: unsubscribeCaps)
+
+        // Complete
+        let completeServer = Server(name: "s", version: "1")
+        await completeServer.setHandler(for: Complete.self) { _, _ in .init(completion: .init(values: [])) }
+        let completeCaps = await completeServer.capabilities
+        #expect(completeCaps == .init(completions: .init()))
+        expectOnlyDeclared([Complete.name], in: completeCaps)
+
+        // SetLoggingLevel
+        let loggingServer = Server(name: "s", version: "1")
+        await loggingServer.setHandler(for: SetLoggingLevel.self) { _, _ in Empty() }
+        let loggingCaps = await loggingServer.capabilities
+        #expect(loggingCaps == .init(logging: .init()))
+        expectOnlyDeclared([], in: loggingCaps)
+
+        // ListSkills
+        let listSkillsServer = Server(name: "s", version: "1")
+        await listSkillsServer.setHandler(for: ListSkills.self) { _, _ in .init(skills: []) }
+        var expectedBasicSkills = Server.Capabilities(resources: .init())
+        expectedBasicSkills.skills = .init()
+        let listSkillsCaps = await listSkillsServer.capabilities
+        #expect(listSkillsCaps == expectedBasicSkills)
+        #expect(listSkillsCaps.skills?.directoryRead == nil)
+        expectOnlyDeclared(skillMethods, in: listSkillsCaps)
+
+        // GetSkill
+        let getSkillServer = Server(name: "s", version: "1")
+        await getSkillServer.setHandler(for: GetSkill.self) { params, _ in
+            .init(skill: Skill(uri: params.uri, frontmatter: ["name": "s", "description": "d"], resources: .dynamic))
+        }
+        let getSkillCaps = await getSkillServer.capabilities
+        #expect(getSkillCaps == expectedBasicSkills)
+        #expect(getSkillCaps.skills?.directoryRead == nil)
+        expectOnlyDeclared(skillMethods, in: getSkillCaps)
+
+        // ReadResourceDirectory
+        let readDirectoryServer = Server(name: "s", version: "1")
+        await readDirectoryServer.setHandler(for: ReadResourceDirectory.self) { _, _ in .init(resources: []) }
+        var expectedDirectorySkills = Server.Capabilities(resources: .init())
+        expectedDirectorySkills.skills = SkillsExtensionSettings(directoryRead: true)
+        let readDirectoryCaps = await readDirectoryServer.capabilities
+        #expect(readDirectoryCaps == expectedDirectorySkills)
+        expectOnlyDeclared(skillDirMethods, in: readDirectoryCaps)
+
+        // Custom / built-in methods derive nothing
+        let customServer = Server(name: "s", version: "1")
+        await customServer.setHandler(for: CustomMethod.self) { _, _ in Empty() }
+        await customServer.setHandler(for: Ping.self) { _, _ in Empty() }
+        let customCaps = await customServer.capabilities
+        #expect(customCaps == .init())
+        expectOnlyDeclared([], in: customCaps)
+    }
+
+    @Test("Derived capabilities are advertised in both 2025-11-25 initialize and 2026-07-28 server/discover")
+    @available(*, deprecated, message: "Tests the deprecated logging API (SEP-2577)")
+    func derivedCapabilitiesAdvertisedInBothEras() async throws {
+        actor LogLevelRecorder {
+            var levels: [LogLevel] = []
+            func record(_ level: LogLevel) { levels.append(level) }
+        }
+        let logLevelRecorder = LogLevelRecorder()
+
+        let server = Server(name: "derived", version: "1.0")
+        await server.setHandler(for: ListTools.self) { _, _ in
+            .init(tools: [Tool(name: "ping_tool", description: nil, inputSchema: ["type": "object"])])
+        }
+        await server.setHandler(for: CallTool.self) { _, _ in .text("pong") }
+        await server.setHandler(for: ListPrompts.self) { _, _ in .init(prompts: [Prompt(name: "p")]) }
+        await server.setHandler(for: GetPrompt.self) { _, _ in .init(messages: [.user("hi")]) }
+        await server.setHandler(for: ListResources.self) { _, _ in
+            .init(resources: [Resource(name: "r", uri: "file:///r.txt")])
+        }
+        await server.setHandler(for: ReadResource.self) { params, _ in
+            .init(contents: [.text("data", uri: params.uri)])
+        }
+        await server.setHandler(for: ListResourceTemplates.self) { _, _ in .init(templates: []) }
+        await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+        await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
+        await server.setHandler(for: Complete.self) { _, _ in .init(completion: .init(values: ["a"])) }
+        await server.setHandler(for: SetLoggingLevel.self) { params, _ in
+            await logLevelRecorder.record(params.level)
+            return Empty()
+        }
+
+        let expected = Server.Capabilities(
+            completions: .init(),
+            logging: .init(),
+            prompts: .init(),
+            resources: .init(subscribe: true),
+            tools: .init()
+        )
+        let derived = await server.capabilities
+        #expect(derived == expected)
+        for method in [
+            ListTools.name, CallTool.name,
+            ListPrompts.name, GetPrompt.name,
+            ListResources.name, ReadResource.name, ListResourceTemplates.name,
+            Complete.name,
+        ] {
+            #expect(StatelessRequests.isDeclared(method, in: derived))
+        }
+
+        // 2025-11-25 handshake (initialize)
+        do {
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+            try await server.start(transport: serverTransport)
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
+            let info = try await client.connect(transport: clientTransport)
+            #expect(!info.isStateless)
+            #expect(info.capabilities == expected)
+            try await client.setLoggingLevel(.warning)
+            #expect(await logLevelRecorder.levels == [.warning])
+            await client.disconnect()
+            await server.stop()
+        }
+
+        // 2026-07-28 stateless (server/discover + live method calls through StatelessRequests.isDeclared)
+        do {
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+            try await server.start(transport: serverTransport)
+            let client = Client(info: .init(name: "c", version: "1"))
+            let info = try await client.connect(transport: clientTransport)
+            #expect(info.isStateless)
+            #expect(info.capabilities == expected)
+            #expect(try await client.listTools().tools.map(\.name) == ["ping_tool"])
+            #expect(try await client.callTool(name: "ping_tool").content == [.text("pong")])
+            #expect(try await client.listPrompts().prompts.map(\.name) == ["p"])
+            #expect(try await client.getPrompt(name: "p").messages.count == 1)
+            #expect(try await client.listResources().resources.map(\.uri) == ["file:///r.txt"])
+            #expect(try await client.readResource(uri: "file:///r.txt").contents.count == 1)
+            #expect(try await client.listResourceTemplates().templates.isEmpty)
+            #expect(
+                try await client.complete(
+                    promptName: "p", argumentName: "x", argumentValue: ""
+                ).completion.values == ["a"])
+            await client.disconnect()
+            await server.stop()
+        }
+    }
+
+    @Test("Explicit capabilities: [] disables derivation and returns -32601 at 2026-07-28")
+    func explicitEmptyCapabilitiesDisablesDerivation() async throws {
+        let server = Server(name: "explicit-empty", version: "1.0", capabilities: [])
+        await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
+        await server.setHandler(for: CallTool.self) { _, _ in .text("ok") }
+        await server.setHandler(for: ListPrompts.self) { _, _ in .init(prompts: []) }
+        await server.setHandler(for: ReadResource.self) { _, _ in .init(contents: []) }
+        await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+        await server.setHandler(for: Complete.self) { _, _ in .init(completion: .init(values: [])) }
+        await server.setHandler(for: SetLoggingLevel.self) { _, _ in Empty() }
+        await server.setHandler(for: ListSkills.self) { _, _ in .init(skills: []) }
+        await server.setHandler(for: GetSkill.self) { params, _ in
+            .init(skill: Skill(uri: params.uri, frontmatter: ["name": "s", "description": "d"], resources: .dynamic))
+        }
+        await server.setHandler(for: ReadResourceDirectory.self) { _, _ in .init(resources: []) }
+
+        #expect(await server.capabilities == .init())
+        #expect(await server.capabilities.skills == nil)
+
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = Client(info: .init(name: "c", version: "1"))
+        let info = try await client.connect(transport: clientTransport)
+        #expect(info.isStateless)
+        #expect(info.capabilities == .init())
+
+        do {
+            _ = try await client.listTools()
+            Issue.record("Expected -32601 for undeclared tools capability")
+        } catch let error as MCPError {
+            #expect(error.code == .methodNotFound)
+        }
+        do {
+            _ = try await client.send(ListSkills.request(.init())).value
+            Issue.record("Expected -32601 for undeclared skills capability")
+        } catch let error as MCPError {
+            #expect(error.code == .methodNotFound)
+        }
+        do {
+            _ = try await client.send(ReadResourceDirectory.request(.init(uri: "skill://s"))).value
+            Issue.record("Expected -32601 for undeclared directoryRead capability")
+        } catch let error as MCPError {
+            #expect(error.code == .methodNotFound)
+        }
+
+        await client.disconnect()
+        await server.stop()
+    }
+
+    @Test("Explicit capabilities preserve flags and do not auto-enable unrelated capabilities")
+    func explicitCapabilitiesPreserveFlagsAndDoNotDeriveOthers() async throws {
+        let server = Server(name: "explicit", version: "1.0", capabilities: [.tools(listChanged: true)])
+        await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
+        await server.setHandler(for: ListPrompts.self) { _, _ in .init(prompts: []) }
+        await server.setHandler(for: ReadResource.self) { _, _ in .init(contents: []) }
+        await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+        await server.setHandler(for: Complete.self) { _, _ in .init(completion: .init(values: [])) }
+        await server.setHandler(for: SetLoggingLevel.self) { _, _ in Empty() }
+
+        let caps = await server.capabilities
+        #expect(caps == .init(tools: .init(listChanged: true)))
+        #expect(caps.tools?.listChanged == true)
+        #expect(caps.prompts == nil)
+        #expect(caps.resources == nil)
+        #expect(caps.completions == nil)
+        #expect(caps.logging == nil)
+
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = Client(info: .init(name: "c", version: "1"))
+        let info = try await client.connect(transport: clientTransport)
+        #expect(info.capabilities == .init(tools: .init(listChanged: true)))
+        _ = try await client.listTools()
+        do {
+            _ = try await client.listPrompts()
+            Issue.record("Expected -32601 for undeclared prompts capability")
+        } catch let error as MCPError {
+            #expect(error.code == .methodNotFound)
+        }
+        await client.disconnect()
+        await server.stop()
+
+        // Explicit resources(listChanged: true) neither downgrades listChanged nor auto-upgrades subscribe
+        let explicitResources = Server(
+            name: "explicit-resources", version: "1.0", capabilities: [.resources(listChanged: true)])
+        await explicitResources.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+        #expect(await explicitResources.capabilities.resources == .init(subscribe: false, listChanged: true))
+    }
+
+    @Test("Registering a handler after start(transport:) updates derived capabilities for subsequent requests")
+    func handlerRegisteredAfterStartUpdatesDerivedCapabilities() async throws {
+        let server = Server(name: "late-handler", version: "1.0")
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = Client(info: .init(name: "c", version: "1"))
+        let initial = try await client.connect(transport: clientTransport)
+        #expect(initial.isStateless)
+        #expect(initial.capabilities == .init())
+
+        do {
+            _ = try await client.listTools()
+            Issue.record("Expected -32601 before tools handler is registered")
+        } catch let error as MCPError {
+            #expect(error.code == .methodNotFound)
+        }
+
+        await server.setHandler(for: ListTools.self) { _, _ in
+            .init(tools: [Tool(name: "dynamic", description: nil, inputSchema: ["type": "object"])])
+        }
+
+        let discovered = try await client.discoverServer()
+        #expect(discovered.capabilities == .init(tools: .init()))
+        #expect(try await client.listTools().tools.map(\.name) == ["dynamic"])
+
+        await client.disconnect()
+        await server.stop()
+    }
+
+    @Test("Derivation does not downgrade subscribe: true regardless of handler registration order")
+    func derivationDoesNotDowngradeResourceFlags() async {
+        // SubscribeToResource before ReadResource / ListResources / ListResourceTemplates / UnsubscribeFromResource
+        let subscribeFirst = Server(name: "s", version: "1")
+        await subscribeFirst.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+        await subscribeFirst.setHandler(for: ReadResource.self) { _, _ in .init(contents: []) }
+        await subscribeFirst.setHandler(for: ListResources.self) { _, _ in .init(resources: []) }
+        await subscribeFirst.setHandler(for: ListResourceTemplates.self) { _, _ in .init(templates: []) }
+        await subscribeFirst.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
+        #expect(await subscribeFirst.capabilities.resources == .init(subscribe: true, listChanged: false))
+
+        // UnsubscribeFromResource alone or with ReadResource does not set subscribe: true
+        let unsubscribeFirst = Server(name: "s", version: "1")
+        await unsubscribeFirst.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
+        #expect(await unsubscribeFirst.capabilities.resources == .init(subscribe: false, listChanged: false))
+        await unsubscribeFirst.setHandler(for: ReadResource.self) { _, _ in .init(contents: []) }
+        #expect(await unsubscribeFirst.capabilities.resources == .init(subscribe: false, listChanged: false))
+
+        // ReadResource before SubscribeToResource upgrades subscribe to true, and later UnsubscribeFromResource keeps it
+        let readFirst = Server(name: "s", version: "1")
+        await readFirst.setHandler(for: ReadResource.self) { _, _ in .init(contents: []) }
+        #expect(await readFirst.capabilities.resources == .init(subscribe: false, listChanged: false))
+        await readFirst.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+        #expect(await readFirst.capabilities.resources == .init(subscribe: true, listChanged: false))
+        await readFirst.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
+        #expect(await readFirst.capabilities.resources == .init(subscribe: true, listChanged: false))
+
+        // ReadResource before UnsubscribeFromResource keeps subscribe: false
+        let readThenUnsubscribe = Server(name: "s", version: "1")
+        await readThenUnsubscribe.setHandler(for: ReadResource.self) { _, _ in .init(contents: []) }
+        await readThenUnsubscribe.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
+        #expect(await readThenUnsubscribe.capabilities.resources == .init(subscribe: false, listChanged: false))
+    }
+
+    @Test("Skills handlers derive capabilities, pass stateless checks, and preserve directoryRead")
+    func skillsHandlersDeriveCapabilitiesAndPreserveDirectoryRead() async throws {
+        struct CatalogWithoutDirectoryRead: SkillCatalog {
+            func listSkills(cursor: String?, context: Server.HandlerContext) async throws -> ListSkills.Result {
+                .init(skills: [])
+            }
+            func skill(uri: String, context: Server.HandlerContext) async throws -> Skill? { nil }
+            func readResource(uri: String, context: Server.HandlerContext) async throws -> ReadResource.Result? { nil }
+        }
+
+        let sampleSkill = Skill(
+            uri: "skill://acme/SKILL.md",
+            frontmatter: ["name": "acme", "description": "Sample skill"],
+            resources: .dynamic)
+
+        // ListSkills and GetSkill derive skills + resources without directoryRead: true
+        do {
+            let server = Server(name: "skills-basic", version: "1.0")
+            await server.setHandler(for: ListSkills.self) { _, _ in .init(skills: [sampleSkill]) }
+            await server.setHandler(for: GetSkill.self) { _, _ in .init(skill: sampleSkill) }
+
+            let derived = await server.capabilities
+            #expect(derived.skills == .init())
+            #expect(derived.skills?.directoryRead == nil)
+            #expect(derived.resources == .init())
+            #expect(StatelessRequests.isDeclared(ListSkills.name, in: derived))
+            #expect(StatelessRequests.isDeclared(GetSkill.name, in: derived))
+            #expect(!StatelessRequests.isDeclared(ReadResourceDirectory.name, in: derived))
+
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+            try await server.start(transport: serverTransport)
+            let client = Client(info: .init(name: "c", version: "1"))
+            let info = try await client.connect(transport: clientTransport)
+            #expect(info.isStateless)
+            #expect(info.capabilities.skills == .init())
+            #expect(info.capabilities.resources == .init())
+            #expect(try await client.listSkills().skills == [sampleSkill])
+            #expect(try await client.getSkill(uri: sampleSkill.uri) == sampleSkill)
+            do {
+                _ = try await client.send(ReadResourceDirectory.request(.init(uri: "skill://acme"))).value
+                Issue.record("Expected -32601 when ReadResourceDirectory is not declared")
+            } catch let error as MCPError {
+                #expect(error.code == .methodNotFound)
+            }
+            await client.disconnect()
+            await server.stop()
+        }
+
+        // ReadResourceDirectory derives directoryRead: true + resources and is not downgraded
+        // by subsequent ListSkills/GetSkill or serveSkills(from: catalogWithoutDirectoryRead)
+        do {
+            let server = Server(name: "skills-dir", version: "1.0")
+            await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+            await server.setHandler(for: ReadResourceDirectory.self) { _, _ in
+                .init(resources: [Resource(name: "SKILL.md", uri: sampleSkill.uri)])
+            }
+            #expect(await server.capabilities.skills == SkillsExtensionSettings(directoryRead: true))
+            #expect(await server.capabilities.resources == .init(subscribe: true))
+
+            await server.setHandler(for: ListSkills.self) { _, _ in .init(skills: [sampleSkill]) }
+            await server.setHandler(for: GetSkill.self) { _, _ in .init(skill: sampleSkill) }
+            #expect(await server.capabilities.skills == SkillsExtensionSettings(directoryRead: true))
+            #expect(await server.capabilities.resources == .init(subscribe: true))
+
+            await server.serveSkills(from: CatalogWithoutDirectoryRead())
+            let derived = await server.capabilities
+            #expect(derived.skills == SkillsExtensionSettings(directoryRead: true))
+            #expect(derived.resources == .init(subscribe: true))
+            #expect(StatelessRequests.isDeclared(ListSkills.name, in: derived))
+            #expect(StatelessRequests.isDeclared(GetSkill.name, in: derived))
+            #expect(StatelessRequests.isDeclared(ReadResourceDirectory.name, in: derived))
+
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+            try await server.start(transport: serverTransport)
+            let client = Client(info: .init(name: "c", version: "1"))
+            let info = try await client.connect(transport: clientTransport)
+            #expect(info.isStateless)
+            #expect(info.capabilities.skills == SkillsExtensionSettings(directoryRead: true))
+            #expect(try await client.readResourceDirectory(uri: "skill://acme").resources.map(\.uri) == [sampleSkill.uri])
+            await client.disconnect()
+            await server.stop()
+        }
+    }
+
+    @Test("Automatic derivation coexists with serveTasks, serveSkills, and serveAppResources")
+    func coexistenceWithSDKExtensions() async throws {
+        let skill = try SkillPackage(
+            path: "acme/hello",
+            files: [
+                "SKILL.md": Data("---\nname: hello\ndescription: Greeting skill\n---\nHello.\n".utf8)
+            ])
+        let appView = try UIResource(
+            uri: "ui://acme/view.html",
+            name: "view",
+            html: "<!DOCTYPE html><html><body>Hi</body></html>")
+
+        // serveTasks + derived tools
+        do {
+            let server = Server(name: "tasks-auto", version: "1.0")
+            await server.serveTasks()
+            await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
+
+            // 2025-11-25 advertises both tools and tasks
+            let (hc, hs) = InMemoryTransport.makePair()
+            try await server.start(transport: hs)
+            let hClient = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
+            let hInfo = try await hClient.connect(transport: hc)
+            #expect(hInfo.capabilities.tools == .init())
+            #expect(hInfo.capabilities.tasks != nil)
+            #expect(hInfo.capabilities.resources == nil)
+            await hClient.disconnect()
+            await server.stop()
+
+            // 2026-07-28 advertises tools and the tasks extension
+            let (sc, ss) = InMemoryTransport.makePair()
+            try await server.start(transport: ss)
+            let sClient = Client(info: .init(name: "c", version: "1"))
+            let sInfo = try await sClient.connect(transport: sc)
+            #expect(sInfo.capabilities.tools == .init())
+            #expect(sInfo.capabilities.extensions?[ExtensionID.tasks] != nil)
+            #expect(sInfo.capabilities.resources == nil)
+            await sClient.disconnect()
+            await server.stop()
+        }
+
+        // serveSkills + serveAppResources + derived tools + SubscribeToResource (order independence)
+        do {
+            let server = Server(name: "all-extensions", version: "1.0")
+            await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+            await server.serveSkills(from: InMemorySkillCatalog([skill]))
+            await server.serveAppResources([appView])
+            await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
+
+            let (sc, ss) = InMemoryTransport.makePair()
+            try await server.start(transport: ss)
+            let client = Client(info: .init(name: "c", version: "1"))
+            let info = try await client.connect(transport: sc)
+            #expect(info.capabilities.tools == .init())
+            #expect(info.capabilities.resources == .init(subscribe: true))
+            #expect(info.capabilities.skills != nil)
+            #expect(info.capabilities.extensions?[ExtensionID.ui] != nil)
+            #expect(info.capabilities.prompts == nil)
+            #expect(info.capabilities.completions == nil)
+            #expect(info.capabilities.logging == nil)
+
+            _ = try await client.listTools()
+            #expect(try await client.listSkills().skills.count == 1)
+            #expect(try await client.readResource(uri: appView.uri).contents.count == 1)
+
+            await client.disconnect()
+            await server.stop()
+        }
+
+        // serveSkills before SubscribeToResource still upgrades resources.subscribe to true
+        do {
+            let server = Server(name: "skills-then-subscribe", version: "1.0")
+            await server.serveSkills(from: InMemorySkillCatalog([skill]))
+            #expect(await server.capabilities.resources == .init(subscribe: false))
+            await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+            #expect(await server.capabilities.resources == .init(subscribe: true))
+            #expect(await server.capabilities.skills != nil)
+        }
+    }
+
+    @Test("Shared capability table keeps StatelessRequests.isDeclared and deriveCapability in lockstep")
+    func sharedCapabilityTableStaysInLockstep() {
+        #expect(!ServerCapabilityFeature.statelessGatedMethods.isEmpty)
+        for (method, feature) in ServerCapabilityFeature.statelessGatedMethods {
+            let empty = Server.Capabilities()
+            #expect(!StatelessRequests.isDeclared(method, in: empty))
+            #expect(ServerCapabilityFeature.statelessFeature(for: method) == feature)
+            #expect(ServerCapabilityFeature.derivedFeature(for: method) == feature)
+
+            var derived = Server.Capabilities()
+            feature.apply(to: &derived)
+            #expect(StatelessRequests.isDeclared(method, in: derived))
+        }
+        for feature in ServerCapabilityFeature.allCases {
+            var caps = Server.Capabilities()
+            #expect(!feature.isDeclared(in: caps))
+            feature.apply(to: &caps)
+            #expect(feature.isDeclared(in: caps))
+        }
+    }
+
+    @Test("Second serveSkills without directoryRead clears directoryRead and removes stale default handler")
+    func secondServeSkillsClearsDirectoryReadAndStaleHandler() async throws {
+        struct CatalogWithoutDirectoryRead: SkillCatalog {
+            func listSkills(cursor: String?, context: Server.HandlerContext) async throws -> ListSkills.Result {
+                .init(skills: [])
+            }
+            func skill(uri: String, context: Server.HandlerContext) async throws -> Skill? { nil }
+            func readResource(uri: String, context: Server.HandlerContext) async throws -> ReadResource.Result? { nil }
+        }
+
+        let skill = try SkillPackage(
+            path: "acme/hello",
+            files: [
+                "SKILL.md": Data("---\nname: hello\ndescription: Greeting skill\n---\nHello.\n".utf8)
+            ])
+
+        // 1. serveSkills(with directoryRead) followed by serveSkills(without directoryRead)
+        do {
+            let server = Server(name: "skills-replace", version: "1.0")
+            await server.serveSkills(from: InMemorySkillCatalog([skill]))
+            #expect(await server.capabilities.skills == SkillsExtensionSettings(directoryRead: true))
+
+            await server.serveSkills(from: CatalogWithoutDirectoryRead())
+            #expect(await server.capabilities.skills == SkillsExtensionSettings(directoryRead: nil))
+            #expect(!StatelessRequests.isDeclared(ReadResourceDirectory.name, in: await server.capabilities))
+
+            // Both 2026-07-28 and 2025-11-25 must refuse resources/directory/read with -32601
+            // (verifying both capability gating and removal of the old catalog's default handler).
+            for config in [Client.Configuration.default, Client.Configuration.handshake] {
+                let (ct, st) = InMemoryTransport.makePair()
+                try await server.start(transport: st)
+                let client = Client(info: .init(name: "c", version: "1"), configuration: config)
+                let info = try await client.connect(transport: ct)
+                #expect(info.capabilities.skills == SkillsExtensionSettings(directoryRead: nil))
+                do {
+                    _ = try await client.send(ReadResourceDirectory.request(.init(uri: "skill://acme"))).value
+                    Issue.record("Expected -32601 after replacing with non-directory catalog")
+                } catch let error as MCPError {
+                    #expect(error.code == .methodNotFound)
+                }
+                await client.disconnect()
+                await server.stop()
+            }
+        }
+
+        // 2. Explicit capabilities with serveSkills: [] adds skills/resources while keeping derivation off;
+        //    explicit [.skills(directoryRead: true)] without an app handler does not retain false directoryRead.
+        do {
+            let emptyExplicit = Server(name: "explicit-empty-skills", version: "1.0", capabilities: [])
+            await emptyExplicit.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
+            await emptyExplicit.serveSkills(from: InMemorySkillCatalog([skill]))
+            let caps = await emptyExplicit.capabilities
+            #expect(caps.tools == nil)
+            #expect(caps.resources == .init())
+            #expect(caps.skills == SkillsExtensionSettings(directoryRead: true))
+
+            let explicitDirNoHandler = Server(
+                name: "explicit-dir-no-handler",
+                version: "1.0",
+                capabilities: [.skills(directoryRead: true)]
+            )
+            await explicitDirNoHandler.serveSkills(from: CatalogWithoutDirectoryRead())
+            #expect(await explicitDirNoHandler.capabilities.skills == SkillsExtensionSettings(directoryRead: nil))
+
+            // Explicit [] with an app ReadResourceDirectory handler must NOT derive directoryRead: true in either order
+            for registerBeforeServe in [true, false] {
+                let server = Server(name: "explicit-empty-dir-\(registerBeforeServe)", version: "1.0", capabilities: [])
+                if registerBeforeServe {
+                    await server.setHandler(for: ReadResourceDirectory.self) { _, _ in .init(resources: []) }
+                    await server.serveSkills(from: CatalogWithoutDirectoryRead())
+                } else {
+                    await server.serveSkills(from: CatalogWithoutDirectoryRead())
+                    await server.setHandler(for: ReadResourceDirectory.self) { _, _ in .init(resources: []) }
+                }
+                #expect(await server.capabilities.skills == SkillsExtensionSettings(directoryRead: nil))
+            }
+
+            // Explicit [.skills(directoryRead: true)] WITH an app ReadResourceDirectory handler keeps
+            // directoryRead: true in both registration orders (before or after serveSkills(withoutDir)).
+            for registerBeforeServe in [true, false] {
+                let explicitDirWithHandler = Server(
+                    name: "explicit-dir-with-handler-\(registerBeforeServe)",
+                    version: "1.0",
+                    capabilities: [.skills(directoryRead: true)]
+                )
+                if registerBeforeServe {
+                    await explicitDirWithHandler.setHandler(for: ReadResourceDirectory.self) { _, _ in
+                        .init(resources: [Resource(name: "custom", uri: "skill://custom/SKILL.md")])
+                    }
+                    await explicitDirWithHandler.serveSkills(from: CatalogWithoutDirectoryRead())
+                } else {
+                    await explicitDirWithHandler.serveSkills(from: CatalogWithoutDirectoryRead())
+                    #expect(await explicitDirWithHandler.capabilities.skills == SkillsExtensionSettings(directoryRead: nil))
+                    await explicitDirWithHandler.setHandler(for: ReadResourceDirectory.self) { _, _ in
+                        .init(resources: [Resource(name: "custom", uri: "skill://custom/SKILL.md")])
+                    }
+                }
+                #expect(await explicitDirWithHandler.capabilities.skills == SkillsExtensionSettings(directoryRead: true))
+                let (ct, st) = InMemoryTransport.makePair()
+                try await explicitDirWithHandler.start(transport: st)
+                let client = Client(info: .init(name: "c", version: "1"))
+                _ = try await client.connect(transport: ct)
+                #expect(
+                    try await client.readResourceDirectory(uri: "skill://custom").resources.map(\.uri)
+                        == ["skill://custom/SKILL.md"]
+                )
+                await client.disconnect()
+                await explicitDirWithHandler.stop()
+            }
+
+            // Explicit [] with serveSkills(withDir) -> app ReadResourceDirectory override ->
+            // serveSkills(withoutDir) must NOT leak directoryRead: true from the replaced catalog.
+            do {
+                let explicitEmptyReplace = Server(name: "explicit-empty-replace", version: "1.0", capabilities: [])
+                await explicitEmptyReplace.serveSkills(from: InMemorySkillCatalog([skill]))
+                #expect(await explicitEmptyReplace.capabilities.skills == SkillsExtensionSettings(directoryRead: true))
+                await explicitEmptyReplace.setHandler(for: ReadResourceDirectory.self) { _, _ in
+                    .init(resources: [Resource(name: "app-entry", uri: "skill://app/SKILL.md")])
+                }
+                await explicitEmptyReplace.serveSkills(from: CatalogWithoutDirectoryRead())
+                #expect(await explicitEmptyReplace.capabilities.skills == SkillsExtensionSettings(directoryRead: nil))
+                #expect(!StatelessRequests.isDeclared(ReadResourceDirectory.name, in: await explicitEmptyReplace.capabilities))
+            }
+
+            // serveSkills(withDir) -> app ReadResourceDirectory override -> serveSkills(withoutDir)
+            // preserves the app handler and continues answering resources/directory/read.
+            let overrideServer = Server(name: "app-override-dir", version: "1.0")
+            await overrideServer.serveSkills(from: InMemorySkillCatalog([skill]))
+            await overrideServer.setHandler(for: ReadResourceDirectory.self) { _, _ in
+                .init(resources: [Resource(name: "app-entry", uri: "skill://app/SKILL.md")])
+            }
+            await overrideServer.serveSkills(from: CatalogWithoutDirectoryRead())
+            #expect(await overrideServer.capabilities.skills == SkillsExtensionSettings(directoryRead: true))
+            let (ct, st) = InMemoryTransport.makePair()
+            try await overrideServer.start(transport: st)
+            let client = Client(info: .init(name: "c", version: "1"))
+            _ = try await client.connect(transport: ct)
+            #expect(try await client.readResourceDirectory(uri: "skill://app").resources.map(\.uri) == ["skill://app/SKILL.md"])
+            await client.disconnect()
+            await overrideServer.stop()
+        }
+    }
+}
+
 /// Collects the messages logged through every logger it backs.
 private final class LogCollector: LogHandler, @unchecked Sendable {
     private let lock = NSLock()

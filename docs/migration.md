@@ -461,6 +461,10 @@ aliases have fix-it tombstones), with `websiteUrl` renamed to `websiteURL`
   `Server(name:version:...)` initializers remain available for the common case.
 - `Client.info`, `capabilities`, and `configuration` are `nonisolated let`.
   `Server.capabilities` and `configuration` are `private(set)`.
+- `Server.init`'s `capabilities:` parameter now defaults to `nil`, deriving
+  capabilities automatically from handlers registered via `setHandler(for:_:)`.
+  Pass explicit `capabilities:` (including `capabilities: []`) to disable
+  derivation. See [Omitted server capabilities are derived from handlers](#omitted-server-capabilities-are-derived-from-handlers).
 - `name`, `title`, and `version` directly on `Client` and `Server` carry
   unavailable tombstones pointing to `info.name`, `info.title`, and
   `info.version`.
@@ -1595,6 +1599,33 @@ Nothing else changes with the minimums: the SDK uses no API that is new in
 these releases.
 
 ## Behavior changes
+
+### Omitted server capabilities are derived from handlers
+
+Omitting `capabilities:` on `Server.init` (`capabilities: nil`) now derives
+server capabilities automatically from every application handler registered
+with `setHandler(for:_:)` (and merges SDK extensions such as `serveTasks`,
+`serveSkills`, and `serveAppResources`), instead of leaving capabilities empty.
+A server that registers no application handlers still advertises `{}`. Pass
+explicit `capabilities: []` to disable automatic derivation from
+`setHandler(for:_:)` (SDK extension installers such as `serveTasks`,
+`serveSkills`, and `serveAppResources` still declare their own extension
+capabilities).
+
+For a server that omits `capabilities:` and registers `ListTools` and
+`CallTool`, the wire `capabilities` object changes from empty to derived:
+
+Before (0.12.1):
+
+```json
+{}
+```
+
+After (1.0.0):
+
+```json
+{"tools":{}}
+```
 
 ### Saved configurations
 

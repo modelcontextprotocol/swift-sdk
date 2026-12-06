@@ -35,16 +35,15 @@ The library depends on swift-system, swift-log and swift-crypto.
 ## A stdio server
 
 A `Server` holds the server's name, version and capabilities, and one handler
-per method. This server declares the `tools` capability and handles
-`tools/list` and `tools/call`. It then runs over standard input and output
-until standard input closes
+per method. This server handles `tools/list` and `tools/call` and runs over
+standard input and output until standard input closes
 ([`Examples/hello-server/main.swift`](../Examples/hello-server/main.swift)):
 
 ```swift
 import Foundation
 import MCP
 
-let server = Server(name: "hello-server", version: "1.0.0", capabilities: [.tools])
+let server = Server(name: "hello-server", version: "1.0.0")
 
 await server.setHandler(for: ListTools.self) { _, _ in
     [
@@ -77,6 +76,11 @@ do {
 }
 ```
 
+- `capabilities:` is optional: omitting it (`Server(name:version:)`) derives
+  capabilities automatically from the handlers you register (here `tools`). Pass
+  `capabilities:` explicitly when you need flags such as `listChanged: true`,
+  custom `extensions`, or `[]` to disable derivation. See
+  [server.md](server.md#capabilities-and-extensions).
 - `setHandler(for:_:)` registers one handler per method type. The
   handler receives the decoded parameters and request context and returns the result.
 - Throwing an `MCPError` sends a JSON-RPC error. A tool failure that the model

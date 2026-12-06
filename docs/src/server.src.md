@@ -4,7 +4,7 @@ This guide covers the server side of MCP in the Swift SDK: tools, prompts, resou
 
 ## Creating a server
 
-A `Server` is an actor. You create it with a name, a version and the capabilities it provides, register handlers, and start it on a transport.
+A `Server` is an actor. You create it with a name and a version (optionally passing explicit capabilities), register handlers, and start it on a transport.
 
 %include Examples/Snippets/Server/Server.swift create-server
 
@@ -14,7 +14,7 @@ The parameters of `Server.init`:
 | --- | --- |
 | `info` | An `Implementation` (`name`, `version`, `title`, `description`, `websiteURL`, `icons`). Sent as `serverInfo` in the `initialize` result, and as `_meta["io.modelcontextprotocol/serverInfo"]` on every stateless result, icons included: prefer `https` icon URLs to large `data:` URLs, which every result repeats. |
 | `instructions` | Usage hints for the client's model. Sent in the `initialize` and `server/discover` results. |
-| `capabilities` | The features the server provides. See [Capabilities and extensions](#capabilities-and-extensions). |
+| `capabilities` | Optional explicit features the server provides. When omitted (`nil`), capabilities are derived from registered handlers. See [Capabilities and extensions](#capabilities-and-extensions). |
 | `configuration` | `isStrict`, served protocol versions and cache hints. |
 | `requestStateProtection` | How `requestState` is sealed. See [Protecting requestState](#protecting-requeststate). |
 
@@ -61,7 +61,7 @@ Over HTTP, one `Server` on a `StatelessHTTPServerTransport` serves stateless req
 
 ## Tools
 
-A tool is a function the client's model can call. A server lists its tools in a `tools/list` handler and runs them in a `tools/call` handler. Declare the `tools` capability.
+A tool is a function the client's model can call. A server lists its tools in a `tools/list` handler and runs them in a `tools/call` handler. Registering either handler derives the `tools` capability automatically when `capabilities:` is omitted; pass explicit `capabilities:` when you need `listChanged: true` or explicit capability control.
 
 ### Tool definitions
 
@@ -170,7 +170,7 @@ An existing `FoundationModels.Tool` can be served unchanged. `MCP.Tool(_:title:a
 
 ## Prompts
 
-A prompt is a message template the user selects in the client. Every prompt has a name and a list of string arguments. Declare the `prompts` capability, list prompts in a `prompts/list` handler and expand them in a `prompts/get` handler.
+A prompt is a message template the user selects in the client. Every prompt has a name and a list of string arguments. List prompts in a `prompts/list` handler and expand them in a `prompts/get` handler; registering either handler derives the `prompts` capability automatically when `capabilities:` is omitted (pass explicit `capabilities:` when you need `listChanged: true`).
 
 %include Examples/Snippets/Server/Prompts.swift prompts-register
 
@@ -194,7 +194,7 @@ A message is `.user(_:)` or `.assistant(_:)` with one `ContentBlock` (`Prompt.Me
 
 ## Resources
 
-A resource is data identified by a URI that the client can read, such as a file or a database schema. Declare the `resources` capability and register handlers for `resources/list`, `resources/templates/list` and `resources/read`.
+A resource is data identified by a URI that the client can read, such as a file or a database schema. Register handlers for `resources/list`, `resources/templates/list` and `resources/read`; registering any of them derives the `resources` capability automatically when `capabilities:` is omitted (pass explicit `capabilities:` when you need `listChanged: true`, or `subscribe: true` without registering a `resources/subscribe` handler).
 
 %include Examples/Snippets/Server/Resources.swift resources-register
 
@@ -578,7 +578,7 @@ A handler sets its own hints on the result; they win over the configuration:
 
 ## Completion
 
-A server can suggest values for prompt arguments and resource template variables as the user types. Declare the `completions` capability and register a `completion/complete` handler. `params.reference` names the prompt (`.prompt`) or template (`.resource`), `params.argument` has the name and the partial value, and `params.context?.arguments` has the arguments already resolved.
+A server can suggest values for prompt arguments and resource template variables as the user types. Register a `completion/complete` handler, which derives the `completions` capability automatically when `capabilities:` is omitted (or declare `.completions` when passing explicit `capabilities:`). `params.reference` names the prompt (`.prompt`) or template (`.resource`), `params.argument` has the name and the partial value, and `params.context?.arguments` has the arguments already resolved.
 
 %include Examples/Snippets/Server/Utilities.swift completion
 
@@ -635,19 +635,21 @@ Pass `context` explicitly to helpers or into `Task.detached`. Its data propertie
 
 ## Capabilities and extensions
 
-The SDK does not infer capabilities from the handlers you register. Declare them in `Server.init`. The server sends them in the `initialize` and `server/discover` results, and checks them on each stateless request.
+When `capabilities` is omitted (`nil`, the default) in `Server.init`, the SDK derives server capabilities automatically from every application handler registered with `setHandler(for:_:)`, and merges them with SDK extensions (`serveTasks(with:)`, `serveSkills(from:listsInResources:)`, `serveAppResources(_:listsInResources:)`). Built-in default handlers (`initialize`, `ping`, `server/discover`, `subscriptions/listen`, and the default `logging/setLevel` handler) do not trigger derivation, so a server with no application handlers advertises `{}`.
 
-| Capability | Methods | Options |
+Pass explicit `capabilities:` (for example `capabilities: [.tools(listChanged: true), .resources(subscribe: true)]` or `capabilities: []`) when you need `listChanged`, `.resources(subscribe: true)` for 2026-07-28 `subscriptions/listen` without registering handshake `resources/subscribe` handlers, `experimental`, `extensions`, the built-in `logging/setLevel` handler, or exact control over advertised capabilities. Passing any non-`nil` value disables automatic derivation. The server sends its capabilities in the `initialize` and `server/discover` results, and checks them on each stateless request.
+
+| Capability | Methods | How it is enabled / options |
 | --- | --- | --- |
-| `tools` | `tools/list`, `tools/call` | `listChanged` |
-| `prompts` | `prompts/list`, `prompts/get` | `listChanged` |
-| `resources` | `resources/list`, `resources/templates/list`, `resources/read` | `listChanged`, `subscribe` |
-| `completions` | `completion/complete` | |
-| `logging` | `logging/setLevel` (handshake) | |
-| `tasks` (2025-11-25) | `tasks/get`, `tasks/result`, `tasks/cancel`, `tasks/list` | derived by `serveTasks(with:)`; see [Tasks](#tasks) |
-| `extensions["io.modelcontextprotocol/skills"]` | `skills/list`, `skills/get`, `resources/directory/read` | set by `serveSkills(from:)`; see [Skills](#skills) |
+| `tools` | `tools/list`, `tools/call` | Derived from `setHandler`; option `listChanged` |
+| `prompts` | `prompts/list`, `prompts/get` | Derived from `setHandler`; option `listChanged` |
+| `resources` | `resources/list`, `resources/templates/list`, `resources/read`, `resources/subscribe` (handshake), `resources/unsubscribe` (handshake) | Derived from `setHandler` (`resources/subscribe` sets `subscribe: true`); options `listChanged`, `subscribe` |
+| `completions` | `completion/complete` | Derived from `setHandler` |
+| `logging` | `logging/setLevel` (handshake) | Derived from `setHandler(for: SetLoggingLevel.self)`; declare explicitly to use the SDK's built-in handler |
+| `tasks` (2025-11-25) | `tasks/get`, `tasks/result`, `tasks/cancel`, `tasks/list` | Set by `serveTasks(with:)`; see [Tasks](#tasks) |
+| `extensions["io.modelcontextprotocol/skills"]` | `skills/list`, `skills/get`, `resources/directory/read` | Set by `serveSkills(from:)`, or derived from `setHandler` (also derives `resources`; `resources/directory/read` enables `directoryRead`); see [Skills](#skills) |
 
-At 2026-07-28 the SDK answers -32601 for the methods of an undeclared capability, and listen streams honor only the declared `listChanged` and `subscribe` options. At handshake a registered handler runs whether or not the capability is declared, so declare every capability you implement.
+At 2026-07-28 the SDK answers -32601 for the methods of an undeclared capability, and listen streams honor only the declared `listChanged` and `subscribe` options. At handshake a registered handler runs whether or not the capability is declared, so omit `capabilities:` for automatic derivation or declare every capability you implement.
 
 `experimental` carries non-standard features as `[String: Value]`. `extensions` declares protocol extensions keyed by identifier, with extension-defined settings (SEP-2133). Clients declare theirs the same way; read them per request from the handler context.
 

@@ -4,7 +4,7 @@
 
 `Server` is an actor that exposes MCP tools, prompts, resources, skills, tasks, and HTML app views over any ``Transport``. One `Server` serves both protocol eras simultaneously—handling stateless `2026-07-28` requests (`server/discover` and `_meta` envelopes) alongside `2025-11-25` `initialize` sessions.
 
-Declare the capabilities your server supports using array-literal descriptors, register handlers with ``setHandler(for:_:)``, and start the server on a transport.
+Register handlers with ``setHandler(for:_:)``—capabilities are derived automatically when `capabilities:` is omitted, or pass explicit array-literal descriptors when you need flags such as `listChanged`, `subscribe`, or `.logging`—and start the server on a transport.
 
 ### Create and Run a Stdio Server
 
@@ -12,7 +12,7 @@ Declare the capabilities your server supports using array-literal descriptors, r
 import Foundation
 import MCP
 
-let server = Server(name: "hello-server", version: "1.0.0", capabilities: [.tools])
+let server = Server(name: "hello-server", version: "1.0.0")
 
 await server.setHandler(for: ListTools.self) { _, _ in
     [

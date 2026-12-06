@@ -63,7 +63,7 @@ This server has one tool and runs over stdio
 import Foundation
 import MCP
 
-let server = Server(name: "hello-server", version: "1.0.0", capabilities: [.tools])
+let server = Server(name: "hello-server", version: "1.0.0")
 
 await server.setHandler(for: ListTools.self) { _, _ in
     [

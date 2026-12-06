@@ -100,22 +100,7 @@ enum StatelessRequests {
     /// Whether `capabilities` declare the feature a method belongs to.
     /// Methods outside the core features are always allowed.
     static func isDeclared(_ method: String, in capabilities: Server.Capabilities) -> Bool {
-        switch method {
-        case ListTools.name, CallTool.name:
-            return capabilities.tools != nil
-        case ListPrompts.name, GetPrompt.name:
-            return capabilities.prompts != nil
-        case ListResources.name, ListResourceTemplates.name, ReadResource.name:
-            return capabilities.resources != nil
-        case Complete.name:
-            return capabilities.completions != nil
-        case ListSkills.name, GetSkill.name:
-            return capabilities.skills != nil
-        case ReadResourceDirectory.name:
-            return capabilities.skills?.directoryRead == true
-        default:
-            return true
-        }
+        ServerCapabilityFeature.statelessFeature(for: method)?.isDeclared(in: capabilities) ?? true
     }
 
     /// Adds the members every stateless result carries, unless the handler set them:
@@ -141,6 +126,112 @@ enum StatelessRequests {
             }
         }
         return .object(object)
+    }
+}
+
+/// Shared mapping between server protocol methods and their corresponding
+/// ``Server/Capabilities`` entries, used by both ``StatelessRequests/isDeclared(_:in:)``
+/// and ``Server``'s automatic capability derivation so the two cannot drift.
+enum ServerCapabilityFeature: CaseIterable, Sendable {
+    case tools
+    case prompts
+    case resources
+    case resourceSubscription
+    case completions
+    case logging
+    case skills
+    case skillsDirectoryRead
+
+    /// Every 2026-07-28 capability-gated method paired with the feature it requires.
+    static let statelessGatedMethods: [(method: String, feature: Self)] = [
+        (ListTools.name, .tools),
+        (CallTool.name, .tools),
+        (ListPrompts.name, .prompts),
+        (GetPrompt.name, .prompts),
+        (ListResources.name, .resources),
+        (ListResourceTemplates.name, .resources),
+        (ReadResource.name, .resources),
+        (Complete.name, .completions),
+        (ListSkills.name, .skills),
+        (GetSkill.name, .skills),
+        (ReadResourceDirectory.name, .skillsDirectoryRead),
+    ]
+
+    private static let statelessFeatureByMethod: [ExactString: Self] = Dictionary(
+        uniqueKeysWithValues: statelessGatedMethods.map { (ExactString($0.method), $0.feature) }
+    )
+
+    /// The capability feature required for `method` at 2026-07-28, or `nil`
+    /// when `method` is not capability-gated.
+    static func statelessFeature(for method: String) -> Self? {
+        statelessFeatureByMethod[ExactString(method)]
+    }
+
+    /// The capability feature derived when an application registers a handler
+    /// for `method` via ``Server/setHandler(for:_:)``, or `nil` if none applies.
+    static func derivedFeature(for method: String) -> Self? {
+        if let stateless = statelessFeature(for: method) {
+            return stateless
+        }
+        switch method {
+        case SubscribeToResource.name:
+            return .resourceSubscription
+        case UnsubscribeFromResource.name:
+            return .resources
+        case SetLoggingLevel.name:
+            return .logging
+        default:
+            return nil
+        }
+    }
+
+    /// Whether `capabilities` declare this feature.
+    func isDeclared(in capabilities: Server.Capabilities) -> Bool {
+        switch self {
+        case .tools:
+            capabilities.tools != nil
+        case .prompts:
+            capabilities.prompts != nil
+        case .resources:
+            capabilities.resources != nil
+        case .resourceSubscription:
+            capabilities.resources?.subscribe == true
+        case .completions:
+            capabilities.completions != nil
+        case .logging:
+            capabilities.logging != nil
+        case .skills:
+            capabilities.skills != nil
+        case .skillsDirectoryRead:
+            capabilities.skills?.directoryRead == true
+        }
+    }
+
+    /// Derives this feature into `capabilities` without downgrading existing flags.
+    func apply(to capabilities: inout Server.Capabilities) {
+        switch self {
+        case .tools:
+            capabilities.tools = capabilities.tools ?? .init()
+        case .prompts:
+            capabilities.prompts = capabilities.prompts ?? .init()
+        case .resources:
+            capabilities.resources = capabilities.resources ?? .init()
+        case .resourceSubscription:
+            capabilities.resources = .init(
+                subscribe: true,
+                listChanged: capabilities.resources?.listChanged ?? false
+            )
+        case .completions:
+            capabilities.completions = capabilities.completions ?? .init()
+        case .logging:
+            capabilities.logging = capabilities.logging ?? .init()
+        case .skills:
+            capabilities.skills = capabilities.skills ?? .init()
+            capabilities.resources = capabilities.resources ?? .init()
+        case .skillsDirectoryRead:
+            capabilities.skills = SkillsExtensionSettings(directoryRead: true)
+            capabilities.resources = capabilities.resources ?? .init()
+        }
     }
 }
 
