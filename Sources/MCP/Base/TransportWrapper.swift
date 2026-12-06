@@ -98,6 +98,17 @@ extension TransportWrapper {
 
     /// Forwards to ``wrapped``.
     ///
+    /// - Parameters:
+    ///   - id: The JSON-RPC ID of the request.
+    ///   - start: Only authorization time at or after this instant is counted.
+    /// - Returns: The duration returned by ``Transport/authorizationDuration(of:since:)`` on
+    ///   ``wrapped``, or `nil`.
+    public func authorizationDuration(of id: ID, since start: ContinuousClock.Instant) async -> Duration? {
+        await wrapped.authorizationDuration(of: id, since: start)
+    }
+
+    /// Forwards to ``wrapped``.
+    ///
     /// - Parameter versions: The server's supported protocol versions, newest first.
     public func prepare(servingProtocolVersions versions: [String]) async {
         await wrapped.prepare(servingProtocolVersions: versions)

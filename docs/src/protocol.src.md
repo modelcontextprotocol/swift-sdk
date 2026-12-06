@@ -346,7 +346,8 @@ The client and server also call hooks on every transport. Each has a default imp
 |---|---|---|
 | `didNegotiate(protocolVersion:)` | client, after `initialize` and `server/discover` | the version header; dropping the session at 2026-07-28 |
 | `abandonRequest(_:)` | client, when a 2026-07-28 request is cancelled or `server/discover` times out | closing the request's exchange; return `true` when that tells the server, so the client sends no `notifications/cancelled` |
-| `authorizationEnd(of:)` | client, while `server/discover` waits | not counting a sign-in against `discoveryTimeout` |
+| `authorizationEnd(of:)` | client, while `discoveryTimeout` waits, and as a fallback when `authorizationDuration(of:since:)` returns `nil` | restarting the full `discoveryTimeout` window when authorization ends, and excluding sign-in time from `connectTimeout`, `requestTimeout`, and `RequestHandle.value(timeout:)` as a fallback |
+| `authorizationDuration(of:since:)` | client, while `connectTimeout`, `requestTimeout`, or `RequestHandle.value(timeout:)` waits | excluding exact authorization durations (such as interactive sign-ins) from timeouts; preferred over `authorizationEnd(of:)` |
 | `prepare(servingProtocolVersions:)` | server, in `start(transport:)` before `connect()` | the versions -32022 lists |
 | `isSessionless` | server | serving each handshake request on its own, without `initialize` |
 | `httpRequest(for:)` | server, before each handler | `HandlerContext.httpRequest` |

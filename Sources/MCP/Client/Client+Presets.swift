@@ -44,6 +44,9 @@ extension Client.Configuration: ExpressibleByArrayLiteral {
             case maximumConcurrentServerRequests(Int)
             case tasks(Client.Configuration.TaskOptions?)
             case maximumContextInclusion(Sampling.ContextInclusion)
+            case connectTimeout(Duration?)
+            case requestTimeout(RequestTimeout?)
+            case retryPolicy(RetryPolicy)
         }
 
         fileprivate let storage: Storage
@@ -181,6 +184,57 @@ extension Client.Configuration: ExpressibleByArrayLiteral {
         public static func maximumContextInclusion(_ inclusion: Sampling.ContextInclusion) -> Option {
             Option(.maximumContextInclusion(inclusion))
         }
+
+        /// Sets the maximum time ``Client/connect(transport:)`` waits to establish
+        /// a connection and negotiate the protocol.
+        ///
+        /// - Parameter duration: See ``Client/Configuration/connectTimeout``.
+        /// - Returns: A configuration option setting ``Client/Configuration/connectTimeout``.
+        public static func connectTimeout(_ duration: Duration?) -> Option {
+            Option(.connectTimeout(duration))
+        }
+
+        /// Sets the per-request timeout for ``Client/perform(_:)`` and typed
+        /// convenience methods.
+        ///
+        /// - Parameter timeout: See ``Client/Configuration/requestTimeout``.
+        /// - Returns: A configuration option setting ``Client/Configuration/requestTimeout``.
+        public static func requestTimeout(_ timeout: RequestTimeout?) -> Option {
+            Option(.requestTimeout(timeout))
+        }
+
+        /// Sets the per-request timeout for ``Client/perform(_:)`` and typed
+        /// convenience methods from a duration and optional progress-reset settings.
+        ///
+        /// - Parameters:
+        ///   - duration: The timeout duration for each request attempt.
+        ///   - resetsOnProgress: Whether incoming progress notifications reset the
+        ///     deadline; defaults to `false`.
+        ///   - maximumTotalDuration: Optional hard cap on total elapsed time when
+        ///     `resetsOnProgress` is `true`; defaults to `nil`.
+        /// - Returns: A configuration option setting ``Client/Configuration/requestTimeout``.
+        public static func requestTimeout(
+            _ duration: Duration,
+            resetsOnProgress: Bool = false,
+            maximumTotalDuration: Duration? = nil
+        ) -> Option {
+            Option(
+                .requestTimeout(
+                    RequestTimeout(
+                        duration,
+                        resetsOnProgress: resetsOnProgress,
+                        maximumTotalDuration: maximumTotalDuration
+                    )))
+        }
+
+        /// Sets the automatic retry policy for ``Client/perform(_:)`` and typed
+        /// convenience methods.
+        ///
+        /// - Parameter policy: See ``Client/Configuration/retryPolicy``.
+        /// - Returns: A configuration option setting ``Client/Configuration/retryPolicy``.
+        public static func retryPolicy(_ policy: RetryPolicy) -> Option {
+            Option(.retryPolicy(policy))
+        }
     }
 
     /// Creates a client configuration starting from ``default`` and applying
@@ -207,6 +261,12 @@ extension Client.Configuration: ExpressibleByArrayLiteral {
                 tasks = taskOptions
             case .maximumContextInclusion(let inclusion):
                 maximumContextInclusion = inclusion
+            case .connectTimeout(let duration):
+                connectTimeout = duration
+            case .requestTimeout(let timeout):
+                requestTimeout = timeout
+            case .retryPolicy(let policy):
+                retryPolicy = policy
             }
         }
     }

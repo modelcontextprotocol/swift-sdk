@@ -1,4 +1,5 @@
 import Logging
+import Synchronization
 
 import struct Foundation.Data
 import struct Foundation.UUID
@@ -48,8 +49,9 @@ public actor Client {
         /// `server/discover` before it falls back to `initialize`. `nil`
         /// waits indefinitely. Time ``HTTPClientTransport`` spends
         /// authorizing the request, such as a user signing in, does not
-        /// count: the timeout starts again when authorization ends. Other
-        /// requests, and `connect` as a whole, have no timeout.
+        /// count: the timeout starts again when authorization ends. See
+        /// ``connectTimeout`` and ``requestTimeout`` for overall connection
+        /// and per-request timeouts.
         public var discoveryTimeout: Duration?
 
         /// How the client answers input-required results (SEP-2322).
@@ -85,6 +87,24 @@ public actor Client {
         ///   specification (SEP-2596).
         public var maximumContextInclusion: Sampling.ContextInclusion
 
+        /// Maximum time ``Client/connect(transport:)`` waits to connect the
+        /// transport and negotiate the protocol connection, or `nil` to wait
+        /// indefinitely. Time ``HTTPClientTransport`` spends authorizing a
+        /// discovery or handshake request (such as an interactive sign-in)
+        /// does not count against this limit. Defaults to `nil`.
+        public var connectTimeout: Duration?
+
+        /// Per-request timeout applied automatically by ``Client/perform(_:)``
+        /// and the typed request convenience methods on ``Client`` (excluding
+        /// blocking `tasks/result` waits in ``Client/waitForTaskResult(id:)``),
+        /// or `nil` for no automatic timeout. Defaults to `nil`.
+        public var requestTimeout: RequestTimeout?
+
+        /// Automatic retry policy applied by ``Client/perform(_:)`` and the
+        /// typed request convenience methods on ``Client``. Defaults to
+        /// ``RetryPolicy/none``.
+        public var retryPolicy: RetryPolicy
+
         /// Creates a client configuration with default settings.
         public init() {
             self.isStrict = false
@@ -95,6 +115,9 @@ public actor Client {
             self.maximumConcurrentServerRequests = 4
             self.tasks = nil
             self.maximumContextInclusion = .none
+            self.connectTimeout = nil
+            self.requestTimeout = nil
+            self.retryPolicy = .none
         }
 
         /// Creates a client configuration.
@@ -117,6 +140,14 @@ public actor Client {
         ///   - maximumContextInclusion: The highest `includeContext` level
         ///     passed to a sampling handler; defaults to
         ///     ``Sampling/ContextInclusion/none``.
+        ///   - connectTimeout: Maximum time ``Client/connect(transport:)`` waits
+        ///     before disconnecting and throwing ``RequestTimeoutError``, or
+        ///     `nil` to wait indefinitely; defaults to `nil`.
+        ///   - requestTimeout: Default per-request timeout for
+        ///     ``Client/perform(_:)`` and typed convenience methods, or `nil`
+        ///     for none; defaults to `nil`.
+        ///   - retryPolicy: Automatic retry policy for ``Client/perform(_:)``
+        ///     and typed convenience methods; defaults to ``RetryPolicy/none``.
         public init(
             isStrict: Bool = false,
             protocolMode: ProtocolMode = .automatic,
@@ -125,7 +156,10 @@ public actor Client {
             multiRoundTrip: MultiRoundTripOptions = .enabled,
             maximumConcurrentServerRequests: Int = 4,
             tasks: TaskOptions? = nil,
-            maximumContextInclusion: Sampling.ContextInclusion = .none
+            maximumContextInclusion: Sampling.ContextInclusion = .none,
+            connectTimeout: Duration? = nil,
+            requestTimeout: RequestTimeout? = nil,
+            retryPolicy: RetryPolicy = .none
         ) {
             self.isStrict = isStrict
             self.protocolMode = protocolMode
@@ -135,9 +169,12 @@ public actor Client {
             self.maximumConcurrentServerRequests = maximumConcurrentServerRequests
             self.tasks = tasks
             self.maximumContextInclusion = maximumContextInclusion
+            self.connectTimeout = connectTimeout
+            self.requestTimeout = requestTimeout
+            self.retryPolicy = retryPolicy
         }
 
-        /// Replaced by ``init(isStrict:protocolMode:logLevel:discoveryTimeout:multiRoundTrip:maximumConcurrentServerRequests:tasks:maximumContextInclusion:)``.
+        /// Replaced by ``init(isStrict:protocolMode:logLevel:discoveryTimeout:multiRoundTrip:maximumConcurrentServerRequests:tasks:maximumContextInclusion:connectTimeout:requestTimeout:retryPolicy:)``.
         @available(*, unavailable, renamed: "init(isStrict:)")
         public init(strict: Bool = false) { fatalError() }
 
@@ -147,6 +184,7 @@ public actor Client {
             case maximumConcurrentServerRequests = "maxConcurrentServerRequests"
             case tasks
             case maximumContextInclusion = "maxContextInclusion"
+            case connectTimeoutMs, requestTimeout, retryPolicy
             // The `Duration` form of prereleases, still read.
             case discoveryTimeout
         }
@@ -157,7 +195,12 @@ public actor Client {
         /// `null` means no timeout, and an absent key or a value that is not
         /// a non-negative number means the default, 10 seconds. A
         /// configuration saved by a prerelease, with `discoveryTimeout` in
-        /// `Duration`'s own `Codable` form, still decodes.
+        /// `Duration`'s own `Codable` form, still decodes. `connectTimeoutMs`
+        /// holds ``connectTimeout`` in milliseconds (`nil` when absent, `null`,
+        /// or not a non-negative finite number). `requestTimeout` decodes
+        /// ``requestTimeout`` as a ``RequestTimeout`` (`nil` when absent or
+        /// `null`), and `retryPolicy` decodes ``retryPolicy`` as a
+        /// ``RetryPolicy`` (``RetryPolicy/none`` when absent or `null`).
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             isStrict = try container.decode(Bool.self, forKey: .isStrict)
@@ -179,10 +222,17 @@ public actor Client {
             tasks = try container.decodeIfPresent(TaskOptions.self, forKey: .tasks)
             maximumContextInclusion =
                 try container.decodeIfPresent(Sampling.ContextInclusion.self, forKey: .maximumContextInclusion) ?? .none
+            connectTimeout = container.decodeDuration(forKey: .connectTimeoutMs)
+            requestTimeout = try container.decodeIfPresent(RequestTimeout.self, forKey: .requestTimeout)
+            retryPolicy = try container.decodeIfPresent(RetryPolicy.self, forKey: .retryPolicy) ?? .none
         }
 
         /// Encodes the configuration, with ``discoveryTimeout`` in whole
-        /// milliseconds under `discoveryTimeoutMs` (`null` for no timeout).
+        /// milliseconds under `discoveryTimeoutMs` (`null` for no timeout),
+        /// optional ``connectTimeout`` under `connectTimeoutMs` (omitted when
+        /// `nil`), optional ``requestTimeout`` under `requestTimeout` (omitted
+        /// when `nil`), and ``retryPolicy`` under `retryPolicy` (omitted when
+        /// equal to ``RetryPolicy/none``).
         ///
         /// A duration is rounded down to whole milliseconds, a positive one
         /// shorter than a millisecond is written as 1, and a negative one as
@@ -197,6 +247,11 @@ public actor Client {
             try container.encode(maximumConcurrentServerRequests, forKey: .maximumConcurrentServerRequests)
             try container.encodeIfPresent(tasks, forKey: .tasks)
             try container.encode(maximumContextInclusion, forKey: .maximumContextInclusion)
+            try container.encodeMilliseconds(connectTimeout, forKey: .connectTimeoutMs)
+            try container.encodeIfPresent(requestTimeout, forKey: .requestTimeout)
+            if retryPolicy != .none {
+                try container.encode(retryPolicy, forKey: .retryPolicy)
+            }
         }
 
         /// How the client uses tasks.
@@ -647,10 +702,43 @@ public actor Client {
     private(set) var resourceWaiters: [(id: UUID, uri: String, continuation: CheckedContinuation<Void, Swift.Error>)] = []
     /// Multi round-trip exchanges in progress: first request id to the id of the current round.
     private var roundTrips: [ID: ID] = [:]
+    /// All wire request IDs and dispatch instants sent for each multi round-trip exchange,
+    /// keyed by the first request id.
+    private var roundTripRequestDispatches: [ID: [(id: ID, dispatchedAt: ContinuousClock.Instant)]] = [:]
     /// Exchanges cancelled between rounds.
     private var cancelledRoundTrips: Set<ID> = []
     /// Cancels the task that runs an exchange's rounds, by first request id.
     private var roundTripCancellers: [ID: @Sendable () -> Void] = [:]
+    /// Root request IDs of multi-round-trip exchanges currently suspended in
+    /// `withRoundTrips` waiting for their first round to finish (for deterministic tests).
+    private var roundTripsWaitingOnFirst: Set<ID> = []
+
+    /// An `[start, end]` interval spent running local client input handlers
+    /// (`fulfillInputRequests`) for a multi-round-trip request.
+    private struct LocalInputInterval {
+        let start: ContinuousClock.Instant
+        let end: ContinuousClock.Instant
+    }
+
+    /// Tracks active and completed local input-handler waits for a multi-round-trip
+    /// exchange (keyed by its root request ID), so `requestTimeout` excludes time
+    /// waiting on user elicitation or local sampling.
+    private struct LocalInputState {
+        var active = 0
+        var intervals: [LocalInputInterval] = []
+        var waiters: [(id: UUID, continuation: CheckedContinuation<Void, Never>)] = []
+
+        mutating func resumeWaiters() {
+            let pending = waiters
+            waiters.removeAll()
+            for waiter in pending {
+                waiter.continuation.resume()
+            }
+        }
+    }
+
+    /// Local input-handler execution intervals and active waiters by root request ID.
+    private var roundTripInputStates: [ID: LocalInputState] = [:]
     /// Waiters for `subscriptions/listen` acknowledgements, by request id.
     private var listenAcknowledgements:
         [ID: AsyncStream<Result<SubscriptionFilter, Swift.Error>>.Continuation] = [:]
@@ -787,6 +875,20 @@ public actor Client {
         [ProgressToken: (owner: ID, continuation: AsyncStream<ProgressNotification.Parameters>.Continuation)] = [:]
     /// Reverse index from owning request ID to its active progress token.
     private var progressStreamTokens: [ID: ProgressToken] = [:]
+    /// Progress token owners tracked for ``RequestTimeout/resetsOnProgress`` without
+    /// consuming ``RequestHandle/progress``.
+    private var progressTokenOwners: [ProgressToken: ID] = [:]
+    /// Reverse index from owning request ID to its progress token for timeout tracking.
+    private var requestProgressTokens: [ID: ProgressToken] = [:]
+    /// Last monotonic instant a `notifications/progress` arrived for a pending request.
+    private var lastProgressInstant: [ID: ContinuousClock.Instant] = [:]
+    /// Discovery and initialize request IDs and dispatch instants sent while
+    /// `connect(transport:)` is negotiating, in order, so `connectTimeout` can
+    /// exclude transport authorization time across `server/discover` retries and
+    /// `initialize` fallback.
+    private var connectRequestDispatches: [(id: ID, dispatchedAt: ContinuousClock.Instant)] = []
+    /// Injectable clock/sleep seam for deterministic timeout and retry tests.
+    var sleeper: AsyncSleeper = .live
 
     /// Set while a notification handler runs.
     @TaskLocal private static var isHandlingNotification = false
@@ -944,8 +1046,9 @@ public actor Client {
     ///   that is not connected yet.
     /// - Returns: What the client learned about the server.
     /// - Throws: The error the pending requests fail with when the connection
-    ///   closes before the server answered; ``MCPError/connectionClosed`` if
-    ///   ``disconnect()`` or another `connect(transport:)` runs while the
+    ///   closes before the server answered; ``RequestTimeoutError`` if
+    ///   ``Configuration/connectTimeout`` expires; ``MCPError/connectionClosed``
+    ///   if ``disconnect()`` or another `connect(transport:)` runs while the
     ///   previous transport disconnects or this one connects;
     ///   ``MCPError/internalError(_:)`` if the server answers `initialize` with
     ///   a version that is not in ``Version/handshake``; or any error from
@@ -976,7 +1079,13 @@ public actor Client {
         toolHeaderParameters = [:]
         logLevel = configuration.logLevel
         toolNameWarnings = ToolNameWarnings()
+        connectRequestDispatches = []
         do {
+            if let connectTimeout = configuration.connectTimeout {
+                return try await runWithConnectTimeout(connectTimeout, transport: transport) {
+                    try await self.openConnection(transport, generation: generation)
+                }
+            }
             return try await openConnection(transport, generation: generation)
         } catch {
             // Stop what the connection started, as disconnect() does, so that
@@ -994,8 +1103,17 @@ public actor Client {
     /// Connects `transport` and opens the protocol connection, for
     /// ``connect(transport:)``.
     private func openConnection(_ transport: any Transport, generation: Int) async throws -> ConnectionInfo {
-        try await transport.connect()
+        try Task.checkCancellation()
         guard connectionGeneration == generation else {
+            throw MCPError.connectionClosed
+        }
+        try await transport.connect()
+        if Task.isCancelled {
+            await transport.disconnect()
+            throw CancellationError()
+        }
+        guard connectionGeneration == generation else {
+            await transport.disconnect()
             throw MCPError.connectionClosed
         }
 
@@ -1084,14 +1202,20 @@ public actor Client {
         }
 
         // Open the protocol connection
+        defer {
+            if connectionGeneration == generation {
+                connectRequestDispatches = []
+            }
+        }
         switch configuration.protocolMode {
         case .handshake:
-            try await _initialize()
+            try await _initialize(generation: generation)
         case .automatic:
             try await discoverOrInitialize(Version.stateless[0], fallback: true, generation: generation)
         case .stateless(let version):
             try await discoverOrInitialize(version, fallback: false, generation: generation)
         }
+        try Task.checkCancellation()
         guard connectionGeneration == generation else {
             throw MCPError.connectionClosed
         }
@@ -1178,6 +1302,7 @@ public actor Client {
         let transport: (any Transport)?
         let task: Task<Void, Never>?
         let pendingRequests: [AnyPendingRequest]
+        let roundTripCancellers: [@Sendable () -> Void]
         let resourceWaiters: [CheckedContinuation<Void, Swift.Error>]
         let taskWakeups: [ResponseSlot<Void>]
         let disconnectWaiters: [CheckedContinuation<Void, any Swift.Error>]
@@ -1187,6 +1312,12 @@ public actor Client {
         func fail(with error: Swift.Error) {
             for request in pendingRequests {
                 request.resume(throwing: error)
+            }
+            // Cancel multi-round-trip loops after pending requests are failed so
+            // an in-flight round receives `error` rather than `CancellationError`,
+            // while any between-round input handlers are still cancelled.
+            for cancel in roundTripCancellers {
+                cancel()
             }
             for waiter in resourceWaiters {
                 waiter.resume(throwing: error)
@@ -1237,6 +1368,7 @@ public actor Client {
         connectionGeneration += 1
         let closed = ClosedConnection(
             transport: connection, task: task, pendingRequests: Array(pendingRequests.values),
+            roundTripCancellers: Array(roundTripCancellers.values),
             resourceWaiters: closeNotificationStream().waiters,
             taskWakeups: taskWakeups.values.flatMap(\.values),
             disconnectWaiters: disconnectWaiters)
@@ -1253,10 +1385,15 @@ public actor Client {
         handshakeSubscriptions = []
         pendingToolCalls = []
         abandonedToolCalls = []
-        for cancel in roundTripCancellers.values { cancel() }
         roundTripCancellers = [:]
         roundTrips = [:]
+        roundTripRequestDispatches = [:]
         cancelledRoundTrips = []
+        roundTripsWaitingOnFirst = []
+        for var state in roundTripInputStates.values {
+            state.resumeWaiters()
+        }
+        roundTripInputStates = [:]
         self.toolHeaderParameters = [:]
         // The next server may declare other tools, and sends its own task
         // notifications.
@@ -1284,6 +1421,10 @@ public actor Client {
         let streamsToFinish = progressStreams.values.map(\.continuation)
         progressStreams = [:]
         progressStreamTokens = [:]
+        progressTokenOwners = [:]
+        requestProgressTokens = [:]
+        lastProgressInstant = [:]
+        connectRequestDispatches = []
         for continuation in streamsToFinish {
             continuation.finish()
         }
@@ -1572,52 +1713,347 @@ public actor Client {
         let (first, progress) = try dispatch(request, trackProgressStream: true)
         return RequestHandle(
             id: request.id,
+            method: request.method,
             task: withRoundTrips(request, first: first),
             progress: progress,
             client: self
         )
     }
 
-    /// Sends a request and awaits its response.
+    /// Wraps an error from an attempt that must not be auto-retried (for example,
+    /// a failure after a multi-round-trip exchange already entered an input-required
+    /// round).
+    private struct NonRetryableAttemptError: Swift.Error {
+        let underlying: any Swift.Error
+    }
+
+    /// Per-attempt flag box shared between `performOnce` and `resolveInputRequests`
+    /// so `detachConnection()` can never wipe an in-flight attempt's input-round state.
+    private final class AttemptFlag: Sendable {
+        private let state = Mutex(false)
+
+        func mark() {
+            state.withLock { $0 = true }
+        }
+
+        var isSet: Bool {
+            state.withLock { $0 }
+        }
+    }
+
+    /// Sends a request and awaits its response, applying ``Configuration/requestTimeout``
+    /// and ``Configuration/retryPolicy``.
     ///
-    /// Equivalent to `try await send(request).value`. Cancelling the calling
-    /// task cancels the in-flight request. Use ``send(_:)`` instead when you
-    /// need the ``RequestHandle`` for explicit cancellation or
-    /// ``RequestHandle/progress``.
+    /// Cancelling the calling task cancels the in-flight request. Use ``send(_:)``
+    /// instead when you need the ``RequestHandle`` for explicit cancellation,
+    /// per-call timeout overrides, or ``RequestHandle/progress``.
+    ///
+    /// When ``Configuration/retryPolicy`` permits retries for `M`, each retry
+    /// sends a fresh JSON-RPC request ID. If a `resources/read` or `prompts/get`
+    /// multi-round-trip exchange fails after entering an input-required round
+    /// (Round 2+), it is not automatically retried unless
+    /// ``RetryPolicy/retriesNonIdempotentMethods`` is `true`.
     ///
     /// - Parameter request: The request to send.
     /// - Returns: The decoded result of `request`.
-    /// - Throws: `CancellationError` if the request is cancelled, ``MCPError``
+    /// - Throws: ``RequestTimeoutError`` if ``Configuration/requestTimeout``
+    ///   expires, `CancellationError` if the request is cancelled, ``MCPError``
     ///   if the client is not connected or the server responds with an error,
     ///   ``ResultDecodingError`` if the response cannot be decoded as
     ///   `M.Result`, or a transport error.
     public func perform<M: Method>(_ request: Request<M>) async throws -> M.Result {
+        let policy =
+            configuration.retryPolicy.allowsRetry(forMethod: request.method)
+            ? configuration.retryPolicy
+            : .none
+        let requestTimeout = configuration.requestTimeout
+        let sleeper = self.sleeper
+
+        guard policy.maximumAttempts > 1 else {
+            return try await performOnce(request, timeout: requestTimeout)
+        }
+
+        let gateInputRoundRetries =
+            !policy.retriesNonIdempotentMethods
+            && MRTR.carriers.contains(request.method)
+            && configuration.multiRoundTrip.isEnabled
+        let attemptCounter = AttemptCounter()
+        do {
+            return try await Client.withRetry(
+                policy: policy,
+                sleeper: sleeper,
+                shouldRetry: { error, _ in
+                    if error is NonRetryableAttemptError {
+                        return false
+                    }
+                    return RetryPolicy.isTransientError(error)
+                }
+            ) {
+                let attemptNumber = attemptCounter.next()
+                let attemptRequest =
+                    attemptNumber == 1
+                    ? request
+                    : Request<M>(method: request.method, params: request.params, meta: request.meta)
+                return try await self.performOnce(
+                    attemptRequest,
+                    timeout: requestTimeout,
+                    gateInputRoundRetries: gateInputRoundRetries
+                )
+            }
+        } catch let wrapped as NonRetryableAttemptError {
+            throw wrapped.underlying
+        }
+    }
+
+    /// Executes a single attempt of `request` with an optional per-attempt timeout.
+    private func performOnce<M: Method>(
+        _ request: Request<M>,
+        timeout: RequestTimeout?,
+        gateInputRoundRetries: Bool = false
+    ) async throws -> M.Result {
+        try Task.checkCancellation()
+        let enteredInputRound = gateInputRoundRetries ? AttemptFlag() : nil
         let (first, _) = try dispatch(request, trackProgressStream: false)
-        return try await Self.result(of: withRoundTrips(request, first: first))
+        let task = withRoundTrips(request, first: first, enteredInputRound: enteredInputRound)
+        do {
+            if let timeout {
+                let handle = RequestHandle(
+                    id: request.id,
+                    method: request.method,
+                    task: task,
+                    progress: .empty,
+                    client: self
+                )
+                return try await awaitResult(
+                    handle,
+                    method: request.method,
+                    timeout: timeout,
+                    cancelsOnTimeout: true
+                )
+            }
+            return try await Self.result(of: task)
+        } catch {
+            if let enteredInputRound, !(error is CancellationError), enteredInputRound.isSet {
+                throw NonRetryableAttemptError(underlying: error)
+            }
+            throw error
+        }
+    }
+
+    /// Returns the active transport for timeout authorization checks.
+    func currentConnection() -> (any Transport)? {
+        connection
+    }
+
+    /// Returns the discovery and initialize request IDs and dispatch instants
+    /// sent during the current `connect(transport:)` negotiation, in order.
+    func currentConnectRequestDispatches() -> [(id: ID, dispatchedAt: ContinuousClock.Instant)] {
+        connectRequestDispatches
+    }
+
+    /// Sets the injectable sleeper used by timeout and retry tests.
+    func setSleeper(_ sleeper: AsyncSleeper) {
+        self.sleeper = sleeper
+    }
+
+    /// Whether the request identified by `id` (or its active multi-round-trip exchange)
+    /// is still in flight.
+    func isRequestActive(id: ID) -> Bool {
+        if cancelledRoundTrips.contains(id) { return false }
+        if roundTrips[id] != nil { return true }
+        return pendingRequests[id] != nil
+    }
+
+    /// Whether the request's response task (and any multi-round-trip wrapper)
+    /// has installed its cancellation handler and suspended awaiting its slot.
+    func isRequestWaiterReady(id: ID) -> Bool {
+        guard pendingRequests[id]?.isWaiting == true else { return false }
+        if roundTrips[id] != nil {
+            return roundTripsWaitingOnFirst.contains(id)
+        }
+        return true
+    }
+
+    /// Returns all wire request IDs and dispatch instants sent for `id`
+    /// (including all rounds of a multi-round-trip exchange).
+    func requestDispatches(
+        for id: ID,
+        defaultDispatchedAt: ContinuousClock.Instant
+    ) -> [(id: ID, dispatchedAt: ContinuousClock.Instant)] {
+        roundTripRequestDispatches[id] ?? [(id: id, dispatchedAt: defaultDispatchedAt)]
+    }
+
+    /// Returns the most recent progress notification timestamp recorded for `id`.
+    func lastProgress(for id: ID) -> ContinuousClock.Instant? {
+        lastProgressInstant[id]
+    }
+
+    /// Atomically claims and expires a pending request when its deadline elapses.
+    ///
+    /// If the response or a parent cancellation already claimed the request,
+    /// this does nothing so no duplicate resume or spurious cancellation occurs.
+    func expirePendingRequest(
+        id: ID,
+        method: String,
+        timeout: Duration,
+        cancelsOnTimeout: Bool,
+        didTimeout: TimeoutState
+    ) async {
+        let generation = connectionGeneration
+        let timeoutError = RequestTimeoutError(method: method, requestID: id, timeout: timeout)
+
+        if let current = roundTrips[id] {
+            guard !cancelledRoundTrips.contains(id) else { return }
+            let wasToolCall = pendingToolCalls.contains(current)
+            if let pending = removePendingRequest(id: current) {
+                let claimedByTimeout = pending.resume(throwing: timeoutError)
+                if wasToolCall {
+                    abandonedToolCalls.append(current)
+                    if abandonedToolCalls.count > 256 { abandonedToolCalls.removeFirst() }
+                }
+                if claimedByTimeout {
+                    didTimeout.record(timeout)
+                }
+                cancelledRoundTrips.insert(id)
+                roundTripCancellers[id]?()
+                finishProgressStream(for: id)
+                clearProgressTracking(for: id)
+                guard unsentRequests.remove(current) == nil else { return }
+                await sendTimeoutCancellation(
+                    requestID: current,
+                    method: method,
+                    reason: claimedByTimeout ? "Request timed out" : "Cancelled",
+                    cancelsOnTimeout: claimedByTimeout ? cancelsOnTimeout : true,
+                    generation: generation
+                )
+            } else {
+                // Between rounds (e.g. awaiting input handler or state-only backoff).
+                didTimeout.record(timeout)
+                cancelledRoundTrips.insert(id)
+                roundTripCancellers[id]?()
+                finishProgressStream(for: id)
+                clearProgressTracking(for: id)
+            }
+            return
+        }
+
+        let wasToolCall = pendingToolCalls.contains(id)
+        guard let pending = removePendingRequest(id: id) else { return }
+        let wasUnsent = unsentRequests.remove(id) != nil
+
+        if !cancelsOnTimeout {
+            // Discovery timeout: abandon the transport work before resuming
+            // so fallback sees the abandoned state cleanly.
+            if !wasUnsent, connectionGeneration == generation {
+                await connection?.abandonRequest(id)
+            }
+            pending.resume(throwing: timeoutError)
+            return
+        }
+
+        let claimedByTimeout = pending.resume(throwing: timeoutError)
+        if wasToolCall {
+            abandonedToolCalls.append(id)
+            if abandonedToolCalls.count > 256 { abandonedToolCalls.removeFirst() }
+        }
+        guard !wasUnsent else { return }
+        await sendTimeoutCancellation(
+            requestID: id,
+            method: method,
+            reason: claimedByTimeout ? "Request timed out" : "Cancelled",
+            cancelsOnTimeout: true,
+            generation: generation
+        )
+    }
+
+    /// Sends the protocol-appropriate cancellation signal after a request times out
+    /// or races with task cancellation.
+    ///
+    /// Runs any wire `notifications/cancelled` send in an uncancelled child task so
+    /// cancelling the timeout watchdog immediately after throwing ``RequestTimeoutError``
+    /// cannot abort the outgoing notification.
+    private func sendTimeoutCancellation(
+        requestID: ID,
+        method: String,
+        reason: String,
+        cancelsOnTimeout: Bool,
+        generation: Int
+    ) async {
+        guard connectionGeneration == generation else { return }
+        guard cancelsOnTimeout else {
+            await connection?.abandonRequest(requestID)
+            return
+        }
+        guard method != Initialize.name else { return }
+        if method == DiscoverServer.name && negotiatedProtocolVersion == nil {
+            await connection?.abandonRequest(requestID)
+            return
+        }
+        if isStateless, let connection {
+            let abandoned = await connection.abandonRequest(requestID)
+            guard connectionGeneration == generation else { return }
+            if abandoned {
+                return
+            }
+        }
+        Task { [weak self] in
+            await self?.notifyTimeoutCancellation(
+                requestID: requestID,
+                reason: reason,
+                generation: generation
+            )
+        }
+    }
+
+    private func notifyTimeoutCancellation(requestID: ID, reason: String, generation: Int) async {
+        guard connectionGeneration == generation else { return }
+        let notification = CancelledNotification.message(
+            .init(requestID: requestID, reason: reason)
+        )
+        try? await notify(notification)
     }
 
     /// Runs the multi round-trip loop on the result of `first` when the
     /// method can return an input-required result (SEP-2322).
     private func withRoundTrips<M: Method>(
-        _ request: Request<M>, first: Task<M.Result, Error>
+        _ request: Request<M>,
+        first: Task<M.Result, Error>,
+        enteredInputRound: AttemptFlag? = nil
     ) -> Task<M.Result, Error> {
         let options = configuration.multiRoundTrip
         guard MRTR.carriers.contains(M.name), options.isEnabled else { return first }
         // Registered before the first response can arrive, so a
         // cancelRequest always finds the exchange.
         roundTrips[request.id] = request.id
+        roundTripRequestDispatches[request.id] = [(id: request.id, dispatchedAt: sleeper.now())]
         let task = Task<M.Result, Error> {
             defer { self.endRoundTrips(request.id) }
+            let firstResult = try await self.awaitFirstRound(request.id, first: first)
             return try await self.resolveInputRequests(
-                request, first: Self.result(of: first), options: options)
+                request, first: firstResult, options: options, enteredInputRound: enteredInputRound)
         }
         roundTripCancellers[request.id] = { task.cancel() }
         return task
     }
 
+    /// Awaits the first round of a multi-round-trip exchange while forwarding
+    /// cancellation and recording readiness for deterministic race tests.
+    private func awaitFirstRound<T>(_ id: ID, first: Task<T, Error>) async throws -> T {
+        try await withTaskCancellationHandler {
+            roundTripsWaitingOnFirst.insert(id)
+            defer { roundTripsWaitingOnFirst.remove(id) }
+            return try await first.value
+        } onCancel: {
+            first.cancel()
+        }
+    }
+
     /// Fulfills input requests and retries until the result is complete (SEP-2322).
     private func resolveInputRequests<M: Method>(
-        _ request: Request<M>, first: M.Result, options: Configuration.MultiRoundTripOptions
+        _ request: Request<M>,
+        first: M.Result,
+        options: Configuration.MultiRoundTripOptions,
+        enteredInputRound: AttemptFlag? = nil
     ) async throws -> M.Result {
         var result = first
         var params = request.params
@@ -1629,6 +2065,7 @@ public actor Client {
             try Task.checkCancellation()
             if cancelledRoundTrips.contains(request.id) { throw CancellationError() }
             rounds += 1
+            enteredInputRound?.mark()
             guard rounds <= options.maximumRounds else {
                 throw MCPError.internalError(
                     "\(M.name): the server asked for input more than \(options.maximumRounds) times")
@@ -1641,8 +2078,10 @@ public actor Client {
             if let requests = asking.inputRequests, !requests.isEmpty {
                 stateOnlyDelay = MRTR.stateOnlyInitialDelay
                 let requestID = request.id
-                responses = try await fulfillInputRequests(requests) { key in
-                    .inputRequest(key: key, requestID: requestID)
+                responses = try await trackingLocalInput(for: requestID) {
+                    try await self.fulfillInputRequests(requests) { key in
+                        .inputRequest(key: key, requestID: requestID)
+                    }
                 }
             } else {
                 // Only state, or neither: the server is not done yet.
@@ -1654,10 +2093,79 @@ public actor Client {
             params = current.retrying(inputResponses: responses, requestState: asking.requestState) as! M.Parameters
             let retry = Request<M>(method: M.name, params: params, meta: request.meta)
             roundTrips[request.id] = retry.id
-            let (retryTask, _) = try dispatch(retry, trackProgressStream: false)
+            let retryDispatchedAt = sleeper.now()
+            roundTripRequestDispatches[request.id, default: [(id: request.id, dispatchedAt: retryDispatchedAt)]]
+                .append((id: retry.id, dispatchedAt: retryDispatchedAt))
+            let (retryTask, _) = try dispatch(retry, trackProgressStream: false, trackProgressOwner: false)
             result = try await Self.result(of: retryTask)
         }
         return result
+    }
+
+    /// Runs `body` while recording its `[start, end]` interval under `requestID`
+    /// so `requestTimeout` excludes local client input-handler execution time.
+    private func trackingLocalInput<T: Sendable>(
+        for requestID: ID,
+        _ body: () async throws -> T
+    ) async rethrows -> T {
+        let started = sleeper.now()
+        roundTripInputStates[requestID, default: LocalInputState()].active += 1
+        defer {
+            let ended = max(started, sleeper.now())
+            if var state = roundTripInputStates[requestID] {
+                state.active -= 1
+                state.intervals.append(LocalInputInterval(start: started, end: ended))
+                if state.active == 0 {
+                    state.resumeWaiters()
+                }
+                roundTripInputStates[requestID] = state
+            }
+        }
+        return try await body()
+    }
+
+    /// Waits for any in-flight local input-handler execution on `id` to finish
+    /// and returns the total elapsed duration spent in local input handlers for
+    /// `id` at or after `start`.
+    func localInputDuration(for id: ID, since start: ContinuousClock.Instant) async -> Duration {
+        await waitForActiveLocalInput(for: id)
+        let intervals = roundTripInputStates[id]?.intervals ?? []
+        var total = Duration.zero
+        for interval in intervals where interval.end > start {
+            let clampedStart = max(interval.start, start)
+            if interval.end > clampedStart {
+                total += interval.end - clampedStart
+            }
+        }
+        return total
+    }
+
+    private func waitForActiveLocalInput(for id: ID) async {
+        while !Task.isCancelled, roundTripInputStates[id]?.active ?? 0 > 0 {
+            let waiter = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    guard !Task.isCancelled, roundTripInputStates[id]?.active ?? 0 > 0 else {
+                        continuation.resume()
+                        return
+                    }
+                    roundTripInputStates[id]?.waiters.append((waiter, continuation))
+                }
+            } onCancel: {
+                Task { await self.stopWaitingForLocalInput(waiter, for: id) }
+            }
+        }
+    }
+
+    private func stopWaitingForLocalInput(_ waiter: UUID, for id: ID) {
+        guard let index = roundTripInputStates[id]?.waiters.firstIndex(where: { $0.id == waiter }) else { return }
+        roundTripInputStates[id]?.waiters.remove(at: index).continuation.resume()
+    }
+
+    /// The number of timeout watchdogs currently waiting on active local input
+    /// handlers (for deterministic tests).
+    var localInputWaiterCount: Int {
+        roundTripInputStates.values.reduce(0) { $0 + $1.waiters.count }
     }
 
     /// The value of `task`; cancelling the caller cancels `task`.
@@ -1671,9 +2179,15 @@ public actor Client {
 
     private func endRoundTrips(_ id: ID) {
         roundTrips[id] = nil
+        roundTripRequestDispatches[id] = nil
         cancelledRoundTrips.remove(id)
         roundTripCancellers[id] = nil
+        roundTripsWaitingOnFirst.remove(id)
+        if var state = roundTripInputStates.removeValue(forKey: id) {
+            state.resumeWaiters()
+        }
         finishProgressStream(for: id)
+        clearProgressTracking(for: id)
     }
 
     private func finishProgressStream(for id: ID) {
@@ -1681,6 +2195,14 @@ public actor Client {
         if let entry = progressStreams[token], entry.owner == id {
             progressStreams.removeValue(forKey: token)
             entry.continuation.finish()
+        }
+    }
+
+    private func clearProgressTracking(for id: ID) {
+        lastProgressInstant.removeValue(forKey: id)
+        guard let token = requestProgressTokens.removeValue(forKey: id) else { return }
+        if progressTokenOwners[token] == id {
+            progressTokenOwners.removeValue(forKey: token)
         }
     }
 
@@ -1766,7 +2288,8 @@ public actor Client {
     /// `cancelRequest(_:reason:)` that follows always finds the request.
     private func register<M: Method>(
         _ request: Request<M>,
-        trackProgressStream: Bool = false
+        trackProgressStream: Bool = false,
+        trackProgressOwner: Bool = true
     ) throws -> (OutgoingRequest, Task<M.Result, Error>, RequestHandle<M.Result>.Progress) {
         var request = request
         var headers: [String: String] = [:]
@@ -1800,13 +2323,19 @@ public actor Client {
         let hasProgressHandlers =
             notificationHandlers[ExactString(ProgressNotification.name)]?.isEmpty == false
         let token: ProgressToken? =
-            if (trackProgressStream || hasProgressHandlers),
-                data.range(of: Self.progressTokenKeyBytes) != nil
-            {
+            if data.range(of: Self.progressTokenKeyBytes) != nil {
                 Self.progressToken(ofRequest: data)
             } else {
                 nil
             }
+        if trackProgressOwner, let token {
+            if let previousOwner = progressTokenOwners.updateValue(request.id, forKey: token),
+                previousOwner != request.id
+            {
+                requestProgressTokens.removeValue(forKey: previousOwner)
+            }
+            requestProgressTokens[request.id] = token
+        }
         if hasProgressHandlers, let token {
             progressTokens[request.id] = token
         }
@@ -1829,9 +2358,12 @@ public actor Client {
 
         let id = request.id
         let isInitialize = M.name == Initialize.name
+        let isPreNegotiationDiscovery = M.name == DiscoverServer.name && negotiatedProtocolVersion == nil
+        let generation = connectionGeneration
         let task = Task<M.Result, Error> {
-            // Cancelling the task cancels the request. `initialize` must not
-            // be cancelled on the wire: it is only forgotten.
+            // Cancelling the task cancels the request. `initialize` and
+            // pre-negotiation `server/discover` must not send
+            // `notifications/cancelled` on the wire.
             let value = try await withTaskCancellationHandler {
                 try await slot.value()
             } onCancel: {
@@ -1839,6 +2371,8 @@ public actor Client {
                 Task {
                     if isInitialize {
                         await self.forgetRequest(id)
+                    } else if isPreNegotiationDiscovery {
+                        await self.abandonPreNegotiationRequest(id, generation: generation)
                     } else {
                         await self.cancelCancelledTask(id)
                     }
@@ -1865,12 +2399,17 @@ public actor Client {
     private func dispatch<M: Method>(
         _ request: Request<M>,
         markingSendFailures: Bool = false,
-        trackProgressStream: Bool = false
+        trackProgressStream: Bool = false,
+        trackProgressOwner: Bool = true
     ) throws -> (Task<M.Result, Error>, RequestHandle<M.Result>.Progress) {
         guard let connection = connection else {
             throw MCPError.notConnected
         }
-        let (outgoing, task, progress) = try register(request, trackProgressStream: trackProgressStream)
+        let (outgoing, task, progress) = try register(
+            request,
+            trackProgressStream: trackProgressStream,
+            trackProgressOwner: trackProgressOwner
+        )
         Task { await self.transmit(outgoing, on: connection, markingSendFailures: markingSendFailures) }
         return (task, progress)
     }
@@ -2216,10 +2755,11 @@ public actor Client {
         // cancels running input handlers, and cancel its current round.
         var requestID = requestID
         var inRoundTrip = false
-        if let current = roundTrips[requestID] {
-            cancelledRoundTrips.insert(requestID)
-            roundTripCancellers[requestID]?()
-            finishProgressStream(for: requestID)
+        if let rootID = roundTripOwner(of: requestID), let current = roundTrips[rootID] {
+            cancelledRoundTrips.insert(rootID)
+            roundTripCancellers[rootID]?()
+            finishProgressStream(for: rootID)
+            clearProgressTracking(for: rootID)
             requestID = current
             inRoundTrip = true
         }
@@ -2271,12 +2811,22 @@ public actor Client {
         unsentRequests.remove(id)
     }
 
+    /// Abandons a pre-negotiation `server/discover` request on task cancellation
+    /// without sending `notifications/cancelled` over the wire.
+    private func abandonPreNegotiationRequest(_ id: ID, generation: Int) async {
+        guard let pending = removePendingRequest(id: id) else { return }
+        pending.resume(throwing: CancellationError())
+        guard unsentRequests.remove(id) == nil, connectionGeneration == generation else { return }
+        await connection?.abandonRequest(id)
+    }
+
     private func removePendingRequest(id: ID) -> AnyPendingRequest? {
         immediateResponses.remove(id)
         progressTokens[id] = nil
         pendingToolCalls.remove(id)
         if roundTrips[id] == nil {
             finishProgressStream(for: id)
+            clearProgressTracking(for: id)
         }
         return pendingRequests.removeValue(forKey: id)
     }
@@ -2366,10 +2916,14 @@ public actor Client {
             else { return }
             acknowledge(id, params.notifications)
         case ProgressNotification.name:
-            guard let params = Self.decode(message.params, as: ProgressNotification.Parameters.self),
-                let entry = progressStreams[params.progressToken]
+            guard let params = Self.decode(message.params, as: ProgressNotification.Parameters.self)
             else { return }
-            entry.continuation.yield(params)
+            if let owner = progressTokenOwners[params.progressToken] {
+                lastProgressInstant[owner] = sleeper.now()
+            }
+            if let entry = progressStreams[params.progressToken] {
+                entry.continuation.yield(params)
+            }
         case TaskStatusNotification.name, TaskUpdatedNotification.name:
             guard let taskID = message.params.objectValue?["taskId"]?.stringValue else { return }
             let id = ExactString(taskID)
@@ -2391,12 +2945,35 @@ public actor Client {
             guard let requestID = params.requestID else { return }
             // The server cancels a request it sent: stop its handler.
             if cancelIncomingRequest(requestID) { return }
+            if let rootID = roundTripOwner(of: requestID) {
+                let current = roundTrips[rootID]
+                cancelledRoundTrips.insert(rootID)
+                roundTripCancellers[rootID]?()
+                finishProgressStream(for: rootID)
+                clearProgressTracking(for: rootID)
+                if let current, let pendingRequest = removePendingRequest(id: current) {
+                    pendingRequest.resume(throwing: CancellationError())
+                }
+                if current != requestID, let pendingRequest = removePendingRequest(id: requestID) {
+                    pendingRequest.resume(throwing: CancellationError())
+                }
+                return
+            }
             if let pendingRequest = removePendingRequest(id: requestID) {
                 pendingRequest.resume(throwing: CancellationError())
             }
         default:
             break
         }
+    }
+
+    /// Returns the owning root request ID if `requestID` belongs to an active
+    /// multi-round-trip exchange (as either its root ID or its current round's ID).
+    private func roundTripOwner(of requestID: ID) -> ID? {
+        if roundTrips[requestID] != nil {
+            return requestID
+        }
+        return roundTrips.first(where: { $0.value == requestID })?.key
     }
 
     /// Forgets the notifications of a task no one drives any more.
@@ -2476,7 +3053,8 @@ public actor Client {
         ///   ``MCPError/notConnected`` when the client is not connected.
         public func add<M: Method>(_ request: Request<M>) async throws -> RequestHandle<M.Result> {
             let (task, progress) = try await client.addBatchRequest(request, toBatch: id)
-            return RequestHandle(id: request.id, task: task, progress: progress, client: client)
+            return RequestHandle(
+                id: request.id, method: request.method, task: task, progress: progress, client: client)
         }
 
         /// Replaced by ``add(_:)``.
@@ -2653,7 +3231,11 @@ public actor Client {
     // MARK: - Lifecycle
 
     /// Sends `initialize` and `notifications/initialized`.
-    private func _initialize() async throws {
+    private func _initialize(generation: Int) async throws {
+        try Task.checkCancellation()
+        guard connectionGeneration == generation else {
+            throw MCPError.connectionClosed
+        }
         let request = Initialize.request(
             .init(
                 capabilities: capabilities,
@@ -2661,7 +3243,12 @@ public actor Client {
                 protocolVersion: Version.latestHandshake
             ))
 
+        connectRequestDispatches.append((id: request.id, dispatchedAt: sleeper.now()))
         let result = try await send(request).value
+        try Task.checkCancellation()
+        guard connectionGeneration == generation else {
+            throw MCPError.connectionClosed
+        }
 
         // A client that does not support the server's version should
         // disconnect (2025-11-25 lifecycle, version negotiation).
@@ -2671,14 +3258,23 @@ public actor Client {
                 "Server's protocol version is not supported: \(result.protocolVersion)")
         }
 
-        self.serverCapabilities = result.capabilities
         await logDeprecationNotices(result.capabilities)
+        try Task.checkCancellation()
+        guard connectionGeneration == generation else {
+            throw MCPError.connectionClosed
+        }
+
+        self.serverCapabilities = result.capabilities
         self.negotiatedProtocolVersion = result.protocolVersion
         self.serverInfo = result.serverInfo
         self.instructions = result.instructions
 
         // An HTTP transport sends the negotiated version in MCP-Protocol-Version.
         await connection?.didNegotiate(protocolVersion: result.protocolVersion)
+        try Task.checkCancellation()
+        guard connectionGeneration == generation else {
+            throw MCPError.connectionClosed
+        }
 
         try await notify(InitializedNotification.message())
     }
@@ -2754,13 +3350,14 @@ public actor Client {
     ///   replaced it, this throws instead of acting on the new connection.
     private func discoverOrInitialize(_ preferred: String, fallback: Bool, generation: Int) async throws {
         func ensureCurrent() throws {
+            try Task.checkCancellation()
             guard connectionGeneration == generation else {
                 throw MCPError.connectionClosed
             }
         }
         func initialize() async throws {
             try ensureCurrent()
-            try await _initialize()
+            try await _initialize(generation: generation)
         }
         var version = preferred
         var retried = false
@@ -2774,7 +3371,8 @@ public actor Client {
             do {
                 let (discoverTask, _) = try dispatch(request, markingSendFailures: true)
                 let handle = RequestHandle(
-                    id: request.id, task: discoverTask, progress: .empty, client: self)
+                    id: request.id, method: request.method, task: discoverTask, progress: .empty, client: self)
+                connectRequestDispatches.append((id: request.id, dispatchedAt: sleeper.now()))
                 result = try await discoverResult(
                     handle, timeout: fallback ? configuration.discoveryTimeout : nil)
             } catch MCPError.unsupportedProtocolVersion(let supported, let requested) {
@@ -2817,7 +3415,7 @@ public actor Client {
                     supported: result.supportedVersions, requested: version)
             }
             try ensureCurrent()
-            return await adopt(result, version: served)
+            return try await adopt(result, version: served, generation: generation)
         }
     }
 
@@ -2832,25 +3430,11 @@ public actor Client {
         _ handle: RequestHandle<DiscoverServer.Result>, timeout: Duration?
     ) async throws -> DiscoverServer.Result {
         guard let timeout else { return try await handle.value }
-        let timer = Task {
-            var deadline = ContinuousClock.now + timeout
-            while true {
-                guard (try? await Task.sleep(until: deadline, clock: .continuous)) != nil else { return }
-                // An interactive sign-in can outlast the timeout: cancelling
-                // it would sign in again for `initialize`.
-                guard let connection = self.connection,
-                    let ended = await connection.authorizationEnd(of: handle.id),
-                    ended + timeout > .now
-                else { break }
-                deadline = ended + timeout
-            }
-            guard let pending = removePendingRequest(id: handle.id) else { return }
-            // No notifications/cancelled: the server may not know the request.
-            await connection?.abandonRequest(handle.id)
-            pending.resume(throwing: DiscoverTimeout())
+        do {
+            return try await awaitDiscoveryResult(handle, timeout: timeout)
+        } catch is RequestTimeoutError {
+            throw DiscoverTimeout()
         }
-        defer { timer.cancel() }
-        return try await handle.value
     }
 
     /// Logs a notice the first time a server declares a capability the
@@ -2860,14 +3444,26 @@ public actor Client {
     }
 
     /// Records a `server/discover` result as the connection state.
-    private func adopt(_ result: DiscoverServer.Result, version: String) async {
-        serverCapabilities = result.capabilities
+    private func adopt(_ result: DiscoverServer.Result, version: String, generation: Int) async throws {
+        try Task.checkCancellation()
+        guard connectionGeneration == generation else {
+            throw MCPError.connectionClosed
+        }
         await logDeprecationNotices(result.capabilities)
+        try Task.checkCancellation()
+        guard connectionGeneration == generation else {
+            throw MCPError.connectionClosed
+        }
+        serverCapabilities = result.capabilities
         negotiatedProtocolVersion = version
         serverInfo = result.serverInfo
         instructions = result.instructions
         // An HTTP transport drops its session and GET stream.
         await connection?.didNegotiate(protocolVersion: version)
+        try Task.checkCancellation()
+        guard connectionGeneration == generation else {
+            throw MCPError.connectionClosed
+        }
     }
 
     /// Queries the server's supported protocol versions, capabilities, and
@@ -2925,7 +3521,7 @@ public actor Client {
     {
         try validateServerCapability(\.prompts, "Prompts")
         let request = GetPrompt.request(.init(name: name, arguments: arguments))
-        return try Self.complete(try await send(request).value, GetPrompt.name)
+        return try Self.complete(try await perform(request), GetPrompt.name)
     }
 
     /// Lists one page of the server's prompts (`prompts/list`).
@@ -2940,7 +3536,7 @@ public actor Client {
     ///   not connected; or any transport, cancellation, or server error.
     public func listPrompts(cursor: String? = nil) async throws -> ListPrompts.Result {
         try validateServerCapability(\.prompts, "Prompts")
-        return try await send(ListPrompts.request(cursor.map { .init(cursor: $0) } ?? .init())).value
+        return try await perform(ListPrompts.request(cursor.map { .init(cursor: $0) } ?? .init()))
     }
 
     // MARK: - Resources
@@ -2960,7 +3556,7 @@ public actor Client {
     public func readResource(uri: String) async throws -> ReadResource.Result {
         try validateServerCapability(\.resources, "Resources")
         let request = ReadResource.request(.init(uri: uri))
-        return try Self.complete(try await send(request).value, ReadResource.name)
+        return try Self.complete(try await perform(request), ReadResource.name)
     }
 
     /// Lists one page of the server's resources (`resources/list`).
@@ -2975,7 +3571,7 @@ public actor Client {
     ///   is not connected; or any transport, cancellation, or server error.
     public func listResources(cursor: String? = nil) async throws -> ListResources.Result {
         try validateServerCapability(\.resources, "Resources")
-        return try await send(ListResources.request(cursor.map { .init(cursor: $0) } ?? .init())).value
+        return try await perform(ListResources.request(cursor.map { .init(cursor: $0) } ?? .init()))
     }
 
     /// Asks for `notifications/resources/updated` when the resource at `uri` changes.
@@ -3021,7 +3617,7 @@ public actor Client {
         guard isStateless else {
             let generation = connectionGeneration
             let request = SubscribeToResource.request(.init(uri: uri))
-            _ = try await send(request).value
+            _ = try await perform(request)
             if connectionGeneration == generation { handshakeSubscriptions.insert(ExactString(uri)) }
             return
         }
@@ -3100,7 +3696,7 @@ public actor Client {
             try requireServerFlag(\.resources?.subscribe, "Resource subscription")
             let generation = connectionGeneration
             let request = UnsubscribeFromResource.request(.init(uri: uri))
-            _ = try await send(request).value
+            _ = try await perform(request)
             if connectionGeneration == generation { handshakeSubscriptions.remove(ExactString(uri)) }
             return
         }
@@ -3155,7 +3751,7 @@ public actor Client {
     ///   is not connected; or any transport, cancellation, or server error.
     public func listResourceTemplates(cursor: String? = nil) async throws -> ListResourceTemplates.Result {
         try validateServerCapability(\.resources, "Resources")
-        return try await send(ListResourceTemplates.request(cursor.map { .init(cursor: $0) } ?? .init())).value
+        return try await perform(ListResourceTemplates.request(cursor.map { .init(cursor: $0) } ?? .init()))
     }
 
     // MARK: - Tools
@@ -3172,7 +3768,7 @@ public actor Client {
     ///   not connected; or any transport, cancellation, or server error.
     public func listTools(cursor: String? = nil) async throws -> ListTools.Result {
         try validateServerCapability(\.tools, "Tools")
-        return try await send(ListTools.request(cursor.map { .init(cursor: $0) } ?? .init())).value
+        return try await perform(ListTools.request(cursor.map { .init(cursor: $0) } ?? .init()))
     }
 
     /// Calls a tool on the server (`tools/call`).
@@ -3419,7 +4015,7 @@ public actor Client {
     public func setLoggingLevel(_ level: LogLevel) async throws {
         try validateServerCapability(\.logging, "Logging")
         if !isStateless {
-            _ = try await send(SetLoggingLevel.request(.init(level: level))).value
+            _ = try await perform(SetLoggingLevel.request(.init(level: level)))
         }
         logLevel = level
     }
@@ -3456,8 +4052,7 @@ public actor Client {
                 context: resolvedArguments.map { .init(arguments: $0) }
             )
         )
-        let result = try await send(request).value
-        return result
+        return try await perform(request)
     }
 
     /// Replaced by ``complete(promptName:argumentName:argumentValue:resolvedArguments:)``.
@@ -3504,8 +4099,7 @@ public actor Client {
                 context: resolvedArguments.map { .init(arguments: $0) }
             )
         )
-        let result = try await send(request).value
-        return result
+        return try await perform(request)
     }
 
     /// Replaced by ``complete(resourceURI:argumentName:argumentValue:resolvedArguments:)``.

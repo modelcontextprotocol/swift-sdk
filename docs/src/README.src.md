@@ -54,6 +54,7 @@ New to the SDK: start with the [quick start](quick_start.md).
 - [Notifications and subscriptions](client.md#notifications-and-subscriptions)
 - [Logging](client.md#logging)
 - [Cancellation and progress](client.md#cancellation-and-progress)
+- [Timeouts and retries](client.md#timeouts-and-retries)
 - [Batching](client.md#batching)
 - [Capabilities and extensions](client.md#capabilities-and-extensions)
 - [Errors](client.md#errors)

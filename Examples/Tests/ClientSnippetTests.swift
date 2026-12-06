@@ -677,4 +677,19 @@ struct ClientServerCardSnippetTests {
         // The demo server has another name and version than the card.
         #expect(try await checkCard(card, with: client).map(\.field) == [.name, .version])
     }
+
+    @Test("Timeouts and retries client snippets")
+    func timeoutsAndRetriesSnippets() async throws {
+        let configured = makeResilientClient()
+        #expect(configured.configuration.connectTimeout == .seconds(10))
+        #expect(
+            configured.configuration.requestTimeout
+                == RequestTimeout(.seconds(30), resetsOnProgress: true, maximumTotalDuration: .seconds(120)))
+        #expect(configured.configuration.retryPolicy == .exponentialBackoff(maximumAttempts: 3))
+
+        let (server, client) = try await connected(.automatic)
+        defer { Task { await client.disconnect(); await server.stop() } }
+        let result = try await callWithTimeoutAndRetry(client, timeout: .seconds(5))
+        #expect(texts(result.content) == ["again"])
+    }
 }

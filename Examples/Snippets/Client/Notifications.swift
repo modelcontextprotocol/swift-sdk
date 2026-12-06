@@ -139,6 +139,42 @@ actor ProgressInbox {
     func add(_ progress: Double, of total: Double?) { values.append(progress) }
 }
 
+// MARK: - Timeouts and retries
+
+/// Configures connection/request timeouts and automatic retries, plus per-call
+/// timeout and explicit retry helpers.
+func makeResilientClient() -> Client {
+    // snippet: timeouts-and-retries
+    let client = Client(
+        name: "my-client",
+        version: "1.0.0",
+        configuration: [
+            .connectTimeout(.seconds(10)),
+            .requestTimeout(.seconds(30), resetsOnProgress: true, maximumTotalDuration: .seconds(120)),
+            .retryPolicy(.exponentialBackoff(maximumAttempts: 3)),
+        ]
+    )
+    // endsnippet
+    return client
+}
+
+/// Awaits a handle with a per-call timeout and retries a non-idempotent call explicitly.
+func callWithTimeoutAndRetry(_ client: Client, timeout: Duration = .seconds(5)) async throws -> CallTool.Result {
+    // snippet: per-call-timeout-retry
+    let handle = try await client.startToolCall(
+        name: "echo", arguments: ["text": "hello"], meta: Metadata(progressToken: .random))
+    let first = try await handle.value(timeout: RequestTimeout.resettingOnProgress(timeout))
+
+    // Non-idempotent methods like tools/call are not auto-retried by default;
+    // wrap explicitly when your tool is safe to retry.
+    let second = try await Client.withRetry(policy: .exponentialBackoff(maximumAttempts: 3)) {
+        try await client.callTool(name: "echo", arguments: ["text": "again"])
+    }
+    // endsnippet
+    _ = first
+    return second
+}
+
 // MARK: - Batching
 
 /// Sends three tool calls in one JSON-RPC batch (peers at 2025-03-26).

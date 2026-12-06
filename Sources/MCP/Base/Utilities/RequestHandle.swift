@@ -59,6 +59,9 @@ public struct RequestHandle<Output: Sendable & Decodable>: Sendable {
     /// The request's JSON-RPC ID.
     public let id: ID
 
+    /// The request's JSON-RPC method name, used for timeout diagnostics.
+    let method: String
+
     /// Renamed to ``id``.
     @available(*, unavailable, renamed: "id")
     public var requestID: ID { fatalError() }
@@ -73,7 +76,7 @@ public struct RequestHandle<Output: Sendable & Decodable>: Sendable {
     /// The Task representing the asynchronous work for this request.
     private let task: Task<Output, Error>
 
-    /// The client that sent this request, used by ``cancel(reason:)``.
+    /// The client that sent this request, used by ``cancel(reason:)`` and timeout waits.
     private let client: Client
 
     /// The result.
@@ -101,6 +104,62 @@ public struct RequestHandle<Output: Sendable & Decodable>: Sendable {
         }
     }
 
+    /// Awaits the request's result, invoking `onAttached` once the cancellation
+    /// handler forwarding task cancellation to the underlying request task has
+    /// been installed. Used by tests to synchronize cancellation races cleanly.
+    func awaitValue(onAttached: @Sendable () -> Void) async throws -> Output {
+        try await withTaskCancellationHandler {
+            onAttached()
+            return try await task.value
+        } onCancel: { [task] in
+            task.cancel()
+        }
+    }
+
+    /// Awaits the request's result with a timeout.
+    ///
+    /// If the timeout expires before the server responds, the client cancels the
+    /// in-flight request (sending `notifications/cancelled` at handshake revisions,
+    /// or closing the request's response stream at `2026-07-28` over Streamable
+    /// HTTP) and throws ``RequestTimeoutError``.
+    ///
+    /// Time ``HTTPClientTransport`` spends authorizing the request (such as an
+    /// interactive OAuth sign-in) and time spent running local client input
+    /// handlers during multi-round-trip exchanges (such as elicitation or
+    /// sampling) do not count against the timeout. When
+    /// ``RequestTimeout/resetsOnProgress`` is `true`, incoming
+    /// `notifications/progress` messages for this request extend the deadline
+    /// without consuming ``progress``.
+    ///
+    /// Cancelling the calling task cancels the request and throws
+    /// `CancellationError`, never ``RequestTimeoutError``.
+    ///
+    /// - Parameter timeout: The timeout settings for this wait.
+    /// - Returns: The decoded result of the request.
+    /// - Throws: ``RequestTimeoutError`` if the timeout expires,
+    ///   `CancellationError` if the calling task or request is cancelled,
+    ///   ``MCPError`` if the server responds with an error or the connection
+    ///   closes, ``ResultDecodingError`` if the response cannot be decoded as
+    ///   `Output`, or a transport error.
+    public func value(timeout: RequestTimeout) async throws -> Output {
+        try await client.awaitResult(self, method: method, timeout: timeout, cancelsOnTimeout: true)
+    }
+
+    /// Awaits the request's result with a fixed timeout duration.
+    ///
+    /// Equivalent to calling `value(timeout: RequestTimeout(duration))`.
+    ///
+    /// - Parameter duration: The maximum duration to wait for the response.
+    /// - Returns: The decoded result of the request.
+    /// - Throws: ``RequestTimeoutError`` if `duration` expires,
+    ///   `CancellationError` if the calling task or request is cancelled,
+    ///   ``MCPError`` if the server responds with an error or the connection
+    ///   closes, ``ResultDecodingError`` if the response cannot be decoded as
+    ///   `Output`, or a transport error.
+    public func value(timeout duration: Duration) async throws -> Output {
+        try await value(timeout: RequestTimeout(duration))
+    }
+
     /// Cancels the request.
     ///
     /// At 2025-11-25 the client sends `notifications/cancelled` with `reason`; at
@@ -114,8 +173,9 @@ public struct RequestHandle<Output: Sendable & Decodable>: Sendable {
     }
 
     /// Creates a handle for a request sent by `client`.
-    init(id: ID, task: Task<Output, Error>, progress: Progress, client: Client) {
+    init(id: ID, method: String, task: Task<Output, Error>, progress: Progress, client: Client) {
         self.id = id
+        self.method = method
         self.task = task
         self.progress = progress
         self.client = client
