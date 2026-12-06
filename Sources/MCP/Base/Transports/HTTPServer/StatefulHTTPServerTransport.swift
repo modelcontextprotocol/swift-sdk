@@ -383,7 +383,8 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     /// - **POST**: JSON-RPC messages (requests, notifications)
     /// - **GET**: Establish standalone SSE stream for server-initiated messages
     /// - **DELETE**: Terminate the session
-    /// - Others: a successful validator response, 401, 403 or 421; otherwise 405
+    /// - Others: a successful validator response, 401, 403, 421 or a 400
+    ///   Bearer challenge; otherwise 405
     ///
     /// The transport handles other requests while this one's validators
     /// suspend. A request whose session ends while its validators run gets
@@ -996,9 +997,13 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         return sessionID
     }
 
+    /// A validator's response with the session header set by the transport:
+    /// echoed on an error to a request that carried the same ID, and never on
+    /// a 2xx or 3xx answer, such as a ``ServerCardResponder`` reply that
+    /// shared caches may store.
     private func validatedResponse(_ response: HTTPResponse, for request: HTTPRequest) -> HTTPResponse {
         var response = withoutSessionHeader(response)
-        if let sessionID = echoedSessionID(for: request) {
+        if response.statusCode >= 400, let sessionID = echoedSessionID(for: request) {
             response.headers[HTTPHeaderName.sessionID] = sessionID
         }
         return response

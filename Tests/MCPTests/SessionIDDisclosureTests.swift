@@ -250,4 +250,104 @@ struct SessionIDDisclosureTests {
         #expect(await authenticated.handleRequest(HTTPRequest(method: "PUT")).statusCode == 401)
         await authenticated.disconnect()
     }
+
+    @Test("Responder answers never carry the session ID")
+    func responderAnswers() async throws {
+        let card = ServerCard(
+            name: "com.example/weather", version: "1.2.0", description: "Current weather for a city.",
+            title: "Weather",
+            remotes: [.init(type: .streamableHTTP, url: "https://example.com/mcp", supportedProtocolVersions: ["2025-11-25"])])
+        let responder = try ServerCardResponder(card: card, endpointPath: "/mcp/")
+        let transport = try await startSession(validators: [responder, SessionValidator()])
+        var known = headers
+        known[HTTPHeaderName.sessionID] = sessionID
+        for method in ["GET", "HEAD", "OPTIONS"] {
+            let response = await transport.handleRequest(
+                HTTPRequest(method: method, headers: known, body: nil, path: "/mcp/server-card"))
+            #expect(response.statusCode < 300, "\(method)")
+            #expect(response.headers[HTTPHeaderName.sessionID] == nil, "\(method)")
+        }
+        await transport.disconnect()
+    }
+
+    @Test("A malformed Bearer header gets its 400 challenge, not 405, in both transports")
+    func malformedBearerOnUnsupportedMethod() async throws {
+        let stateful = StatefulHTTPServerTransport(validators: [makeBearerValidator()])
+        let stateless = StatelessHTTPServerTransport(validators: [makeBearerValidator()])
+        try await stateful.connect()
+        try await stateless.connect()
+        let request = HTTPRequest(method: "PUT", headers: [HTTPHeaderName.authorization: "Bearer a b"])
+        for response in [await stateful.handleRequest(request), await stateless.handleRequest(request)] {
+            #expect(response.statusCode == 400)
+            #expect(response.headers[HTTPHeaderName.wwwAuthenticate] != nil)
+        }
+        await stateful.disconnect()
+        await stateless.disconnect()
+    }
+
+    @Test("ProtocolVersionValidator rejections do not carry the session ID")
+    func protocolVersionValidator() throws {
+        let validator = ProtocolVersionValidator()
+        let context = HTTPValidationContext(
+            method: "POST", sessionID: sessionID, supportedProtocolVersions: Set(Version.handshake))
+        let unsupported = try #require(validator.validate(
+            HTTPRequest(method: "POST", headers: [
+                HTTPHeaderName.protocolVersion: "1999-01-01", HTTPHeaderName.sessionID: sessionID,
+            ]),
+            context: context))
+        #expect(unsupported.statusCode == 400)
+        #expect(unsupported.headers[HTTPHeaderName.sessionID] == nil)
+
+        let repeated = try #require(validator.validate(
+            HTTPRequest(method: "POST", headerFields: [
+                (name: HTTPHeaderName.protocolVersion, value: "2026-07-28"),
+                (name: HTTPHeaderName.protocolVersion, value: "2026-07-28"),
+                (name: HTTPHeaderName.sessionID, value: sessionID),
+            ]),
+            context: context))
+        #expect(repeated.statusCode == 400)
+        #expect(repeated.headers[HTTPHeaderName.sessionID] == nil)
+    }
+
+    @Test("A parse error without SessionValidator does not carry the session ID")
+    func parseErrorWithoutSessionValidator() async throws {
+        let transport = try await startSession(validators: [])
+        for body in [Data(), Data("{not json".utf8)] {
+            let response = await transport.handleRequest(HTTPRequest(method: "POST", headers: headers, body: body))
+            #expect(response.statusCode == 400)
+            #expect(response.headers[HTTPHeaderName.sessionID] == nil)
+        }
+        await transport.disconnect()
+    }
+
+    @Test("Stateless header rejections win over a malformed body")
+    func statelessHeaderRejectionsBeforeParsing() async throws {
+        let transport = StatelessHTTPServerTransport()
+        try await transport.connect()
+        let malformed = Data("{not json".utf8)
+        var badAccept = headers
+        badAccept[HTTPHeaderName.accept] = "text/plain"
+        var badType = headers
+        badType[HTTPHeaderName.contentType] = "text/plain"
+        var badHost = headers
+        badHost[HTTPHeaderName.host] = "other.example"
+        var badVersion = headers
+        badVersion[HTTPHeaderName.protocolVersion] = "1999-01-01"
+        for (requestHeaders, status) in [(badAccept, 406), (badType, 415), (badHost, 421), (badVersion, 400)] {
+            let response = await transport.handleRequest(
+                HTTPRequest(method: "POST", headers: requestHeaders, body: malformed))
+            #expect(response.statusCode == status)
+        }
+        let unsupported = await transport.handleRequest(
+            HTTPRequest(method: "POST", headers: badVersion, body: malformed))
+        guard case .data(let body) = unsupported.body,
+            case .object(let object) = try JSONDecoder().decode(Value.self, from: body),
+            case .object(let error)? = object["error"]
+        else {
+            Issue.record("Expected a JSON-RPC error body")
+            return
+        }
+        #expect(error["code"] == .int(-32022))
+        await transport.disconnect()
+    }
 }

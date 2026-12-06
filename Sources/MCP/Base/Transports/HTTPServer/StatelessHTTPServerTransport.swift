@@ -10,7 +10,7 @@ import Logging
 ///
 /// Behavior:
 /// - POST only; other methods get 405 unless a validator answers with 2xx,
-///   304, 401, 403 or 421.
+///   304, 401, 403 or 421, or a 400 Bearer challenge.
 /// - No `Mcp-Session-Id` header is read or set.
 /// - The response is a single JSON body. When the handler sends notifications
 ///   for the request (progress, logging) and the client accepts
@@ -307,7 +307,8 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
     ///
     /// Only POST is supported:
     /// - **POST**: JSON-RPC messages (requests, notifications)
-    /// - Other methods: a successful validator response, 401, 403 or 421; otherwise 405
+    /// - Other methods: a successful validator response, 401, 403, 421 or a
+    ///   400 Bearer challenge; otherwise 405
     ///
     /// The transport handles other requests while this one's validators
     /// suspend. A request whose validators finish after ``disconnect()`` gets
