@@ -235,7 +235,7 @@ struct SubscriptionTests {
         #expect(await eventually { await gate.isWaiting })
         let oldListenTask = try #require(await server.listenRequestTask(for: 1))
 
-        try await within(.seconds(2)) { await server.stop() }
+        try await within(.seconds(30)) { await server.stop() }
         // Stale listenRequests entry must be cleared on teardown even before the old authorizer resumes.
         #expect(await server.listenRequestCount == 0)
 
@@ -256,13 +256,13 @@ struct SubscriptionTests {
 
         // Release the first connection's blocked authorizer and wait for its handleRequest task to finish.
         await gate.open()
-        try await within(.seconds(2)) { await oldListenTask.value }
+        try await within(.seconds(30)) { await oldListenTask.value }
         #expect(await tracker.firstFinished)
         #expect(await server.listenRequestCount == 1)
         #expect(await server.openSubscriptionCount == 1)
 
         // Stopping the second connection must still await listenRequests[1] and deliver its result.
-        try await within(.seconds(2)) { await server.stop() }
+        try await within(.seconds(30)) { await server.stop() }
         let result = try JSONDecoder().decode(Value.self, from: try #require(try await messages2.next()))
         #expect(result.objectValue?["id"] == 1)
         #expect(result.objectValue?["result"] != nil)
@@ -311,7 +311,7 @@ struct SubscriptionTests {
         #expect(await eventually { await gate.isWaiting })
         let oldListenTask = try #require(await server.listenRequestTask(for: 1))
 
-        try await within(.seconds(2)) { await server.stop() }
+        try await within(.seconds(30)) { await server.stop() }
         #expect(await server.listenRequestCount == 0)
 
         // Second connection on the same restarted server reuses id 1.
@@ -330,12 +330,12 @@ struct SubscriptionTests {
 
         // Releasing httpRequest(for:) causes connection 1's handleRequest to exit through untrackStarting().
         await gate.open()
-        try await within(.seconds(2)) { await oldListenTask.value }
+        try await within(.seconds(30)) { await oldListenTask.value }
         #expect(await server.listenRequestCount == 1)
         #expect(await server.openSubscriptionCount == 1)
 
         // Stopping connection 2 must still await listenRequests[1] and deliver its result.
-        try await within(.seconds(2)) { await server.stop() }
+        try await within(.seconds(30)) { await server.stop() }
         let result = try JSONDecoder().decode(Value.self, from: try #require(try await messages2.next()))
         #expect(result.objectValue?["id"] == 1)
         #expect(result.objectValue?["result"] != nil)

@@ -4251,7 +4251,7 @@ struct TaskLifecycleEdgeTests {
         let failTask1 = Task {
             await manager.fail(id: rec1.id, with: .internalError("late failure"))
         }
-        let failEnteredDeadline = ContinuousClock.now + .seconds(5)
+        let failEnteredDeadline = ContinuousClock.now + .seconds(30)
         while await manager.inFlightTerminalCount(rec1.id) < 2 {
             if ContinuousClock.now >= failEnteredDeadline {
                 Issue.record("Timed out waiting for fail(id:with:) to enter persist")
@@ -4310,7 +4310,7 @@ struct TaskLifecycleEdgeTests {
         let cancelTask2 = Task {
             return try await manager.cancel(id: rec2.id)
         }
-        let cancelEnteredDeadline = ContinuousClock.now + .seconds(5)
+        let cancelEnteredDeadline = ContinuousClock.now + .seconds(30)
         while await manager.inFlightTerminalCount(rec2.id) < 2 {
             if ContinuousClock.now >= cancelEnteredDeadline {
                 Issue.record("Timed out waiting for cancel(id:) to enter persist")
@@ -4631,7 +4631,7 @@ struct TaskLifecycleEdgeTests {
             try await failingComplete.value
         }
 
-        let completeDeadline = ContinuousClock.now + .seconds(5)
+        let completeDeadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < completeDeadline {
             if try await manager.record(id: rec1.id)?.status == .completed { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -4777,7 +4777,7 @@ struct TaskLifecycleEdgeTests {
         signalRelease4.yield()
         signalRelease4.finish()
         await failingFail.value
-        let deadline4 = ContinuousClock.now + .seconds(5)
+        let deadline4 = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < deadline4 {
             if try await manager.record(id: rec4.id)?.status == .completed { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -4823,7 +4823,7 @@ struct TaskLifecycleEdgeTests {
         let complete5 = Task { try await manager.complete(id: rec5.id, with: .text("c5")) }
         for await _ in entered5a { break }
         let cancel5 = Task { try await manager.cancel(id: rec5.id) }
-        let wait5Deadline = ContinuousClock.now + .seconds(5)
+        let wait5Deadline = ContinuousClock.now + .seconds(30)
         while await manager.inFlightTerminalCount(rec5.id) < 2 {
             if ContinuousClock.now >= wait5Deadline {
                 Issue.record("Timed out waiting for second terminal persist")
@@ -4859,7 +4859,7 @@ struct TaskLifecycleEdgeTests {
         signalRelease5b.yield()
         signalRelease5b.finish()
         await #expect(throws: TransientFinishError.self) { _ = try await cancel5.value }
-        let deadline5 = ContinuousClock.now + .seconds(5)
+        let deadline5 = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < deadline5 {
             if try await manager.record(id: rec5.id)?.status == .completed { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -4908,7 +4908,7 @@ struct TaskLifecycleEdgeTests {
 
         signalRelease6.yield()
         signalRelease6.finish()
-        let deadline6 = ContinuousClock.now + .seconds(5)
+        let deadline6 = ContinuousClock.now + .seconds(30)
         while await manager.inFlightTerminalCount(rec6.id) > 0 && ContinuousClock.now < deadline6 {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -4970,7 +4970,7 @@ struct TaskLifecycleEdgeTests {
         await store.setAlwaysConflict(false)
         signalWorkRelease7.yield()
         signalWorkRelease7.finish()
-        let deadline7 = ContinuousClock.now + .seconds(5)
+        let deadline7 = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < deadline7 {
             if try await manager.record(id: rec7.id)?.status == .completed { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -5018,7 +5018,7 @@ struct TaskLifecycleEdgeTests {
 
         signalRelease8.yield()
         signalRelease8.finish()
-        let deadline8 = ContinuousClock.now + .seconds(5)
+        let deadline8 = ContinuousClock.now + .seconds(30)
         while await manager.inFlightTerminalCount(rec8.id) > 0 && ContinuousClock.now < deadline8 {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -5046,7 +5046,7 @@ struct TaskLifecycleEdgeTests {
             try await manager.requestInput(rec1.id, ["ask": .elicitation(message: "Name?")])
         }
         defer { reqTask1.cancel() }
-        let wait1Deadline = ContinuousClock.now + .seconds(5)
+        let wait1Deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < wait1Deadline {
             if let stored = try await store.record(id: rec1.id), stored.status == .inputRequired { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -5101,7 +5101,7 @@ struct TaskLifecycleEdgeTests {
             reqTask2a.cancel()
             reqTask2b.cancel()
         }
-        let wait2Deadline = ContinuousClock.now + .seconds(5)
+        let wait2Deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < wait2Deadline {
             if let stored = try await store.record(id: rec2.id),
                 stored.inputRequests.keys.contains("a1"),
@@ -5132,7 +5132,7 @@ struct TaskLifecycleEdgeTests {
             try await manager.requestInput(rec2.id, ["c": .elicitation(message: "C?")])
         }
         defer { reqTask2c.cancel() }
-        let wait2cDeadline = ContinuousClock.now + .seconds(5)
+        let wait2cDeadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < wait2cDeadline {
             if let stored = try await store.record(id: rec2.id), stored.inputRequests["c"] != nil { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -5181,7 +5181,7 @@ struct TaskLifecycleEdgeTests {
             try await manager.requestInput(rec3.id, ["ask": .elicitation(message: "Confirm?")])
         }
         defer { reqTask3.cancel() }
-        let wait3Deadline = ContinuousClock.now + .seconds(5)
+        let wait3Deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < wait3Deadline {
             if let stored = try await store.record(id: rec3.id), stored.status == .inputRequired { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -5363,7 +5363,7 @@ struct TaskLifecycleEdgeTests {
             reqTask5a.cancel()
             reqTask5b.cancel()
         }
-        let wait5Deadline = ContinuousClock.now + .seconds(5)
+        let wait5Deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < wait5Deadline {
             if let stored = try await store.record(id: rec5.id),
                 stored.inputRequests.keys.contains("a"),

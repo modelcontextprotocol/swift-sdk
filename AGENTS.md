@@ -391,12 +391,19 @@ try await Task.sleep(for: .milliseconds(500))
 ✅ **Good:**
 
 ```swift
-let deadline = ContinuousClock.now + .seconds(3)
+let deadline = ContinuousClock.now + .seconds(30)
 while mockConnection.state != .cancelled && ContinuousClock.now < deadline {
     try await Task.sleep(for: .milliseconds(50))
 }
 #expect(mockConnection.state == .cancelled)
 ```
+
+- **Generous deadlines for loaded CI runners**: Linux CI runners execute the full test suite
+  concurrently on 2 cores, where cooperative-pool scheduling across async hops can stall individual
+  tasks for 10+ seconds during startup. Use generous wait/polling deadlines (`.seconds(30)`, matching
+  `eventually` in `Tests/MCPTests/Helpers/Eventually.swift`) instead of tight 1–5s bounds, rely on
+  `.timeLimit(.minutes(2))` on async suites/tests to catch real deadlocks, and never use wall-clock
+  elapsed-time assertions to verify correctness.
 
 - **Shared global state**: the HTTP and OAuth tests share `MockURLProtocol`. Put new tests in a
   `.serialized` suite with the `.httpClientTransportSetup` trait, or use the key-isolated helpers
