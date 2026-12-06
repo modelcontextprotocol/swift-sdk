@@ -4593,7 +4593,11 @@ struct TaskLifecycleEdgeTests {
         let (release1, signalRelease1) = AsyncStream<Void>.makeStream()
         defer { signalRelease1.finish() }
         await store.onNextCAS { updated, _ in
-            guard updated.id == rec1.id, updated.status == .completed else { return }
+            guard updated.id == rec1.id, updated.status == .completed else {
+                Issue.record("Unexpected CAS for rec1: \(updated.id) \(updated.status)")
+                signalEntered1.finish()
+                return
+            }
             signalEntered1.yield()
             signalEntered1.finish()
             for await _ in release1 { break }
@@ -4647,7 +4651,11 @@ struct TaskLifecycleEdgeTests {
         let (release2, signalRelease2) = AsyncStream<Void>.makeStream()
         defer { signalRelease2.finish() }
         await store.onNextCAS { updated, _ in
-            guard updated.id == rec2.id, updated.status == .completed else { return }
+            guard updated.id == rec2.id, updated.status == .completed else {
+                Issue.record("Unexpected CAS for rec2: \(updated.id) \(updated.status)")
+                signalEntered2.finish()
+                return
+            }
             signalEntered2.yield()
             signalEntered2.finish()
             for await _ in release2 { break }
@@ -4691,7 +4699,11 @@ struct TaskLifecycleEdgeTests {
         let (release3, signalRelease3) = AsyncStream<Void>.makeStream()
         defer { signalRelease3.finish() }
         await store.onNextCAS { updated, _ in
-            guard updated.id == rec3.id, updated.status == .failed else { return }
+            guard updated.id == rec3.id, updated.status == .failed else {
+                Issue.record("Unexpected CAS for rec3: \(updated.id) \(updated.status)")
+                signalEntered3.finish()
+                return
+            }
             signalEntered3.yield()
             signalEntered3.finish()
             for await _ in release3 { break }
@@ -4733,7 +4745,11 @@ struct TaskLifecycleEdgeTests {
         let (release4, signalRelease4) = AsyncStream<Void>.makeStream()
         defer { signalRelease4.finish() }
         await store.onNextCAS { updated, _ in
-            guard updated.id == rec4.id, updated.status == .failed else { return }
+            guard updated.id == rec4.id, updated.status == .failed else {
+                Issue.record("Unexpected CAS for rec4: \(updated.id) \(updated.status)")
+                signalEntered4.finish()
+                return
+            }
             signalEntered4.yield()
             signalEntered4.finish()
             for await _ in release4 { break }
@@ -4783,14 +4799,22 @@ struct TaskLifecycleEdgeTests {
             signalRelease5b.finish()
         }
         await store.onNextCAS { updated, _ in
-            guard updated.id == rec5.id, updated.status == .completed else { return }
+            guard updated.id == rec5.id, updated.status == .completed else {
+                Issue.record("Unexpected CAS for rec5a: \(updated.id) \(updated.status)")
+                signalEntered5a.finish()
+                return
+            }
             signalEntered5a.yield()
             signalEntered5a.finish()
             for await _ in release5a { break }
             throw TransientFinishError()
         }
         await store.onNextCAS { updated, _ in
-            guard updated.id == rec5.id, updated.status == .cancelled else { return }
+            guard updated.id == rec5.id, updated.status == .cancelled else {
+                Issue.record("Unexpected CAS for rec5b: \(updated.id) \(updated.status)")
+                signalEntered5b.finish()
+                return
+            }
             signalEntered5b.yield()
             signalEntered5b.finish()
             for await _ in release5b { break }
@@ -4853,7 +4877,11 @@ struct TaskLifecycleEdgeTests {
         let (release6, signalRelease6) = AsyncStream<Void>.makeStream()
         defer { signalRelease6.finish() }
         await store.onNextCAS { updated, _ in
-            guard updated.id == rec6.id, updated.status == .completed else { return }
+            guard updated.id == rec6.id, updated.status == .completed else {
+                Issue.record("Unexpected CAS for rec6: \(updated.id) \(updated.status)")
+                signalEntered6.finish()
+                return
+            }
             signalEntered6.yield()
             signalEntered6.finish()
             for await _ in release6 { break }
@@ -4887,6 +4915,117 @@ struct TaskLifecycleEdgeTests {
         #expect(await manager.inFlightTerminalCount(rec6.id) == 0)
         #expect(await !manager.hasDeferredWork(rec6.id))
         #expect(await !flag6.ran)
+
+        // 7. Exhausted CAS conflict in complete(id:with:) (`fromWorkToken == nil`) releases deferred work.
+        let rec7 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let (entered7, signalEntered7) = AsyncStream<Void>.makeStream()
+        let (release7, signalRelease7) = AsyncStream<Void>.makeStream()
+        let (workRelease7, signalWorkRelease7) = AsyncStream<Void>.makeStream()
+        defer {
+            signalRelease7.finish()
+            signalWorkRelease7.finish()
+        }
+        await store.setAlwaysConflict(true)
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec7.id, updated.status == .completed else {
+                Issue.record("Unexpected CAS for rec7: \(updated.id) \(updated.status)")
+                signalEntered7.finish()
+                return
+            }
+            signalEntered7.yield()
+            signalEntered7.finish()
+            for await _ in release7 { break }
+        }
+        let conflictingComplete = Task {
+            try await manager.complete(id: rec7.id, with: .text("conflict-complete"))
+        }
+        for await _ in entered7 { break }
+        #expect(await manager.inFlightTerminalCount(rec7.id) == 1)
+
+        let flag7 = WorkFlag()
+        let taskContext7 = TaskContext(
+            taskID: rec7.id, handlerContext: context, manager: manager, bridge: nil, progress: nil)
+        await manager.start(
+            rec7.id,
+            { _ in
+                await flag7.markRan()
+                for await _ in workRelease7 { break }
+                return .text("recovered-after-complete-conflict")
+            },
+            context: taskContext7)
+        #expect(await !manager.hasActiveWork(rec7.id))
+        #expect(await manager.hasDeferredWork(rec7.id))
+
+        signalRelease7.yield()
+        signalRelease7.finish()
+        do {
+            try await conflictingComplete.value
+            Issue.record("Expected complete(id:with:) to throw internalError on CAS conflict")
+        } catch let error as MCPError {
+            #expect(error.code == .internalError)
+        }
+        await store.setAlwaysConflict(false)
+        signalWorkRelease7.yield()
+        signalWorkRelease7.finish()
+        let deadline7 = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline7 {
+            if try await manager.record(id: rec7.id)?.status == .completed { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await flag7.ran)
+        let rec7Final = try #require(try await manager.record(id: rec7.id))
+        #expect(rec7Final.status == .completed)
+        #expect(rec7Final.snapshot(detailed: true).callToolResult?.content.first == .text("recovered-after-complete-conflict"))
+
+        // 8. Exhausted CAS conflict in background work finish (`fromWorkToken != nil`) retires and discards deferred work.
+        let rec8 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let (entered8, signalEntered8) = AsyncStream<Void>.makeStream()
+        let (release8, signalRelease8) = AsyncStream<Void>.makeStream()
+        defer { signalRelease8.finish() }
+        await store.setAlwaysConflict(true)
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec8.id, updated.status == .completed else {
+                Issue.record("Unexpected CAS for rec8: \(updated.id) \(updated.status)")
+                signalEntered8.finish()
+                return
+            }
+            signalEntered8.yield()
+            signalEntered8.finish()
+            for await _ in release8 { break }
+        }
+        let taskContext8 = TaskContext(
+            taskID: rec8.id, handlerContext: context, manager: manager, bridge: nil, progress: nil)
+        await manager.start(rec8.id, { _ in .text("first-work-conflict") }, context: taskContext8)
+        for await _ in entered8 { break }
+        #expect(await manager.inFlightTerminalCount(rec8.id) == 1)
+
+        let flag8 = WorkFlag()
+        await manager.start(
+            rec8.id,
+            { _ in
+                await flag8.markRan()
+                return .text("duplicate-after-conflict-should-not-run")
+            },
+            context: taskContext8)
+        #expect(await !manager.hasActiveWork(rec8.id))
+        #expect(await manager.hasDeferredWork(rec8.id))
+
+        signalRelease8.yield()
+        signalRelease8.finish()
+        let deadline8 = ContinuousClock.now + .seconds(5)
+        while await manager.inFlightTerminalCount(rec8.id) > 0 && ContinuousClock.now < deadline8 {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await store.setAlwaysConflict(false)
+        #expect(await manager.inFlightTerminalCount(rec8.id) == 0)
+        #expect(await !manager.hasDeferredWork(rec8.id))
+        #expect(await !flag8.ran)
     }
 
     @Test("Failed withdrawInput and failInput persists do not resurrect dead inputRequests", .timeLimit(.minutes(2)))
@@ -4916,7 +5055,11 @@ struct TaskLifecycleEdgeTests {
 
         let (withdrawFailed, signalWithdrawFailed) = AsyncStream<Void>.makeStream()
         await store.onNextCAS { updated, _ in
-            guard updated.id == rec1.id, updated.inputRequests.isEmpty else { return }
+            guard updated.id == rec1.id, updated.inputRequests.isEmpty else {
+                Issue.record("Unexpected CAS for rec1 withdraw: \(updated.id) \(updated.inputRequests.keys)")
+                signalWithdrawFailed.finish()
+                return
+            }
             signalWithdrawFailed.yield()
             signalWithdrawFailed.finish()
             throw TransientStoreError()
@@ -5003,7 +5146,11 @@ struct TaskLifecycleEdgeTests {
         // Now withdraw "c" with a failed persist, then answer "b" via submit: "c" must not resurrect.
         let (withdraw2cFailed, signalWithdraw2cFailed) = AsyncStream<Void>.makeStream()
         await store.onNextCAS { updated, _ in
-            guard updated.id == rec2.id, updated.inputRequests["c"] == nil else { return }
+            guard updated.id == rec2.id, updated.inputRequests["c"] == nil else {
+                Issue.record("Unexpected CAS for rec2 withdraw c: \(updated.id) \(updated.inputRequests.keys)")
+                signalWithdraw2cFailed.finish()
+                return
+            }
             signalWithdraw2cFailed.yield()
             signalWithdraw2cFailed.finish()
             throw TransientStoreError()
@@ -5045,7 +5192,11 @@ struct TaskLifecycleEdgeTests {
         let (msgRelease, signalMsgRelease) = AsyncStream<Void>.makeStream()
         defer { signalMsgRelease.finish() }
         await store.onNextCAS { updated, _ in
-            guard updated.id == rec3.id, updated.statusMessage == "early-msg" else { return }
+            guard updated.id == rec3.id, updated.statusMessage == "early-msg" else {
+                Issue.record("Unexpected CAS for rec3 early-msg: \(updated.id) \(String(describing: updated.statusMessage))")
+                signalMsgEntered.finish()
+                return
+            }
             signalMsgEntered.yield()
             signalMsgEntered.finish()
             for await _ in msgRelease { break }
@@ -5070,7 +5221,77 @@ struct TaskLifecycleEdgeTests {
         #expect(afterRace3.inputRequests.isEmpty)
         #expect(afterRace3.statusMessage == "early-msg")
 
-        // 4. Expiring a task while requestInput's persist fails must not leak removedInputKeys.
+        // Follow-up setStatusMessage heals the store too after the earlier failed failInput.
+        await manager.setStatusMessage(rec3.id, "healed-3")
+        let healed3Active = try #require(try await manager.record(id: rec3.id))
+        let healed3Stored = try #require(try await store.record(id: rec3.id))
+        #expect(healed3Active.status == .working)
+        #expect(healed3Active.inputRequests.isEmpty)
+        #expect(healed3Active.statusMessage == "healed-3")
+        #expect(healed3Stored.status == .working)
+        #expect(healed3Stored.inputRequests.isEmpty)
+        #expect(healed3Stored.statusMessage == "healed-3")
+
+        // 3b. Direct oracle for applyPersistedUpdate reconciliation when `mutations[key] == mutation`
+        //     holds on an `.updated` record carrying a stale key from the store (not in `removedInputKeys`).
+        let rec3b = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        var staleInStore = rec3b
+        staleInStore.status = .inputRequired
+        staleInStore.inputRequests["ghost"] = .elicitation(message: "Ghost?")
+        staleInStore.lastUpdatedAt = Date()
+        try await store.update(staleInStore)
+
+        // setStatusMessage misses first CAS, retries against `staleInStore`, and gets `.updated`
+        // still carrying `"ghost"`; applyPersistedUpdate must reconcile it against live exchanges.
+        await manager.setStatusMessage(rec3b.id, "reconcile-only")
+        let active3b = try #require(try await manager.record(id: rec3b.id))
+        #expect(active3b.status == .working)
+        #expect(active3b.inputRequests.isEmpty)
+        #expect(active3b.statusMessage == "reconcile-only")
+
+        // 4. Active-task requestInput failure records removedInputKeys, expireNow clears non-empty
+        //    removedInputKeys, and expiring while requestInput persist is in flight does not leak.
+        let rec4a = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec4a.id, updated.inputRequests["ephemeral"] != nil else { return }
+            throw TransientStoreError()
+        }
+        await #expect(throws: TransientStoreError.self) {
+            _ = try await manager.requestInput(rec4a.id, ["ephemeral": .elicitation(message: "Ephemeral?")])
+        }
+        #expect(await manager.removedInputKeyCount(rec4a.id) == 1)
+        await manager.expireNow(rec4a.id)
+        #expect(await manager.removedInputKeyCount(rec4a.id) == 0)
+
+        // Active-task requestInput failure followed by a live write prunes any partially persisted key.
+        let rec4b = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec4b.id, updated.inputRequests["partial"] != nil else { return }
+            // Simulate a store that persisted the write before returning an error.
+            try await store.update(updated)
+            throw TransientStoreError()
+        }
+        await #expect(throws: TransientStoreError.self) {
+            _ = try await manager.requestInput(rec4b.id, ["partial": .elicitation(message: "Partial?")])
+        }
+        #expect(await manager.removedInputKeyCount(rec4b.id) == 1)
+        _ = try #require(try await store.record(id: rec4b.id)?.inputRequests["partial"])
+        await manager.setStatusMessage(rec4b.id, "prune-partial")
+        let stored4b = try #require(try await store.record(id: rec4b.id))
+        #expect(stored4b.status == .working)
+        #expect(stored4b.inputRequests.isEmpty)
+        #expect(stored4b.statusMessage == "prune-partial")
+        #expect(await manager.removedInputKeyCount(rec4b.id) == 0)
+
         let rec4 = try #require(
             try await manager.create(
                 context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
@@ -5079,7 +5300,11 @@ struct TaskLifecycleEdgeTests {
         let (req4Release, signalReq4Release) = AsyncStream<Void>.makeStream()
         defer { signalReq4Release.finish() }
         await store.onNextCAS { updated, _ in
-            guard updated.id == rec4.id, updated.inputRequests["late"] != nil else { return }
+            guard updated.id == rec4.id, updated.inputRequests["late"] != nil else {
+                Issue.record("Unexpected CAS for rec4 late: \(updated.id) \(updated.inputRequests.keys)")
+                signalReq4Entered.finish()
+                return
+            }
             signalReq4Entered.yield()
             signalReq4Entered.finish()
             for await _ in req4Release { break }

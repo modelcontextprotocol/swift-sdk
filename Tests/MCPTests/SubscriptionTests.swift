@@ -270,6 +270,79 @@ struct SubscriptionTests {
         await peer2.disconnect()
     }
 
+    @Test("Restarting a server guards untrackStarting() removal of stale listenRequests")
+    func testRestartGuardsUntrackStartingListenRequests() async throws {
+        actor GatedHTTPContextTransport: Transport {
+            nonisolated let logger = Logger(label: "mcp.test.listen-context-gated") { _ in SwiftLogNoOpLogHandler() }
+            private let stream: AsyncThrowingStream<Data, Swift.Error>
+            private let continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation
+            private let gate: Gate
+
+            init(gate: Gate) {
+                self.gate = gate
+                (stream, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
+            }
+
+            func connect() async throws {}
+            func disconnect() async { continuation.finish() }
+            func send(_ data: Data, options: TransportSendOptions) async throws {}
+            func receive() -> AsyncThrowingStream<Data, Swift.Error> { stream }
+
+            func queue(_ json: String) {
+                continuation.yield(Data(json.utf8))
+            }
+
+            func httpRequest(for id: ID) async -> HTTPRequest? {
+                await gate.wait()
+                return nil
+            }
+        }
+
+        let gate = Gate()
+        defer { Task { await gate.open() } }
+        let server = makeListenServer()
+        defer { Task { await server.stop() } }
+
+        // First connection: suspend inside handleRequest before handlerTask registration via httpRequest(for:).
+        let transport1 = GatedHTTPContextTransport(gate: gate)
+        try await server.start(transport: transport1)
+        await transport1.queue(
+            #"{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#)
+        #expect(await eventually { await gate.isWaiting })
+        let oldListenTask = try #require(await server.listenRequestTask(for: 1))
+
+        try await within(.seconds(2)) { await server.stop() }
+        #expect(await server.listenRequestCount == 0)
+
+        // Second connection on the same restarted server reuses id 1.
+        let (peer2, serverEnd2) = InMemoryTransport.makePair()
+        try await server.start(transport: serverEnd2)
+        try await peer2.connect()
+        defer { Task { await peer2.disconnect() } }
+        var messages2 = await peer2.receive().makeAsyncIterator()
+        try await peer2.send(
+            Data(
+                #"{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+                    .utf8))
+        let ack = try JSONDecoder().decode(Value.self, from: try #require(try await messages2.next()))
+        #expect(ack.objectValue?["method"] == .string(SubscriptionsAcknowledgedNotification.name))
+        #expect(await server.listenRequestCount == 1)
+
+        // Releasing httpRequest(for:) causes connection 1's handleRequest to exit through untrackStarting().
+        await gate.open()
+        try await within(.seconds(2)) { await oldListenTask.value }
+        #expect(await server.listenRequestCount == 1)
+        #expect(await server.openSubscriptionCount == 1)
+
+        // Stopping connection 2 must still await listenRequests[1] and deliver its result.
+        try await within(.seconds(2)) { await server.stop() }
+        let result = try JSONDecoder().decode(Value.self, from: try #require(try await messages2.next()))
+        #expect(result.objectValue?["id"] == 1)
+        #expect(result.objectValue?["result"] != nil)
+        #expect(await server.listenRequestCount == 0)
+        await peer2.disconnect()
+    }
+
     /// Opens a listen stream with id `listen-1` from a raw peer; returns
     /// the peer's transport and an iterator of what the server sends.
     private func rawListen(_ server: Server) async throws -> (

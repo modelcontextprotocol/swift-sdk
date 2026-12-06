@@ -705,17 +705,17 @@ func runSelfTest() -> Bool {
                     /// Checks a comparison default.
                     public func check(ok: Bool = 1 < 2, _meta: String? = nil) {}
                     /// Checks unspaced shift and comparison defaults.
-                    public func unspaced(a: Int = 16<<20, b: Bool = x<=y, c: Bool = x<y, _meta: String? = nil) {}
+                    public func unspaced(a: Int = 16<<20, b: Bool = x<=y, c: Bool = x<y, _meta: Bool = u>v) {}
                     /// Checks a nested generic type followed by an underscored label.
                     public func map(d: Dictionary<String, Array<(Int) -> Void>>, _meta: String? = nil) {}
-                    /// Parenthesized comparison before a comma does not false-positive.
-                    public func pick(n: Int = make(2 > 1, _helper: 0), f: () -> Int = { call(1, _arg: 2) }) {}
+                    /// Parenthesized comparison and brace-scoped comma do not false-positive.
+                    public func pick(n: Int = make(2 > 1, _helper: 0), f: () -> Int = { let a = 1, _arg: Int = 2; return a + _arg }) {}
                 }
                 """,
             expected: [
                 "fixture.swift:4: public name or label starts with \"_\": public init(limit: Int = 16 << 20, _meta: String? = nil) {}",
                 "fixture.swift:6: public name or label starts with \"_\": public func check(ok: Bool = 1 < 2, _meta: String? = nil) {}",
-                "fixture.swift:8: public name or label starts with \"_\": public func unspaced(a: Int = 16<<20, b: Bool = x<=y, c: Bool = x<y, _meta: String? = nil) {}",
+                "fixture.swift:8: public name or label starts with \"_\": public func unspaced(a: Int = 16<<20, b: Bool = x<=y, c: Bool = x<y, _meta: Bool = u>v) {}",
                 "fixture.swift:10: public name or label starts with \"_\": public func map(d: Dictionary<String, Array<(Int) -> Void>>, _meta: String? = nil) {}",
             ]
         ),

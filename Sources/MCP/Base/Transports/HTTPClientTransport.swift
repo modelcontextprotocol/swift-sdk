@@ -11,9 +11,9 @@ import Synchronization
 /// An implementation of the MCP Streamable HTTP transport protocol for clients.
 ///
 /// This transport implements the [Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#streamable-http)
-/// of the Model Context Protocol. On stateless (2026-07-28) connections it
-/// forwards caller-supplied request headers from ``TransportSendOptions/headers``,
-/// such as the `Mcp-Method`, `Mcp-Name`, and `Mcp-Param-*` headers that ``Client`` sets.
+/// of the Model Context Protocol. On every POST it forwards caller-supplied
+/// request headers from ``TransportSendOptions/headers``, such as the `Mcp-Method`,
+/// `Mcp-Name`, and `Mcp-Param-*` headers that ``Client`` sets on stateless (2026-07-28) connections.
 ///
 /// It supports:
 /// - Sending JSON-RPC messages via HTTP POST requests
