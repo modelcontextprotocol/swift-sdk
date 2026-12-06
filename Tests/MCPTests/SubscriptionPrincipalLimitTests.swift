@@ -10,8 +10,37 @@ private actor CurrentPrincipal {
     func set(_ value: String?) { self.value = value }
 }
 
-@Suite("subscriptions/listen limits per principal")
+private actor ListenResolverGate {
+    private(set) var waiting = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func resolve() async -> String? {
+        await withCheckedContinuation { continuation in
+            waiting += 1
+            waiters.append(continuation)
+        }
+        return "alice"
+    }
+
+    func open() {
+        for waiter in waiters { waiter.resume() }
+        waiters = []
+    }
+}
+
+private actor ListenCallCount {
+    private(set) var value = 0
+    func increment() { value += 1 }
+}
+
+@Suite("subscriptions/listen limits per principal", .timeLimit(.minutes(2)))
 struct SubscriptionPrincipalLimitTests {
+    private func listenRequest(_ id: Int) -> Data {
+        Data(
+            #"{"jsonrpc":"2.0","id":\#(id),"method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+                .utf8)
+    }
+
     private func makeServer(streams: Int, perPrincipal: Int) -> Server {
         Server(
             info: .init(name: "listen", version: "1.0"),
@@ -29,12 +58,13 @@ struct SubscriptionPrincipalLimitTests {
     }
 
     private func expectRefused(
-        _ client: Client, sourceLocation: SourceLocation = #_sourceLocation
+        _ client: Client, message: String, sourceLocation: SourceLocation = #_sourceLocation
     ) async {
         await #expect(sourceLocation: sourceLocation) {
             _ = try await client.listen(for: .init(toolsListChanged: true))
         } throws: { error in
             (error as? MCPError)?.code == -32600
+                && (error as? MCPError)?.data?.objectValue?["detail"] == .string(message)
         }
     }
 
@@ -47,7 +77,7 @@ struct SubscriptionPrincipalLimitTests {
         // The per-principal limit does not apply without a resolver.
         _ = try await client.listen(for: .init(toolsListChanged: true))
         _ = try await client.listen(for: .init(toolsListChanged: true))
-        await expectRefused(client)
+        await expectRefused(client, message: "Too many open subscriptions/listen streams")
     }
 
     @Test("A principal at its limit is refused while other principals still get streams")
@@ -59,7 +89,7 @@ struct SubscriptionPrincipalLimitTests {
         defer { Task { await client.disconnect(); await server.stop() } }
 
         _ = try await client.listen(for: .init(toolsListChanged: true))
-        await expectRefused(client)
+        await expectRefused(client, message: "Too many open subscriptions/listen streams for this caller")
 
         await current.set("bob")
         _ = try await client.listen(for: .init(toolsListChanged: true))
@@ -89,7 +119,7 @@ struct SubscriptionPrincipalLimitTests {
         defer { Task { await client.disconnect(); await server.stop() } }
 
         _ = try await client.listen(for: .init(toolsListChanged: true))
-        await expectRefused(client)
+        await expectRefused(client, message: "Too many open subscriptions/listen streams for this caller")
     }
 
     @Test("A full shared allowance of callers without a principal does not refuse a principal")
@@ -130,7 +160,155 @@ struct SubscriptionPrincipalLimitTests {
 
         _ = try await client.listen(for: .init(toolsListChanged: true))
         await current.set("bob")
-        await expectRefused(client)
+        await expectRefused(client, message: "Too many open subscriptions/listen streams")
+    }
+
+    @Test("Untracked streams do not consume the anonymous allowance")
+    func untrackedStreamIsSeparate() async throws {
+        let server = makeServer(streams: 3, perPrincipal: 1)
+        let client = try await connect(server)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        _ = try await client.listen(for: .init(toolsListChanged: true))
+        await server.setSubscriptionPrincipal(PrincipalResolver { _ in nil })
+        _ = try await client.listen(for: .init(toolsListChanged: true))
+        await expectRefused(client, message: "Too many open subscriptions/listen streams for this caller")
+        await server.setSubscriptionPrincipal(nil)
+        _ = try await client.listen(for: .init(toolsListChanged: true))
+        #expect(await server.openSubscriptionCount == 3)
+    }
+
+    @Test("Non-positive principal limits refuse before resolving")
+    func nonPositiveLimit() async throws {
+        for limit in [0, -1] {
+            let server = makeServer(streams: 3, perPrincipal: limit)
+            let gate = ListenResolverGate()
+            await server.setSubscriptionPrincipal(PrincipalResolver { _ in await gate.resolve() })
+            let client = try await connect(server)
+            await expectRefused(client, message: "Too many open subscriptions/listen streams for this caller")
+            #expect(await gate.waiting == 0)
+            await client.disconnect()
+            await server.stop()
+        }
+    }
+
+    @Test("Invalid filters and missing capabilities take precedence over stream limits")
+    func validationPrecedesCapacity() async throws {
+        let server = makeServer(streams: 0, perPrincipal: 0)
+        let gate = ListenResolverGate()
+        await server.setSubscriptionPrincipal(PrincipalResolver { _ in await gate.resolve() })
+        let client = try await connect(server)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        await #expect {
+            _ = try await client.listen(for: .init(resourceSubscriptions: [String(repeating: "x", count: 4097)]))
+        } throws: { error in
+            (error as? MCPError)?.code == -32602
+        }
+        await #expect {
+            _ = try await client.listen(for: .init(taskIDs: ["task-1"]))
+        } throws: { error in
+            (error as? MCPError)?.code == -32021
+        }
+        #expect(await gate.waiting == 0)
+    }
+
+    @Test("Concurrent listens cannot exceed the principal allowance")
+    func concurrentResolution() async throws {
+        let server = makeServer(streams: 3, perPrincipal: 1)
+        let gate = ListenResolverGate()
+        await server.setSubscriptionPrincipal(PrincipalResolver { _ in await gate.resolve() })
+        let transport = MockTransport()
+        try await server.start(transport: transport)
+        defer { Task { await server.stop() } }
+        await transport.queue(data: listenRequest(1))
+        await transport.queue(data: listenRequest(2))
+        #expect(await eventually { await gate.waiting == 2 })
+        await gate.open()
+        #expect(await eventually { await transport.sentMessages.count >= 2 })
+        let sent = await transport.sentMessages
+        #expect(sent.filter { $0.contains(SubscriptionsAcknowledgedNotification.name) }.count == 1)
+        #expect(sent.filter { $0.contains("Too many open subscriptions/listen streams for this caller") }.count == 1)
+        #expect(await server.openSubscriptionCount == 1)
+    }
+
+    @Test("Stopping while the resolver waits does not acknowledge the stream")
+    func stopDuringResolution() async throws {
+        let server = makeServer(streams: 3, perPrincipal: 1)
+        let gate = ListenResolverGate()
+        let authorized = ListenCallCount()
+        await server.setSubscriptionAuthorizer { filter, _ in
+            await authorized.increment()
+            return filter
+        }
+        await server.setSubscriptionPrincipal(PrincipalResolver { _ in await gate.resolve() })
+        let transport = MockTransport()
+        try await server.start(transport: transport)
+        await transport.queue(data: listenRequest(1))
+        #expect(await eventually { await gate.waiting == 1 })
+        await server.stop()
+        await gate.open()
+        #expect(await eventually { await server.listenRequestCount == 0 })
+        #expect(!(await transport.sentMessages.contains { $0.contains(SubscriptionsAcknowledgedNotification.name) }))
+        #expect(await server.openSubscriptionCount == 0)
+        #expect(await authorized.value == 0)
+    }
+
+    @Test("Cancelling while the resolver waits does not authorize or acknowledge")
+    func cancelDuringResolution() async throws {
+        let server = makeServer(streams: 3, perPrincipal: 1)
+        let gate = ListenResolverGate()
+        let authorized = ListenCallCount()
+        await server.setSubscriptionAuthorizer { filter, _ in
+            await authorized.increment()
+            return filter
+        }
+        await server.setSubscriptionPrincipal(PrincipalResolver { _ in await gate.resolve() })
+        let transport = MockTransport()
+        try await server.start(transport: transport)
+        defer { Task { await server.stop() } }
+        await transport.queue(data: listenRequest(1))
+        #expect(await eventually { await gate.waiting == 1 })
+        await transport.queue(data: Data(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#.utf8))
+        await transport.queue(data: Data(#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#.utf8))
+        #expect(await eventually { await transport.sentMessages.contains { $0.contains("\"id\":9") } })
+        await gate.open()
+        #expect(await eventually { await server.listenRequestCount == 0 })
+        #expect(!(await transport.sentMessages.contains { $0.contains(SubscriptionsAcknowledgedNotification.name) }))
+        #expect(await authorized.value == 0)
+    }
+
+    @Test("The resolver receives the HTTP request context")
+    func httpRequestContext() async throws {
+        let server = makeServer(streams: 3, perPrincipal: 1)
+        let captured = CurrentPrincipal(nil)
+        await server.setSubscriptionPrincipal(PrincipalResolver { context in
+            let token = context.httpRequest?.value(forHeader: "Authorization")
+            await captured.set(token)
+            return token
+        })
+        let transport = StatelessHTTPServerTransport(keepAliveInterval: nil)
+        try await server.start(transport: transport)
+        defer { Task { await server.stop() } }
+
+        let response = await transport.handleRequest(
+            HTTPRequest(
+                method: "POST",
+                headers: [
+                    "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+                    "Authorization": "Bearer alice",
+                    HTTPHeaderName.protocolVersion: "2026-07-28", MCPRequestHeaders.method: "subscriptions/listen",
+                ],
+                body: listenRequest(1)))
+        guard case .stream(let events) = response.body else {
+            Issue.record("expected an SSE stream, got \(response.statusCode)")
+            return
+        }
+        #expect(await eventually { await captured.value == "Bearer alice" })
+        #expect(await eventually { await server.openSubscriptionCount == 1 })
+        await server.closeSubscriptions()
+        for try await _ in events {}
+        #expect(await server.openSubscriptionCount == 0)
     }
 
     @Test("Configuration codes the per-principal limit and defaults it when absent")

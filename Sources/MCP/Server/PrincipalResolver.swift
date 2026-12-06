@@ -1,5 +1,5 @@
 /// Identifies the caller of a request, such as the authenticated user, for binding tasks and
-/// request state to it.
+/// request state to it and limiting `subscriptions/listen` streams per caller.
 public struct PrincipalResolver: Sendable {
     private let resolve: @Sendable (Server.HandlerContext) async -> String?
 

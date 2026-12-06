@@ -54,7 +54,7 @@ public actor Server {
         /// The most `subscriptions/listen` streams one principal may have open
         /// at once; further streams of that principal are refused with -32600.
         /// Applies only when ``Server/setSubscriptionPrincipal(_:)`` sets a
-        /// principal; callers without one share a single allowance.
+        /// resolver; callers without a principal share a single allowance.
         public var maximumSubscriptionStreamsPerPrincipal: Int
 
         /// The most resource URIs, and separately the most task IDs, that one
@@ -1457,9 +1457,17 @@ public actor Server {
     private func observeTasks(_ manager: TaskManager) async {
         guard !observingTasks else { return }
         observingTasks = true
-        taskObserver = await manager.addObserver { [weak self] record in
+        let generation = connectionGeneration
+        let token = await manager.addObserver { [weak self] record in
             await self?.taskChanged(record)
         }
+        guard !Task.isCancelled, !isStopping, connection != nil,
+            generation == connectionGeneration else {
+            observingTasks = false
+            await manager.removeObserver(token)
+            return
+        }
+        taskObserver = token
     }
 
     /// Records a 2025-11-25 task this server created, for status notifications.
@@ -1507,7 +1515,6 @@ public actor Server {
         for id in ids where try await manager.lookup(id, context: context, generation: .v2) != nil {
             visible.append(id)
         }
-        await observeTasks(manager)
         return visible.isEmpty ? nil : visible
     }
 
@@ -2280,6 +2287,15 @@ public actor Server {
 
     // MARK: - Subscriptions (2026-07-28)
 
+    private enum SubscriptionPrincipal: Equatable {
+        case anonymous
+        case named(ExactString)
+
+        init(_ principal: String?) {
+            self = principal.map { .named(ExactString($0)) } ?? .anonymous
+        }
+    }
+
     private struct Listener {
         let filter: SubscriptionFilter
         /// `filter.resourceSubscriptions`, for lookups by the same code points.
@@ -2291,7 +2307,7 @@ public actor Server {
         /// The caller's principal, when ``Server/setSubscriptionPrincipal(_:)``
         /// set a resolver; counted against
         /// ``Server/Configuration/maximumSubscriptionStreamsPerPrincipal``.
-        let principal: String?
+        let principal: SubscriptionPrincipal?
         let events: AsyncStream<SubscriptionEvent>.Continuation
     }
 
@@ -2421,25 +2437,20 @@ public actor Server {
             throw MCPError.notConnected
         }
         let principalResolver = subscriptionPrincipal
-        var principal: String?
-        // The per-principal limit is checked once the principal is known.
-        var isPrincipalResolved = false
+        var principal: SubscriptionPrincipal?
         func checkCapacity() throws {
+            try Task.checkCancellation()
+            guard !isStopping, let current = self.connection, current === connection else {
+                throw MCPError.connectionClosed
+            }
             guard listeners.count < configuration.maximumSubscriptionStreams else {
                 throw MCPError.invalidRequest("Too many open \(OpenSubscriptionStream.name) streams")
             }
-            guard isPrincipalResolved else { return }
-            let exact = principal.map(ExactString.init)
-            let open = listeners.values.filter { $0.principal.map(ExactString.init) == exact }.count
+            guard let principal else { return }
+            let open = listeners.values.lazy.filter { $0.principal == principal }.count
             guard open < configuration.maximumSubscriptionStreamsPerPrincipal else {
                 throw MCPError.invalidRequest("Too many open \(OpenSubscriptionStream.name) streams for this caller")
             }
-        }
-        try checkCapacity()
-        if let principalResolver {
-            principal = await principalResolver.principal(for: context)
-            isPrincipalResolved = true
-            try checkCapacity()
         }
         var requested = try checked(params.notifications)
         if requested.taskIDs?.isEmpty == false {
@@ -2449,6 +2460,14 @@ public actor Server {
                     message: "Task notifications need the \(ExtensionID.tasks) extension")
             }
         }
+        try checkCapacity()
+        if let principalResolver {
+            guard configuration.maximumSubscriptionStreamsPerPrincipal > 0 else {
+                throw MCPError.invalidRequest("Too many open \(OpenSubscriptionStream.name) streams for this caller")
+            }
+            principal = SubscriptionPrincipal(await principalResolver.principal(for: context))
+            try checkCapacity()
+        }
         if let authorize = subscriptionAuthorizer {
             requested = try checked(try await authorize(requested, context))
             try checkCapacity()
@@ -2456,12 +2475,12 @@ public actor Server {
         if let ids = requested.taskIDs, !ids.isEmpty {
             requested.taskIDs = try await visibleTasks(ids, context: context)
             try checkCapacity()
+            if let manager = taskManager {
+                await observeTasks(manager)
+                try checkCapacity()
+            }
         }
-        // The server may have stopped, or be stopping, while the authorizer
-        // or the task lookup ran.
-        guard !isStopping, let current = self.connection, current === connection else {
-            throw MCPError.connectionClosed
-        }
+        try checkCapacity()
         let filter = honored(requested)
         var meta = Metadata()
         meta.subscriptionID = context.requestID
@@ -2475,7 +2494,7 @@ public actor Server {
         listeners[token] = Listener(
             filter: filter, resources: Set((filter.resourceSubscriptions ?? []).map { ExactString($0) }),
             tasks: Set((filter.taskIDs ?? []).map { ExactString($0) }),
-            context: context, principal: principalResolver == nil ? nil : principal, events: continuation)
+            context: context, principal: principal, events: continuation)
         defer { listeners[token] = nil }
 
         let ack = Message<SubscriptionsAcknowledgedNotification>(
