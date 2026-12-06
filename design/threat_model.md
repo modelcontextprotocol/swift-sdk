@@ -60,6 +60,11 @@ per-connection state ([stateless.md](stateless.md)).
 `mcp-http-<uuid>` and restores it on the way out, so a client cannot address another's response,
 cancellation or listen stream. `setSubscriptionAuthorizer` narrows or refuses a listen filter, and
 `notify(_:where:)` targets callers ([subscriptions.md](subscriptions.md)).
+`StatefulHTTPServerTransport(sessionPrincipal:)` binds a session to the principal of its
+`initialize`. A request from another principal, including a stream resumption with
+`Last-Event-ID`, and any second `initialize` on a bound session get the 404 of an unknown session.
+A bound session's ID is echoed only to a request that passed that check, also once the session has
+ended. A refused `initialize` closes the dropped session's streams and forgets its stored events. Without it, a session ID is a bearer credential.
 
 **`requestState`.** Sealed with AES-GCM under a random nonce; the key id and version prefix are
 authenticated. It is bound to the method, the name or URI, a hash of the arguments, the audience
