@@ -76,7 +76,7 @@ struct ResponseBodyTests {
         let mib = 1 << 20
         let cases: [([Int], [Int])] = [
             ([5, 5, 5], Array(0...16) + [.max]),
-            ([mib], [1, 10, mib - 1, mib, mib + 1, .max]),
+            ([mib], [1, 10, (16 << 10) - 1, 16 << 10, (16 << 10) + 1, mib - 1, mib, mib + 1, .max]),
             ([mib, 3], [mib - 1, mib, mib + 1, mib + 2, mib + 3, mib + 4]),
             ([], [0, 1, .max]),
             ([1, 1, 1, 1], [1, 2, 3, 4, 5]),

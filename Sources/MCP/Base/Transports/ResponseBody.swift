@@ -118,14 +118,23 @@ struct ResponseBody: AsyncSequence, Sendable {
             }
             return body
         #else
-            // `URLSession.AsyncBytes` has no chunks to hand out, so into
-            // `[UInt8]` first.
-            var bytes: [UInt8] = []
+            // `URLSession.AsyncBytes` has no chunks to hand out, so stage the
+            // bytes in a `[UInt8]` and flush it to `Data` every 16 KiB: as fast
+            // as one big `[UInt8]`, without holding the body twice.
+            var body = Data()
+            var staged: [UInt8] = []
             var iterator = makeAsyncIterator()
-            while bytes.count < limit, let byte = try await iterator.next() {
-                bytes.append(byte)
+            var remaining = limit
+            while remaining > 0, let byte = try await iterator.next() {
+                staged.append(byte)
+                remaining -= 1
+                if staged.count == 16 << 10 {
+                    body.append(contentsOf: staged)
+                    staged.removeAll(keepingCapacity: true)
+                }
             }
-            return Data(bytes)
+            body.append(contentsOf: staged)
+            return body
         #endif
     }
 }
