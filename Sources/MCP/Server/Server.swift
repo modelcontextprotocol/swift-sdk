@@ -51,6 +51,12 @@ public actor Server {
         /// streams are refused with -32600.
         public var maximumSubscriptionStreams: Int
 
+        /// The most `subscriptions/listen` streams one principal may have open
+        /// at once; further streams of that principal are refused with -32600.
+        /// Applies only when ``Server/setSubscriptionPrincipal(_:)`` sets a
+        /// principal; callers without one share a single allowance.
+        public var maximumSubscriptionStreamsPerPrincipal: Int
+
         /// The most resource URIs, and separately the most task IDs, that one
         /// `subscriptions/listen` stream may name. A stream that names more
         /// of either is refused with -32602.
@@ -63,6 +69,7 @@ public actor Server {
             self.cacheHints = [:]
             self.defaultCacheHint = .uncached
             self.maximumSubscriptionStreams = 1000
+            self.maximumSubscriptionStreamsPerPrincipal = 100
             self.maximumResourceSubscriptions = 256
         }
 
@@ -74,6 +81,7 @@ public actor Server {
         ///   - cacheHints: See ``cacheHints``.
         ///   - defaultCacheHint: See ``defaultCacheHint``.
         ///   - maximumSubscriptionStreams: See ``maximumSubscriptionStreams``.
+        ///   - maximumSubscriptionStreamsPerPrincipal: See ``maximumSubscriptionStreamsPerPrincipal``.
         ///   - maximumResourceSubscriptions: See ``maximumResourceSubscriptions``.
         public init(
             isStrict: Bool = false,
@@ -81,6 +89,7 @@ public actor Server {
             cacheHints: [String: CacheHint] = [:],
             defaultCacheHint: CacheHint = .uncached,
             maximumSubscriptionStreams: Int = 1000,
+            maximumSubscriptionStreamsPerPrincipal: Int = 100,
             maximumResourceSubscriptions: Int = 256
         ) {
             self.isStrict = isStrict
@@ -88,6 +97,7 @@ public actor Server {
             self.cacheHints = cacheHints
             self.defaultCacheHint = defaultCacheHint
             self.maximumSubscriptionStreams = maximumSubscriptionStreams
+            self.maximumSubscriptionStreamsPerPrincipal = maximumSubscriptionStreamsPerPrincipal
             self.maximumResourceSubscriptions = maximumResourceSubscriptions
         }
 
@@ -95,6 +105,7 @@ public actor Server {
             case isStrict = "strict"
             case protocolVersions, cacheHints, defaultCacheHint
             case maximumSubscriptionStreams = "maxSubscriptionStreams"
+            case maximumSubscriptionStreamsPerPrincipal = "maxSubscriptionStreamsPerPrincipal"
             case maximumResourceSubscriptions = "maxResourceSubscriptions"
         }
 
@@ -112,6 +123,9 @@ public actor Server {
             maximumSubscriptionStreams =
                 try container.decodeIfPresent(Int.self, forKey: .maximumSubscriptionStreams)
                 ?? defaults.maximumSubscriptionStreams
+            maximumSubscriptionStreamsPerPrincipal =
+                try container.decodeIfPresent(Int.self, forKey: .maximumSubscriptionStreamsPerPrincipal)
+                ?? defaults.maximumSubscriptionStreamsPerPrincipal
             maximumResourceSubscriptions =
                 try container.decodeIfPresent(Int.self, forKey: .maximumResourceSubscriptions)
                 ?? defaults.maximumResourceSubscriptions
@@ -2274,6 +2288,10 @@ public actor Server {
         let tasks: Set<ExactString>
         /// The caller, for ``notify(_:where:)``.
         let context: HandlerContext
+        /// The caller's principal, when ``Server/setSubscriptionPrincipal(_:)``
+        /// set a resolver; counted against
+        /// ``Server/Configuration/maximumSubscriptionStreamsPerPrincipal``.
+        let principal: String?
         let events: AsyncStream<SubscriptionEvent>.Continuation
     }
 
@@ -2302,6 +2320,27 @@ public actor Server {
         _ authorize: @escaping @Sendable (SubscriptionFilter, HandlerContext) async throws -> SubscriptionFilter
     ) {
         subscriptionAuthorizer = authorize
+    }
+
+    /// Identifies the caller of each `subscriptions/listen` stream.
+    private var subscriptionPrincipal: PrincipalResolver?
+
+    /// Sets how the server identifies the caller of a `subscriptions/listen`
+    /// stream, so that ``Configuration/maximumSubscriptionStreamsPerPrincipal``
+    /// limits each caller's open streams.
+    ///
+    /// Without it, only ``Configuration/maximumSubscriptionStreams`` applies,
+    /// and one caller can hold every stream the server allows. Behind a
+    /// shared transport, such as ``StatelessHTTPServerTransport``, that
+    /// refuses every other caller's streams. Return the authenticated
+    /// principal, such as the token subject; callers it returns `nil` for
+    /// share one allowance. Set it before the server starts: streams opened
+    /// earlier are not counted for a principal.
+    ///
+    /// - Parameter principal: Identifies the caller of a request, or `nil` to
+    ///   count only the server-wide limit.
+    public func setSubscriptionPrincipal(_ principal: PrincipalResolver?) {
+        subscriptionPrincipal = principal
     }
 
     /// The most events buffered for a listen stream; older ones are dropped.
@@ -2381,12 +2420,27 @@ public actor Server {
         guard let connection else {
             throw MCPError.notConnected
         }
+        let principalResolver = subscriptionPrincipal
+        var principal: String?
+        // The per-principal limit is checked once the principal is known.
+        var isPrincipalResolved = false
         func checkCapacity() throws {
             guard listeners.count < configuration.maximumSubscriptionStreams else {
                 throw MCPError.invalidRequest("Too many open \(OpenSubscriptionStream.name) streams")
             }
+            guard isPrincipalResolved else { return }
+            let exact = principal.map(ExactString.init)
+            let open = listeners.values.filter { $0.principal.map(ExactString.init) == exact }.count
+            guard open < configuration.maximumSubscriptionStreamsPerPrincipal else {
+                throw MCPError.invalidRequest("Too many open \(OpenSubscriptionStream.name) streams for this caller")
+            }
         }
         try checkCapacity()
+        if let principalResolver {
+            principal = await principalResolver.principal(for: context)
+            isPrincipalResolved = true
+            try checkCapacity()
+        }
         var requested = try checked(params.notifications)
         if requested.taskIDs?.isEmpty == false {
             guard context.clientCapabilities?.declaresTasksExtension == true else {
@@ -2421,7 +2475,7 @@ public actor Server {
         listeners[token] = Listener(
             filter: filter, resources: Set((filter.resourceSubscriptions ?? []).map { ExactString($0) }),
             tasks: Set((filter.taskIDs ?? []).map { ExactString($0) }),
-            context: context, events: continuation)
+            context: context, principal: principalResolver == nil ? nil : principal, events: continuation)
         defer { listeners[token] = nil }
 
         let ack = Message<SubscriptionsAcknowledgedNotification>(
