@@ -16,6 +16,7 @@ extension Server.Configuration: ExpressibleByArrayLiteral {
             case cacheHints([String: CacheHint])
             case defaultCacheHint(CacheHint)
             case maximumSubscriptionStreams(Int)
+            case maximumSubscriptionStreamsPerPrincipal(Int)
             case maximumResourceSubscriptions(Int)
         }
 
@@ -74,6 +75,16 @@ extension Server.Configuration: ExpressibleByArrayLiteral {
             Option(.maximumSubscriptionStreams(limit))
         }
 
+        /// Sets the maximum number of open `subscriptions/listen` streams per
+        /// principal.
+        ///
+        /// - Parameter limit: See ``Server/Configuration/maximumSubscriptionStreamsPerPrincipal``.
+        /// - Returns: A configuration option setting
+        ///   ``Server/Configuration/maximumSubscriptionStreamsPerPrincipal``.
+        public static func maximumSubscriptionStreamsPerPrincipal(_ limit: Int) -> Option {
+            Option(.maximumSubscriptionStreamsPerPrincipal(limit))
+        }
+
         /// Sets the maximum number of resource URIs (and separately task IDs)
         /// one `subscriptions/listen` stream may name.
         ///
@@ -106,6 +117,8 @@ extension Server.Configuration: ExpressibleByArrayLiteral {
                 defaultCacheHint = hint
             case .maximumSubscriptionStreams(let limit):
                 maximumSubscriptionStreams = limit
+            case .maximumSubscriptionStreamsPerPrincipal(let limit):
+                maximumSubscriptionStreamsPerPrincipal = limit
             case .maximumResourceSubscriptions(let limit):
                 maximumResourceSubscriptions = limit
             }

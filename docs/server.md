@@ -40,7 +40,7 @@ The parameters of `Server.init`:
 | `protocolVersions` | `Version.stateless + Version.handshake` | The revisions the server serves, newest first. `initialize` negotiates among the handshake revisions in this list. With no handshake revision, `initialize` and every handshake-era request fail with -32022. |
 | `cacheHints`, `defaultCacheHint` | `[:]`, `.uncached` | See [Cacheable results](#cacheable-results). |
 
-`Server.Configuration` accepts presets (`.default`, `.strict`, `.handshake`) or an array literal of options (`.strict`, `.handshake`, `.protocolVersions(...)`, `.cacheHints(...)`, `.defaultCacheHint(...)`, `.maximumSubscriptionStreams(...)`, `.maximumResourceSubscriptions(...)`). A strict server for handshake clients only:
+`Server.Configuration` accepts presets (`.default`, `.strict`, `.handshake`) or an array literal of options (`.strict`, `.handshake`, `.protocolVersions(...)`, `.cacheHints(...)`, `.defaultCacheHint(...)`, `.maximumSubscriptionStreams(...)`, `.maximumSubscriptionStreamsPerPrincipal(...)`, `.maximumResourceSubscriptions(...)`). A strict server for handshake clients only:
 
 ```swift
 /// A server for `initialize` clients only, that rejects requests sent
