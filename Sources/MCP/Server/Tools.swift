@@ -7,22 +7,57 @@ import Foundation
 /// Each tool is uniquely identified by a name and includes metadata
 /// describing its schema.
 ///
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools/
+/// A file that imports both `MCP` and `FoundationModels` sees two types named
+/// `Tool`; write `MCP.Tool` and `FoundationModels.Tool`. See
+/// <doc:MCP#Name-Collisions>.
+///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools
 public struct Tool: Hashable, Codable, Sendable {
     /// The tool name
-    public let name: String
+    public var name: String
     /// The human-readable name of the tool for display purposes.
-    public let title: String?
+    public var title: String?
     /// The tool description
-    public let description: String?
+    public var description: String?
     /// The tool input schema
-    public let inputSchema: Value
+    public var inputSchema: Value
     /// Optional set of sized icons that the client can display in a user interface
     public var icons: [Icon]?
     /// The tool output schema, defining expected output structure
-    public let outputSchema: Value?
+    public var outputSchema: Value?
     /// Metadata fields for the tool (see spec for _meta usage)
-    public var _meta: Metadata?
+    public var meta: Metadata?
+
+    /// Renamed to ``meta``.
+    @available(*, unavailable, renamed: "meta")
+    public var _meta: Metadata? {
+        get { fatalError() }
+        set { fatalError() }
+    }
+
+    /// How the tool runs: whether it may run as a task. Sent to clients at
+    /// protocol 2025-11-25 only; the server reads it at every revision.
+    public var execution: Execution?
+
+    /// How a tool runs.
+    public struct Execution: Hashable, Codable, Sendable {
+        /// Whether the tool may run as a task; `nil` means ``TaskSupport/forbidden``.
+        public var taskSupport: TaskSupport?
+
+        /// Creates the execution properties of a tool.
+        ///
+        /// - Parameter taskSupport: See ``taskSupport``.
+        public init(taskSupport: TaskSupport? = nil) {
+            self.taskSupport = taskSupport
+        }
+
+        /// The tool never runs as a task (``TaskSupport/forbidden``).
+        public static let taskForbidden = Execution(taskSupport: .forbidden)
+        /// The tool may run as a task (``TaskSupport/optional``).
+        public static let taskOptional = Execution(taskSupport: .optional)
+        /// The tool runs only as a task (``TaskSupport/required``).
+        public static let taskRequired = Execution(taskSupport: .required)
+    }
 
     /// Annotations that provide display-facing and operational information for a Tool.
     ///
@@ -32,7 +67,86 @@ public struct Tool: Hashable, Codable, Sendable {
     ///
     ///         Clients should never make tool use decisions based on `ToolAnnotations`
     ///         received from untrusted servers.
-    public struct Annotations: Hashable, Codable, Sendable, ExpressibleByNilLiteral {
+    public struct Annotations: Hashable, Codable, Sendable, ExpressibleByArrayLiteral {
+        /// A single annotation hint used to construct ``Tool/Annotations`` from
+        /// an array or array literal.
+        ///
+        /// Open type: new static members can appear in minor releases.
+        public struct Hint: Hashable, Sendable {
+            fileprivate enum Storage: Hashable, Sendable {
+                case title(String)
+                case readOnly(Bool)
+                case destructive(Bool)
+                case idempotent(Bool)
+                case openWorld(Bool)
+            }
+
+            fileprivate let storage: Storage
+
+            private init(_ storage: Storage) {
+                self.storage = storage
+            }
+
+            /// Sets a human-readable ``Tool/Annotations/title`` for the tool.
+            ///
+            /// - Parameter title: The display title.
+            /// - Returns: A hint setting ``Tool/Annotations/title``.
+            public static func title(_ title: String) -> Hint {
+                Hint(.title(title))
+            }
+
+            /// Marks the tool as read-only (`readOnlyHint = true`).
+            public static let readOnly = Hint(.readOnly(true))
+
+            /// Sets ``Tool/Annotations/readOnlyHint`` explicitly.
+            ///
+            /// - Parameter value: Whether the tool does not modify its environment.
+            /// - Returns: A hint setting ``Tool/Annotations/readOnlyHint``.
+            public static func readOnly(_ value: Bool) -> Hint {
+                Hint(.readOnly(value))
+            }
+
+            /// Marks the tool as destructive (`destructiveHint = true`).
+            public static let destructive = Hint(.destructive(true))
+
+            /// Marks the tool as non-destructive / additive (`destructiveHint = false`).
+            public static let nonDestructive = Hint(.destructive(false))
+
+            /// Sets ``Tool/Annotations/destructiveHint`` explicitly.
+            ///
+            /// - Parameter value: Whether the tool may perform destructive updates.
+            /// - Returns: A hint setting ``Tool/Annotations/destructiveHint``.
+            public static func destructive(_ value: Bool) -> Hint {
+                Hint(.destructive(value))
+            }
+
+            /// Marks the tool as idempotent (`idempotentHint = true`).
+            public static let idempotent = Hint(.idempotent(true))
+
+            /// Sets ``Tool/Annotations/idempotentHint`` explicitly.
+            ///
+            /// - Parameter value: Whether repeated calls with the same arguments
+            ///   have no additional effect.
+            /// - Returns: A hint setting ``Tool/Annotations/idempotentHint``.
+            public static func idempotent(_ value: Bool) -> Hint {
+                Hint(.idempotent(value))
+            }
+
+            /// Marks the tool as interacting with an open world (`openWorldHint = true`).
+            public static let openWorld = Hint(.openWorld(true))
+
+            /// Marks the tool as operating in a closed world (`openWorldHint = false`).
+            public static let closedWorld = Hint(.openWorld(false))
+
+            /// Sets ``Tool/Annotations/openWorldHint`` explicitly.
+            ///
+            /// - Parameter value: Whether the tool interacts with external entities.
+            /// - Returns: A hint setting ``Tool/Annotations/openWorldHint``.
+            public static func openWorld(_ value: Bool) -> Hint {
+                Hint(.openWorld(value))
+            }
+        }
+
         /// A human-readable title for the tool
         public var title: String?
 
@@ -69,6 +183,23 @@ public struct Tool: Hashable, Codable, Sendable {
                 && openWorldHint == nil
         }
 
+        /// Creates empty tool annotations with all hints unspecified (`nil`).
+        public init() {
+            self.title = nil
+            self.readOnlyHint = nil
+            self.destructiveHint = nil
+            self.idempotentHint = nil
+            self.openWorldHint = nil
+        }
+
+        /// Creates tool annotations.
+        ///
+        /// - Parameters:
+        ///   - title: See ``title``.
+        ///   - readOnlyHint: See ``readOnlyHint``.
+        ///   - destructiveHint: See ``destructiveHint``.
+        ///   - idempotentHint: See ``idempotentHint``.
+        ///   - openWorldHint: See ``openWorldHint``.
         public init(
             title: String? = nil,
             readOnlyHint: Bool? = nil,
@@ -83,186 +214,85 @@ public struct Tool: Hashable, Codable, Sendable {
             self.openWorldHint = openWorldHint
         }
 
-        /// Initialize an empty annotations object
-        public init(nilLiteral: ()) {}
+        /// Creates tool annotations from an array of hints.
+        ///
+        /// Omitted hints remain `nil`. When multiple hints set the same field,
+        /// the last one wins.
+        ///
+        /// - Parameter hints: The hints to apply.
+        public init(_ hints: [Hint]) {
+            self.init()
+            for hint in hints {
+                switch hint.storage {
+                case .title(let value): title = value
+                case .readOnly(let value): readOnlyHint = value
+                case .destructive(let value): destructiveHint = value
+                case .idempotent(let value): idempotentHint = value
+                case .openWorld(let value): openWorldHint = value
+                }
+            }
+        }
+
+        /// Creates tool annotations from an array literal of hints.
+        ///
+        /// - Parameter elements: The hints to apply.
+        public init(arrayLiteral elements: Hint...) {
+            self.init(elements)
+        }
     }
 
     /// Annotations that provide display-facing and operational information
     public var annotations: Annotations
 
-    /// Initialize a tool with a name, description, input schema, annotations, and optional icons
+    /// Creates a tool with a name, description, input schema, and optional metadata.
+    ///
+    /// - Parameters:
+    ///   - name: See ``name``.
+    ///   - description: See ``description``.
+    ///   - inputSchema: See ``inputSchema``.
+    ///   - title: See ``title``.
+    ///   - annotations: See ``annotations``.
+    ///   - outputSchema: See ``outputSchema``.
+    ///   - icons: See ``icons``.
+    ///   - meta: See ``meta``.
+    ///   - execution: See ``execution``.
+    public init(
+        name: String,
+        description: String?,
+        inputSchema: Value,
+        title: String? = nil,
+        annotations: Annotations = [],
+        outputSchema: Value? = nil,
+        icons: [Icon]? = nil,
+        meta: Metadata? = nil,
+        execution: Execution? = nil
+    ) {
+        self.name = name
+        self.description = description
+        self.inputSchema = inputSchema
+        self.title = title
+        self.outputSchema = outputSchema
+        self.annotations = annotations
+        self.meta = meta
+        self.icons = icons
+        self.execution = execution
+    }
+
+    /// Replaced by ``init(name:description:inputSchema:title:annotations:outputSchema:icons:meta:execution:)``.
+    @available(*, unavailable, message: "Pass title: after inputSchema:")
     public init(
         name: String,
         title: String? = nil,
         description: String?,
         inputSchema: Value,
-        annotations: Annotations = nil,
+        annotations: Annotations = .init(),
         outputSchema: Value? = nil,
         icons: [Icon]? = nil,
         _meta: Metadata? = nil
-    ) {
-        self.name = name
-        self.title = title
-        self.description = description
-        self.inputSchema = inputSchema
-        self.outputSchema = outputSchema
-        self.annotations = annotations
-        self._meta = _meta
-        self.icons = icons
-    }
+    ) { fatalError() }
 
-    /// Content types that can be returned by a tool
-    public enum Content: Hashable, Codable, Sendable {
-        /// Text content
-        case text(text: String, annotations: Resource.Annotations?, _meta: Metadata?)
-        /// Image content
-        case image(data: String, mimeType: String, annotations: Resource.Annotations?, _meta: Metadata?)
-        /// Audio content
-        case audio(data: String, mimeType: String, annotations: Resource.Annotations?, _meta: Metadata?)
-        /// Embedded resource content (EmbeddedResource from spec)
-        case resource(resource: Resource.Content, annotations: Resource.Annotations? = nil, _meta: Metadata? = nil)
-        /// Resource link
-        case resourceLink(
-            uri: String, name: String, title: String? = nil, description: String? = nil,
-            mimeType: String? = nil,
-            annotations: Resource.Annotations? = nil
-        )
-
-        /// Deprecated compatibility factory for older call sites that used `.text("...")` and `.text("...", metadata: ...)`.
-        @available(*, deprecated, message: "Use .text(text:annotations:_meta:) instead.")
-        public static func text(_ text: String, metadata: Metadata? = nil) -> Self {
-            .text(text: text, annotations: nil, _meta: metadata)
-        }
-
-        /// Deprecated compatibility factory for older call sites that used `.text(text: ..., metadata: ...)`.
-        @available(*, deprecated, message: "Use .text(text:annotations:_meta:) instead.")
-        public static func text(text: String, metadata: Metadata? = nil) -> Self {
-            .text(text: text, annotations: nil, _meta: metadata)
-        }
-
-        /// Deprecated compatibility factory for older call sites that used `.image(..., metadata: ...)`.
-        @available(*, deprecated, message: "Use .image(data:mimeType:annotations:_meta:) instead.")
-        public static func image(_ data: String, _ mimeType: String, metadata: Metadata? = nil) -> Self {
-            .image(data: data, mimeType: mimeType, annotations: nil, _meta: metadata)
-        }
-
-        /// Deprecated compatibility factory for older call sites that used `.image(data:mimeType:metadata:)`.
-        @available(*, deprecated, message: "Use .image(data:mimeType:annotations:_meta:) instead.")
-        public static func image(data: String, mimeType: String, metadata: Metadata? = nil) -> Self {
-            .image(data: data, mimeType: mimeType, annotations: nil, _meta: metadata)
-        }
-
-        /// Deprecated compatibility factory for older call sites that used `.audio(..., metadata: ...)`.
-        @available(*, deprecated, message: "Use .audio(data:mimeType:annotations:_meta:) instead.")
-        public static func audio(_ data: String, _ mimeType: String, metadata: Metadata? = nil) -> Self {
-            .audio(data: data, mimeType: mimeType, annotations: nil, _meta: metadata)
-        }
-
-        /// Deprecated compatibility factory for older call sites that used `.audio(data:mimeType:metadata:)`.
-        @available(*, deprecated, message: "Use .audio(data:mimeType:annotations:_meta:) instead.")
-        public static func audio(data: String, mimeType: String, metadata: Metadata? = nil) -> Self {
-            .audio(data: data, mimeType: mimeType, annotations: nil, _meta: metadata)
-        }
-
-        private enum CodingKeys: String, CodingKey {
-            case type
-            case text
-            case image
-            case resource
-            case resource_link
-            case audio
-            case uri
-            case name
-            case title
-            case description
-            case annotations
-            case mimeType
-            case data
-            case _meta
-        }
-
-        public init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            let type = try container.decode(String.self, forKey: .type)
-
-            switch type {
-            case "text":
-                let text = try container.decode(String.self, forKey: .text)
-                let annotations = try container.decodeIfPresent(Resource.Annotations.self, forKey: .annotations)
-                let _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-                self = .text(text: text, annotations: annotations, _meta: _meta)
-            case "image":
-                let data = try container.decode(String.self, forKey: .data)
-                let mimeType = try container.decode(String.self, forKey: .mimeType)
-                let annotations = try container.decodeIfPresent(Resource.Annotations.self, forKey: .annotations)
-                let _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-                self = .image(data: data, mimeType: mimeType, annotations: annotations, _meta: _meta)
-            case "audio":
-                let data = try container.decode(String.self, forKey: .data)
-                let mimeType = try container.decode(String.self, forKey: .mimeType)
-                let annotations = try container.decodeIfPresent(Resource.Annotations.self, forKey: .annotations)
-                let _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-                self = .audio(data: data, mimeType: mimeType, annotations: annotations, _meta: _meta)
-            case "resource":
-                let resourceContent = try container.decode(Resource.Content.self, forKey: .resource)
-                let annotations = try container.decodeIfPresent(Resource.Annotations.self, forKey: .annotations)
-                let _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
-                self = .resource(resource: resourceContent, annotations: annotations, _meta: _meta)
-            case "resource_link":
-                let uri = try container.decode(String.self, forKey: .uri)
-                let name = try container.decode(String.self, forKey: .name)
-                let title = try container.decodeIfPresent(String.self, forKey: .title)
-                let description = try container.decodeIfPresent(String.self, forKey: .description)
-                let mimeType = try container.decodeIfPresent(String.self, forKey: .mimeType)
-                let annotations = try container.decodeIfPresent(
-                    Resource.Annotations.self, forKey: .annotations)
-                self = .resourceLink(
-                    uri: uri, name: name, title: title, description: description,
-                    mimeType: mimeType, annotations: annotations)
-            default:
-                throw DecodingError.dataCorruptedError(
-                    forKey: .type, in: container, debugDescription: "Unknown tool content type")
-            }
-        }
-
-        public func encode(to encoder: Encoder) throws {
-            var container = encoder.container(keyedBy: CodingKeys.self)
-
-            switch self {
-            case .text(let text, let annotations, let _meta):
-                try container.encode("text", forKey: .type)
-                try container.encode(text, forKey: .text)
-                try container.encodeIfPresent(annotations, forKey: .annotations)
-                try container.encodeIfPresent(_meta, forKey: ._meta)
-            case .image(let data, let mimeType, let annotations, let _meta):
-                try container.encode("image", forKey: .type)
-                try container.encode(data, forKey: .data)
-                try container.encode(mimeType, forKey: .mimeType)
-                try container.encodeIfPresent(annotations, forKey: .annotations)
-                try container.encodeIfPresent(_meta, forKey: ._meta)
-            case .audio(let data, let mimeType, let annotations, let _meta):
-                try container.encode("audio", forKey: .type)
-                try container.encode(data, forKey: .data)
-                try container.encode(mimeType, forKey: .mimeType)
-                try container.encodeIfPresent(annotations, forKey: .annotations)
-                try container.encodeIfPresent(_meta, forKey: ._meta)
-            case .resource(let resourceContent, let annotations, let _meta):
-                try container.encode("resource", forKey: .type)
-                try container.encode(resourceContent, forKey: .resource)
-                try container.encodeIfPresent(annotations, forKey: .annotations)
-                try container.encodeIfPresent(_meta, forKey: ._meta)
-            case .resourceLink(
-                let uri, let name, let title, let description, let mimeType, let annotations):
-                try container.encode("resource_link", forKey: .type)
-                try container.encode(uri, forKey: .uri)
-                try container.encode(name, forKey: .name)
-                try container.encodeIfPresent(title, forKey: .title)
-                try container.encodeIfPresent(description, forKey: .description)
-                try container.encodeIfPresent(mimeType, forKey: .mimeType)
-                try container.encodeIfPresent(annotations, forKey: .annotations)
-            }
-        }
-    }
+    /// Content types that can be returned by a tool.
+    public typealias Content = ContentBlock
 
     private enum CodingKeys: String, CodingKey {
         case name
@@ -272,7 +302,8 @@ public struct Tool: Hashable, Codable, Sendable {
         case outputSchema
         case annotations
         case icons
-        case _meta
+        case meta = "_meta"
+        case execution
     }
 
     public init(from decoder: Decoder) throws {
@@ -285,182 +316,690 @@ public struct Tool: Hashable, Codable, Sendable {
         annotations =
             try container.decodeIfPresent(Tool.Annotations.self, forKey: .annotations) ?? .init()
         icons = try container.decodeIfPresent([Icon].self, forKey: .icons)
-        _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+        meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
+        execution = try? container.decodeIfPresent(Execution.self, forKey: .execution)
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(name, forKey: .name)
         try container.encodeIfPresent(title, forKey: .title)
-        try container.encode(description, forKey: .description)
+        try container.encodeIfPresent(description, forKey: .description)
         try container.encode(inputSchema, forKey: .inputSchema)
         try container.encodeIfPresent(outputSchema, forKey: .outputSchema)
         if !annotations.isEmpty {
             try container.encode(annotations, forKey: .annotations)
         }
         try container.encodeIfPresent(icons, forKey: .icons)
-        try container.encodeIfPresent(_meta, forKey: ._meta)
+        try container.encodeIfPresent(meta, forKey: .meta)
+        try container.encodeIfPresent(execution, forKey: .execution)
+    }
+
+    /// Whether the tool may run as a task.
+    var taskSupport: TaskSupport { execution?.taskSupport ?? .forbidden }
+}
+
+// MARK: - Tool names (SEP-986)
+
+extension Tool {
+    /// The longest tool name the specification recommends.
+    static let maximumNameLength = 128
+
+    /// Returns whether `name` has the format the specification recommends for
+    /// tool names.
+    ///
+    /// Valid names have 1 to 128 characters, each an ASCII letter (`A-Z`,
+    /// `a-z`), a digit, `_`, `-` or `.`. The specification says SHOULD, so the
+    /// SDK does not refuse other names. It logs a warning when a server lists
+    /// a tool with such a name. Names are case-sensitive: `getUser` and
+    /// `GetUser` are two names.
+    ///
+    /// - Parameter name: The tool name to validate.
+    /// - Returns: `true` if `name` conforms to the recommended format;
+    ///   otherwise `false`.
+    public static func isValidName(_ name: String) -> Bool {
+        nameProblem(name) == nil
+    }
+
+    /// Why `name` does not have the recommended format, or `nil`.
+    ///
+    /// A name longer than `maximumNameLength` bytes is reported for its
+    /// length without listing its characters, and at most
+    /// `maximumListedCharacters` characters are listed: a server can send
+    /// names of any length, and checking one stays linear in its length.
+    static func nameProblem(_ name: String) -> String? {
+        if name.isEmpty { return "the name is empty" }
+        let length = name.utf8.count
+        if length > maximumNameLength {
+            // A name with the format is ASCII, so a longer one has too many
+            // characters or characters other than ASCII.
+            if name.utf8.allSatisfy({ $0 < 0x80 }) {
+                return "the name has \(length) characters, more than \(maximumNameLength)"
+            }
+            return "the name has characters other than A-Z, a-z, 0-9, _, - and ., and \(length) bytes in UTF-8"
+        }
+        var invalid: [Unicode.Scalar] = []
+        var seen: Set<Unicode.Scalar> = []
+        for scalar in name.unicodeScalars where !isNameCharacter(scalar) && seen.insert(scalar).inserted {
+            invalid.append(scalar)
+            if invalid.count == maximumListedCharacters { break }
+        }
+        if !invalid.isEmpty {
+            let list = invalid.map { MCPRequestHeaders.sanitized(String($0)) }.map { "\"\($0)\"" }
+            return "the name has characters other than A-Z, a-z, 0-9, _, - and .: "
+                + list.joined(separator: ", ")
+        }
+        return nil
+    }
+
+    /// The most invalid characters a name problem lists.
+    static let maximumListedCharacters = 8
+
+    private static func isNameCharacter(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar {
+        case "A"..."Z", "a"..."z", "0"..."9", "_", "-", ".": return true
+        default: return false
+        }
+    }
+}
+
+/// Tool names that were logged as invalid or duplicate, so that each is
+/// logged once. Kept to `limit` names: a server that makes up names cannot
+/// make the set grow without bound.
+struct ToolNameWarnings: Sendable {
+    /// Bounded keys of the logged names (see `key(_:_:)`).
+    private(set) var logged: Set<String> = []
+    private let limit = 1000
+
+    /// The warnings for `names` not logged before: one for each name with the
+    /// wrong format and, when `checkDuplicates` is set, one for each name that
+    /// appears more than once.
+    mutating func warnings(for names: [String], checkDuplicates: Bool) -> [(name: String, problem: String)] {
+        var result: [(name: String, problem: String)] = []
+        var seen: Set<String> = []
+        for name in names {
+            let format = Self.key("format", name)
+            if canRecord(format), let problem = Tool.nameProblem(name) {
+                logged.insert(format)
+                result.append((name, problem))
+            }
+            if checkDuplicates, !seen.insert(name).inserted {
+                let duplicate = Self.key("duplicate", name)
+                if canRecord(duplicate) {
+                    logged.insert(duplicate)
+                    result.append((name, "the name is listed more than once; tool names should be unique within a server"))
+                }
+            }
+        }
+        return result
+    }
+
+    private func canRecord(_ key: String) -> Bool {
+        logged.count < limit && !logged.contains(key)
+    }
+
+    /// The key of `name` for `kind`: the name itself when it is short, and a
+    /// prefix, the length and a hash otherwise, so that a long name is not
+    /// kept.
+    static func key(_ kind: String, _ name: String) -> String {
+        let length = name.utf8.count
+        guard length > Tool.maximumNameLength else { return kind + ":" + name }
+        let prefix = String(decoding: name.utf8.prefix(Tool.maximumNameLength), as: UTF8.self)
+        return "\(kind):\(prefix)...\(length):\(name.hashValue)"
     }
 }
 
 // MARK: -
 
 /// To discover available tools, clients send a `tools/list` request.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools/#listing-tools
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools#listing-tools
 public enum ListTools: Method {
     public static let name = "tools/list"
 
+    /// The parameters of `tools/list`.
     public struct Parameters: NotRequired, Hashable, Codable, Sendable {
-        public let cursor: String?
+        /// The cursor from the `nextCursor` of a previous result, or `nil` for the first page.
+        public var cursor: String?
 
+        /// Creates the parameters of a request for the first page.
         public init() {
             self.cursor = nil
         }
 
+        /// Creates the parameters of a request for the page at `cursor`.
+        ///
+        /// - Parameter cursor: See ``cursor``.
         public init(cursor: String) {
             self.cursor = cursor
         }
     }
 
-    public struct Result: Hashable, Codable, Sendable {
-        public let tools: [Tool]
-        public let nextCursor: String?
-        public var _meta: Metadata?
+    /// The result of `tools/list`.
+    public struct Result: Hashable, Codable, Sendable, CacheableResult {
+        /// The tools on this page.
+        public var tools: [Tool]
+        /// The cursor of the next page, or `nil` on the last page.
+        public var nextCursor: String?
+        /// Optional metadata about this result
+        public var meta: Metadata?
 
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
+
+        /// How long the result may be reused (SEP-2549).
+        public var timeToLive: Duration?
+        /// Who may reuse the result (SEP-2549).
+        public var cacheScope: CacheScope?
+
+        /// Creates the result of a `tools/list` request.
+        ///
+        /// - Parameters:
+        ///   - tools: See ``tools``.
+        ///   - nextCursor: See ``nextCursor``.
+        ///   - meta: See ``meta``.
+        ///   - timeToLive: See ``timeToLive``.
+        ///   - cacheScope: See ``cacheScope``.
         public init(
             tools: [Tool],
             nextCursor: String? = nil,
-            _meta: Metadata? = nil
+            meta: Metadata? = nil,
+            timeToLive: Duration? = nil,
+            cacheScope: CacheScope? = nil
         ) {
             self.tools = tools
             self.nextCursor = nextCursor
-            self._meta = _meta
+            self.meta = meta
+            self.timeToLive = timeToLive
+            self.cacheScope = cacheScope
         }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
-            case tools, nextCursor, _meta
+            case tools, nextCursor
+            case meta = "_meta"
+            case timeToLive = "ttlMs"
+            case cacheScope
         }
 
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(tools, forKey: .tools)
             try container.encodeIfPresent(nextCursor, forKey: .nextCursor)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
+            try container.encodeIfPresent(meta, forKey: .meta)
+            try container.encodeMilliseconds(timeToLive, forKey: .timeToLive)
+            try container.encodeIfPresent(cacheScope, forKey: .cacheScope)
         }
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             tools = try container.decode([Tool].self, forKey: .tools)
             nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor)
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
+            timeToLive = container.decodeDuration(forKey: .timeToLive)
+            cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
     }
 }
 
 /// To call a tool, clients send a `tools/call` request.
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools/#calling-tools
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools#calling-tools
 public enum CallTool: Method {
     public static let name = "tools/call"
 
+    /// The parameters of `tools/call`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// Optional request metadata including progress token.
         ///
         /// If `progressToken` is specified, the caller is requesting out-of-band
         /// progress notifications for this request.
-        public let _meta: Metadata?
+        public var meta: Metadata?
+
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? { fatalError() }
 
         /// The name of the tool to call.
-        public let name: String
+        public var name: String
 
         /// Arguments to use for the tool call.
-        public let arguments: [String: Value]?
+        public var arguments: [String: Value]?
 
-        public init(name: String, arguments: [String: Value]? = nil, meta: Metadata? = nil) {
-            self._meta = meta
+        /// The client's responses to the server's input requests, keyed as
+        /// the requests were (2026-07-28, SEP-2322).
+        public var inputResponses: [String: InputResponse]?
+
+        /// The `requestState` of the previous round, echoed unchanged.
+        public var requestState: String?
+
+        /// Asks the server to run the call as a task (2025-11-25). Ignored at
+        /// 2026-07-28, where the server decides.
+        public var task: TaskMetadata?
+
+        /// Creates the parameters of a `tools/call` request.
+        ///
+        /// - Parameters:
+        ///   - name: See ``name``.
+        ///   - arguments: See ``arguments``.
+        ///   - meta: See ``meta``.
+        ///   - inputResponses: See ``inputResponses``.
+        ///   - requestState: See ``requestState``.
+        ///   - task: See ``task``.
+        public init(
+            name: String,
+            arguments: [String: Value]? = nil,
+            meta: Metadata? = nil,
+            inputResponses: [String: InputResponse]? = nil,
+            requestState: String? = nil,
+            task: TaskMetadata? = nil
+        ) {
+            self.meta = meta
             self.name = name
             self.arguments = arguments
+            self.inputResponses = inputResponses
+            self.requestState = requestState
+            self.task = task
         }
 
         private enum CodingKeys: String, CodingKey {
-            case _meta
+            case meta = "_meta"
             case name
             case arguments
+            case inputResponses
+            case requestState
+            case task
         }
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             name = try container.decode(String.self, forKey: .name)
             arguments = try container.decodeIfPresent([String: Value].self, forKey: .arguments)
+            inputResponses = try MRTR.decodeInputResponses(container, forKey: .inputResponses)
+            requestState = try container.decodeIfPresent(String.self, forKey: .requestState)
+            task = try container.decodeIfPresent(TaskMetadata.self, forKey: .task)
         }
 
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
+            try container.encodeIfPresent(meta, forKey: .meta)
             try container.encode(name, forKey: .name)
             try container.encodeIfPresent(arguments, forKey: .arguments)
+            try container.encodeIfPresent(inputResponses, forKey: .inputResponses)
+            try container.encodeIfPresent(requestState, forKey: .requestState)
+            try container.encodeIfPresent(task, forKey: .task)
         }
     }
 
+    /// The result of a tool call: its content; at 2026-07-28, a request for
+    /// more input (see ``inputRequired(_:meta:)``); or the task
+    /// that runs the call (see ``task``).
     public struct Result: Hashable, Codable, Sendable {
-        public let content: [Tool.Content]
-        public let structuredContent: Value?
-        public let isError: Bool?
+        /// The unstructured content of the result.
+        public var content: [Tool.Content]
+        /// The structured content of the result, conforming to the tool's `outputSchema` when it has one.
+        public var structuredContent: Value?
+        /// Whether the tool reported an error, described in `content`.
+        ///
+        /// An error the tool reports is a result, not a JSON-RPC error.
+        public var isError: Bool
         /// Optional metadata about this result
-        public var _meta: Metadata?
+        public var meta: Metadata?
 
+        /// Renamed to ``meta``.
+        @available(*, unavailable, renamed: "meta")
+        public var _meta: Metadata? {
+            get { fatalError() }
+            set { fatalError() }
+        }
+
+        /// What the server asks the client for before the call can finish (SEP-2322).
+        public var inputRequirement: InputRequirement?
+
+        /// The task that runs the call, when the server runs it as one
+        /// (SEP-1686, SEP-2663). The result then has no content: read the
+        /// outcome through the task. Set by the server SDK.
+        public internal(set) var task: TaskSnapshot?
+
+        private var declaredResultType: ResultType?
+
+        /// Creates an empty `tools/call` result with no content.
+        public init() {
+            self.content = []
+            self.structuredContent = nil
+            self.isError = false
+            self.meta = nil
+        }
+
+        /// Creates the result of a `tools/call` request.
+        ///
+        /// - Parameters:
+        ///   - content: See ``content``.
+        ///   - structuredContent: See ``structuredContent``.
+        ///   - isError: See ``isError``.
+        ///   - meta: See ``meta``.
         public init(
             content: [Tool.Content] = [],
             structuredContent: Value? = nil,
-            isError: Bool? = nil,
-            _meta: Metadata? = nil
+            isError: Bool = false,
+            meta: Metadata? = nil
         ) {
             self.content = content
             self.structuredContent = structuredContent
             self.isError = isError
-            self._meta = _meta
+            self.meta = meta
         }
 
-        public init<Output: Codable>(
+        /// Creates a result whose structured content is `structuredContent` encoded as JSON.
+        ///
+        /// - Parameters:
+        ///   - content: See ``content``.
+        ///   - structuredContent: An encodable value serialized into ``structuredContent``.
+        ///   - isError: See ``isError``.
+        ///   - meta: See ``meta``.
+        /// - Throws: An error thrown while encoding `structuredContent` as JSON.
+        @_disfavoredOverload
+        public init(
             content: [Tool.Content] = [],
-            structuredContent: Output,
-            isError: Bool? = nil,
-            _meta: Metadata? = nil
+            structuredContent: some Encodable,
+            isError: Bool = false,
+            meta: Metadata? = nil
         ) throws {
-            let encoded = try Value(structuredContent)
+            let encoded = try Value(encoding: structuredContent)
             self.init(
                 content: content,
                 structuredContent: Optional.some(encoded),
                 isError: isError,
-                _meta: _meta
+                meta: meta
             )
         }
 
+        /// Creates a result that asks the client for input and a retry (SEP-2322).
+        ///
+        /// For clients before 2026-07-28 the server sends the requests itself
+        /// and calls the handler again with the responses.
+        ///
+        /// - Parameters:
+        ///   - requirement: The input requests and optional state for the next round.
+        ///   - meta: See ``meta``.
+        /// - Returns: A `tools/call` result whose ``resultType`` is
+        ///   ``ResultType/inputRequired``.
+        public static func inputRequired(
+            _ requirement: InputRequirement,
+            meta: Metadata? = nil
+        ) -> Result {
+            var result = Result(meta: meta)
+            result.inputRequirement = requirement
+            result.declaredResultType = .inputRequired
+            return result
+        }
+
+        /// The result that creates `task`, in the task's form.
+        static func creating(_ task: TaskSnapshot) -> Result {
+            var result = Result()
+            result.task = task.withoutOutcome
+            if task.generation == .v2 { result.task?.meta = nil }
+            result.declaredResultType = task.generation == .v2 ? .task : nil
+            return result
+        }
+
+        /// ``ResultType/inputRequired`` when the server asks for input,
+        /// ``ResultType/task`` when it runs the call as a task.
+        public var resultType: ResultType {
+            if task != nil { return .task }
+            return MRTR.resultType(
+                declared: declaredResultType, inputRequirement: inputRequirement)
+        }
+
         private enum CodingKeys: String, CodingKey, CaseIterable {
-            case content, structuredContent, isError, _meta
+            case content, structuredContent, isError
+            case meta = "_meta"
+            case resultType, inputRequests, requestState, task
         }
 
         public func encode(to encoder: Encoder) throws {
+            if let task {
+                switch task.generation {
+                case .v2:
+                    // Flat: the task's members beside `resultType`.
+                    var flat = task
+                    flat.meta = nil
+                    try flat.encode(to: encoder)
+                    var container = encoder.container(keyedBy: CodingKeys.self)
+                    try container.encode(ResultType.task, forKey: .resultType)
+                    try container.encodeIfPresent(meta, forKey: .meta)
+                case .v1:
+                    var container = encoder.container(keyedBy: CodingKeys.self)
+                    try container.encode(task, forKey: .task)
+                    try container.encodeIfPresent(meta, forKey: .meta)
+                }
+                return
+            }
             var container = encoder.container(keyedBy: CodingKeys.self)
+            if resultType == .inputRequired {
+                try container.encode(resultType, forKey: .resultType)
+                try container.encodeIfPresent(inputRequirement?.inputRequests, forKey: .inputRequests)
+                try container.encodeIfPresent(inputRequirement?.requestState, forKey: .requestState)
+                try container.encodeIfPresent(meta, forKey: .meta)
+                return
+            }
             try container.encode(content, forKey: .content)
             try container.encodeIfPresent(structuredContent, forKey: .structuredContent)
-            try container.encodeIfPresent(isError, forKey: .isError)
-            try container.encodeIfPresent(_meta, forKey: ._meta)
+            try container.encodeFlag(isError, forKey: .isError)
+            try container.encodeIfPresent(meta, forKey: .meta)
         }
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
+            declaredResultType = MRTR.declared(
+                try container.decodeIfPresent(ResultType.self, forKey: .resultType))
+            meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
+            if declaredResultType == .task || (declaredResultType == nil && container.contains(.task)
+                && !container.contains(.content))
+            {
+                // 2026-07-28: the task's members are the result's; 2025-11-25:
+                // they are under `task`.
+                task =
+                    declaredResultType == .task
+                    ? try TaskSnapshot(from: decoder).withoutOutcome
+                    : try container.decode(TaskSnapshot.self, forKey: .task)
+                if declaredResultType == .task { task?.meta = nil }
+                content = []
+                structuredContent = nil
+                isError = false
+                return
+            }
+            if declaredResultType == .inputRequired {
+                inputRequirement = try MRTR.decodeInputRequirement(
+                    from: container,
+                    requestsKey: .inputRequests,
+                    stateKey: .requestState,
+                    resultTypeKey: .resultType)
+                content = []
+                structuredContent = nil
+                isError = false
+                return
+            }
             content = try container.decode([Tool.Content].self, forKey: .content)
             structuredContent = try container.decodeIfPresent(
                 Value.self, forKey: .structuredContent)
-            isError = try container.decodeIfPresent(Bool.self, forKey: .isError)
-            _meta = try container.decodeIfPresent(Metadata.self, forKey: ._meta)
+            isError = try container.decodeFlag(forKey: .isError)
         }
     }
 }
 
+extension CallTool.Parameters: InputRespondingParameters {
+    var stateBinding: (target: String, arguments: Value) { (name, .object(arguments ?? [:])) }
+
+    func retrying(inputResponses: [String: InputResponse]?, requestState: String?) -> Self {
+        var copy = self
+        copy.inputResponses = inputResponses
+        copy.requestState = requestState
+        return copy
+    }
+}
+
+extension CallTool.Result: InputRequiringResult {
+    var hasContent: Bool { !content.isEmpty || structuredContent != nil || isError }
+}
+
 /// When the list of available tools changes, servers that declared the listChanged capability SHOULD send a notification:
-/// - SeeAlso: https://spec.modelcontextprotocol.io/specification/2025-06-18/server/tools/#list-changed-notification
-public struct ToolListChangedNotification: Notification {
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/tools#list-changed-notification
+public enum ToolListChangedNotification: Notification {
     public static let name: String = "notifications/tools/list_changed"
+}
+
+// MARK: - Presets
+
+extension ListTools.Result: ExpressibleByArrayLiteral {
+    /// Creates a `tools/list` result with the given tools.
+    ///
+    /// - Parameter tools: The tools on this page.
+    public init(_ tools: [Tool]) {
+        self.init(tools: tools)
+    }
+
+    /// Creates a `tools/list` result from an array literal of tools.
+    ///
+    /// - Parameter elements: The tools on this page.
+    public init(arrayLiteral elements: Tool...) {
+        self.init(tools: elements)
+    }
+}
+
+extension CallTool.Result: ExpressibleByArrayLiteral {
+    /// Creates a `tools/call` result from an array literal of content blocks.
+    ///
+    /// - Parameter elements: The content blocks of the result.
+    public init(arrayLiteral elements: Tool.Content...) {
+        self.init(content: elements)
+    }
+
+    /// Creates a `tools/call` result carrying a single text block.
+    ///
+    /// - Parameters:
+    ///   - text: The text content to return.
+    ///   - isError: Whether the tool reported an error; defaults to `false`.
+    ///   - meta: Optional metadata about this result.
+    /// - Returns: A `tools/call` result containing `[.text(text)]`.
+    public static func text(
+        _ text: String,
+        isError: Bool = false,
+        meta: Metadata? = nil
+    ) -> Self {
+        Self(content: [.text(text)], isError: isError, meta: meta)
+    }
+
+    /// Creates a tool-reported error result (`isError = true`) with a text message.
+    ///
+    /// - Parameters:
+    ///   - message: The error message for the model.
+    ///   - meta: Optional metadata about this result.
+    /// - Returns: A `tools/call` result with `isError = true` and `[.text(message)]`.
+    public static func error(
+        _ message: String,
+        meta: Metadata? = nil
+    ) -> Self {
+        Self(content: [.text(message)], isError: true, meta: meta)
+    }
+
+    /// Creates a `tools/call` result carrying a single image block.
+    ///
+    /// - Parameters:
+    ///   - data: The raw image bytes (base64-encoded on the wire).
+    ///   - mimeType: The image MIME type (for example `"image/png"`).
+    ///   - annotations: Optional annotations for the image block.
+    ///   - meta: Optional metadata about this result.
+    /// - Returns: A `tools/call` result containing the image block.
+    public static func image(
+        _ data: Data,
+        mimeType: String,
+        annotations: Annotations? = nil,
+        meta: Metadata? = nil
+    ) -> Self {
+        Self(content: [.image(data, mimeType: mimeType, annotations: annotations)], meta: meta)
+    }
+
+    /// Creates a `tools/call` result carrying a single audio block.
+    ///
+    /// - Parameters:
+    ///   - data: The raw audio bytes (base64-encoded on the wire).
+    ///   - mimeType: The audio MIME type (for example `"audio/mpeg"`).
+    ///   - annotations: Optional annotations for the audio block.
+    ///   - meta: Optional metadata about this result.
+    /// - Returns: A `tools/call` result containing the audio block.
+    public static func audio(
+        _ data: Data,
+        mimeType: String,
+        annotations: Annotations? = nil,
+        meta: Metadata? = nil
+    ) -> Self {
+        Self(content: [.audio(data, mimeType: mimeType, annotations: annotations)], meta: meta)
+    }
+
+    /// Creates a `tools/call` result carrying a single embedded resource block.
+    ///
+    /// - Parameters:
+    ///   - content: The embedded resource content.
+    ///   - annotations: Optional annotations for the resource block.
+    ///   - meta: Optional metadata about this result.
+    /// - Returns: A `tools/call` result containing the embedded resource block.
+    public static func resource(
+        _ content: Resource.Content,
+        annotations: Annotations? = nil,
+        meta: Metadata? = nil
+    ) -> Self {
+        Self(content: [.resource(content, annotations: annotations)], meta: meta)
+    }
+
+    /// Creates a `tools/call` result carrying a single resource link block.
+    ///
+    /// - Parameters:
+    ///   - resource: The linked resource.
+    ///   - meta: Optional metadata about this result.
+    /// - Returns: A `tools/call` result containing the resource link block.
+    public static func resourceLink(
+        _ resource: Resource,
+        meta: Metadata? = nil
+    ) -> Self {
+        Self(content: [.resourceLink(resource)], meta: meta)
+    }
+
+    /// Creates a `tools/call` result carrying structured JSON content.
+    ///
+    /// - Parameters:
+    ///   - structuredContent: The structured JSON value conforming to the tool's output schema.
+    ///   - content: Optional fallback unstructured content blocks; defaults to empty.
+    ///   - isError: Whether the tool reported an error; defaults to `false`.
+    ///   - meta: Optional metadata about this result.
+    /// - Returns: A `tools/call` result with `structuredContent`.
+    public static func structured(
+        _ structuredContent: Value,
+        content: [Tool.Content] = [],
+        isError: Bool = false,
+        meta: Metadata? = nil
+    ) -> Self {
+        Self(content: content, structuredContent: structuredContent, isError: isError, meta: meta)
+    }
+
+    /// Creates a `tools/call` result whose structured content is `structuredContent` encoded as JSON.
+    ///
+    /// - Parameters:
+    ///   - structuredContent: An encodable value serialized into ``CallTool/Result/structuredContent``.
+    ///   - content: Optional fallback unstructured content blocks; defaults to empty.
+    ///   - isError: Whether the tool reported an error; defaults to `false`.
+    ///   - meta: Optional metadata about this result.
+    /// - Returns: A `tools/call` result with the encoded structured content.
+    /// - Throws: An error thrown while encoding `structuredContent` as JSON.
+    @_disfavoredOverload
+    public static func structured(
+        _ structuredContent: some Encodable,
+        content: [Tool.Content] = [],
+        isError: Bool = false,
+        meta: Metadata? = nil
+    ) throws -> Self {
+        try Self(content: content, structuredContent: structuredContent, isError: isError, meta: meta)
+    }
 }

@@ -1,27 +1,26 @@
 import Foundation
 import Logging
 
-/// A stateful HTTP server transport that manages sessions and uses SSE for streaming responses.
+/// A stateful HTTP server transport for one session, using SSE for streaming responses.
 ///
-/// This transport implements the MCP Streamable HTTP specification with full session management:
+/// This transport implements the MCP Streamable HTTP specification for one session:
 /// - Assigns a session ID during initialization (via `Mcp-Session-Id` header)
 /// - POST requests receive SSE-streamed responses
 /// - GET requests establish a standalone SSE stream for server-initiated messages
+///   that are not related to an in-flight request
 /// - DELETE requests terminate the session
 /// - Built-in event store for resumability (reconnection with `Last-Event-ID`)
 ///
 /// ## Usage
 ///
 /// ```swift
-/// let transport = StatefulHTTPServerTransport()  // Uses UUID by default
-///
-/// // Start the MCP server with this transport
+/// // Your HTTP router creates one transport and Server per session.
+/// let transport = StatefulHTTPServerTransport()
 /// try await server.start(transport: transport)
-///
-/// // In your HTTP framework handler:
 /// let response = await transport.handleRequest(httpRequest)
-/// // Convert response to your framework's response type and return it
 /// ```
+/// The router routes later requests by `Mcp-Session-Id` and removes the session after DELETE.
+/// See `docs/protocol.md` and `Examples/http-server` for a complete router.
 ///
 /// ## Framework Integration
 ///
@@ -29,20 +28,31 @@ import Logging
 /// and receive `HTTPResponse` values to convert to your framework's native types.
 /// For SSE responses, the `.stream` case provides an `AsyncThrowingStream<Data, Error>`
 /// to pipe to the client.
-public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
+public actor StatefulHTTPServerTransport: HTTPServerTransport {
+    /// The logger of the transport; a no-op logger unless one was passed to `init`.
     public nonisolated let logger: Logger
 
     // MARK: - Dependencies
 
     private let sessionIDGenerator: any SessionIDGenerator
-    private let validationPipeline: any HTTPRequestValidationPipeline
-    private let retryInterval: Int?
+    private let validation: StandardValidationPipeline
+    private let retryInterval: Duration?
 
     // MARK: - State
 
     private var sessionID: String?
+    /// The JSON-RPC id of the `initialize` request that created the session,
+    /// until it is answered.
+    private var initializeRequestID: ID?
     private var terminated = false
     private var started = false
+    /// Changes whenever the session ID that validators see changes: the
+    /// session is created, or a refused `initialize` drops it. A request
+    /// whose validators ran across a change is validated again. Termination
+    /// leaves the session ID as it was, so it does not count: every handler
+    /// checks `terminated` after its validators ran instead, and running
+    /// them again would repeat their work, such as a token introspection.
+    private var stateGeneration = 0
 
     // MARK: - Incoming message stream (client → server)
 
@@ -52,12 +62,17 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
     // MARK: - SSE streams for POST request responses
 
     /// Maps request ID → SSE stream continuation for active POST request streams.
-    private var requestSSEContinuations: [String: AsyncThrowingStream<Data, Swift.Error>.Continuation] = [:]
+    private var requestSSEContinuations: [ID: AsyncThrowingStream<Data, Swift.Error>.Continuation] = [:]
 
     /// Maps request ID → originating HTTP request, surfaced to handlers via
-    /// ``Server/currentHTTPContext``. Cleared when the response is routed,
+    /// `context.httpRequest`. Cleared when the response is routed,
     /// the stream is closed, or the session terminates.
-    private var httpRequestContexts: [String: HTTPRequest] = [:]
+    private var httpRequestContexts: [ID: HTTPRequest] = [:]
+
+    /// IDs of client requests that have not been answered yet. Messages
+    /// related to one of these are stored on its stream even while the
+    /// stream is disconnected, so a resuming client receives them.
+    private var openRequestIDs: Set<ID> = []
 
     // MARK: - Standalone GET SSE stream
 
@@ -65,21 +80,125 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
     /// Only one GET stream is allowed per session.
     private var standaloneSSEContinuation: AsyncThrowingStream<Data, Swift.Error>.Continuation?
 
-    /// Internal identifier for the standalone GET stream in the event store.
-    private let standaloneStreamID = "_GET_stream"
+    /// A stream of the session: the standalone GET stream, or the stream of
+    /// one request. No request ID names the standalone stream.
+    private enum StreamKey: Hashable {
+        case standalone
+        case request(ID)
+
+        /// The stream's part of an SSE event ID, `<prefix>_<counter>`: `g`
+        /// for the standalone stream, `n` and the number for a number ID,
+        /// and `s` and the percent-encoded string for a string ID. It holds
+        /// only ASCII letters, digits, `-` and `%`: no `_`, and no CR or LF
+        /// for an `id:` line. The counter is decimal, without a sign or
+        /// leading zeros.
+        ///
+        /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#resumability-and-redelivery
+        var eventIDPrefix: String {
+            switch self {
+            case .standalone:
+                return "g"
+            case .request(.number(let number)):
+                return "n\(number)"
+            case .request(.string(let string)):
+                var prefix = "s"
+                for byte in string.utf8 {
+                    switch byte {
+                    case UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
+                        UInt8(ascii: "a")...UInt8(ascii: "z"):
+                        prefix.append(Character(Unicode.Scalar(byte)))
+                    default:
+                        prefix += "%" + (byte < 0x10 ? "0" : "") + String(byte, radix: 16, uppercase: true)
+                    }
+                }
+                return prefix
+            }
+        }
+
+        /// Reads the prefix of an event ID this transport made; `nil` for any
+        /// other text, including another spelling of the same stream.
+        init?(eventIDPrefix prefix: Substring) {
+            let rest = prefix.dropFirst()
+            let key: StreamKey
+            switch prefix.first {
+            case "g":
+                key = .standalone
+            case "n":
+                guard let number = Int(rest) else { return nil }
+                key = .request(.number(number))
+            case "s":
+                // `""` is a valid id; it is not left to how each platform
+                // percent-decodes an empty string.
+                guard let string = rest.isEmpty ? "" : String(rest).removingPercentEncoding else { return nil }
+                key = .request(.string(string))
+            default:
+                return nil
+            }
+            // Byte for byte: `String` equality would also accept a
+            // canonically equivalent spelling, such as U+212A for `K`.
+            guard key.eventIDPrefix.utf8.elementsEqual(prefix.utf8) else { return nil }
+            self = key
+        }
+
+        /// The SSE event ID of event `counter` on this stream.
+        func eventID(counter: Int) -> String {
+            "\(eventIDPrefix)_\(counter)"
+        }
+    }
+
+    /// The generation of each registered SSE stream. A stream the client
+    /// disconnects unregisters itself only while it is still the current
+    /// one for its key, so it never removes a stream that replaced it.
+    private var streamGenerations: [StreamKey: Int] = [:]
+    private var streamGenerationCounter = 0
 
     // MARK: - Event Store (Resumability)
 
+    /// A message kept for `Last-Event-ID` replay. Its event ID is
+    /// `<prefix>_<counter>` (see `StreamKey.eventIDPrefix`); priming events
+    /// get an ID but are not stored.
     private struct StoredEvent {
-        let streamID: String
-        let eventID: String
-        let message: Data?
+        let stream: StreamKey
+        let counter: Int
+        let message: Data
+
+        var eventID: String { stream.eventID(counter: counter) }
     }
 
+    /// Stored events, oldest first, from `storedEventsHead`.
     private var storedEvents: [StoredEvent] = []
+    private var storedEventsHead = 0
+    private var storedBytes = 0
+    /// Stored events per stream.
+    private var storedEventCounts: [StreamKey: Int] = [:]
+    /// The newest event dropped from each stream that still has events or
+    /// is open. A resumption from before it cannot be served.
+    private var evictedThrough: [StreamKey: Int] = [:]
     private var eventCounter: Int = 0
+    /// The most events kept for replay; older events are dropped first.
+    private let eventStoreCapacity: Int
+    /// The most bytes of messages kept for replay.
+    private let eventStoreByteCapacity: Int
 
     // MARK: - Init
+
+    /// The validators the transport runs when `init` is called without
+    /// `validators:`, in order: `OriginValidator.localhost()`,
+    /// `AcceptHeaderValidator(mode: .requiresEventStream)`, `ContentTypeValidator()`,
+    /// `ProtocolVersionValidator()` and `SessionValidator()`.
+    ///
+    /// They check `Host` and `Origin` for a localhost server, the `Accept` header
+    /// (both JSON and SSE for a POST), `Content-Type`, `MCP-Protocol-Version`, and
+    /// the session.
+    public static var defaultValidators: [any HTTPRequestValidator] {
+        [
+            OriginValidator.localhost(),
+            AcceptHeaderValidator(mode: .requiresEventStream),
+            ContentTypeValidator(),
+            ProtocolVersionValidator(),
+            SessionValidator(),
+        ]
+    }
 
     /// Creates a new stateful HTTP server transport.
     ///
@@ -87,26 +206,42 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
     ///   - sessionIDGenerator: Generator for session IDs. The IDs MUST contain
     ///     only visible ASCII characters (0x21-0x7E) per the MCP specification.
     ///     Defaults to ``UUIDSessionIDGenerator``.
-    ///   - validationPipeline: Custom validation pipeline. If `nil`, uses sensible defaults:
-    ///     origin validation (localhost), Accept header (SSE required), Content-Type,
-    ///     protocol version, and session validation.
-    ///   - retryInterval: Retry interval in milliseconds for SSE priming events.
+    ///   - validators: The validators every request passes, in order; the
+    ///     first that returns a response ends the request. Defaults to
+    ///     ``defaultValidators``. Put an authentication validator such as
+    ///     ``BearerTokenValidator`` before ``SessionValidator``. The built-in
+    ///     validators other than ``BearerTokenValidator`` run without
+    ///     suspending, so with them each request is handled without other
+    ///     requests in between. While a validator suspends, the transport
+    ///     handles other requests: a request whose session is created, or
+    ///     dropped by a refused `initialize`, meanwhile is validated again
+    ///     against the new state, and one whose session ended meanwhile gets
+    ///     the answer of a terminated session. A `notifications/cancelled`
+    ///     whose validators finish before those of the request it cancels
+    ///     is ignored.
+    ///   - retryInterval: Retry interval for SSE priming events, sent as whole milliseconds.
     ///     Controls how long clients wait before attempting to reconnect.
+    ///   - eventStoreCapacity: The most SSE events kept for `Last-Event-ID`
+    ///     replay in this session. When it, or `eventStoreByteCapacity`, is
+    ///     reached, the oldest event is dropped; a client that resumes a
+    ///     stream from before one of its dropped events gets HTTP 400.
+    ///     Defaults to 1000; values below 1 are treated as 1.
+    ///   - eventStoreByteCapacity: The most bytes of messages kept for
+    ///     replay in this session. Defaults to 16 MiB. The newest event is
+    ///     always kept.
     ///   - logger: Optional logger. If `nil`, a no-op logger is used.
     public init(
         sessionIDGenerator: any SessionIDGenerator = UUIDSessionIDGenerator(),
-        validationPipeline: (any HTTPRequestValidationPipeline)? = nil,
-        retryInterval: Int? = nil,
+        validators: [any HTTPRequestValidator] = defaultValidators,
+        retryInterval: Duration? = nil,
+        eventStoreCapacity: Int = 1000,
+        eventStoreByteCapacity: Int = 16 << 20,
         logger: Logger? = nil
     ) {
+        self.eventStoreCapacity = max(1, eventStoreCapacity)
+        self.eventStoreByteCapacity = max(1, eventStoreByteCapacity)
         self.sessionIDGenerator = sessionIDGenerator
-        self.validationPipeline = validationPipeline ?? StandardValidationPipeline(validators: [
-            OriginValidator.localhost(),
-            AcceptHeaderValidator(mode: .sseRequired),
-            ContentTypeValidator(),
-            ProtocolVersionValidator(),
-            SessionValidator(),
-        ])
+        self.validation = StandardValidationPipeline(validators: validators)
         self.retryInterval = retryInterval
         self.logger = logger ?? Logger(
             label: "mcp.transport.http.server.stateful",
@@ -118,27 +253,81 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
         self.incomingContinuation = continuation
     }
 
+    /// Replaced by ``init(sessionIDGenerator:validators:retryInterval:eventStoreCapacity:eventStoreByteCapacity:logger:)``.
+    @available(*, unavailable, message: "Pass retryInterval as a Duration, for example .milliseconds(3000)")
+    public init(
+        sessionIDGenerator: any SessionIDGenerator = UUIDSessionIDGenerator(),
+        validators: [any HTTPRequestValidator] = defaultValidators,
+        retryInterval: Int?,
+        eventStoreCapacity: Int = 1000,
+        eventStoreByteCapacity: Int = 16 << 20,
+        logger: Logger? = nil
+    ) {
+        fatalError()
+    }
+
+    /// Replaced by ``init(sessionIDGenerator:validators:retryInterval:eventStoreCapacity:eventStoreByteCapacity:logger:)``.
+    @available(
+        *, unavailable,
+        message: "Use init(sessionIDGenerator:validators:retryInterval:logger:); pass validators directly or omit validators: for defaults; retryInterval is a Duration"
+    )
+    public init(
+        sessionIDGenerator: any SessionIDGenerator = UUIDSessionIDGenerator(),
+        validationPipeline: (any HTTPRequestValidationPipeline)?,
+        retryInterval: Int? = nil,
+        logger: Logger? = nil
+    ) {
+        fatalError()
+    }
+
     // MARK: - Transport Conformance
 
+    /// Marks the transport started; it opens no socket, since the framework
+    /// adapter delivers requests through ``handleRequest(_:)``.
+    ///
+    /// - Throws: ``MCPError/alreadyConnected`` when already connected, or
+    ///   ``MCPError/connectionClosed`` after ``disconnect()``: a transport serves one session.
     public func connect() async throws {
+        guard !terminated else {
+            throw MCPError.connectionClosed
+        }
         guard !started else {
-            throw MCPError.internalError("Transport already started")
+            throw MCPError.alreadyConnected
         }
         started = true
         logger.debug("Stateful HTTP server transport started")
     }
 
+    /// Terminates the session: closes every SSE stream and the incoming
+    /// stream, and drops stored events. After validation, later requests
+    /// without a session ID get 400; if a session existed, requests with any
+    /// session ID get 404. Calling it again, or before ``connect()``, leaves
+    /// the transport terminated.
     public func disconnect() async {
         terminate()
     }
 
     /// Routes outgoing server messages to the appropriate client connection.
     ///
-    /// - Responses are routed to the SSE stream matching the response's JSON-RPC ID.
-    /// - Notifications and server-initiated requests are routed to the standalone GET stream.
-    public func send(_ data: Data) async throws {
+    /// - Responses go to the SSE stream of the request with the response's
+    ///   JSON-RPC ID.
+    /// - Notifications and server-initiated requests related to a request
+    ///   that has not been answered yet (`options.relatedRequestID`) go to
+    ///   that request's SSE stream; others go to the standalone GET stream.
+    ///
+    /// - Parameters:
+    ///   - data: The encoded message.
+    ///   - options: The request the message belongs to. Headers are ignored:
+    ///     a message on an SSE stream has none of its own.
+    /// - Throws: ``MCPError/notConnected`` before ``connect()``, or
+    ///   ``MCPError/connectionClosed`` once the session has terminated, by
+    ///   ``disconnect()`` or by the client's DELETE.
+    public func send(_ data: Data, options: TransportSendOptions) async throws {
         guard !terminated else {
             throw MCPError.connectionClosed
+        }
+        guard started else {
+            throw MCPError.notConnected
         }
 
         guard let kind = JSONRPCMessageKind(data: data) else {
@@ -147,13 +336,41 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
         }
 
         switch kind {
-        case .response(let id):
+        case .response(nil):
+            // The server's -32600 for an answer it could not read, whose POST
+            // was already answered.
+            logger.debug("Outgoing response without an id dropped")
+        case .response(let id?):
             routeResponse(data, requestID: id)
+            if id == initializeRequestID {
+                initializeRequestID = nil
+                // A refused `initialize` (for example by the server's
+                // initialize hook) leaves no session behind.
+                if JSONRPCMessageFields.errorCode(in: data) != nil {
+                    logger.info("Initialization failed; session dropped", metadata: ["sessionID": "\(sessionID ?? "none")"])
+                    sessionID = nil
+                    stateGeneration += 1
+                }
+            }
         case .notification, .request:
-            routeServerInitiatedMessage(data)
+            if let related = options.relatedRequestID, openRequestIDs.contains(related) {
+                routeToRequestStream(data, requestID: related)
+            } else {
+                routeServerInitiatedMessage(data)
+            }
+        case .invalid(let method, _, _):
+            logger.warning("Invalid outgoing message dropped", metadata: ["method": "\(method)"])
+        case .invalidResponse:
+            logger.warning("Invalid outgoing response dropped")
         }
     }
 
+    /// Returns the stream of JSON-RPC messages that clients POST to the session.
+    ///
+    /// Every call returns the same stream; iterate it from one task only. It
+    /// finishes when the session terminates.
+    ///
+    /// - Returns: A stream yielding incoming JSON-RPC message payloads.
     public func receive() -> AsyncThrowingStream<Data, Swift.Error> {
         incomingStream
     }
@@ -167,23 +384,43 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
     /// - **GET**: Establish standalone SSE stream for server-initiated messages
     /// - **DELETE**: Terminate the session
     /// - Others: 405 Method Not Allowed
+    ///
+    /// The transport handles other requests while this one's validators
+    /// suspend. A request whose session ends while its validators run gets
+    /// the answer of a terminated session.
+    ///
+    /// - Parameter request: The incoming HTTP request from the framework adapter.
+    /// - Returns: The HTTP response to write back to the client.
     public func handleRequest(_ request: HTTPRequest) async -> HTTPResponse {
         if terminated {
-            return .error(
-                statusCode: 404,
-                .invalidRequest("Not Found: Session has been terminated"),
-                sessionID: sessionID
-            )
+            let response = await validate(request) {
+                HTTPValidationContext(
+                    method: request.method.uppercased(), sessionID: sessionID,
+                    supportedProtocolVersions: Set(Version.handshake))
+            }
+            return terminatedResponse(to: request, validated: response)
         }
 
         switch request.method.uppercased() {
         case "POST":
-            return handlePost(request)
+            return await handlePost(request)
         case "GET":
-            return handleGet(request)
+            return await handleGet(request)
         case "DELETE":
-            return handleDelete(request)
+            return await handleDelete(request)
         default:
+            // Validators that answer a request themselves, such as
+            // ServerCardResponder for a CORS preflight or a HEAD (200 or
+            // 304), run for every method.
+            let response = await validate(request) {
+                HTTPValidationContext(
+                    method: request.method.uppercased(), sessionID: sessionID,
+                    supportedProtocolVersions: Set(Version.handshake))
+            }
+            guard !terminated else { return terminatedResponse(to: request, validated: response) }
+            if let response, (200..<300).contains(response.statusCode) || response.statusCode == 304 {
+                return response
+            }
             return .error(
                 statusCode: 405,
                 .invalidRequest("Method Not Allowed"),
@@ -193,9 +430,58 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
         }
     }
 
+    // MARK: - Validation
+
+    /// How many times a request's validators run when the session state
+    /// changes each time they run.
+    private static let maxValidationRuns = 3
+
+    /// Runs the validators against the current session state. Synchronous
+    /// validators run on the actor without suspending; only the others are
+    /// awaited. When the session state changes while they run, runs them
+    /// again against the new state, up to `maxValidationRuns` times; the
+    /// caller re-checks `terminated` before it acts on the request.
+    ///
+    /// - Returns: The validators' response, `nil` to let the request through,
+    ///   or 503 when the state changed during every run: a response from a
+    ///   state that is no longer current could let a request into a session
+    ///   it was not validated against.
+    private func validate(
+        _ request: HTTPRequest, makeContext: () -> HTTPValidationContext
+    ) async -> HTTPResponse? {
+        for _ in 0..<Self.maxValidationRuns {
+            let generation = stateGeneration
+            let response = await validation.validateInline(request, context: makeContext())
+            if generation == stateGeneration { return response }
+        }
+        logger.warning("Session state changed during every validation of a request")
+        return .error(
+            statusCode: 503,
+            .internalError("Service Unavailable: the session changed while the request was validated"))
+    }
+
+    /// The answer to a request on a terminated session, after its validators
+    /// ran: their response without the session header, else 404 for a
+    /// request that names a session that existed and 400 otherwise.
+    private func terminatedResponse(to request: HTTPRequest, validated response: HTTPResponse?) -> HTTPResponse {
+        if let response {
+            return withoutSessionHeader(response)
+        }
+        let requestedSessionID = request.value(forHeader: HTTPHeaderName.sessionID)
+        let isTerminatedSession = sessionID != nil && requestedSessionID == sessionID
+        let hasEndedSession = sessionID != nil && requestedSessionID != nil
+        return .error(
+            statusCode: hasEndedSession ? 404 : 400,
+            .invalidRequest(hasEndedSession
+                ? "Not Found: Session has been terminated"
+                : "Bad Request: No active session"),
+            sessionID: isTerminatedSession ? sessionID : nil
+        )
+    }
+
     // MARK: - POST Handler
 
-    private func handlePost(_ request: HTTPRequest) -> HTTPResponse {
+    private func handlePost(_ request: HTTPRequest) async -> HTTPResponse {
         // Parse body first so we can determine if it's an initialization request
         guard let body = request.body, !body.isEmpty else {
             return .error(
@@ -208,38 +494,100 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
         guard let messageKind = JSONRPCMessageKind(data: body) else {
             return .error(
                 statusCode: 400,
-                .parseError("Invalid JSON-RPC message"),
+                JSONRPCMessageKind.classificationError(for: body),
                 sessionID: sessionID
             )
         }
 
-        // Build validation context
-        let context = HTTPValidationContext(
-            httpMethod: "POST",
-            sessionID: sessionID,
-            isInitializationRequest: messageKind.isInitializeRequest,
-            supportedProtocolVersions: Version.supported
-        )
+        // Requests at 2026-07-28 and later carry no session; this transport
+        // serves handshake revisions only, whether the stateless version is
+        // in the header or only in `_meta`. They pass the validators that do
+        // not depend on a session (origin, media types, authentication), then
+        // get -32022, whose data lets the client fall back to `initialize`.
+        // Validators see the handshake revisions, the ones this transport
+        // serves, so the context does not change with `Version.supported`.
+        if case .request(let id, _) = messageKind, !messageKind.isInitializeRequest,
+            let version = request.statelessProtocolVersion
+                ?? JSONRPCMessageFields.metaProtocolVersion(in: body).flatMap({
+                    Version.handshake.contains($0) ? nil : $0
+                })
+        {
+            let errorResponse = await validate(request) {
+                HTTPValidationContext(
+                    method: "POST", sessionID: nil, isInitializeRequest: true,
+                    supportedProtocolVersions: Set(Version.handshake))
+            }
+            guard !terminated else { return terminatedResponse(to: request, validated: errorResponse) }
+            if let errorResponse {
+                return errorResponse
+            }
+            // Echo the session ID only to a client that already holds it.
+            let knownSession = request.value(forHeader: HTTPHeaderName.sessionID) == sessionID ? sessionID : nil
+            return .error(
+                statusCode: 400,
+                .unsupportedProtocolVersion(supported: Version.handshake, requested: version),
+                id: id,
+                sessionID: knownSession
+            )
+        }
 
-        // Run validation pipeline
-        if let errorResponse = validationPipeline.validate(request, context: context) {
+        let errorResponse = await validate(request) {
+            HTTPValidationContext(
+                method: "POST",
+                sessionID: sessionID,
+                isInitializeRequest: messageKind.isInitializeRequest,
+                supportedProtocolVersions: Set(Version.handshake)
+            )
+        }
+        // The session may have ended while the validators ran; nothing below
+        // may open a stream or reach the server then.
+        guard !terminated else { return terminatedResponse(to: request, validated: errorResponse) }
+        if let errorResponse {
             return errorResponse
         }
 
-        // Handle initialization request specially
+        // Handle initialization request specially. A second `initialize`
+        // validated while the first created the session gets 400 here.
         if messageKind.isInitializeRequest {
             return handleInitializationRequest(body, request: request)
         }
 
         // Handle by message type
         switch messageKind {
-        case .notification, .response:
+        case .notification(let method):
+            if method == CancelledNotification.name,
+                let cancelled = JSONRPCMessageKind.cancelledRequestID(in: body)
+            {
+                releaseCancelledRequest(cancelled)
+            }
+            incomingContinuation.yield(body)
+            return .accepted(headers: sessionHeaders())
+
+        case .response:
             // Yield to server and return 202 Accepted
             incomingContinuation.yield(body)
             return .accepted(headers: sessionHeaders())
 
+        case .invalidResponse:
+            // Validated like any POST, then given to the server so that the
+            // request it names fails instead of waiting.
+            incomingContinuation.yield(body)
+            return .error(
+                statusCode: 400, .invalidRequest(InvalidRequestReason.jsonrpc), sessionID: sessionID)
+
         case .request(let id, _):
             return handleJSONRPCRequest(body, requestID: id, request: request)
+
+        case .invalid(_, let id, let reason):
+            // JSON-RPC 2.0 §5: a request whose `id` cannot be read is
+            // answered with -32600 and `"id": null`, not treated as a
+            // notification.
+            //
+            // A request that also has a `result` or an `error` that do not
+            // read as a response gets -32600 with its `id`, and no stream is
+            // opened for it. One that reads as a response is a `.response`.
+            return .error(
+                statusCode: 400, .invalidRequest(reason), id: id, sessionID: sessionID)
         }
     }
 
@@ -254,7 +602,7 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
         }
 
         // Generate session ID
-        let newSessionID = sessionIDGenerator.generateSessionID()
+        let newSessionID = sessionIDGenerator.makeSessionID()
 
         // Validate session ID contains only visible ASCII (0x21-0x7E)
         guard isValidSessionID(newSessionID) else {
@@ -266,6 +614,7 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
         }
 
         self.sessionID = newSessionID
+        stateGeneration += 1
         logger.info("Session initialized", metadata: ["sessionID": "\(newSessionID)"])
 
         // Extract request ID for routing the response
@@ -278,21 +627,23 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
         }
 
         // For the initialize request, use SSE streaming like any other request
+        initializeRequestID = requestID
         return handleJSONRPCRequest(body, requestID: requestID, request: request)
     }
 
-    private func handleJSONRPCRequest(_ body: Data, requestID: String, request: HTTPRequest) -> HTTPResponse {
+    private func handleJSONRPCRequest(_ body: Data, requestID: ID, request: HTTPRequest) -> HTTPResponse {
         // Create SSE stream for this request
         let (sseStream, sseContinuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
-        requestSSEContinuations[requestID] = sseContinuation
+        register(sseContinuation, for: .request(requestID))
         httpRequestContexts[requestID] = request
+        openRequestIDs.insert(requestID)
 
         // Extract protocol version for priming event decision
         let protocolVersion = extractProtocolVersion(from: body, request: request)
 
         // Send priming event for resumability
         sendPrimingEvent(
-            streamID: requestID,
+            on: .request(requestID),
             continuation: sseContinuation,
             protocolVersion: protocolVersion
         )
@@ -311,22 +662,24 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
 
     // MARK: - GET Handler
 
-    private func handleGet(_ request: HTTPRequest) -> HTTPResponse {
-        // Build validation context (GET is never an initialization request)
-        let context = HTTPValidationContext(
-            httpMethod: "GET",
-            sessionID: sessionID,
-            isInitializationRequest: false,
-            supportedProtocolVersions: Version.supported
-        )
-
-        // Run validation pipeline
-        if let errorResponse = validationPipeline.validate(request, context: context) {
+    private func handleGet(_ request: HTTPRequest) async -> HTTPResponse {
+        // GET is never an initialization request.
+        let errorResponse = await validate(request) {
+            HTTPValidationContext(
+                method: "GET",
+                sessionID: sessionID,
+                isInitializeRequest: false,
+                supportedProtocolVersions: Set(Version.handshake)
+            )
+        }
+        // A stream registered on a terminated session would never finish.
+        guard !terminated else { return terminatedResponse(to: request, validated: errorResponse) }
+        if let errorResponse {
             return errorResponse
         }
 
         // Handle resumability: check for Last-Event-ID header
-        if let lastEventID = request.header(HTTPHeaderName.lastEventID) {
+        if let lastEventID = request.value(forHeader: HTTPHeaderName.lastEventID) {
             return handleResumeRequest(lastEventID: lastEventID, request: request)
         }
 
@@ -341,14 +694,14 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
 
         // Create standalone SSE stream
         let (sseStream, sseContinuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
-        standaloneSSEContinuation = sseContinuation
+        register(sseContinuation, for: .standalone)
 
         // Extract protocol version for priming event
-        let protocolVersion = request.header(HTTPHeaderName.protocolVersion) ?? Version.latest
+        let protocolVersion = request.value(forHeader: HTTPHeaderName.protocolVersion) ?? Version.latestHandshake
 
         // Send priming event
         sendPrimingEvent(
-            streamID: standaloneStreamID,
+            on: .standalone,
             continuation: sseContinuation,
             protocolVersion: protocolVersion
         )
@@ -364,16 +717,18 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
 
     // MARK: - DELETE Handler
 
-    private func handleDelete(_ request: HTTPRequest) -> HTTPResponse {
-        // Validate session
-        let context = HTTPValidationContext(
-            httpMethod: "DELETE",
-            sessionID: sessionID,
-            isInitializationRequest: false,
-            supportedProtocolVersions: Version.supported
-        )
-
-        if let errorResponse = validationPipeline.validate(request, context: context) {
+    private func handleDelete(_ request: HTTPRequest) async -> HTTPResponse {
+        let errorResponse = await validate(request) {
+            HTTPValidationContext(
+                method: "DELETE",
+                sessionID: sessionID,
+                isInitializeRequest: false,
+                supportedProtocolVersions: Set(Version.handshake)
+            )
+        }
+        // A DELETE validated while another one ended the session gets 404.
+        guard !terminated else { return terminatedResponse(to: request, validated: errorResponse) }
+        if let errorResponse {
             return errorResponse
         }
 
@@ -382,12 +737,63 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
         return .ok(headers: sessionHeaders())
     }
 
+    // MARK: - Stream Registration
+
+    /// Registers `continuation` as the current stream for `stream` and
+    /// unregisters it when the client disconnects. A stream it replaces is
+    /// finished: nothing is sent on it any more.
+    private func register(
+        _ continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation, for stream: StreamKey
+    ) {
+        streamGenerationCounter += 1
+        let generation = streamGenerationCounter
+        streamGenerations[stream] = generation
+        let replaced: AsyncThrowingStream<Data, Swift.Error>.Continuation?
+        switch stream {
+        case .standalone:
+            replaced = standaloneSSEContinuation
+            standaloneSSEContinuation = continuation
+        case .request(let requestID):
+            replaced = requestSSEContinuations.updateValue(continuation, forKey: requestID)
+        }
+        replaced?.finish()
+        continuation.onTermination = { [weak self] termination in
+            guard case .cancelled = termination else { return }
+            Task { await self?.streamDisconnected(stream, generation: generation) }
+        }
+    }
+
+    /// Forgets a stream the client disconnected. Messages for it are still
+    /// stored, so a client that resumes receives them.
+    private func streamDisconnected(_ stream: StreamKey, generation: Int) {
+        guard streamGenerations[stream] == generation else { return }
+        streamGenerations[stream] = nil
+        switch stream {
+        case .standalone:
+            standaloneSSEContinuation = nil
+        case .request(let requestID):
+            requestSSEContinuations[requestID] = nil
+        }
+        logger.debug("SSE stream disconnected", metadata: ["stream": "\(stream)"])
+    }
+
+    /// Releases a request the client cancelled (`notifications/cancelled`).
+    /// The server sends no response for it, so nothing else would.
+    private func releaseCancelledRequest(_ requestID: ID) {
+        guard openRequestIDs.remove(requestID) != nil else { return }
+        httpRequestContexts.removeValue(forKey: requestID)
+        streamGenerations[.request(requestID)] = nil
+        requestSSEContinuations.removeValue(forKey: requestID)?.finish()
+        if storedEventCounts[.request(requestID)] == nil { evictedThrough[.request(requestID)] = nil }
+        logger.debug("Released a cancelled request", metadata: ["requestID": "\(requestID)"])
+    }
+
     // MARK: - Message Routing
 
     /// Routes a message to a specific request's SSE stream without closing it.
     /// Used for server-initiated messages during request handling.
-    private func routeToRequestStream(_ data: Data, requestID: String) {
-        let eventID = storeEvent(streamID: requestID, message: data)
+    private func routeToRequestStream(_ data: Data, requestID: ID) {
+        let eventID = storeEvent(on: .request(requestID), message: data)
 
         guard let continuation = requestSSEContinuations[requestID] else {
             logger.debug(
@@ -404,10 +810,13 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
 
     /// Routes a response to a specific request's SSE stream and closes it.
     /// Used for final responses to client requests.
-    private func routeResponse(_ data: Data, requestID: String) {
+    private func routeResponse(_ data: Data, requestID: ID) {
         routeToRequestStream(data, requestID: requestID)
+        openRequestIDs.remove(requestID)
 
         // Response means the request is complete — close the stream
+        streamGenerations[.request(requestID)] = nil
+        if storedEventCounts[.request(requestID)] == nil { evictedThrough[.request(requestID)] = nil }
         if let continuation = requestSSEContinuations[requestID] {
             continuation.finish()
             requestSSEContinuations.removeValue(forKey: requestID)
@@ -416,7 +825,7 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
     }
 
     private func routeServerInitiatedMessage(_ data: Data) {
-        let eventID = storeEvent(streamID: standaloneStreamID, message: data)
+        let eventID = storeEvent(on: .standalone, message: data)
 
         guard let continuation = standaloneSSEContinuation else {
             logger.debug("No standalone GET stream connected, message stored for replay")
@@ -446,17 +855,23 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
             sseContinuation.yield(sseEvent.formatted())
         }
 
-        // Re-register the stream for future messages
-        if replay.streamID == standaloneStreamID {
-            standaloneSSEContinuation = sseContinuation
-        } else {
-            requestSSEContinuations[replay.streamID] = sseContinuation
+        // A request stream whose request is answered or cancelled has
+        // nothing more to send: replay it and close it.
+        if !isOpenStream(replay.stream) {
+            sseContinuation.finish()
+            var headers = sessionHeaders()
+            headers[HTTPHeaderName.contentType] = ContentType.sse
+            headers[HTTPHeaderName.cacheControl] = "no-cache, no-transform"
+            return .stream(sseStream, headers: headers)
         }
 
+        // Re-register the stream for future messages
+        register(sseContinuation, for: replay.stream)
+
         // Send a new priming event so the client can resume again if disconnected
-        let protocolVersion = request.header(HTTPHeaderName.protocolVersion) ?? Version.latest
+        let protocolVersion = request.value(forHeader: HTTPHeaderName.protocolVersion) ?? Version.latestHandshake
         sendPrimingEvent(
-            streamID: replay.streamID,
+            on: replay.stream,
             continuation: sseContinuation,
             protocolVersion: protocolVersion
         )
@@ -471,36 +886,88 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
 
     // MARK: - Internal Event Store
 
-    private func storeEvent(streamID: String, message: Data?) -> String {
-        eventCounter += 1
-        let eventID = "\(streamID)_\(eventCounter)"
-        storedEvents.append(StoredEvent(streamID: streamID, eventID: eventID, message: message))
-        return eventID
+    /// The IDs of the events kept for replay, oldest first (for tests).
+    var storedEventIDs: [String] {
+        storedEvents[storedEventsHead...].map(\.eventID)
     }
 
-    private func replayEventsAfter(_ lastEventID: String) -> (streamID: String, events: [(eventID: String, message: Data)])? {
-        guard let index = storedEvents.firstIndex(where: { $0.eventID == lastEventID }) else {
-            return nil
+    /// Stores `message` for replay on `stream` and returns its event ID.
+    private func storeEvent(on stream: StreamKey, message: Data) -> String {
+        eventCounter += 1
+        storedEvents.append(StoredEvent(stream: stream, counter: eventCounter, message: message))
+        storedBytes += message.count
+        storedEventCounts[stream, default: 0] += 1
+        while storedEvents.count - storedEventsHead > 1,
+            storedEvents.count - storedEventsHead > eventStoreCapacity || storedBytes > eventStoreByteCapacity
+        {
+            evictOldestEvent()
         }
-        let streamID = storedEvents[index].streamID
-        let eventsToReplay = storedEvents[(index + 1)...]
-            .filter { $0.streamID == streamID && $0.message != nil }
-            .map { (eventID: $0.eventID, message: $0.message!) }
-        return (streamID, eventsToReplay)
+        return stream.eventID(counter: eventCounter)
+    }
+
+    /// A new event ID on `stream` for an event that is not stored.
+    private func unstoredEventID(on stream: StreamKey) -> String {
+        eventCounter += 1
+        return stream.eventID(counter: eventCounter)
+    }
+
+    private func evictOldestEvent() {
+        let event = storedEvents[storedEventsHead]
+        storedEventsHead += 1
+        storedBytes -= event.message.count
+        let remaining = (storedEventCounts[event.stream] ?? 1) - 1
+        if remaining > 0 || isOpenStream(event.stream) {
+            storedEventCounts[event.stream] = remaining > 0 ? remaining : nil
+            evictedThrough[event.stream] = event.counter
+        } else {
+            // Nothing of this stream is left to replay.
+            storedEventCounts[event.stream] = nil
+            evictedThrough[event.stream] = nil
+        }
+        // Compact once the dropped prefix is large.
+        if storedEventsHead > 256, storedEventsHead * 2 > storedEvents.count {
+            storedEvents.removeFirst(storedEventsHead)
+            storedEventsHead = 0
+        }
+    }
+
+    private func isOpenStream(_ stream: StreamKey) -> Bool {
+        switch stream {
+        case .standalone: true
+        case .request(let requestID): openRequestIDs.contains(requestID)
+        }
+    }
+
+    /// The stream of `lastEventID` and its stored events after it, or `nil`
+    /// when the event ID is not one the transport made, the stream is
+    /// unknown, or an event after it was dropped.
+    private func replayEventsAfter(_ lastEventID: String) -> (stream: StreamKey, events: [(eventID: String, message: Data)])? {
+        guard let separator = lastEventID.lastIndex(of: "_") else { return nil }
+        let counterText = lastEventID[lastEventID.index(after: separator)...]
+        // Only the counter's own spelling: positive, no sign, no leading zero.
+        guard let counter = Int(counterText), counter >= 1, String(counter) == counterText,
+            counter <= eventCounter,
+            let stream = StreamKey(eventIDPrefix: lastEventID[..<separator])
+        else { return nil }
+        guard isOpenStream(stream) || storedEventCounts[stream] != nil else { return nil }
+        if let evicted = evictedThrough[stream], evicted > counter { return nil }
+        let events = storedEvents[storedEventsHead...]
+            .filter { $0.stream == stream && $0.counter > counter }
+            .map { (eventID: $0.eventID, message: $0.message) }
+        return (stream, events)
     }
 
     // MARK: - SSE Helpers
 
     private func sendPrimingEvent(
-        streamID: String,
+        on stream: StreamKey,
         continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation,
         protocolVersion: String
     ) {
-        // Priming events with empty data are only safe for clients >= 2025-03-26
-        guard protocolVersion >= "2025-03-26" else { return }
+        guard Version.profile(for: protocolVersion).allowsPrimingEvents else { return }
 
-        let primingEventID = storeEvent(streamID: streamID, message: nil)
-        let primingEvent = SSEEvent.priming(id: primingEventID, retry: retryInterval)
+        let primingEventID = unstoredEventID(on: stream)
+        let primingEvent = SSEEvent.priming(id: primingEventID, retry: retryInterval?.wholeMilliseconds)
         continuation.yield(primingEvent.formatted())
     }
 
@@ -511,10 +978,12 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
            let params = json["params"] as? [String: Any],
            let version = params["protocolVersion"] as? String
         {
-            return version
+            // The revision the session is negotiated to, but a client asking
+            // for an older one than any served keeps its own.
+            return min(version, Version.negotiate(clientRequestedVersion: version))
         }
         // For other requests, use the header
-        return request.header(HTTPHeaderName.protocolVersion) ?? Version.latest
+        return request.value(forHeader: HTTPHeaderName.protocolVersion) ?? Version.latestHandshake
     }
 
     // MARK: - Session Helpers
@@ -525,6 +994,14 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
             headers[HTTPHeaderName.sessionID] = sessionID
         }
         return headers
+    }
+
+    private func withoutSessionHeader(_ response: HTTPResponse) -> HTTPResponse {
+        var copy = response
+        copy.headers = copy.headers.filter {
+            $0.key.caseInsensitiveCompare(HTTPHeaderName.sessionID) != .orderedSame
+        }
+        return copy
     }
 
     private func isValidSessionID(_ id: String) -> Bool {
@@ -538,23 +1015,38 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
     ///
     /// Used to trigger client reconnection mid-call (SEP-1699). The response,
     /// when eventually sent, will be stored and replayed to the reconnected stream.
-    package func closeSSEStream(forRequestID requestID: String) {
+    package func closeSSEStream(forRequestID requestID: ID) {
         guard let continuation = requestSSEContinuations[requestID] else { return }
+        streamGenerations[.request(requestID)] = nil
         continuation.finish()
         requestSSEContinuations.removeValue(forKey: requestID)
         httpRequestContexts.removeValue(forKey: requestID)
     }
 
-    // MARK: - HTTPContextProviding
+    // MARK: - HTTP Context
 
+    /// Returns the HTTP request that carried the JSON-RPC request `id`, until
+    /// its response is routed, its stream closes or the session terminates.
+    ///
+    /// ``Server`` puts it in ``Server/HandlerContext/httpRequest``.
+    ///
+    /// - Parameter id: The JSON-RPC ID of a request the client POSTed.
+    /// - Returns: The HTTP request, or `nil` when the request is no longer in flight.
+    public func httpRequest(for id: ID) async -> HTTPRequest? {
+        httpRequestContexts[id]
+    }
+
+    /// Renamed to ``httpRequest(for:)``.
+    @available(*, unavailable, renamed: "httpRequest(for:)")
     public func httpRequestContext(for id: ID) -> HTTPRequest? {
-        httpRequestContexts[id.description]
+        fatalError()
     }
 
     // MARK: - Termination
 
     /// Terminates the session, closing all active streams.
-    /// After termination, all requests receive 404 Not Found.
+    /// After validation, requests without a session ID get 400; if a session
+    /// existed, requests with any session ID get 404.
     private func terminate() {
         guard !terminated else { return }
         terminated = true
@@ -567,6 +1059,8 @@ public actor StatefulHTTPServerTransport: Transport, HTTPContextProviding {
         }
         requestSSEContinuations.removeAll()
         httpRequestContexts.removeAll()
+        openRequestIDs.removeAll()
+        streamGenerations.removeAll()
 
         // Close standalone GET stream
         standaloneSSEContinuation?.finish()

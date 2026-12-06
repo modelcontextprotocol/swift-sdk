@@ -1,0 +1,70 @@
+import MCP
+
+// Snippets for docs/protocol.md, section "Notification streams".
+
+/// Opens a listen stream, triggers one tool list change, and waits for it.
+/// Returns the filter the server honored.
+func listenForToolChanges() async throws -> SubscriptionFilter {
+    // snippet: listen-server
+    let server = Server(
+        name: "example",
+        version: "1.0.0",
+        capabilities: [.tools(listChanged: true)])
+    // endsnippet
+    await server.setHandler(for: ListTools.self) { _, _ in [] }
+    let client = Client(name: "example-client", version: "1.0.0")
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+    try await server.start(transport: serverTransport)
+    try await client.connect(transport: clientTransport)
+
+    let (changes, change) = AsyncStream<Void>.makeStream()
+    // snippet: listen-client
+    await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in
+        change.yield()  // refetch with listTools()
+    }
+    let subscription = try await client.listen(
+        for: [.toolsListChanged, .promptsListChanged])
+    // The server does not declare prompts.listChanged, so only tools is honored.
+    print(subscription.notifications)
+    // endsnippet
+
+    // snippet: listen-notify
+    try await server.notify(ToolListChangedNotification.message())
+    // endsnippet
+
+    for await _ in changes { break }
+    // snippet: listen-cancel
+    await subscription.cancel()
+    // endsnippet
+    await client.disconnect()
+    await server.stop()
+    return subscription.notifications
+}
+
+/// Lets callers listen only to `public://` resources. Returns the URIs a
+/// stream for `public://a` and `private://b` serves.
+func listenToPublicResources() async throws -> [String] {
+    let server = Server(
+        name: "example",
+        version: "1.0.0",
+        capabilities: [.resources(subscribe: true)])
+    // snippet: listen-authorizer
+    await server.setSubscriptionAuthorizer { filter, context in
+        var allowed = filter
+        allowed.resourceSubscriptions = filter.resourceSubscriptions?.filter { $0.hasPrefix("public://") }
+        return allowed
+    }
+    // endsnippet
+    let client = Client(
+        name: "example-client",
+        version: "1.0.0",
+        configuration: [.automatic])
+    let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+    try await server.start(transport: serverTransport)
+    try await client.connect(transport: clientTransport)
+    let subscription = try await client.listen(for: [.resources(["public://a", "private://b"])])
+    await subscription.cancel()
+    await client.disconnect()
+    await server.stop()
+    return subscription.notifications.resourceSubscriptions ?? []
+}

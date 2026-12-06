@@ -1,5 +1,6 @@
 import Testing
 
+import struct Foundation.Data
 import class Foundation.JSONDecoder
 import class Foundation.JSONEncoder
 
@@ -69,5 +70,34 @@ struct ValueTests {
         let decoded = try JSONDecoder().decode(Value.self, from: encoded)
         #expect(decoded.doubleValue == 0.5)
         #expect(decoded.numberValue == 0.5)
+    }
+
+    // MARK: - Strings
+
+    @Test(
+        "A string stays a string and encodes back to the same JSON string",
+        arguments: [
+            "data:,hi",
+            "data:text/plain;base64,aGk=",
+            "data:image/png;base64,iVBORw0KGgo=",
+            "data: 3 rows, 2 columns",
+            "data:text/plain,a%20b",
+            "DATA:,hi",
+        ])
+    func stringStaysString(_ string: String) throws {
+        let json = "\"\(string)\""
+        let value = try JSONDecoder().decode(Value.self, from: Data(json.utf8))
+        #expect(value == .string(string))
+        #expect(value.stringValue == string)
+        #expect(try wireString(value) == json)
+        #expect(try Value(encoding: string) == .string(string))
+    }
+
+    @Test("An object of data: strings decodes and re-encodes unchanged")
+    func objectOfDataURLStrings() throws {
+        let json = #"{"a":"data:,x","b":["data:,y"],"c":{"d":"data:,z"}}"#
+        let value = try JSONDecoder().decode(Value.self, from: Data(json.utf8))
+        #expect(value == ["a": "data:,x", "b": ["data:,y"], "c": ["d": "data:,z"]])
+        #expect(try wireString(value) == json)
     }
 }

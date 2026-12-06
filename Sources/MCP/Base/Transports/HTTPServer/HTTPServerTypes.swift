@@ -11,7 +11,15 @@ import Foundation
 /// A default implementation using UUID is provided via ``UUIDSessionIDGenerator``.
 public protocol SessionIDGenerator: Sendable {
     /// Generates a new unique session identifier.
-    func generateSessionID() -> String
+    ///
+    /// - Returns: A unique session identifier containing only visible ASCII characters (0x21–0x7E).
+    func makeSessionID() -> String
+}
+
+extension SessionIDGenerator {
+    /// Renamed to ``makeSessionID()``.
+    @available(*, unavailable, renamed: "makeSessionID()")
+    public func generateSessionID() -> String { fatalError() }
 }
 
 /// Default session ID generator that produces UUID strings.
@@ -19,9 +27,13 @@ public protocol SessionIDGenerator: Sendable {
 /// UUID strings consist of hexadecimal characters and hyphens,
 /// which are all within the valid ASCII range (0x21–0x7E).
 public struct UUIDSessionIDGenerator: SessionIDGenerator {
+    /// Creates a UUID session ID generator.
     public init() {}
 
-    public func generateSessionID() -> String {
+    /// Generates a new random UUID string as a session identifier.
+    ///
+    /// - Returns: A newly generated UUID string.
+    public func makeSessionID() -> String {
         UUID().uuidString
     }
 }
@@ -32,11 +44,26 @@ public struct UUIDSessionIDGenerator: SessionIDGenerator {
 ///
 /// This type decouples the transport from any specific HTTP framework.
 /// The HTTP framework adapter converts its native request type into this before passing to the transport.
+///
+/// An adapter should pass the header field lines as received, with
+/// ``init(method:headerFields:body:path:)``: the transports then see how many
+/// times a header was sent, and refuse a repeated single-valued header such
+/// as `MCP-Protocol-Version` or `Mcp-Name` (RFC 9110 §5.3).
+///
+/// A file that imports both `MCP` and `HTTPTypes` (`swift-http-types`) sees two
+/// types named `HTTPRequest`; write `MCP.HTTPRequest`. See
+/// <doc:MCP#Name-Collisions>.
 public struct HTTPRequest: Sendable {
     /// The HTTP method (e.g., "GET", "POST", "DELETE").
     public let method: String
 
     /// HTTP headers as key-value pairs.
+    ///
+    /// Built with ``init(method:headerFields:body:path:)``, it has one key
+    /// per field name, spelled as first received, and the values of
+    /// repeated field lines joined with `", "` in order (RFC 9110 §5.3).
+    /// Built from a dictionary, it is that dictionary: an adapter that
+    /// joins repeated lines itself should join them the same way.
     public let headers: [String: String]
 
     /// The request body data, if any.
@@ -46,95 +73,302 @@ public struct HTTPRequest: Sendable {
     /// Used by validators that need to match on specific paths.
     public let path: String?
 
+    /// The header field lines as received, or `nil` when the request was
+    /// built from a dictionary.
+    private let fieldLines: [(name: String, value: String)]?
+
+    /// Creates an HTTP request from a dictionary of headers.
+    ///
+    /// The transports cannot tell how many field lines a value came from;
+    /// prefer ``init(method:headerFields:body:path:)`` in an adapter.
+    ///
+    /// - Parameters:
+    ///   - method: The HTTP method, such as `"POST"`.
+    ///   - headers: The HTTP headers as key-value pairs.
+    ///   - body: The request body, if any.
+    ///   - path: The request path without the query, such as `"/mcp"`.
     public init(method: String, headers: [String: String] = [:], body: Data? = nil, path: String? = nil) {
         self.method = method
         self.headers = headers
         self.body = body
         self.path = path
+        self.fieldLines = nil
     }
 
-    /// Case-insensitive header lookup.
-    public func header(_ name: String) -> String? {
-        let lowercased = name.lowercased()
-        return headers.first { $0.key.lowercased() == lowercased }?.value
+    /// Creates an HTTP request from its header field lines, in the order
+    /// received.
+    ///
+    /// Names are compared case-insensitively (RFC 9110 §5.1). ``headers``
+    /// joins the values of repeated lines; ``values(forHeader:)`` returns
+    /// each line's value. A SwiftNIO adapter passes `Array(head.headers)`.
+    ///
+    /// - Parameters:
+    ///   - method: The HTTP method, such as `"POST"`.
+    ///   - headerFields: The header field lines, as `(name, value)` pairs.
+    ///   - body: The request body, if any.
+    ///   - path: The request path without the query, such as `"/mcp"`.
+    public init(
+        method: String, headerFields: [(name: String, value: String)], body: Data? = nil, path: String? = nil
+    ) {
+        var headers: [String: String] = [:]
+        var keys: [String: String] = [:]
+        for (name, value) in headerFields {
+            let key = keys[name.lowercased(), default: name]
+            keys[name.lowercased()] = key
+            headers[key] = headers[key].map { "\($0), \(value)" } ?? value
+        }
+        self.method = method
+        self.headers = headers
+        self.body = body
+        self.path = path
+        self.fieldLines = headerFields
     }
+
+    /// Looks up a header value case-insensitively.
+    ///
+    /// Keys that differ only in case are one field (RFC 9110 §5.1): their
+    /// values are joined with `", "` in the order of their keys, so the
+    /// result does not depend on the dictionary's order.
+    ///
+    /// - Parameter name: The header field name to look up.
+    /// - Returns: The header value, or `nil` if no header with that name is present.
+    public func value(forHeader name: String) -> String? {
+        let lowercased = name.lowercased()
+        let matches = headers.filter { $0.key.lowercased() == lowercased }
+        guard matches.count > 1 else { return matches.first?.value }
+        return matches.sorted { $0.key < $1.key }.map(\.value).joined(separator: ", ")
+    }
+
+    /// Renamed to ``value(forHeader:)``.
+    @available(*, unavailable, renamed: "value(forHeader:)")
+    public func header(_ name: String) -> String? { fatalError() }
+
+    /// Returns the values of all header field lines named `name`, compared
+    /// case-insensitively, in the order received.
+    ///
+    /// For a request built from a dictionary, returns the value of each key that
+    /// matches, in the order of the keys: a value the adapter joined from
+    /// several lines counts once.
+    ///
+    /// - Parameter name: The header field name to look up.
+    /// - Returns: The matching header values in the order received, or an empty array when there are none.
+    public func values(forHeader name: String) -> [String] {
+        let lowercased = name.lowercased()
+        if let fieldLines {
+            return fieldLines.filter { $0.name.lowercased() == lowercased }.map(\.value)
+        }
+        return headers.filter { $0.key.lowercased() == lowercased }.sorted { $0.key < $1.key }.map(\.value)
+    }
+
+    /// Whether the single-valued header `name` was sent more than once:
+    /// on several field lines, or, for a header whose values never contain
+    /// a comma, as a comma-joined value.
+    func isRepeated(_ name: String, valuesMayContainCommas: Bool = false) -> Bool {
+        let values = values(forHeader: name)
+        if values.count > 1 { return true }
+        return !valuesMayContainCommas && values.first?.contains(",") == true
+    }
+
+    /// The `MCP-Protocol-Version` header when it names a revision served
+    /// without a session (2026-07-28 and later, or an unknown version).
+    ///
+    /// Use it to route a request: a non-`nil` value belongs to
+    /// ``StatelessHTTPServerTransport``; anything else to the session-based
+    /// transport.
+    ///
+    /// - Complexity: O(*n*), where *n* is the number of entries in ``headers``.
+    public var statelessProtocolVersion: String? {
+        guard let version = value(forHeader: HTTPHeaderName.protocolVersion)?
+            .trimmingCharacters(in: .whitespaces), !version.isEmpty,
+            !Version.handshake.contains(version)
+        else { return nil }
+        return version
+    }
+}
+
+/// HTTP status codes for JSON-RPC errors on stateless (2026-07-28) requests.
+enum JSONRPCErrorStatus {
+    /// -32601 maps to 404; invalid request, invalid params and the
+    /// -32020/-32021/-32022 protocol errors map to 400; anything else to 200.
+    static func statusCode(for code: Int) -> Int {
+        switch code {
+        case -32601: 404
+        case -32600, -32602, -32020, -32021, -32022: 400
+        default: 200
+        }
+    }
+}
+
+// MARK: - HTTP Server Transport
+
+/// A server transport an HTTP adapter feeds with requests.
+public protocol HTTPServerTransport: Transport {
+    /// Handles one HTTP request and returns the response to write.
+    ///
+    /// - Parameter request: The incoming HTTP request from the framework adapter.
+    /// - Returns: The HTTP response for the adapter to write.
+    func handleRequest(_ request: HTTPRequest) async -> HTTPResponse
 }
 
 // MARK: - HTTP Response
 
-/// A framework-agnostic HTTP response.
-///
-/// The HTTP framework adapter converts this into its native response type.
-///
-/// Use computed properties (`statusCode`, `headers`, `bodyData`) for generic access,
-/// or switch on the enum for case-specific handling (e.g., streaming):
+/// An HTTP response a server transport returns for an adapter to write.
 ///
 /// ```swift
 /// let response = await transport.handleRequest(request)
-/// switch response {
-/// case .stream(let sseStream, _):
+/// switch response.body {
+/// case .empty:
+///     // Write status and headers with no body
+/// case .data(let data):
+///     // Write status, headers, and data
+/// case .stream(let sseStream):
 ///     // Pipe the async stream to the HTTP response body
-/// default:
-///     // Use response.bodyData for the body
 /// }
 /// ```
-public enum HTTPResponse: Sendable {
-    /// 202 Accepted, no body. Used for notifications and client responses.
-    case accepted(headers: [String: String] = [:])
-
-    /// 200 OK, no body. Used for DELETE confirmation.
-    case ok(headers: [String: String] = [:])
-
-    /// 200 OK with data body (typically JSON).
-    case data(Data, headers: [String: String] = [:])
-
-    /// 200 OK with SSE streaming body.
-    case stream(AsyncThrowingStream<Data, Swift.Error>, headers: [String: String] = [:])
-
-    /// Error response with a JSON-RPC error body.
-    /// The status code, headers, and body are derived automatically.
-    case error(statusCode: Int, MCPError, sessionID: String? = nil, extraHeaders: [String: String] = [:])
-
-    // MARK: - Computed Properties
-
-    public var statusCode: Int {
-        switch self {
-        case .accepted: 202
-        case .ok, .data, .stream: 200
-        case .error(let code, _, _, _): code
-        }
+///
+/// A file that imports both `MCP` and `HTTPTypes` (`swift-http-types`) sees two
+/// types named `HTTPResponse`; write `MCP.HTTPResponse`. See
+/// <doc:MCP#Name-Collisions>.
+public struct HTTPResponse: Sendable {
+    /// The body of a response.
+    ///
+    /// Frozen: no case is added in 1.x (no body, bytes, or a stream of server-sent events).
+    public enum Body: Sendable {
+        /// No body.
+        case empty
+        /// A complete body in memory.
+        case data(Data)
+        /// A stream of server-sent events.
+        case stream(AsyncThrowingStream<Data, any Swift.Error>)
     }
 
-    public var headers: [String: String] {
-        switch self {
-        case .accepted(let headers), .ok(let headers), .data(_, let headers), .stream(_, let headers):
-            return headers
-        case .error(_, _, let sessionID, let extraHeaders):
-            var headers: [String: String] = [HTTPHeaderName.contentType: ContentType.json]
-            if let sessionID { headers[HTTPHeaderName.sessionID] = sessionID }
-            headers.merge(extraHeaders) { _, new in new }
-            return headers
-        }
+    /// The HTTP status code of the response.
+    public var statusCode: Int
+    /// The response headers.
+    public var headers: [String: String]
+    /// The response body.
+    public var body: Body {
+        didSet { errorContext = nil }
     }
 
-    /// The response body as data. `nil` for `.accepted`, `.ok`, and `.stream`.
+    /// Retained so internal ``withRequestID(_:)`` can re-encode an error body that had no id.
+    private var errorContext: (error: MCPError, id: ID?)?
+
+    /// Creates an HTTP response.
+    ///
+    /// - Parameters:
+    ///   - statusCode: The HTTP status code of the response.
+    ///   - headers: The response headers.
+    ///   - body: The response body.
+    public init(statusCode: Int, headers: [String: String] = [:], body: Body = .empty) {
+        self.statusCode = statusCode
+        self.headers = headers
+        self.body = body
+        self.errorContext = nil
+    }
+
+    /// Creates a `202 Accepted` response with an empty body.
+    ///
+    /// Used for notifications and client responses.
+    ///
+    /// - Parameter headers: The response headers.
+    /// - Returns: An HTTP response with status code `202` and an empty body.
+    public static func accepted(headers: [String: String] = [:]) -> Self {
+        HTTPResponse(statusCode: 202, headers: headers, body: .empty)
+    }
+
+    /// Creates a `200 OK` response with an empty body.
+    ///
+    /// Used for `DELETE` confirmation.
+    ///
+    /// - Parameter headers: The response headers.
+    /// - Returns: An HTTP response with status code `200` and an empty body.
+    public static func ok(headers: [String: String] = [:]) -> Self {
+        HTTPResponse(statusCode: 200, headers: headers, body: .empty)
+    }
+
+    /// Creates an HTTP response with an in-memory data body.
+    ///
+    /// - Parameters:
+    ///   - data: The raw bytes of the response body.
+    ///   - statusCode: The HTTP status code. Defaults to `200`.
+    ///   - headers: The response headers.
+    /// - Returns: An HTTP response carrying `data` as its body.
+    public static func data(_ data: Data, statusCode: Int = 200, headers: [String: String] = [:]) -> Self {
+        HTTPResponse(statusCode: statusCode, headers: headers, body: .data(data))
+    }
+
+    /// Creates a `200 OK` response backed by a server-sent event stream.
+    ///
+    /// - Parameters:
+    ///   - stream: The asynchronous stream of server-sent event chunks to send.
+    ///   - headers: The response headers.
+    /// - Returns: An HTTP response with status code `200` and a streamed body.
+    public static func stream(
+        _ stream: AsyncThrowingStream<Data, any Swift.Error>,
+        headers: [String: String] = [:]
+    ) -> Self {
+        HTTPResponse(statusCode: 200, headers: headers, body: .stream(stream))
+    }
+
+    /// Creates an HTTP response carrying a JSON-RPC error body.
+    ///
+    /// Sets `Content-Type: application/json`, includes `MCP-Session-Id` when `sessionID`
+    /// is set, and merges `extraHeaders`.
+    ///
+    /// - Parameters:
+    ///   - statusCode: The HTTP status code of the response.
+    ///   - error: The JSON-RPC error to encode in the response body.
+    ///   - id: The JSON-RPC request ID, or `nil` when absent or unknown.
+    ///   - sessionID: The active session ID to send in `MCP-Session-Id`, if any.
+    ///   - extraHeaders: Additional response headers merged into the response.
+    /// - Returns: An HTTP response carrying the encoded JSON-RPC error body.
+    public static func error(
+        statusCode: Int,
+        _ error: MCPError,
+        id: ID? = nil,
+        sessionID: String? = nil,
+        extraHeaders: [String: String] = [:]
+    ) -> Self {
+        var headers: [String: String] = [HTTPHeaderName.contentType: ContentType.json]
+        if let sessionID { headers[HTTPHeaderName.sessionID] = sessionID }
+        headers.merge(extraHeaders) { _, new in new }
+        let body: Body = (try? JSONEncoder().encode(ErrorBody(id: id, error: error))).map(Body.data) ?? .empty
+        var response = HTTPResponse(statusCode: statusCode, headers: headers, body: body)
+        response.errorContext = (error, id)
+        return response
+    }
+
+    /// The body's bytes; `nil` for an empty or streamed body.
     public var bodyData: Data? {
-        switch self {
-        case .accepted, .ok, .stream:
-            return nil
-        case .data(let data, _):
-            return data
-        case .error(_, let error, _, _):
-            let errorBody: [String: Any] = [
-                "jsonrpc": "2.0",
-                "error": [
-                    "code": error.code,
-                    "message": error.errorDescription ?? "Unknown error",
-                ],
-                "id": NSNull(),
-            ]
-            return try? JSONSerialization.data(withJSONObject: errorBody)
+        if case .data(let data) = body { return data }
+        return nil
+    }
+
+    /// Returns the response with `id` as the JSON-RPC id of an error body
+    /// that has none. Other responses are returned unchanged.
+    func withRequestID(_ id: ID?) -> HTTPResponse {
+        guard let id, let ctx = errorContext, ctx.id == nil else {
+            return self
         }
+        var copy = self
+        copy.body = (try? JSONEncoder().encode(ErrorBody(id: id, error: ctx.error))).map(Body.data) ?? .empty
+        copy.errorContext = (ctx.error, id)
+        return copy
+    }
+
+    private struct ErrorBody: Encodable {
+        let id: ID?
+        let error: MCPError
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode("2.0", forKey: .jsonrpc)
+            try container.encode(id, forKey: .id)
+            try container.encode(error, forKey: .error)
+        }
+
+        private enum CodingKeys: String, CodingKey { case jsonrpc, id, error }
     }
 }
 
@@ -142,18 +376,44 @@ public enum HTTPResponse: Sendable {
 
 /// Standard header names used by the MCP Streamable HTTP transport.
 public enum HTTPHeaderName {
+    /// A DPoP proof (RFC 9449).
+    public static let dpop = "DPoP"
+    /// A server-provided DPoP nonce (RFC 9449 §8).
+    public static let dpopNonce = "DPoP-Nonce"
+    /// `MCP-Session-Id`: the session of a handshake-era request.
     public static let sessionID = "MCP-Session-Id"
+    /// `MCP-Protocol-Version`: the protocol revision of a request.
     public static let protocolVersion = "MCP-Protocol-Version"
+    /// `Mcp-Method`: the JSON-RPC method of a 2026-07-28 POST (SEP-2243).
+    public static let mcpMethod = "Mcp-Method"
+    /// `Mcp-Name`: the tool or prompt name, resource URI, or task ID of a 2026-07-28 POST (SEP-2243).
+    public static let mcpName = "Mcp-Name"
+    /// `Mcp-Param-`: the prefix of custom tool-argument headers (SEP-2243).
+    public static let mcpParameterPrefix = "Mcp-Param-"
+    /// `Last-Event-ID`: the last SSE event a client received, for resuming a stream.
     public static let lastEventID = "Last-Event-ID"
+    /// `Accept`: the media types a client accepts.
     public static let accept = "Accept"
+    /// `Content-Type`: the media type of a body.
     public static let contentType = "Content-Type"
+    /// `Authorization`: the credentials of a request.
     public static let authorization = "Authorization"
+    /// `WWW-Authenticate`: the authentication challenge of a 401 or 403 response.
     public static let wwwAuthenticate = "WWW-Authenticate"
+    /// `Origin`: the origin a browser request comes from.
     public static let origin = "Origin"
+    /// `Host`: the host and port a request is addressed to.
     public static let host = "Host"
+    /// `Cache-Control`: caching directives; SSE responses send `no-cache, no-transform`.
     public static let cacheControl = "Cache-Control"
+    /// `Connection`: connection options; SSE responses send `keep-alive`.
     public static let connection = "Connection"
+    /// `Allow`: the methods an endpoint accepts, sent with 405 responses.
     public static let allow = "Allow"
+    /// `ETag`: the entity tag of a response, for revalidation.
+    public static let etag = "ETag"
+    /// `If-None-Match`: the entity tags a client has; 304 when one still matches.
+    public static let ifNoneMatch = "If-None-Match"
 }
 
 // MARK: - Content Types
@@ -207,24 +467,6 @@ struct SSEEvent: Sendable {
     }
 }
 
-// MARK: - HTTP Context Providing
-
-/// A transport that can surface the originating HTTP request for an in-flight JSON-RPC
-/// request, keyed by its JSON-RPC id.
-///
-/// The server consults this during dispatch so that registered method handlers can
-/// observe the HTTP request that triggered them (headers, auth, path, body) via
-/// ``Server/currentHandlerContext``, without changing the `withMethodHandler` signature.
-///
-/// Only JSON-RPC *requests* (with an id) are addressable — notifications have no id and
-/// are not correlated.
-public protocol HTTPContextProviding: Sendable {
-    /// Returns the HTTP request associated with the given JSON-RPC id, if the
-    /// transport still has it on hand. Implementations must return `nil` once the
-    /// corresponding response has been delivered or the session has terminated.
-    func httpRequestContext(for id: ID) async -> HTTPRequest?
-}
-
 // MARK: - JSON-RPC Message Classification
 
 /// Classifies a raw JSON-RPC message for routing purposes.
@@ -232,31 +474,107 @@ public protocol HTTPContextProviding: Sendable {
 /// Used by transports to determine where to route outgoing messages:
 /// - Responses are routed to the originating request's stream
 /// - Notifications and server requests are routed to the standalone GET stream
-package enum JSONRPCMessageKind {
-    case request(id: String, method: String)
+package enum JSONRPCMessageKind: Decodable {
+    case request(id: ID, method: String)
     case notification(method: String)
-    case response(id: String)
+    /// A response; `id` is `nil` for an error response whose `id` is
+    /// `null`, which answers a request whose `id` could not be read and
+    /// names no request (JSON-RPC 2.0 §5). A response may also carry a
+    /// `method`, which is ignored.
+    case response(id: ID?)
+    /// An answer (a `result` or an `error`) whose `id` is a string or an
+    /// integer but whose `jsonrpc` is not `"2.0"`. It is answered with
+    /// -32600 and `"id": null`, and still given to the server, which fails
+    /// the request it names instead of leaving it waiting.
+    case invalidResponse(id: ID)
+    /// A message with a string `method` that is neither a valid request
+    /// nor a valid notification: its `id` is not a string or an integer,
+    /// its `jsonrpc` is not `"2.0"`, or it has an `id` and also a `result`
+    /// or an `error` that do not read as a response. It must be answered
+    /// with -32600, using `id` when it is a string or an integer and `null`
+    /// otherwise.
+    case invalid(method: String, id: ID?, reason: String)
+
+    private enum CodingKeys: String, CodingKey {
+        case jsonrpc, id, method, result, error
+    }
 
     /// Attempts to classify raw JSON-RPC data.
     /// Returns `nil` if the data cannot be parsed or classified.
     package init?(data: Data) {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let decoded = try? JSONDecoder().decode(Self.self, from: data) else {
             return nil
         }
+        self = decoded
+    }
 
-        let id = Self.extractID(from: json)
+    /// The error for data that could not be classified as a JSON-RPC message.
+    static func classificationError(for data: Data) -> MCPError {
+        // JSON-RPC 2.0 §5.1 reserves -32700 for invalid JSON. Scalars and arrays
+        // are valid JSON, but are not single messages on the HTTP transport.
+        // JSONDecoder, unlike JSONSerialization, reads a number out of range
+        // such as `1e400` as valid JSON.
+        struct AnyJSON: Decodable { init(from decoder: Decoder) {} }
+        do {
+            _ = try JSONDecoder().decode(AnyJSON.self, from: data)
+            return .invalidRequest("Invalid JSON-RPC message")
+        } catch {
+            return .parseError("Invalid JSON-RPC message")
+        }
+    }
 
-        if let method = json["method"] as? String {
-            if let id {
+    /// Classifies a JSON-RPC object.
+    ///
+    /// A message with a string `method` is a request when it has an `id`
+    /// member and a notification when it has none, whatever the type of
+    /// the `id`: an `id` that is not a string or an integer makes it
+    /// ``invalid(method:id:reason:)``, not a notification (JSON-RPC 2.0 §5).
+    /// A `result` or an `error` beside a readable `id` makes it a response
+    /// when it reads as one, ignoring `method`, as `Server` and `Client`
+    /// read a single message; it answers a request of the receiver. One
+    /// that does not read as a response is invalid: it would be both a
+    /// request and a response.
+    package init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let isNull = (try? container.decodeNil(forKey: .id)) == true
+        let id = isNull ? nil : try? container.decode(ID.self, forKey: .id)
+
+        if let method = try? container.decode(String.self, forKey: .method) {
+            if (try? container.decode(String.self, forKey: .jsonrpc)) != "2.0" {
+                self = .invalid(method: method, id: id, reason: InvalidRequestReason.jsonrpc)
+            } else if !container.contains(.id) {
+                self = .notification(method: method)
+            } else if let id, container.contains(.result) || container.contains(.error) {
+                // Read as `Server` and `Client` read it: a response first.
+                if (try? Response<AnyMethod>(from: decoder)) != nil {
+                    self = .response(id: id)
+                } else {
+                    self = .invalid(method: method, id: id, reason: InvalidRequestReason.resultOrError)
+                }
+            } else if let id {
                 self = .request(id: id, method: method)
             } else {
-                self = .notification(method: method)
+                // A number too large to decode as a `Value` is `nil` here.
+                let reason = InvalidRequestReason.id(try? container.decode(Value.self, forKey: .id))
+                self = .invalid(method: method, id: nil, reason: reason)
             }
-        } else if json["result"] != nil || json["error"] != nil {
-            guard let id else { return nil }
+        } else if container.contains(.result) || container.contains(.error),
+            id != nil || (isNull && container.contains(.error))
+        {
+            // JSON-RPC 2.0 §5 requires the version on responses too.
+            guard (try? container.decode(String.self, forKey: .jsonrpc)) == "2.0" else {
+                guard let id else {
+                    throw DecodingError.dataCorruptedError(
+                        forKey: .jsonrpc, in: container, debugDescription: InvalidRequestReason.jsonrpc)
+                }
+                self = .invalidResponse(id: id)
+                return
+            }
             self = .response(id: id)
         } else {
-            return nil
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: container.codingPath, debugDescription: "Not a JSON-RPC message"))
         }
     }
 
@@ -274,12 +592,63 @@ package enum JSONRPCMessageKind {
         return false
     }
 
-    private static func extractID(from json: [String: Any]) -> String? {
-        if let stringID = json["id"] as? String {
-            return stringID
-        } else if let intID = json["id"] as? Int {
-            return String(intID)
+    /// A message's `id`; `nil` when absent or not a string or an integer
+    /// that fits `Int`. The id `1` and the id `"1"` are different ids.
+    static func extractID(from json: [String: Any]) -> ID? {
+        switch json["id"] {
+        case let string as String:
+            return .string(string)
+        // A JSON boolean is an `NSNumber` too, and `true as? Int` is 1 on
+        // Darwin. A number `Int` does not hold exactly, such as one above
+        // 2^31 on a 32-bit platform, is `nil`.
+        case let number as NSNumber where !isBoolean(number):
+            return (number as? Int).map(ID.number)
+        default:
+            return nil
         }
-        return nil
+    }
+
+    /// Whether `number` came from a JSON `true` or `false`.
+    static func isBoolean(_ number: NSNumber) -> Bool {
+        String(cString: number.objCType) == "c"
+    }
+
+    /// The `requestId` of a `notifications/cancelled` message, read like a
+    /// request's ID, or `nil` for any other message.
+    static func cancelledRequestID(in data: Data) -> ID? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            json["method"] as? String == CancelledNotification.name,
+            let params = json["params"] as? [String: Any]
+        else { return nil }
+        return extractID(from: ["id": params["requestId"] as Any])
     }
 }
+
+/// Why a message with a `method` is not a valid request or notification,
+/// for the message of the -32600 answer.
+enum InvalidRequestReason {
+    /// `jsonrpc` is missing or not `"2.0"`.
+    static let jsonrpc = "jsonrpc must be \"2.0\""
+
+    /// A request with a readable `id` also has a `result` or an `error`.
+    static let resultOrError = "result and error must not appear in a request"
+
+    /// The problem with an `id` that is not a string or an integer, as
+    /// decoded into a ``Value``; `nil` is a number too large to decode.
+    static func id(_ value: Value?) -> String {
+        switch value {
+        case .null?: return null
+        case .double(let double)?: return double.rounded() == double ? outOfRange : type
+        case nil: return outOfRange
+        default: return type
+        }
+    }
+
+    private static let null = "id must not be null"
+    private static let outOfRange = "id is out of range"
+    private static let type = "id must be a string or an integer"
+}
+
+/// Removed in 1.0: implement ``Transport/httpRequest(for:)`` instead.
+@available(*, unavailable, message: "Implement Transport.httpRequest(for:) instead")
+public protocol HTTPContextProviding: Sendable {}

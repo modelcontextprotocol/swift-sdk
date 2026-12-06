@@ -1,0 +1,186 @@
+/// How the server serves one request.
+enum RequestEra: Sendable, Equatable {
+    /// Part of an `initialize`-based connection (2025-11-25 and earlier).
+    case handshake
+    /// Self-contained request at 2026-07-28 or later, described by its `_meta`.
+    case stateless(StatelessRequestInfo)
+}
+
+/// What a stateless request declares about its client in `_meta`.
+struct StatelessRequestInfo: Sendable, Equatable {
+    let protocolVersion: String
+    let clientCapabilities: Client.Capabilities
+    let clientInfo: Implementation?
+    let logLevel: LogLevel?
+}
+
+enum StatelessRequests {
+    /// Methods that do not exist at 2026-07-28 and later.
+    static let removedMethods: Set<String> = [
+        Initialize.name, Ping.name, SetLoggingLevel.name,
+        SubscribeToResource.name, UnsubscribeFromResource.name,
+        GetTaskPayload.name, ListTasks.name,
+    ]
+
+    /// Methods that exist only at 2026-07-28 and later.
+    static let statelessOnlyMethods: Set<String> = [
+        DiscoverServer.name, OpenSubscriptionStream.name, UpdateTask.name,
+    ]
+
+    /// Methods whose results carry SEP-2549 cache hints.
+    static let cacheableMethods: Set<String> = [
+        ListTools.name, ListPrompts.name, ListResources.name,
+        ListResourceTemplates.name, ReadResource.name, DiscoverServer.name,
+        ListSkills.name, GetSkill.name,
+    ]
+
+    /// Classifies a request by the protocol version in its `_meta`.
+    ///
+    /// A request without `io.modelcontextprotocol/protocolVersion` belongs to
+    /// the handshake era, as does one that names a handshake revision in
+    /// `served`. Any other version is served statelessly when it is in
+    /// `served`; otherwise the request is rejected with -32022, before its
+    /// other `_meta` members are checked.
+    ///
+    /// - Throws: ``MCPError/invalidParams(_:)`` for malformed `_meta`;
+    ///   ``MCPError/unsupportedProtocolVersion(supported:requested:)``.
+    static func classify(_ meta: Metadata?, served: [String]) throws -> RequestEra {
+        guard let meta, let raw = meta[MetaKey.protocolVersion] else { return .handshake }
+        guard let version = raw.stringValue, !version.isEmpty else {
+            throw MCPError.invalidParams("Invalid _meta field \"\(MetaKey.protocolVersion)\"")
+        }
+        if Version.handshake.contains(version) {
+            guard served.contains(version) else {
+                throw MCPError.unsupportedProtocolVersion(supported: served, requested: version)
+            }
+            return .handshake
+        }
+        guard served.contains(version) else {
+            throw MCPError.unsupportedProtocolVersion(supported: served, requested: version)
+        }
+
+        guard let capabilities = meta.clientCapabilities else {
+            throw MCPError.invalidParams(
+                "Missing or invalid _meta field \"\(MetaKey.clientCapabilities)\"")
+        }
+        if meta[MetaKey.clientInfo] != nil, meta.clientInfo == nil {
+            throw MCPError.invalidParams("Invalid _meta field \"\(MetaKey.clientInfo)\"")
+        }
+        return .stateless(
+            StatelessRequestInfo(
+                protocolVersion: version,
+                clientCapabilities: capabilities,
+                clientInfo: meta.clientInfo,
+                logLevel: meta.logLevel))
+    }
+
+    /// The -32602 answer to a request without
+    /// `io.modelcontextprotocol/protocolVersion` on a server that serves no
+    /// handshake revision, with the served versions in `data.supported`.
+    ///
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic#_meta
+    static func missingProtocolVersion(served: [String]) -> MCPError {
+        let detail = "params._meta[\"\(MetaKey.protocolVersion)\"] is required"
+        return .serverError(
+            code: .invalidParams, message: "Invalid params: \(detail)",
+            data: ["detail": .string(detail), "supported": .array(served.map { .string($0) })])
+    }
+
+    /// Checks `_meta.progressToken`, in every revision: when present it
+    /// must be a string or an integer.
+    ///
+    /// - Throws: ``MCPError/invalidParams(_:)`` for a token of another type,
+    ///   including `null` and a fractional number.
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/progress
+    static func checkProgressToken(_ meta: Metadata?) throws {
+        guard let meta, meta["progressToken"] != nil, meta.progressToken == nil else { return }
+        throw MCPError.invalidParams("params._meta.progressToken must be a string or an integer")
+    }
+
+    /// Whether `capabilities` declare the feature a method belongs to.
+    /// Methods outside the core features are always allowed.
+    static func isDeclared(_ method: String, in capabilities: Server.Capabilities) -> Bool {
+        switch method {
+        case ListTools.name, CallTool.name:
+            return capabilities.tools != nil
+        case ListPrompts.name, GetPrompt.name:
+            return capabilities.prompts != nil
+        case ListResources.name, ListResourceTemplates.name, ReadResource.name:
+            return capabilities.resources != nil
+        case Complete.name:
+            return capabilities.completions != nil
+        case ListSkills.name, GetSkill.name:
+            return capabilities.skills != nil
+        case ReadResourceDirectory.name:
+            return capabilities.skills?.directoryRead == true
+        default:
+            return true
+        }
+    }
+
+    /// Adds the members every stateless result carries, unless the handler set them:
+    /// `resultType`, `_meta.serverInfo` and, for cacheable methods, cache hints.
+    static func annotate(
+        _ result: Value, method: String, serverInfo: Implementation, cacheHint: CacheHint
+    ) -> Value {
+        guard case .object(var object) = result else { return result }
+        if object[ResultKeys.resultType] == nil {
+            object[ResultKeys.resultType] = .string(ResultType.complete.rawValue)
+        }
+        var meta = object["_meta"]?.objectValue ?? [:]
+        if meta[MetaKey.serverInfo] == nil, let info = try? Value(encoding: serverInfo) {
+            meta[MetaKey.serverInfo] = info
+            object["_meta"] = .object(meta)
+        }
+        if cacheableMethods.contains(method), object[ResultKeys.resultType] == "complete" {
+            if object[ResultKeys.ttlMs] == nil {
+                object[ResultKeys.ttlMs] = .int(cacheHint.timeToLive.wholeMilliseconds)
+            }
+            if object[ResultKeys.cacheScope] == nil {
+                object[ResultKeys.cacheScope] = .string(cacheHint.scope.rawValue)
+            }
+        }
+        return .object(object)
+    }
+}
+
+/// Default caching hints for results of cacheable methods (SEP-2549).
+public struct CacheHint: Hashable, Codable, Sendable {
+    /// How long the result may be reused.
+    public var timeToLive: Duration
+    /// Who may reuse the result.
+    public var scope: CacheScope
+
+    /// Creates a cache hint.
+    ///
+    /// - Parameters:
+    ///   - timeToLive: See ``timeToLive``.
+    ///   - scope: See ``scope``.
+    public init(timeToLive: Duration, scope: CacheScope) {
+        self.timeToLive = timeToLive
+        self.scope = scope
+    }
+
+    /// Immediately stale and private to the client.
+    public static let uncached = CacheHint(timeToLive: .zero, scope: .private)
+
+    // The keys of `Server.Configuration`'s saved form: they do not change
+    // when a property is renamed.
+    private enum CodingKeys: String, CodingKey {
+        case timeToLive = "ttlMs"
+        case scope
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let ms = try container.decode(Int.self, forKey: .timeToLive)
+        timeToLive = Duration(wireMilliseconds: ms)
+        scope = try container.decode(CacheScope.self, forKey: .scope)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(timeToLive.wholeMilliseconds, forKey: .timeToLive)
+        try container.encode(scope, forKey: .scope)
+    }
+}

@@ -1,0 +1,81 @@
+@Tutorial(time: 10) {
+    @Intro(title: "Connect a server and client over stdio") {
+        Take the tool server from <doc:WriteYourFirstTool> out of memory and serve it over standard input and output, then build a client app that launches the server as a subprocess and calls its tool.
+
+        The complete runnable targets live in `Examples/hello-server` (`HelloServer`) and `Examples/hello-client` (`HelloClient`).
+    }
+
+    @Section(title: "Serve your tool over standard I/O") {
+        @ContentAndMedia {
+            For local command-line and desktop hosts, ``StdioTransport`` reads newline-delimited JSON-RPC messages from standard input and writes replies to standard output. Any logs or errors must go to standard error so standard output stays strictly JSON-RPC.
+
+            @Image(source: "chapter-stdio", alt: "HelloClient communicating with HelloServer over stdin and stdout JSON-RPC pipes.")
+        }
+
+        @Steps {
+            @Step {
+                Start from the `greet` server you built in <doc:WriteYourFirstTool> and attach ``StdioTransport`` instead of ``InMemoryTransport``.
+
+                @Code(name: "HelloServer.swift", file: "stdio-server-01.swift")
+            }
+
+            @Step {
+                Wait for standard input to close with ``Server/waitUntilFinished()``. Write any diagnostics to `FileHandle.standardError` and exit non-zero on failure so standard output remains strictly JSON-RPC.
+
+                @Code(name: "HelloServer.swift", file: "stdio-server-02.swift")
+            }
+        }
+    }
+
+    @Section(title: "Build the stdio client app") {
+        @ContentAndMedia {
+            A stdio client starts the server executable as a child process connected by two pipes (available on macOS and Linux, where `Foundation.Process` is supported). The client writes requests to the server's standard input and reads replies from the server's standard output.
+
+            @Image(source: "section-stdio-client", alt: "HelloClient spawning HelloServer as a Process subprocess connected via stdin and stdout pipes to call greet.")
+        }
+
+        @Steps {
+            @Step {
+                Guard the subprocess code for macOS and Linux (`#if !(os(iOS) || os(tvOS) || os(watchOS) || os(visionOS))`), resolve the path to the `HelloServer` binary, wire up two `Pipe` instances, and launch the subprocess. Import `System` on Apple platforms and `SystemPackage` on Linux for `FileDescriptor`.
+
+                @Code(name: "HelloClient.swift", file: "stdio-client-01.swift")
+            }
+
+            @Step {
+                Create a ``StdioTransport`` from the pipe file descriptors and connect a ``Client``. With default settings the client discovers `2026-07-28` and automatically falls back to `initialize` for older servers. Then list the server's tools and call `greet`.
+
+                @Code(name: "HelloClient.swift", file: "stdio-client-02.swift")
+            }
+
+            @Step {
+                Disconnect the client, close both pipe handles so the server sees EOF and exits cleanly (terminating the subprocess if a request threw), wait for the subprocess to finish, and exit with the appropriate status code.
+
+                @Code(name: "HelloClient.swift", file: "stdio-client-03.swift")
+            }
+        }
+    }
+
+    @Section(title: "Build and run both targets") {
+        @ContentAndMedia {
+            Build both executables and run `HelloClient` against `HelloServer`:
+
+            ```bash
+            swift build --target HelloServer
+            swift build --target HelloClient
+            "$(swift build --show-bin-path)/HelloClient" "$(swift build --show-bin-path)/HelloServer"
+            ```
+
+            The client prints the discovered `greet` tool and the greeting `Hello, Swift!`, then exits with status `0`.
+
+            @Image(source: "section-stdio-run", alt: "Terminal running HelloClient, printing Hello, Swift! and completing with exit 0.")
+        }
+
+        @Steps {
+            @Step {
+                Review the expected console output from running `HelloClient` against `HelloServer`.
+
+                @Code(name: "Output.txt", file: "stdio-output.txt")
+            }
+        }
+    }
+}

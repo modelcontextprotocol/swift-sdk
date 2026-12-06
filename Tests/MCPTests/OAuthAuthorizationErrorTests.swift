@@ -1,0 +1,149 @@
+import Foundation
+import Testing
+
+@testable import MCP
+
+@Suite("OAuthAuthorizationError")
+struct OAuthAuthorizationErrorTests {
+    private func throwing(_ error: OAuthAuthorizationError) throws {
+        throw error
+    }
+
+    @Test("A static member catches every error with its code")
+    func catchByCode() {
+        do {
+            try throwing(
+                OAuthAuthorizationError(code: .tokenRequestFailed, statusCode: 400, oauthError: "invalid_grant"))
+            Issue.record("Expected an error")
+        } catch OAuthAuthorizationError.dpopRequired {
+            Issue.record("Matched another code")
+        } catch OAuthAuthorizationError.tokenRequestFailed {
+        } catch {
+            Issue.record("Unexpected error \(error)")
+        }
+    }
+
+    @Test("A switch matches by code")
+    func switchByCode() {
+        let error = OAuthAuthorizationError.makePrivateIPAddressBlocked(
+            context: "Token endpoint", url: "https://10.0.0.1")
+        switch error {
+        case .privateIPAddressBlocked: break
+        default: Issue.record("Expected privateIPAddressBlocked")
+        }
+        switch error.code {
+        case .privateIPAddressBlocked: break
+        default: Issue.record("Expected privateIPAddressBlocked")
+        }
+    }
+
+    @Test("Equality compares every property")
+    func equality() {
+        let failed = OAuthAuthorizationError.makeTokenRequestFailed(statusCode: 400, oauthError: nil)
+        #expect(failed == .makeTokenRequestFailed(statusCode: 400, oauthError: nil))
+        #expect(failed != .makeTokenRequestFailed(statusCode: 401, oauthError: nil))
+        #expect(failed != .tokenRequestFailed)
+        #expect(OAuthAuthorizationError.dpopRequired == .dpopRequired)
+    }
+
+    @Test("catch matches an error built with a status while equality distinguishes statuses")
+    func catchByCodeAndDistinguishStatuses() {
+        let unauthorized = OAuthAuthorizationError(code: .tokenRequestFailed, statusCode: 401)
+        let badRequest = OAuthAuthorizationError(code: .tokenRequestFailed, statusCode: 400)
+        #expect(unauthorized != badRequest)
+
+        var matched = false
+        do {
+            try throwing(unauthorized)
+        } catch OAuthAuthorizationError.tokenRequestFailed {
+            matched = true
+        } catch {
+            Issue.record("Unexpected error \(error)")
+        }
+        #expect(matched)
+    }
+
+    @Test("The factories keep their details")
+    func details() {
+        let mismatch = OAuthAuthorizationError.makeIssuedTokenTypeMismatch(expected: "a", actual: nil)
+        #expect(mismatch.code == .issuedTokenTypeMismatch)
+        #expect(mismatch.expected == ["a"])
+        #expect(mismatch.actual == [])
+        #expect(mismatch.errorDescription == "Token exchange issued no token type, expected a")
+        let failed = OAuthAuthorizationError.makeTokenRequestFailed(statusCode: 400, oauthError: "invalid_grant")
+        #expect(failed.statusCode == 400)
+        #expect(failed.oauthError == "invalid_grant")
+        #expect(failed.errorDescription == "Token request failed with status 400 (oauth_error: invalid_grant)")
+        let statusless = OAuthAuthorizationError.makeTokenRequestFailed(statusCode: nil, oauthError: nil)
+        #expect(statusless.code == .tokenRequestFailed)
+        #expect(statusless.statusCode == nil)
+        #expect(statusless.errorDescription == "Token request failed with status unknown")
+        let blocked = OAuthAuthorizationError.makeInsecureEndpoint(context: "Token endpoint", url: "http://a")
+        #expect(blocked.errorDescription == "Token endpoint must use https or loopback http: http://a")
+    }
+
+    @Test("The registration and authorization endpoint errors have their own descriptions")
+    func registrationAndAuthorizationEndpointDescriptions() {
+        let refused = OAuthAuthorizationError.makeRegistrationRequestFailed(
+            statusCode: 400, oauthError: "invalid_redirect_uri")
+        #expect(refused.errorDescription == "Client registration failed with status 400 (oauth_error: invalid_redirect_uri)")
+        let notHTTP = OAuthAuthorizationError.makeRegistrationRequestFailed(statusCode: nil, oauthError: nil)
+        #expect(notHTTP.errorDescription == "Client registration failed with status unknown")
+        #expect(
+            OAuthAuthorizationError.registrationResponseInvalid.errorDescription
+                == "Client registration response is invalid")
+        #expect(
+            OAuthAuthorizationError.authorizationEndpointMissing.errorDescription
+                == "Authorization server metadata is missing authorization_endpoint")
+        let invalid = OAuthAuthorizationError.makeAuthorizationEndpointInvalid(url: "https://as.example/authorize")
+        #expect(invalid.url == "https://as.example/authorize")
+        #expect(
+            invalid.errorDescription
+                == "Authorization endpoint cannot be made into an authorization request URL: https://as.example/authorize")
+    }
+
+    @Test("A code the SDK does not know has a description")
+    func unknownCode() {
+        let error = OAuthAuthorizationError(code: .init(rawValue: "deviceCodeExpired"))
+        #expect(error.errorDescription == "OAuth authorization failed: deviceCodeExpired")
+        switch error.code {
+        case .tokenRequestFailed: Issue.record("Matched a known code")
+        default: break
+        }
+    }
+
+    @Test("Renamed error codes have matching raw values")
+    func renamedErrorCodesAndRawValues() {
+        #expect(
+            OAuthAuthorizationError.Code.protectedResourceMetadataDiscoveryFailed.rawValue
+                == "protectedResourceMetadataDiscoveryFailed")
+        #expect(
+            OAuthAuthorizationError.Code.clientIDMetadataDocumentNotSupported.rawValue
+                == "clientIDMetadataDocumentNotSupported")
+        #expect(OAuthAuthorizationError.Code.insecureEndpoint.rawValue == "insecureEndpoint")
+
+        #expect(
+            OAuthAuthorizationError.protectedResourceMetadataDiscoveryFailed.code
+                == .protectedResourceMetadataDiscoveryFailed)
+        #expect(
+            OAuthAuthorizationError.makeClientIDMetadataDocumentNotSupported(
+                clientID: "https://client.example/meta.json"
+            ).code == .clientIDMetadataDocumentNotSupported)
+        #expect(
+            OAuthAuthorizationError.makeInsecureEndpoint(context: "test", url: "http://example.com").code
+                == .insecureEndpoint)
+    }
+
+    @Test("Pattern matching catches insecureEndpoint by code")
+    func catchInsecureEndpointByCode() {
+        var matched = false
+        do {
+            throw OAuthAuthorizationError.makeInsecureEndpoint(context: "test", url: "http://example.com")
+        } catch OAuthAuthorizationError.insecureEndpoint {
+            matched = true
+        } catch {
+            Issue.record("Unexpected error \(error)")
+        }
+        #expect(matched)
+    }
+}

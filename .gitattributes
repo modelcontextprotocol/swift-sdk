@@ -1,0 +1,12 @@
+# GitHub collapses linguist-generated files in pull request diffs and leaves them out of the
+# language statistics. Mark only output that CI proves matches its source; generated files
+# whose changes are the point of a review (conformance baselines, interop/RESULTS.md) stay
+# visible.
+
+# Woven by scripts/weave.swift from docs/src/*.src.md and README.src.md (`--check` in CI).
+/docs/*.md linguist-generated=true
+/README.md linguist-generated=true
+
+# Tests/MCPTests/Generated stays visible: no CI job reruns its generators
+# (scripts/frontmatter-corpus.mjs, scripts/server-card-examples.mjs), and it holds the
+# expected results the tests compare against.

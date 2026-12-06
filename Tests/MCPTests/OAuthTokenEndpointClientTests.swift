@@ -7,12 +7,12 @@ import Testing
     import FoundationNetworking
 #endif
 
-#if swift(>=6.1) && !os(Linux)
+#if swift(>=6.1)
 
     @Suite("OAuthTokenEndpointClient", .serialized)
     struct OAuthTokenEndpointClientTests {
 
-        let client = OAuthTokenEndpointClient(urlValidator: OAuthURLValidator())
+        let client = OAuthTokenEndpointClient(urlValidator: OAuthURLPolicy())
         let tokenEndpoint = URL(string: "https://auth.example.com/token")!
 
         func successBody(
@@ -48,7 +48,7 @@ import Testing
             let result = try await client.request(
                 parameters: &params,
                 endpoint: tokenEndpoint,
-                authentication: .none(clientID: "client-id"),
+                authentication: .publicClient(clientID: "client-id"),
                 session: session
             )
             let expected = OAuthTokenResponse(
@@ -72,7 +72,7 @@ import Testing
             let result = try await client.request(
                 parameters: &params,
                 endpoint: tokenEndpoint,
-                authentication: .none(clientID: "client-id"),
+                authentication: .publicClient(clientID: "client-id"),
                 session: session
             )
             let expected = OAuthTokenResponse(
@@ -99,7 +99,7 @@ import Testing
                 try await client.request(
                     parameters: &params,
                     endpoint: tokenEndpoint,
-                    authentication: .none(clientID: "client-id"),
+                    authentication: .publicClient(clientID: "client-id"),
                     session: session
                 )
             }
@@ -121,7 +121,7 @@ import Testing
                 try await client.request(
                     parameters: &params,
                     endpoint: tokenEndpoint,
-                    authentication: .none(clientID: "client-id"),
+                    authentication: .publicClient(clientID: "client-id"),
                     session: session
                 )
             }
@@ -143,10 +143,50 @@ import Testing
                 try await client.request(
                     parameters: &params,
                     endpoint: tokenEndpoint,
-                    authentication: .none(clientID: "client-id"),
+                    authentication: .publicClient(clientID: "client-id"),
                     session: session
                 )
             }
+        }
+
+        @Test(
+            "An unreadable token response throws tokenResponseInvalid",
+            arguments: ["not json", #"{"token_type":"Bearer","refresh_token":"refresh-secret"}"#])
+        func testRequestThrowsForUnreadableResponse(body: String) async throws {
+            let (session, key) = makeIsolatedSession()
+            await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                let response = HTTPURLResponse(
+                    url: self.tokenEndpoint, statusCode: 200,
+                    httpVersion: nil, headerFields: nil)!
+                return (response, Data(body.utf8))
+            }
+
+            var params = ["grant_type": "client_credentials"]
+            let error = await #expect(throws: OAuthAuthorizationError.self) {
+                try await client.request(
+                    parameters: &params,
+                    endpoint: tokenEndpoint,
+                    authentication: .publicClient(clientID: "client-id"),
+                    session: session
+                )
+            }
+            #expect(error == .tokenResponseInvalid)
+            #expect(error?.localizedDescription.contains("refresh-secret") == false)
+        }
+
+        @Test("A token response that is not HTTP throws tokenRequestFailed without a status")
+        func testRequestThrowsForNonHTTPResponse() async throws {
+            var params = ["grant_type": "client_credentials"]
+            let error = await #expect(throws: OAuthAuthorizationError.self) {
+                try await client.request(
+                    parameters: &params,
+                    endpoint: tokenEndpoint,
+                    authentication: .publicClient(clientID: "client-id"),
+                    session: NonHTTPResponseURLProtocol.makeSession()
+                )
+            }
+            // Every property is compared: statusCode is nil, not -1.
+            #expect(error == .tokenRequestFailed)
         }
 
         // MARK: - Form Encoding
@@ -169,7 +209,7 @@ import Testing
             _ = try await client.request(
                 parameters: &params,
                 endpoint: tokenEndpoint,
-                authentication: .none(clientID: "client-id"),
+                authentication: .publicClient(clientID: "client-id"),
                 session: session
             )
 
