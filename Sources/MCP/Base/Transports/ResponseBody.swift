@@ -41,6 +41,25 @@ struct ResponseBody: AsyncSequence, Sendable {
             var index = 0
 
             mutating func next() async throws -> UInt8? {
+                // `fill()` only once the chunk is used up, so reading a byte
+                // costs one comparison.
+                if index >= chunk.endIndex {
+                    guard try await fill() else { return nil }
+                }
+                defer { index += 1 }
+                return chunk[index]
+            }
+
+            /// The bytes of the current chunk not read yet, or of the next one.
+            mutating func nextChunk() async throws -> Data? {
+                guard try await fill() else { return nil }
+                defer { index = chunk.endIndex }
+                return chunk[index...]
+            }
+
+            /// Makes `chunk` hold a byte not read yet. Returns `false` at the
+            /// end of the body.
+            private mutating func fill() async throws -> Bool {
                 while index >= chunk.endIndex {
                     let next: Data?
                     do {
@@ -55,13 +74,12 @@ struct ResponseBody: AsyncSequence, Sendable {
                         // A cut body must not pass for a whole one; this
                         // throws where `URLSession.AsyncBytes` would.
                         if cancellation.isCancelled { throw CancellationError() }
-                        return nil
+                        return false
                     }
                     chunk = next
                     index = chunk.startIndex
                 }
-                defer { index += 1 }
-                return chunk[index]
+                return true
             }
         }
 
@@ -84,12 +102,26 @@ struct ResponseBody: AsyncSequence, Sendable {
 
     /// The whole body, up to `limit` bytes.
     func collect(limit: Int = .max) async throws -> Data {
-        var body = Data()
-        for try await byte in self {
-            body.append(byte)
-            if body.count >= limit { break }
-        }
-        return body
+        // Appending a byte at a time to `Data` costs about 9 ns a byte, so a
+        // 16 MiB body took about 150 ms.
+        #if canImport(FoundationNetworking)
+            // A chunk at a time.
+            var body = Data()
+            var iterator = makeAsyncIterator()
+            while body.count < limit, let chunk = try await iterator.nextChunk() {
+                body.append(chunk.prefix(limit - body.count))
+            }
+            return body
+        #else
+            // `URLSession.AsyncBytes` has no chunks to hand out, so into
+            // `[UInt8]` first.
+            var bytes: [UInt8] = []
+            var iterator = makeAsyncIterator()
+            while bytes.count < limit, let byte = try await iterator.next() {
+                bytes.append(byte)
+            }
+            return Data(bytes)
+        #endif
     }
 }
 
