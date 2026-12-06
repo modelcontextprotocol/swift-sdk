@@ -18,6 +18,13 @@ private struct LegacySessionHeaderValidator: HTTPRequestValidator {
 struct SessionIDDisclosureTests {
     private let sessionID = "test-session-secret"
 
+    private func makeBearerValidator() -> BearerTokenValidator {
+        BearerTokenValidator(
+            resourceMetadataURL: URL(string: "https://example.com/.well-known/oauth-protected-resource/mcp")!,
+            resourceIdentifier: URL(string: "https://example.com/mcp")!,
+            tokenVerifier: { _, _, _ in .valid(BearerTokenInfo()) })
+    }
+
     @Test("SessionValidator does not disclose the expected ID")
     func sessionValidator() throws {
         let validator = SessionValidator()
@@ -152,10 +159,7 @@ struct SessionIDDisclosureTests {
 
     @Test("An unauthenticated request cannot learn the session ID")
     func bearerRejection() async throws {
-        let bearer = BearerTokenValidator(
-            resourceMetadataURL: URL(string: "https://example.com/.well-known/oauth-protected-resource/mcp")!,
-            resourceIdentifier: URL(string: "https://example.com/mcp")!,
-            tokenVerifier: { _, _, _ in .valid(BearerTokenInfo()) })
+        let bearer = makeBearerValidator()
         let transport = try await startSession(validators: [
             OriginValidator.localhost(),
             bearer,
@@ -204,10 +208,7 @@ struct SessionIDDisclosureTests {
 
     @Test("Authentication wins over malformed JSON in both transports")
     func bearerBeforeParsing() async throws {
-        let bearer = BearerTokenValidator(
-            resourceMetadataURL: URL(string: "https://example.com/.well-known/oauth-protected-resource/mcp")!,
-            resourceIdentifier: URL(string: "https://example.com/mcp")!,
-            tokenVerifier: { _, _, _ in .valid(BearerTokenInfo()) })
+        let bearer = makeBearerValidator()
         let stateful = StatefulHTTPServerTransport(validators: [bearer])
         let stateless = StatelessHTTPServerTransport(validators: [bearer])
         try await stateful.connect()
@@ -243,10 +244,7 @@ struct SessionIDDisclosureTests {
         #expect(await transport.handleRequest(HTTPRequest(method: "GET")).statusCode == 405)
         await transport.disconnect()
 
-        let bearer = BearerTokenValidator(
-            resourceMetadataURL: URL(string: "https://example.com/.well-known/oauth-protected-resource/mcp")!,
-            resourceIdentifier: URL(string: "https://example.com/mcp")!,
-            tokenVerifier: { _, _, _ in .valid(BearerTokenInfo()) })
+        let bearer = makeBearerValidator()
         let authenticated = StatelessHTTPServerTransport(validators: [bearer])
         try await authenticated.connect()
         #expect(await authenticated.handleRequest(HTTPRequest(method: "PUT")).statusCode == 401)

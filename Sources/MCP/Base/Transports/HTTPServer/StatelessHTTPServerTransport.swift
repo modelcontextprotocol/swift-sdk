@@ -333,10 +333,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
                 supportedProtocolVersions: Set(servedVersions))
             let response = await validation.validateInline(request, context: context)
             guard !terminated else { return Self.terminatedResponse }
-            if let response,
-                (200..<300).contains(response.statusCode) || response.statusCode == 304
-                    || response.statusCode == 401 || response.statusCode == 403 || response.statusCode == 421
-            {
+            if let response, response.answersUnsupportedMethod {
                 return response
             }
             return .error(
@@ -367,10 +364,11 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
         let messageKind = normalized.flatMap(JSONRPCMessageKind.init(data:))
 
         // One probe for the id and the `_meta` version.
+        let fields = normalized.map(JSONRPCMessageFields.requestFields(in:))
         var requestID: ID?
-        if let messageKind, let normalized {
+        if let messageKind {
             switch messageKind {
-            case .request: requestID = JSONRPCMessageFields.requestFields(in: normalized).id
+            case .request: requestID = fields?.id
             case .invalid(_, let id, _): requestID = id
             case .notification, .response, .invalidResponse: break
             }
@@ -396,10 +394,9 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
         guard let body, !body.isEmpty else {
             return .error(statusCode: 400, .parseError("Empty request body"))
         }
-        guard let normalized, let messageKind else {
+        guard let normalized, let messageKind, let fields else {
             return .error(statusCode: 400, JSONRPCMessageKind.classificationError(for: body))
         }
-        let fields = JSONRPCMessageFields.requestFields(in: normalized)
 
         switch messageKind {
         case .invalid(_, _, let reason):

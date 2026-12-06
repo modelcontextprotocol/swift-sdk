@@ -320,8 +320,8 @@ public struct HTTPResponse: Sendable {
     ///   - statusCode: The HTTP status code of the response.
     ///   - error: The JSON-RPC error to encode in the response body.
     ///   - id: The JSON-RPC request ID, or `nil` when absent or unknown.
-    ///   - sessionID: The session ID to echo only when the request carried that same ID,
-    ///     or to send on a successful initialization response.
+    ///   - sessionID: The session ID to send in `MCP-Session-Id`. Pass it only when
+    ///     the request carried the same ID.
     ///   - extraHeaders: Additional response headers merged into the response.
     /// - Returns: An HTTP response carrying the encoded JSON-RPC error body.
     public static func error(
@@ -370,6 +370,13 @@ public struct HTTPResponse: Sendable {
         }
 
         private enum CodingKeys: String, CodingKey { case jsonrpc, id, error }
+    }
+}
+
+extension HTTPResponse {
+    var answersUnsupportedMethod: Bool {
+        (200..<300).contains(statusCode) || statusCode == 304
+            || statusCode == 401 || statusCode == 403 || statusCode == 421
     }
 }
 

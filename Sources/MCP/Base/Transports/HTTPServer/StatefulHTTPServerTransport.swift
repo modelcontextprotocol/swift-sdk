@@ -418,10 +418,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
                     supportedProtocolVersions: Set(Version.handshake))
             }
             guard !terminated else { return terminatedResponse(to: request, validated: response) }
-            if let response,
-                (200..<300).contains(response.statusCode) || response.statusCode == 304
-                    || response.statusCode == 401 || response.statusCode == 403 || response.statusCode == 421
-            {
+            if let response, response.answersUnsupportedMethod {
                 return response
             }
             return .error(
