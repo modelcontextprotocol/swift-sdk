@@ -5319,6 +5319,134 @@ struct TaskLifecycleEdgeTests {
         signalReq4Release.finish()
         await #expect(throws: TransientStoreError.self) { _ = try await reqTask4.value }
         #expect(await manager.removedInputKeyCount(rec4.id) == 0)
+
+        // 4c. Exhausted CAS conflict on requestInput records removedInputKeys on an active task
+        //     and a follow-up non-terminal write clears the count back to 0.
+        let rec4c = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        await store.setAlwaysConflict(true)
+        do {
+            _ = try await manager.requestInput(rec4c.id, ["conflicted": .elicitation(message: "Conflict?")])
+            await store.setAlwaysConflict(false)
+            Issue.record("Expected requestInput to throw internalError on CAS conflict")
+        } catch let error as MCPError {
+            await store.setAlwaysConflict(false)
+            #expect(error.code == .internalError)
+        } catch {
+            await store.setAlwaysConflict(false)
+            throw error
+        }
+        #expect(await manager.removedInputKeyCount(rec4c.id) == 1)
+        await manager.setStatusMessage(rec4c.id, "after-conflict")
+        let stored4c = try #require(try await store.record(id: rec4c.id))
+        #expect(stored4c.status == .working)
+        #expect(stored4c.inputRequests.isEmpty)
+        #expect(stored4c.statusMessage == "after-conflict")
+        #expect(await manager.removedInputKeyCount(rec4c.id) == 0)
+
+        // 5. Partial subtraction in clearPersistedRemovedInputKeys: when a newer removal fails
+        //    while an earlier pruning write is in flight, completing the earlier write subtracts
+        //    only its captured dead snapshot and keeps the newer dead key until a follow-up write.
+        let rec5 = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+        let reqTask5a = Task {
+            try await manager.requestInput(rec5.id, ["a": .elicitation(message: "A?")])
+        }
+        let reqTask5b = Task {
+            try await manager.requestInput(rec5.id, ["b": .elicitation(message: "B?")])
+        }
+        defer {
+            reqTask5a.cancel()
+            reqTask5b.cancel()
+        }
+        let wait5Deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < wait5Deadline {
+            if let stored = try await store.record(id: rec5.id),
+                stored.inputRequests.keys.contains("a"),
+                stored.inputRequests.keys.contains("b")
+            {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let beforeFail5 = try #require(try await store.record(id: rec5.id))
+        try #require(Set(beforeFail5.inputRequests.keys) == ["a", "b"])
+
+        // Fail removal of "a" so store keeps "a" and removedInputKeys holds {"a"}.
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec5.id, updated.inputRequests["a"] == nil else {
+                Issue.record("Unexpected CAS for rec5 fail a: \(updated.id) \(updated.inputRequests.keys)")
+                return
+            }
+            throw TransientStoreError()
+        }
+        await manager.failInput(rec5.id, ["a"], .invalidRequest("fail-a"))
+        await #expect(throws: MCPError.self) { _ = try await reqTask5a.value }
+        _ = try #require(try await store.record(id: rec5.id)?.inputRequests["a"])
+        #expect(await manager.removedInputKeyCount(rec5.id) == 1)
+
+        // Start a pruning setStatusMessage that captures dead = {"a"}. Its first CAS misses
+        // because store still has "a"; pause on its retry attempt right before it succeeds.
+        let (msg5Entered, signalMsg5Entered) = AsyncStream<Void>.makeStream()
+        let (msg5Release, signalMsg5Release) = AsyncStream<Void>.makeStream()
+        defer { signalMsg5Release.finish() }
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec5.id, updated.statusMessage == "prune-a" else {
+                Issue.record("Unexpected initial CAS for rec5 prune-a: \(updated.id) \(String(describing: updated.statusMessage))")
+                signalMsg5Entered.finish()
+                return
+            }
+        }
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec5.id, updated.statusMessage == "prune-a" else {
+                Issue.record("Unexpected retry CAS for rec5 prune-a: \(updated.id) \(String(describing: updated.statusMessage))")
+                signalMsg5Entered.finish()
+                return
+            }
+            signalMsg5Entered.yield()
+            signalMsg5Entered.finish()
+            for await _ in msg5Release { break }
+        }
+        let msgTask5 = Task { await manager.setStatusMessage(rec5.id, "prune-a") }
+        for await _ in msg5Entered { break }
+
+        // While msgTask5 is paused, fail "b" with a failing persist so removedInputKeys holds {"a", "b"}.
+        await store.onNextCAS { updated, _ in
+            guard updated.id == rec5.id, updated.inputRequests.isEmpty else {
+                Issue.record("Unexpected CAS for rec5 fail b: \(updated.id) \(updated.inputRequests.keys)")
+                return
+            }
+            throw TransientStoreError()
+        }
+        let failTask5b = Task { await manager.failInput(rec5.id, ["b"], .invalidRequest("fail-b")) }
+        await #expect(throws: MCPError.self) { _ = try await reqTask5b.value }
+        #expect(await manager.removedInputKeyCount(rec5.id) == 2)
+
+        // Release msgTask5: it prunes "a" and subtracts only {"a"}, retaining "b" in removedInputKeys.
+        signalMsg5Release.yield()
+        signalMsg5Release.finish()
+        await msgTask5.value
+        await failTask5b.value
+
+        #expect(await manager.removedInputKeyCount(rec5.id) == 1)
+        _ = try #require(try await store.record(id: rec5.id)?.inputRequests["b"])
+        #expect(try await store.record(id: rec5.id)?.inputRequests["a"] == nil)
+
+        // A follow-up write now prunes the retained "b" from the store and brings the count to 0.
+        await manager.setStatusMessage(rec5.id, "prune-b")
+        let active5 = try #require(try await manager.record(id: rec5.id))
+        let stored5 = try #require(try await store.record(id: rec5.id))
+        #expect(active5.status == .working)
+        #expect(active5.inputRequests.isEmpty)
+        #expect(active5.statusMessage == "prune-b")
+        #expect(stored5.status == .working)
+        #expect(stored5.inputRequests.isEmpty)
+        #expect(stored5.statusMessage == "prune-b")
+        #expect(await manager.removedInputKeyCount(rec5.id) == 0)
     }
 
     @Test("Server serveTaskPayload preserves input on submit conflict and serveCancelTask errors on cancel conflict")
