@@ -37,6 +37,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     private let sessionIDGenerator: any SessionIDGenerator
     private let validation: StandardValidationPipeline
     private let retryInterval: Duration?
+    private let sessionPrincipal: SessionPrincipal?
 
     // MARK: - State
 
@@ -53,6 +54,26 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     /// checks `terminated` after its validators ran instead, and running
     /// them again would repeat their work, such as a token introspection.
     private var stateGeneration = 0
+    /// The principal that created the session, when `sessionPrincipal` binds
+    /// sessions; `nil` while there is no bound session. Set and cleared with
+    /// `sessionID`, so it changes only with `stateGeneration`.
+    private var owner: SessionOwner?
+
+    /// The caller that created a bound session.
+    private struct SessionOwner {
+        /// What `sessionPrincipal` returned for the `initialize` request.
+        let principal: String?
+
+        /// Whether a request whose `sessionPrincipal` is `principal` may use
+        /// the session: the same principal byte for byte, or `nil` for both.
+        func admits(_ principal: String?) -> Bool {
+            switch (self.principal, principal) {
+            case (nil, nil): true
+            case (let owner?, let caller?): owner.isExactly(caller)
+            default: false
+            }
+        }
+    }
 
     // MARK: - Incoming message stream (client → server)
 
@@ -182,6 +203,13 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
 
     // MARK: - Init
 
+    /// Returns who sent a request, such as the subject of the token a
+    /// validator verified, or `nil` for a request without a principal.
+    ///
+    /// See the `sessionPrincipal` parameter of
+    /// ``init(sessionIDGenerator:validators:retryInterval:eventStoreCapacity:eventStoreByteCapacity:sessionPrincipal:logger:)``.
+    public typealias SessionPrincipal = @Sendable (_ request: HTTPRequest) async -> String?
+
     /// The validators the transport runs when `init` is called without
     /// `validators:`, in order: `OriginValidator.localhost()`,
     /// `AcceptHeaderValidator(mode: .requiresEventStream)`, `ContentTypeValidator()`,
@@ -229,6 +257,24 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     ///   - eventStoreByteCapacity: The most bytes of messages kept for
     ///     replay in this session. Defaults to 16 MiB. The newest event is
     ///     always kept.
+    ///   - sessionPrincipal: Binds the session to the caller that creates it.
+    ///     Return who sent a request, such as the subject of its verified
+    ///     token, or `nil` for a request without one. Derive it only from
+    ///     credentials a validator in `validators` verified, such as the token
+    ///     that ``BearerTokenValidator`` accepted: a header the client sets
+    ///     freely would let any caller claim the session. The transport calls it
+    ///     once the validators accept an `initialize`, or a POST, GET or
+    ///     DELETE on the session. It records the answer for the `initialize`
+    ///     that creates the session and refuses every later request whose
+    ///     answer differs, byte for byte, with the 404 of an unknown session,
+    ///     including a stream resumption with `Last-Event-ID`. A second
+    ///     `initialize` on the session gets that 404 without a call, and once
+    ///     the session has ended, every caller gets it. A session
+    ///     created with `nil` admits only requests whose answer is `nil` too.
+    ///     A response to a request not yet checked this way, such as a
+    ///     validator's rejection, does not carry the bound session's ID. The
+    ///     closure may suspend, as a validator may. Without it (the default),
+    ///     any request that passes the validators may use the session.
     ///   - logger: Optional logger. If `nil`, a no-op logger is used.
     public init(
         sessionIDGenerator: any SessionIDGenerator = UUIDSessionIDGenerator(),
@@ -236,6 +282,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         retryInterval: Duration? = nil,
         eventStoreCapacity: Int = 1000,
         eventStoreByteCapacity: Int = 16 << 20,
+        sessionPrincipal: SessionPrincipal? = nil,
         logger: Logger? = nil
     ) {
         self.eventStoreCapacity = max(1, eventStoreCapacity)
@@ -243,6 +290,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         self.sessionIDGenerator = sessionIDGenerator
         self.validation = StandardValidationPipeline(validators: validators)
         self.retryInterval = retryInterval
+        self.sessionPrincipal = sessionPrincipal
         self.logger = logger ?? Logger(
             label: "mcp.transport.http.server.stateful",
             factory: { _ in SwiftLogNoOpLogHandler() }
@@ -253,7 +301,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         self.incomingContinuation = continuation
     }
 
-    /// Replaced by ``init(sessionIDGenerator:validators:retryInterval:eventStoreCapacity:eventStoreByteCapacity:logger:)``.
+    /// Replaced by ``init(sessionIDGenerator:validators:retryInterval:eventStoreCapacity:eventStoreByteCapacity:sessionPrincipal:logger:)``.
     @available(*, unavailable, message: "Pass retryInterval as a Duration, for example .milliseconds(3000)")
     public init(
         sessionIDGenerator: any SessionIDGenerator = UUIDSessionIDGenerator(),
@@ -266,7 +314,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         fatalError()
     }
 
-    /// Replaced by ``init(sessionIDGenerator:validators:retryInterval:eventStoreCapacity:eventStoreByteCapacity:logger:)``.
+    /// Replaced by ``init(sessionIDGenerator:validators:retryInterval:eventStoreCapacity:eventStoreByteCapacity:sessionPrincipal:logger:)``.
     @available(
         *, unavailable,
         message: "Use init(sessionIDGenerator:validators:retryInterval:logger:); pass validators directly or omit validators: for defaults; retryInterval is a Duration"
@@ -347,8 +395,10 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
                 // A refused `initialize` (for example by the server's
                 // initialize hook) leaves no session behind.
                 if JSONRPCMessageFields.errorCode(in: data) != nil {
-                    logger.info("Initialization failed; session dropped", metadata: ["sessionID": "\(sessionID ?? "none")"])
+                    logger.info("Initialization failed; session dropped")
                     sessionID = nil
+                    owner = nil
+                    dropSessionStreams()
                     stateGeneration += 1
                 }
             }
@@ -383,7 +433,8 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     /// - **POST**: JSON-RPC messages (requests, notifications)
     /// - **GET**: Establish standalone SSE stream for server-initiated messages
     /// - **DELETE**: Terminate the session
-    /// - Others: 405 Method Not Allowed
+    /// - Others: a successful validator response, 304, 400 with an authentication
+    ///   challenge, 401, 403, 405, 421 or 503; otherwise 405
     ///
     /// The transport handles other requests while this one's validators
     /// suspend. A request whose session ends while its validators run gets
@@ -393,12 +444,13 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     /// - Returns: The HTTP response to write back to the client.
     public func handleRequest(_ request: HTTPRequest) async -> HTTPResponse {
         if terminated {
-            let response = await validate(request) {
+            // A terminated session serves no request: its principal is not checked.
+            let validated = await validate(request, resolvingPrincipal: false) {
                 HTTPValidationContext(
                     method: request.method.uppercased(), sessionID: sessionID,
                     supportedProtocolVersions: Set(Version.handshake))
             }
-            return terminatedResponse(to: request, validated: response)
+            return terminatedResponse(to: request, validated: validated.response)
         }
 
         switch request.method.uppercased() {
@@ -412,19 +464,20 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             // Validators that answer a request themselves, such as
             // ServerCardResponder for a CORS preflight or a HEAD (200 or
             // 304), run for every method.
-            let response = await validate(request) {
+            // These methods do not use the session: its principal is not checked.
+            let response = await validate(request, resolvingPrincipal: false) {
                 HTTPValidationContext(
                     method: request.method.uppercased(), sessionID: sessionID,
                     supportedProtocolVersions: Set(Version.handshake))
-            }
+            }.response
             guard !terminated else { return terminatedResponse(to: request, validated: response) }
-            if let response, (200..<300).contains(response.statusCode) || response.statusCode == 304 {
+            if let response, response.answersUnsupportedMethod {
                 return response
             }
             return .error(
                 statusCode: 405,
                 .invalidRequest("Method Not Allowed"),
-                sessionID: sessionID,
+                sessionID: unverifiedEchoedSessionID(for: request),
                 extraHeaders: [HTTPHeaderName.allow: "GET, POST, DELETE"]
             )
         }
@@ -436,68 +489,108 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     /// changes each time they run.
     private static let maxValidationRuns = 3
 
+    /// What ``validate(_:resolvingPrincipal:makeContext:)`` decided for a request.
+    private struct Validation {
+        /// The validators' response, the 404 of a session the request's
+        /// principal did not create, or `nil` to let the request through.
+        var response: HTTPResponse?
+        /// What `sessionPrincipal` returned for the request; `nil` when it
+        /// returned `nil` or was not called.
+        var principal: String?
+    }
+
+    /// The answer to a request on a session its principal did not create:
+    /// the 404 that ``SessionValidator`` gives an unknown session (same
+    /// status, headers and JSON body), so it does not confirm the ID. A test
+    /// keeps the two equal.
+    private static var unknownSessionResponse: HTTPResponse {
+        .error(statusCode: 404, .invalidRequest("Not Found: Invalid or expired session ID"))
+    }
+
     /// Runs the validators against the current session state. Synchronous
     /// validators run on the actor without suspending; only the others are
-    /// awaited. When the session state changes while they run, runs them
-    /// again against the new state, up to `maxValidationRuns` times; the
-    /// caller re-checks `terminated` before it acts on the request.
+    /// awaited. When the validators let the request through and
+    /// `sessionPrincipal` binds sessions, resolves the request's principal for
+    /// an `initialize` or for a request on a bound session, and refuses a
+    /// request on a session that another principal created. When the session
+    /// state changes while they run, runs them again against the new state,
+    /// up to `maxValidationRuns` times; the caller re-checks `terminated`
+    /// before it acts on the request.
     ///
-    /// - Returns: The validators' response, `nil` to let the request through,
-    ///   or 503 when the state changed during every run: a response from a
-    ///   state that is no longer current could let a request into a session
-    ///   it was not validated against.
+    /// - Parameter resolvingPrincipal: `false` for a request the transport
+    ///   answers without using the session.
+    /// - Returns: The validators' response, the 404 of a session another
+    ///   principal created, `nil` to let the request through, or 503 when the
+    ///   state changed during every run: a response from a state that is no
+    ///   longer current could let a request into a session it was not
+    ///   validated against.
     private func validate(
-        _ request: HTTPRequest, makeContext: () -> HTTPValidationContext
-    ) async -> HTTPResponse? {
+        _ request: HTTPRequest, resolvingPrincipal: Bool = true, makeContext: () -> HTTPValidationContext
+    ) async -> Validation {
         for _ in 0..<Self.maxValidationRuns {
             let generation = stateGeneration
-            let response = await validation.validateInline(request, context: makeContext())
-            if generation == stateGeneration { return response }
+            let context = makeContext()
+            let response = await validation.validateInline(request, context: context)
+            guard generation == stateGeneration else { continue }
+            if let response {
+                return Validation(response: withoutSessionHeader(response))
+            }
+            // The caller answers a terminated session without the principal.
+            guard resolvingPrincipal, !terminated, let sessionPrincipal else { return Validation() }
+            if context.isInitializeRequest, context.sessionID != nil {
+                // A second `initialize` is always refused. On a bound session
+                // the refusal is the 404 of an unknown session, so it does not
+                // confirm the ID, and the principal is not needed for it.
+                guard owner != nil else { return Validation() }
+                logger.debug("Second initialize on a bound session refused")
+                return Validation(response: Self.unknownSessionResponse)
+            }
+            guard context.isInitializeRequest || owner != nil else { return Validation() }
+            let principal = await sessionPrincipal(request)
+            guard generation == stateGeneration else { continue }
+            if let owner, context.sessionID != nil, !owner.admits(principal) {
+                logger.debug("Request refused: another principal created the session")
+                return Validation(response: Self.unknownSessionResponse, principal: principal)
+            }
+            return Validation(principal: principal)
         }
         logger.warning("Session state changed during every validation of a request")
-        return .error(
-            statusCode: 503,
-            .internalError("Service Unavailable: the session changed while the request was validated"))
+        return Validation(
+            response: .error(
+                statusCode: 503,
+                .internalError("Service Unavailable: the session changed while the request was validated")))
     }
 
     /// The answer to a request on a terminated session, after its validators
     /// ran: their response without the session header, else 404 for a
-    /// request that names a session that existed and 400 otherwise.
+    /// request that names a session that existed and 400 otherwise. A bound
+    /// session's principal is not checked here, so its 404 is that of an
+    /// unknown session: it neither echoes the ID nor says the session ended.
     private func terminatedResponse(to request: HTTPRequest, validated response: HTTPResponse?) -> HTTPResponse {
         if let response {
             return withoutSessionHeader(response)
         }
         let requestedSessionID = request.value(forHeader: HTTPHeaderName.sessionID)
-        let isTerminatedSession = sessionID != nil && requestedSessionID == sessionID
         let hasEndedSession = sessionID != nil && requestedSessionID != nil
+        if owner != nil, hasEndedSession {
+            return Self.unknownSessionResponse
+        }
         return .error(
             statusCode: hasEndedSession ? 404 : 400,
             .invalidRequest(hasEndedSession
                 ? "Not Found: Session has been terminated"
                 : "Bad Request: No active session"),
-            sessionID: isTerminatedSession ? sessionID : nil
+            sessionID: echoedSessionID(for: request)
         )
     }
 
     // MARK: - POST Handler
 
     private func handlePost(_ request: HTTPRequest) async -> HTTPResponse {
-        // Parse body first so we can determine if it's an initialization request
-        guard let body = request.body, !body.isEmpty else {
-            return .error(
-                statusCode: 400,
-                .parseError("Empty request body"),
-                sessionID: sessionID
-            )
-        }
-
-        guard let messageKind = JSONRPCMessageKind(data: body) else {
-            return .error(
-                statusCode: 400,
-                JSONRPCMessageKind.classificationError(for: body),
-                sessionID: sessionID
-            )
-        }
+        // Classify the body to tell validators whether this is initialize,
+        // but let them reject the headers before returning a parse error.
+        let body = request.body
+        let messageKind = body.flatMap(JSONRPCMessageKind.init(data:))
 
         // Requests at 2026-07-28 and later carry no session; this transport
         // serves handshake revisions only, whether the stateless version is
@@ -506,39 +599,40 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         // get -32022, whose data lets the client fall back to `initialize`.
         // Validators see the handshake revisions, the ones this transport
         // serves, so the context does not change with `Version.supported`.
-        if case .request(let id, _) = messageKind, !messageKind.isInitializeRequest,
+        if let body, let messageKind, case .request(let id, _) = messageKind,
+            !messageKind.isInitializeRequest,
             let version = request.statelessProtocolVersion
                 ?? JSONRPCMessageFields.metaProtocolVersion(in: body).flatMap({
                     Version.handshake.contains($0) ? nil : $0
                 })
         {
-            let errorResponse = await validate(request) {
+            let errorResponse = await validate(request, resolvingPrincipal: false) {
                 HTTPValidationContext(
                     method: "POST", sessionID: nil, isInitializeRequest: true,
                     supportedProtocolVersions: Set(Version.handshake))
-            }
+            }.response
             guard !terminated else { return terminatedResponse(to: request, validated: errorResponse) }
             if let errorResponse {
                 return errorResponse
             }
             // Echo the session ID only to a client that already holds it.
-            let knownSession = request.value(forHeader: HTTPHeaderName.sessionID) == sessionID ? sessionID : nil
             return .error(
                 statusCode: 400,
                 .unsupportedProtocolVersion(supported: Version.handshake, requested: version),
                 id: id,
-                sessionID: knownSession
+                sessionID: unverifiedEchoedSessionID(for: request)
             )
         }
 
-        let errorResponse = await validate(request) {
+        let validated = await validate(request) {
             HTTPValidationContext(
                 method: "POST",
                 sessionID: sessionID,
-                isInitializeRequest: messageKind.isInitializeRequest,
+                isInitializeRequest: messageKind?.isInitializeRequest ?? false,
                 supportedProtocolVersions: Set(Version.handshake)
             )
         }
+        let errorResponse = validated.response
         // The session may have ended while the validators ran; nothing below
         // may open a stream or reach the server then.
         guard !terminated else { return terminatedResponse(to: request, validated: errorResponse) }
@@ -546,10 +640,21 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             return errorResponse
         }
 
+        guard let body, !body.isEmpty else {
+            return .error(
+                statusCode: 400, .parseError("Empty request body"),
+                sessionID: echoedSessionID(for: request))
+        }
+        guard let messageKind else {
+            return .error(
+                statusCode: 400, JSONRPCMessageKind.classificationError(for: body),
+                sessionID: echoedSessionID(for: request))
+        }
+
         // Handle initialization request specially. A second `initialize`
         // validated while the first created the session gets 400 here.
         if messageKind.isInitializeRequest {
-            return handleInitializationRequest(body, request: request)
+            return handleInitializationRequest(body, request: request, principal: validated.principal)
         }
 
         // Handle by message type
@@ -573,7 +678,8 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             // request it names fails instead of waiting.
             incomingContinuation.yield(body)
             return .error(
-                statusCode: 400, .invalidRequest(InvalidRequestReason.jsonrpc), sessionID: sessionID)
+                statusCode: 400, .invalidRequest(InvalidRequestReason.jsonrpc),
+                sessionID: echoedSessionID(for: request))
 
         case .request(let id, _):
             return handleJSONRPCRequest(body, requestID: id, request: request)
@@ -587,17 +693,20 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             // read as a response gets -32600 with its `id`, and no stream is
             // opened for it. One that reads as a response is a `.response`.
             return .error(
-                statusCode: 400, .invalidRequest(reason), id: id, sessionID: sessionID)
+                statusCode: 400, .invalidRequest(reason), id: id,
+                sessionID: echoedSessionID(for: request))
         }
     }
 
-    private func handleInitializationRequest(_ body: Data, request: HTTPRequest) -> HTTPResponse {
+    private func handleInitializationRequest(
+        _ body: Data, request: HTTPRequest, principal: String?
+    ) -> HTTPResponse {
         // Reject re-initialization at the transport level
         if sessionID != nil {
             return .error(
                 statusCode: 400,
                 .invalidRequest("Bad Request: Session already initialized"),
-                sessionID: sessionID
+                sessionID: unverifiedEchoedSessionID(for: request)
             )
         }
 
@@ -614,15 +723,16 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         }
 
         self.sessionID = newSessionID
+        owner = sessionPrincipal == nil ? nil : SessionOwner(principal: principal)
         stateGeneration += 1
-        logger.info("Session initialized", metadata: ["sessionID": "\(newSessionID)"])
+        logger.info("Session initialized")
 
         // Extract request ID for routing the response
         guard case .request(let requestID, _) = JSONRPCMessageKind(data: body) else {
             return .error(
                 statusCode: 400,
                 .parseError("Invalid initialize request"),
-                sessionID: newSessionID
+                sessionID: echoedSessionID(for: request)
             )
         }
 
@@ -671,7 +781,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
                 isInitializeRequest: false,
                 supportedProtocolVersions: Set(Version.handshake)
             )
-        }
+        }.response
         // A stream registered on a terminated session would never finish.
         guard !terminated else { return terminatedResponse(to: request, validated: errorResponse) }
         if let errorResponse {
@@ -688,7 +798,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             return .error(
                 statusCode: 409,
                 .invalidRequest("Conflict: Only one SSE stream is allowed per session"),
-                sessionID: sessionID
+                sessionID: echoedSessionID(for: request)
             )
         }
 
@@ -725,7 +835,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
                 isInitializeRequest: false,
                 supportedProtocolVersions: Set(Version.handshake)
             )
-        }
+        }.response
         // A DELETE validated while another one ended the session gets 404.
         guard !terminated else { return terminatedResponse(to: request, validated: errorResponse) }
         if let errorResponse {
@@ -843,7 +953,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             return .error(
                 statusCode: 400,
                 .invalidRequest("Invalid Last-Event-ID"),
-                sessionID: sessionID
+                sessionID: echoedSessionID(for: request)
             )
         }
 
@@ -988,6 +1098,21 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
 
     // MARK: - Session Helpers
 
+    private func echoedSessionID(for request: HTTPRequest) -> String? {
+        guard let sessionID,
+            request.value(forHeader: HTTPHeaderName.sessionID)?.isExactly(sessionID) == true
+        else { return nil }
+        return sessionID
+    }
+
+    /// The session ID for a response to a request that has not been checked
+    /// against the session's principal: as ``echoedSessionID(for:)`` while
+    /// the session is not bound, and `nil` for a bound one, so a caller that
+    /// learned the ID cannot confirm it.
+    private func unverifiedEchoedSessionID(for request: HTTPRequest) -> String? {
+        owner == nil ? echoedSessionID(for: request) : nil
+    }
+
     private func sessionHeaders() -> [String: String] {
         var headers: [String: String] = [:]
         if let sessionID {
@@ -1044,6 +1169,28 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
 
     // MARK: - Termination
 
+    /// Closes the streams of a session a refused `initialize` dropped and
+    /// forgets its stored events, so a session created next on this transport,
+    /// possibly by another principal, gets none of them. `eventCounter` and
+    /// `streamGenerationCounter` keep counting, so a stale stream's
+    /// termination cannot touch the next session's streams.
+    private func dropSessionStreams() {
+        for (_, continuation) in requestSSEContinuations {
+            continuation.finish()
+        }
+        requestSSEContinuations.removeAll()
+        httpRequestContexts.removeAll()
+        openRequestIDs.removeAll()
+        streamGenerations.removeAll()
+        standaloneSSEContinuation?.finish()
+        standaloneSSEContinuation = nil
+        storedEvents.removeAll()
+        storedEventsHead = 0
+        storedBytes = 0
+        storedEventCounts.removeAll()
+        evictedThrough.removeAll()
+    }
+
     /// Terminates the session, closing all active streams.
     /// After validation, requests without a session ID get 400; if a session
     /// existed, requests with any session ID get 404.
@@ -1051,7 +1198,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         guard !terminated else { return }
         terminated = true
 
-        logger.info("Terminating session", metadata: ["sessionID": "\(sessionID ?? "none")"])
+        logger.info("Terminating session")
 
         // Close all request SSE streams
         for (_, continuation) in requestSSEContinuations {

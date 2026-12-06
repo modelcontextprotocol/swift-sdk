@@ -325,7 +325,9 @@ To add headers to every request (an API key, a user agent), pass `requestModifie
 
 Requests whose `MCP-Protocol-Version` is a stateless revision get 400 with -32022 and `data.supported` set to the handshake revisions, so a client in `.automatic` mode falls back to `initialize`.
 
-The default validators, `StatefulHTTPServerTransport.defaultValidators`, are `OriginValidator.localhost()`, `AcceptHeaderValidator(mode: .requiresEventStream)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`, `SessionValidator()`. Pass `validators:` to replace them, for example to add authentication or allow other hosts. The transport runs them in order, and the first that returns a response ends the request. A validator may suspend (`validate` is `async`), but the built-in ones other than `BearerTokenValidator` run without suspending, so with them each request is handled without other requests in between. While a validator suspends, the transport handles other requests: it validates a request again when its session is created, or dropped by a refused `initialize`, meanwhile, and answers a request whose session ended meanwhile as one on a terminated session. A `notifications/cancelled` whose validators finish before those of the request it cancels is ignored. `sessionIDGenerator:` replaces the UUID generator; IDs must be visible ASCII (0x21-0x7E) or the transport answers 500. `retryInterval:` sets the SSE `retry:` field of the priming event; priming events are sent at 2025-03-26 through 2025-11-25.
+The default validators, `StatefulHTTPServerTransport.defaultValidators`, are `OriginValidator.localhost()`, `AcceptHeaderValidator(mode: .requiresEventStream)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`, `SessionValidator()`. Pass `validators:` to replace them, for example to add authentication or allow other hosts. The transport runs them in order, and the first that returns a response ends the request. A validator may suspend (`validate` is `async`), but the built-in ones other than `BearerTokenValidator` run without suspending, so with them each request is handled without other requests in between. While a validator suspends, the transport handles other requests: it validates a request again when its session is created, or dropped by a refused `initialize`, meanwhile, and answers a request whose session ended meanwhile as one on a terminated session. A `notifications/cancelled` whose validators finish before those of the request it cancels is ignored. `sessionIDGenerator:` replaces the UUID generator; IDs must be visible ASCII (0x21-0x7E) or the transport answers 500. `retryInterval:` sets the SSE `retry:` field of the priming event; priming events are sent at 2025-03-26 through 2025-11-25. `sessionPrincipal:` binds the session to the principal of its `initialize` request ([Session hijacking](#session-hijacking)).
+
+Header validation errors take precedence over malformed POST bodies. On unsupported HTTP methods, validator responses with status 2xx, 304, 400 with an authentication challenge, 401, 403, 405, 421 or 503 take precedence over a transport-generated 405. Validator responses do not include `Mcp-Session-Id`; transport-owned errors include it only if the request already carried the matching ID. A successful `initialize` still returns the newly assigned ID. On a session bound with `sessionPrincipal:`, the ID is echoed only once the request's principal has been checked.
 
 Your HTTP layer keeps one transport and one `Server` per session and routes by `Mcp-Session-Id`. The snippet leaves out what a deployed router needs: create a session only for a POST `initialize`, cap the number of sessions, and close idle ones, as [`Examples/http-server/main.swift`](../Examples/http-server/main.swift) does:
 
@@ -378,7 +380,7 @@ Validation errors:
 | Status | Cause |
 |---|---|
 | 400 | Empty or invalid JSON-RPC body; missing `Mcp-Session-Id`, including after termination; request before `initialize`; second `initialize`; unsupported `MCP-Protocol-Version` (-32022); a stateless request (-32022). |
-| 404 | Unknown or expired session ID, including any ID sent after the session ended, and a request whose session ended while its validators ran. A transport stopped before a session existed answers 400, as before `initialize`. |
+| 404 | Unknown or expired session ID, including any ID sent after the session ended, and a request whose session ended while its validators ran. With `sessionPrincipal:`, also a request whose principal did not create the session, and any second `initialize` on the session. A transport stopped before a session existed answers 400, as before `initialize`. |
 | 403, 421 | `Origin` or `Host` not allowed by `OriginValidator`. |
 | 406 | POST `Accept` lacks `application/json` or `text/event-stream`; GET `Accept` lacks `text/event-stream`. |
 | 415 | `Content-Type` is not `application/json`. |
@@ -388,7 +390,7 @@ Validation errors:
 
 `StatelessHTTPServerTransport` answers each POST with one exchange and keeps no session. One transport and one `Server` serve every client.
 
-- POST only; other methods get 405 with `Allow: POST`.
+- POST only; other methods get 405 with `Allow: POST` unless a validator answers with 2xx, 304, 400 with an authentication challenge, 401, 403, 405, 421 or 503. A responder's 405 keeps its own `Allow` header.
 - `Mcp-Session-Id` is neither read nor set.
 - The reply is a single JSON body. When the handler sends notifications for the request (progress, logs, listen events) and the client accepts `text/event-stream`, the reply becomes an SSE stream that carries them and ends with the response. Without SSE in `Accept`, those notifications are dropped, and `subscriptions/listen` is refused with 406.
 - Each request gets an internal JSON-RPC id (`mcp-http-<uuid>`) while in flight, so clients may reuse ids. The response carries the client's id again.
@@ -1018,7 +1020,7 @@ On the server side, `OriginValidator` protects local servers against DNS rebindi
 An attacker who learns a session ID could send requests in another user's session.
 
 - `StatefulHTTPServerTransport` generates session IDs with `UUID()` (`UUIDSessionIDGenerator`) and rejects IDs outside visible ASCII. A custom `SessionIDGenerator` must produce unguessable IDs.
-- The SDK does not bind a session to a user. Put `BearerTokenValidator` in every session's validators so each request is authenticated, and in your session router record the token subject when the session is created and reject later requests whose subject differs.
+- Authenticate every request: put `BearerTokenValidator` in every session's validators. Then bind each session to its user with `sessionPrincipal:` on `StatefulHTTPServerTransport`: return the request's principal, such as the subject of the token your `tokenVerifier` verified; never a value the client sets freely. The transport records it for the `initialize` that creates the session and answers a later request from another principal with the 404 of an unknown session, so a leaked session ID is of no use to another user. Without it, any request that passes the validators may use the session.
 - At 2026-07-28 there are no sessions: every request is authenticated on its own.
 
 ### Issuer mix-up
