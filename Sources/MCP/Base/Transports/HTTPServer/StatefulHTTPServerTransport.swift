@@ -383,8 +383,8 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     /// - **POST**: JSON-RPC messages (requests, notifications)
     /// - **GET**: Establish standalone SSE stream for server-initiated messages
     /// - **DELETE**: Terminate the session
-    /// - Others: a successful validator response, 401, 403, 421 or a 400
-    ///   Bearer challenge; otherwise 405
+    /// - Others: a successful validator response, 304, 400 with an authentication
+    ///   challenge, 401, 403, 405, 421 or 503; otherwise 405
     ///
     /// The transport handles other requests while this one's validators
     /// suspend. A request whose session ends while its validators run gets
@@ -453,7 +453,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         for _ in 0..<Self.maxValidationRuns {
             let generation = stateGeneration
             let response = await validation.validateInline(request, context: makeContext())
-            if generation == stateGeneration { return response.map { validatedResponse($0, for: request) } }
+            if generation == stateGeneration { return response.map { withoutSessionHeader($0) } }
         }
         logger.warning("Session state changed during every validation of a request")
         return .error(
@@ -469,14 +469,13 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             return withoutSessionHeader(response)
         }
         let requestedSessionID = request.value(forHeader: HTTPHeaderName.sessionID)
-        let isTerminatedSession = sessionID != nil && requestedSessionID == sessionID
         let hasEndedSession = sessionID != nil && requestedSessionID != nil
         return .error(
             statusCode: hasEndedSession ? 404 : 400,
             .invalidRequest(hasEndedSession
                 ? "Not Found: Session has been terminated"
                 : "Bad Request: No active session"),
-            sessionID: isTerminatedSession ? sessionID : nil
+            sessionID: echoedSessionID(for: request)
         )
     }
 
@@ -995,18 +994,6 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             request.value(forHeader: HTTPHeaderName.sessionID)?.isExactly(sessionID) == true
         else { return nil }
         return sessionID
-    }
-
-    /// A validator's response with the session header set by the transport:
-    /// echoed on an error to a request that carried the same ID, and never on
-    /// a 2xx or 3xx answer, such as a ``ServerCardResponder`` reply that
-    /// shared caches may store.
-    private func validatedResponse(_ response: HTTPResponse, for request: HTTPRequest) -> HTTPResponse {
-        var response = withoutSessionHeader(response)
-        if response.statusCode >= 400, let sessionID = echoedSessionID(for: request) {
-            response.headers[HTTPHeaderName.sessionID] = sessionID
-        }
-        return response
     }
 
     private func sessionHeaders() -> [String: String] {

@@ -38,8 +38,9 @@ and side channels other than the `requestState` principal tag (compared in const
 **Request validation.** For POST, the transports classify the body to identify `initialize`
 before running validators; the stateless transport also extracts the request ID for errors.
 Validator rejections take precedence over parse errors. For unsupported HTTP methods, validator
-responses with status 2xx, 304, 401, 403 or 421, and a 400 Bearer challenge, take precedence over 405.
-Error responses carry `Mcp-Session-Id` only when the request carried the same ID.
+responses with status 2xx, 304, 400 with an authentication challenge, 401, 403, 405, 421 or
+503 take precedence over a transport-generated 405. Validator responses never carry
+`Mcp-Session-Id`; transport-owned errors echo it only when the request carried the same ID.
 A request whose session is created, or dropped by a refused `initialize`, while its validators
 suspend is validated again, and none reaches a terminated session.
 `OriginValidator.localhost()`, the default, refuses a `Host` that is not a loopback host (421) and an

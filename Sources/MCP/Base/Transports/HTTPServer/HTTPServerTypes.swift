@@ -374,15 +374,14 @@ public struct HTTPResponse: Sendable {
 }
 
 extension HTTPResponse {
-    /// Whether a validator's response answers a request whose method the
-    /// transport does not serve, instead of 405: a responder's answer (2xx or
-    /// 304), or a Host, Origin or authentication rejection (401, 403, 421,
-    /// or a 400 with a `WWW-Authenticate` challenge, RFC 6750 §3.1).
+    /// Whether a validator's response answers a method the transport does not
+    /// serve, including responder replies and authentication challenges.
     var answersUnsupportedMethod: Bool {
         (200..<300).contains(statusCode) || statusCode == 304
-            || statusCode == 401 || statusCode == 403 || statusCode == 421
+            || statusCode == 401 || statusCode == 403 || statusCode == 405
+            || statusCode == 421 || statusCode == 503
             || (statusCode == 400 && headers.keys.contains {
-                $0.lowercased() == HTTPHeaderName.wwwAuthenticate.lowercased()
+                $0.caseInsensitiveCompare(HTTPHeaderName.wwwAuthenticate) == .orderedSame
             })
     }
 }
