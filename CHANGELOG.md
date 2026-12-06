@@ -400,6 +400,11 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 
 ### Fixes
 
+- HTTP server transports now return header validation errors before malformed-body errors.
+  On unsupported methods, validator responses with status 401, 403 or 421 take precedence over 405.
+  The stateful transport no longer echoes a session ID to callers that did not provide it in
+  validator, parse, method, re-initialization, stream-conflict or invalid event-ID errors,
+  and no longer logs raw session IDs.
 - Prompt message content blocks keep `annotations` and `meta`, and `resourceLink` blocks keep
   `size`, `icons`, and `meta`.
 - `Response.id` (`ID?`) represents JSON `null` distinctly from `""`, and rejects a `null` ID on a

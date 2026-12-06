@@ -347,7 +347,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
                 // A refused `initialize` (for example by the server's
                 // initialize hook) leaves no session behind.
                 if JSONRPCMessageFields.errorCode(in: data) != nil {
-                    logger.info("Initialization failed; session dropped", metadata: ["sessionID": "\(sessionID ?? "none")"])
+                    logger.info("Initialization failed; session dropped")
                     sessionID = nil
                     stateGeneration += 1
                 }
@@ -383,7 +383,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     /// - **POST**: JSON-RPC messages (requests, notifications)
     /// - **GET**: Establish standalone SSE stream for server-initiated messages
     /// - **DELETE**: Terminate the session
-    /// - Others: 405 Method Not Allowed
+    /// - Others: a successful validator response, 401, 403 or 421; otherwise 405
     ///
     /// The transport handles other requests while this one's validators
     /// suspend. A request whose session ends while its validators run gets
@@ -418,13 +418,16 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
                     supportedProtocolVersions: Set(Version.handshake))
             }
             guard !terminated else { return terminatedResponse(to: request, validated: response) }
-            if let response, (200..<300).contains(response.statusCode) || response.statusCode == 304 {
+            if let response,
+                (200..<300).contains(response.statusCode) || response.statusCode == 304
+                    || response.statusCode == 401 || response.statusCode == 403 || response.statusCode == 421
+            {
                 return response
             }
             return .error(
                 statusCode: 405,
                 .invalidRequest("Method Not Allowed"),
-                sessionID: sessionID,
+                sessionID: echoedSessionID(for: request),
                 extraHeaders: [HTTPHeaderName.allow: "GET, POST, DELETE"]
             )
         }
@@ -452,7 +455,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         for _ in 0..<Self.maxValidationRuns {
             let generation = stateGeneration
             let response = await validation.validateInline(request, context: makeContext())
-            if generation == stateGeneration { return response }
+            if generation == stateGeneration { return response.map { validatedResponse($0, for: request) } }
         }
         logger.warning("Session state changed during every validation of a request")
         return .error(
@@ -482,22 +485,10 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     // MARK: - POST Handler
 
     private func handlePost(_ request: HTTPRequest) async -> HTTPResponse {
-        // Parse body first so we can determine if it's an initialization request
-        guard let body = request.body, !body.isEmpty else {
-            return .error(
-                statusCode: 400,
-                .parseError("Empty request body"),
-                sessionID: sessionID
-            )
-        }
-
-        guard let messageKind = JSONRPCMessageKind(data: body) else {
-            return .error(
-                statusCode: 400,
-                JSONRPCMessageKind.classificationError(for: body),
-                sessionID: sessionID
-            )
-        }
+        // Classify the body to tell validators whether this is initialize,
+        // but let them reject the headers before returning a parse error.
+        let body = request.body
+        let messageKind = body.flatMap(JSONRPCMessageKind.init(data:))
 
         // Requests at 2026-07-28 and later carry no session; this transport
         // serves handshake revisions only, whether the stateless version is
@@ -506,7 +497,8 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         // get -32022, whose data lets the client fall back to `initialize`.
         // Validators see the handshake revisions, the ones this transport
         // serves, so the context does not change with `Version.supported`.
-        if case .request(let id, _) = messageKind, !messageKind.isInitializeRequest,
+        if let body, let messageKind, case .request(let id, _) = messageKind,
+            !messageKind.isInitializeRequest,
             let version = request.statelessProtocolVersion
                 ?? JSONRPCMessageFields.metaProtocolVersion(in: body).flatMap({
                     Version.handshake.contains($0) ? nil : $0
@@ -522,12 +514,11 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
                 return errorResponse
             }
             // Echo the session ID only to a client that already holds it.
-            let knownSession = request.value(forHeader: HTTPHeaderName.sessionID) == sessionID ? sessionID : nil
             return .error(
                 statusCode: 400,
                 .unsupportedProtocolVersion(supported: Version.handshake, requested: version),
                 id: id,
-                sessionID: knownSession
+                sessionID: echoedSessionID(for: request)
             )
         }
 
@@ -535,7 +526,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             HTTPValidationContext(
                 method: "POST",
                 sessionID: sessionID,
-                isInitializeRequest: messageKind.isInitializeRequest,
+                isInitializeRequest: messageKind?.isInitializeRequest ?? false,
                 supportedProtocolVersions: Set(Version.handshake)
             )
         }
@@ -544,6 +535,17 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         guard !terminated else { return terminatedResponse(to: request, validated: errorResponse) }
         if let errorResponse {
             return errorResponse
+        }
+
+        guard let body, !body.isEmpty else {
+            return .error(
+                statusCode: 400, .parseError("Empty request body"),
+                sessionID: echoedSessionID(for: request))
+        }
+        guard let messageKind else {
+            return .error(
+                statusCode: 400, JSONRPCMessageKind.classificationError(for: body),
+                sessionID: echoedSessionID(for: request))
         }
 
         // Handle initialization request specially. A second `initialize`
@@ -573,7 +575,8 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             // request it names fails instead of waiting.
             incomingContinuation.yield(body)
             return .error(
-                statusCode: 400, .invalidRequest(InvalidRequestReason.jsonrpc), sessionID: sessionID)
+                statusCode: 400, .invalidRequest(InvalidRequestReason.jsonrpc),
+                sessionID: echoedSessionID(for: request))
 
         case .request(let id, _):
             return handleJSONRPCRequest(body, requestID: id, request: request)
@@ -587,7 +590,8 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             // read as a response gets -32600 with its `id`, and no stream is
             // opened for it. One that reads as a response is a `.response`.
             return .error(
-                statusCode: 400, .invalidRequest(reason), id: id, sessionID: sessionID)
+                statusCode: 400, .invalidRequest(reason), id: id,
+                sessionID: echoedSessionID(for: request))
         }
     }
 
@@ -597,7 +601,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             return .error(
                 statusCode: 400,
                 .invalidRequest("Bad Request: Session already initialized"),
-                sessionID: sessionID
+                sessionID: echoedSessionID(for: request)
             )
         }
 
@@ -615,14 +619,14 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
 
         self.sessionID = newSessionID
         stateGeneration += 1
-        logger.info("Session initialized", metadata: ["sessionID": "\(newSessionID)"])
+        logger.info("Session initialized")
 
         // Extract request ID for routing the response
         guard case .request(let requestID, _) = JSONRPCMessageKind(data: body) else {
             return .error(
                 statusCode: 400,
                 .parseError("Invalid initialize request"),
-                sessionID: newSessionID
+                sessionID: echoedSessionID(for: request)
             )
         }
 
@@ -688,7 +692,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             return .error(
                 statusCode: 409,
                 .invalidRequest("Conflict: Only one SSE stream is allowed per session"),
-                sessionID: sessionID
+                sessionID: echoedSessionID(for: request)
             )
         }
 
@@ -843,7 +847,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             return .error(
                 statusCode: 400,
                 .invalidRequest("Invalid Last-Event-ID"),
-                sessionID: sessionID
+                sessionID: echoedSessionID(for: request)
             )
         }
 
@@ -988,6 +992,21 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
 
     // MARK: - Session Helpers
 
+    private func echoedSessionID(for request: HTTPRequest) -> String? {
+        guard let sessionID,
+            request.value(forHeader: HTTPHeaderName.sessionID)?.isExactly(sessionID) == true
+        else { return nil }
+        return sessionID
+    }
+
+    private func validatedResponse(_ response: HTTPResponse, for request: HTTPRequest) -> HTTPResponse {
+        var response = withoutSessionHeader(response)
+        if let sessionID = echoedSessionID(for: request) {
+            response.headers[HTTPHeaderName.sessionID] = sessionID
+        }
+        return response
+    }
+
     private func sessionHeaders() -> [String: String] {
         var headers: [String: String] = [:]
         if let sessionID {
@@ -1051,7 +1070,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         guard !terminated else { return }
         terminated = true
 
-        logger.info("Terminating session", metadata: ["sessionID": "\(sessionID ?? "none")"])
+        logger.info("Terminating session")
 
         // Close all request SSE streams
         for (_, continuation) in requestSSEContinuations {

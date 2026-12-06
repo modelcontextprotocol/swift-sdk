@@ -9,7 +9,8 @@ import Logging
 /// - Earlier revisions used without session management.
 ///
 /// Behavior:
-/// - POST only; GET and DELETE return 405 Method Not Allowed.
+/// - POST only; other methods get 405 unless a validator answers with 2xx,
+///   304, 401, 403 or 421.
 /// - No `Mcp-Session-Id` header is read or set.
 /// - The response is a single JSON body. When the handler sends notifications
 ///   for the request (progress, logging) and the client accepts
@@ -306,9 +307,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
     ///
     /// Only POST is supported:
     /// - **POST**: JSON-RPC messages (requests, notifications)
-    /// - **GET**: 405 Method Not Allowed
-    /// - **DELETE**: 405 Method Not Allowed
-    /// - Others: 405 Method Not Allowed
+    /// - Other methods: a successful validator response, 401, 403 or 421; otherwise 405
     ///
     /// The transport handles other requests while this one's validators
     /// suspend. A request whose validators finish after ``disconnect()`` gets
@@ -334,7 +333,10 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
                 supportedProtocolVersions: Set(servedVersions))
             let response = await validation.validateInline(request, context: context)
             guard !terminated else { return Self.terminatedResponse }
-            if let response, (200..<300).contains(response.statusCode) || response.statusCode == 304 {
+            if let response,
+                (200..<300).contains(response.statusCode) || response.statusCode == 304
+                    || response.statusCode == 401 || response.statusCode == 403 || response.statusCode == 421
+            {
                 return response
             }
             return .error(
@@ -353,28 +355,25 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
     // MARK: - POST Handler
 
     private func handlePost(_ request: HTTPRequest) async -> HTTPResponse {
-        guard let body = request.body, !body.isEmpty else {
-            return .error(statusCode: 400, .parseError("Empty request body"))
-        }
-
         // Parsers resolve duplicate member names differently (JSONSerialization
         // on Linux keeps the last, JSONDecoder the first). Check and dispatch
         // one re-serialized form, which has none, so the headers are checked
         // against the values the server reads.
-        guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-            let normalized = try? JSONSerialization.data(withJSONObject: json, options: [.withoutEscapingSlashes]),
-            let messageKind = JSONRPCMessageKind(data: normalized)
-        else {
-            return .error(statusCode: 400, JSONRPCMessageKind.classificationError(for: body))
+        let body = request.body
+        var normalized: Data?
+        if let body, let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
+            normalized = try? JSONSerialization.data(withJSONObject: json, options: [.withoutEscapingSlashes])
         }
+        let messageKind = normalized.flatMap(JSONRPCMessageKind.init(data:))
 
         // One probe for the id and the `_meta` version.
-        let fields = JSONRPCMessageFields.requestFields(in: normalized)
         var requestID: ID?
-        switch messageKind {
-        case .request: requestID = fields.id
-        case .invalid(_, let id, _): requestID = id
-        case .notification, .response, .invalidResponse: break
+        if let messageKind, let normalized {
+            switch messageKind {
+            case .request: requestID = JSONRPCMessageFields.requestFields(in: normalized).id
+            case .invalid(_, let id, _): requestID = id
+            case .notification, .response, .invalidResponse: break
+            }
         }
 
         // Validators see the versions the server serves, so a version it
@@ -382,7 +381,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
         let context = HTTPValidationContext(
             method: "POST",
             sessionID: nil,
-            isInitializeRequest: messageKind.isInitializeRequest,
+            isInitializeRequest: messageKind?.isInitializeRequest ?? false,
             supportedProtocolVersions: Set(servedVersions)
         )
 
@@ -393,6 +392,14 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
         if let errorResponse {
             return errorResponse.withRequestID(requestID)
         }
+
+        guard let body, !body.isEmpty else {
+            return .error(statusCode: 400, .parseError("Empty request body"))
+        }
+        guard let normalized, let messageKind else {
+            return .error(statusCode: 400, JSONRPCMessageKind.classificationError(for: body))
+        }
+        let fields = JSONRPCMessageFields.requestFields(in: normalized)
 
         switch messageKind {
         case .invalid(_, _, let reason):

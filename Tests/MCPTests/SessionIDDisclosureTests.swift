@@ -1,0 +1,255 @@
+import Foundation
+import Testing
+
+@testable import MCP
+
+private struct DisclosureSessionIDGenerator: SessionIDGenerator {
+    func makeSessionID() -> String { "test-session-secret" }
+}
+
+private struct LegacySessionHeaderValidator: HTTPRequestValidator {
+    func validate(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
+        guard request.method == "GET" else { return nil }
+        return .error(statusCode: 401, .invalidRequest("Unauthorized"), sessionID: context.sessionID)
+    }
+}
+
+@Suite("HTTP session response headers")
+struct SessionIDDisclosureTests {
+    private let sessionID = "test-session-secret"
+
+    @Test("SessionValidator does not disclose the expected ID")
+    func sessionValidator() throws {
+        let validator = SessionValidator()
+        let context = HTTPValidationContext(method: "POST", sessionID: sessionID)
+        let missing = try #require(validator.validate(HTTPRequest(method: "POST"), context: context))
+        #expect(missing.statusCode == 400)
+        #expect(missing.headers[HTTPHeaderName.sessionID] == nil)
+
+        let wrong = try #require(validator.validate(HTTPRequest(
+            method: "POST", headers: [HTTPHeaderName.sessionID: "wrong"]), context: context))
+        #expect(wrong.statusCode == 404)
+        #expect(wrong.headers[HTTPHeaderName.sessionID] == nil)
+
+        let byteDifferent = try #require(SessionValidator().validate(HTTPRequest(
+            method: "POST", headers: [HTTPHeaderName.sessionID: "test-session-secre\u{212A}"]),
+            context: HTTPValidationContext(method: "POST", sessionID: "test-session-secreK")))
+        #expect(byteDifferent.statusCode == 404)
+        #expect(byteDifferent.headers[HTTPHeaderName.sessionID] == nil)
+    }
+
+    private var headers: [String: String] {
+        [
+            HTTPHeaderName.host: "localhost:3001",
+            HTTPHeaderName.accept: "application/json, text/event-stream",
+            HTTPHeaderName.contentType: "application/json",
+        ]
+    }
+
+    private func startSession(
+        validators: [any HTTPRequestValidator] = StatefulHTTPServerTransport.defaultValidators,
+        authorization: String? = nil
+    ) async throws -> StatefulHTTPServerTransport {
+        let transport = StatefulHTTPServerTransport(
+            sessionIDGenerator: DisclosureSessionIDGenerator(), validators: validators)
+        try await transport.connect()
+        let body = Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#.utf8)
+        var initializationHeaders = headers
+        initializationHeaders[HTTPHeaderName.authorization] = authorization
+        let response = await transport.handleRequest(
+            HTTPRequest(method: "POST", headers: initializationHeaders, body: body))
+        #expect(response.statusCode == 200)
+        #expect(response.headers[HTTPHeaderName.sessionID] == sessionID)
+        return transport
+    }
+
+    @Test("Unknown callers never receive the live session ID")
+    func unknownCaller() async throws {
+        let transport = try await startSession()
+        let ping = Data(#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#.utf8)
+        let initialize = Data(#"{"jsonrpc":"2.0","id":3,"method":"initialize"}"#.utf8)
+        var wrong = headers
+        wrong[HTTPHeaderName.sessionID] = "wrong"
+        var badOrigin = headers
+        badOrigin[HTTPHeaderName.origin] = "https://other.example"
+        var badHost = headers
+        badHost[HTTPHeaderName.host] = "other.example"
+        var badAccept = headers
+        badAccept[HTTPHeaderName.accept] = "application/json"
+        var badType = headers
+        badType[HTTPHeaderName.contentType] = "text/plain"
+        var badVersion = headers
+        badVersion[HTTPHeaderName.protocolVersion] = "unsupported"
+        let requests: [(HTTPRequest, Int)] = [
+            (.init(method: "POST", headers: headers, body: ping), 400),
+            (.init(method: "POST", headers: wrong, body: ping), 404),
+            (.init(method: "POST", headers: headers, body: nil), 400),
+            (.init(method: "POST", headers: headers, body: Data("{not json".utf8)), 400),
+            (.init(method: "POST", headers: badOrigin, body: ping), 403),
+            (.init(method: "POST", headers: badHost, body: ping), 421),
+            (.init(method: "POST", headers: badAccept, body: ping), 406),
+            (.init(method: "POST", headers: badType, body: ping), 415),
+            (.init(method: "POST", headers: badVersion, body: ping), 400),
+            (.init(method: "POST", headers: headers, body: initialize), 400),
+            (.init(method: "PUT", headers: headers), 405),
+            (.init(method: "OPTIONS", headers: headers), 405),
+        ]
+        for (request, status) in requests {
+            let response = await transport.handleRequest(request)
+            #expect(response.statusCode == status)
+            #expect(response.headers[HTTPHeaderName.sessionID] == nil, "\(request.method) \(response.statusCode)")
+        }
+        await transport.disconnect()
+    }
+
+    @Test("A matching session ID is still echoed on accepted requests")
+    func knownCaller() async throws {
+        let transport = try await startSession()
+        var known = headers
+        known[HTTPHeaderName.sessionID] = sessionID
+        let notification = Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8)
+        let response = await transport.handleRequest(HTTPRequest(method: "POST", headers: known, body: notification))
+        #expect(response.statusCode == 202)
+        #expect(response.headers[HTTPHeaderName.sessionID] == sessionID)
+        let stream = await transport.handleRequest(HTTPRequest(method: "GET", headers: known))
+        #expect(stream.statusCode == 200)
+        #expect(stream.headers[HTTPHeaderName.sessionID] == sessionID)
+        let malformed = await transport.handleRequest(
+            HTTPRequest(method: "POST", headers: known, body: Data("{not json".utf8)))
+        #expect(malformed.statusCode == 400)
+        #expect(malformed.headers[HTTPHeaderName.sessionID] == sessionID)
+        let method = await transport.handleRequest(HTTPRequest(method: "PUT", headers: known))
+        #expect(method.statusCode == 405)
+        #expect(method.headers[HTTPHeaderName.sessionID] == sessionID)
+        await transport.disconnect()
+    }
+
+    @Test("A known caller keeps its session ID on transport errors")
+    func knownCallerErrors() async throws {
+        let transport = try await startSession()
+        var known = headers
+        known[HTTPHeaderName.sessionID] = sessionID
+
+        let stream = await transport.handleRequest(HTTPRequest(method: "GET", headers: known))
+        #expect(stream.statusCode == 200)
+        let secondStream = await transport.handleRequest(HTTPRequest(method: "GET", headers: known))
+        #expect(secondStream.statusCode == 409)
+        #expect(secondStream.headers[HTTPHeaderName.sessionID] == sessionID)
+
+        var badEventID = known
+        badEventID[HTTPHeaderName.lastEventID] = "bogus"
+        let invalidResume = await transport.handleRequest(HTTPRequest(method: "GET", headers: badEventID))
+        #expect(invalidResume.statusCode == 400)
+        #expect(invalidResume.headers[HTTPHeaderName.sessionID] == sessionID)
+
+        let invalidMessage = Data(#"{"jsonrpc":"2.0","id":5}"#.utf8)
+        let invalidPost = await transport.handleRequest(
+            HTTPRequest(method: "POST", headers: known, body: invalidMessage))
+        #expect(invalidPost.statusCode == 400)
+        #expect(invalidPost.headers[HTTPHeaderName.sessionID] == sessionID)
+        await transport.disconnect()
+    }
+
+    @Test("An unauthenticated request cannot learn the session ID")
+    func bearerRejection() async throws {
+        let bearer = BearerTokenValidator(
+            resourceMetadataURL: URL(string: "https://example.com/.well-known/oauth-protected-resource/mcp")!,
+            resourceIdentifier: URL(string: "https://example.com/mcp")!,
+            tokenVerifier: { _, _, _ in .valid(BearerTokenInfo()) })
+        let transport = try await startSession(validators: [
+            OriginValidator.localhost(),
+            bearer,
+            SessionValidator(),
+        ], authorization: "Bearer valid")
+        let ping = Data(#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#.utf8)
+        for method in ["POST", "PUT"] {
+            let response = await transport.handleRequest(
+                HTTPRequest(method: method, headers: headers, body: ping))
+            #expect(response.statusCode == 401)
+            #expect(response.headers[HTTPHeaderName.sessionID] == nil)
+        }
+        await transport.disconnect()
+    }
+
+    @Test("Custom validator responses cannot disclose a session ID")
+    func customValidator() async throws {
+        let transport = try await startSession(validators: [LegacySessionHeaderValidator()])
+        let unknown = await transport.handleRequest(HTTPRequest(method: "GET"))
+        #expect(unknown.statusCode == 401)
+        #expect(unknown.headers[HTTPHeaderName.sessionID] == nil)
+        var known = headers
+        known[HTTPHeaderName.sessionID] = sessionID
+        let matching = await transport.handleRequest(HTTPRequest(method: "GET", headers: known))
+        #expect(matching.statusCode == 401)
+        #expect(matching.headers[HTTPHeaderName.sessionID] == sessionID)
+        await transport.disconnect()
+    }
+
+    @Test("Rejected Origin wins over a malformed body in both transports")
+    func originBeforeParsing() async throws {
+        var rejected = headers
+        rejected[HTTPHeaderName.origin] = "https://other.example"
+        let stateful = StatefulHTTPServerTransport()
+        let stateless = StatelessHTTPServerTransport()
+        try await stateful.connect()
+        try await stateless.connect()
+        for body in [Data(), Data("{not json".utf8)] {
+            let request = HTTPRequest(method: "POST", headers: rejected, body: body)
+            #expect(await stateful.handleRequest(request).statusCode == 403)
+            #expect(await stateless.handleRequest(request).statusCode == 403)
+        }
+        await stateful.disconnect()
+        await stateless.disconnect()
+    }
+
+    @Test("Authentication wins over malformed JSON in both transports")
+    func bearerBeforeParsing() async throws {
+        let bearer = BearerTokenValidator(
+            resourceMetadataURL: URL(string: "https://example.com/.well-known/oauth-protected-resource/mcp")!,
+            resourceIdentifier: URL(string: "https://example.com/mcp")!,
+            tokenVerifier: { _, _, _ in .valid(BearerTokenInfo()) })
+        let stateful = StatefulHTTPServerTransport(validators: [bearer])
+        let stateless = StatelessHTTPServerTransport(validators: [bearer])
+        try await stateful.connect()
+        try await stateless.connect()
+        let request = HTTPRequest(method: "POST", headers: headers, body: Data("{not json".utf8))
+        #expect(await stateful.handleRequest(request).statusCode == 401)
+        #expect(await stateless.handleRequest(request).statusCode == 401)
+        await stateful.disconnect()
+        await stateless.disconnect()
+    }
+
+    @Test("Validator rejection wins over 405")
+    func validatorBeforeMethod() async throws {
+        let transport = try await startSession()
+        var rejected = headers
+        rejected[HTTPHeaderName.origin] = "https://other.example"
+        let response = await transport.handleRequest(HTTPRequest(method: "PUT", headers: rejected))
+        #expect(response.statusCode == 403)
+        #expect(response.headers[HTTPHeaderName.sessionID] == nil)
+        await transport.disconnect()
+    }
+
+    @Test("Stateless unsupported methods keep security rejections and otherwise return 405")
+    func statelessMethodPrecedence() async throws {
+        let transport = StatelessHTTPServerTransport()
+        try await transport.connect()
+        var badOrigin = headers
+        badOrigin[HTTPHeaderName.origin] = "https://other.example"
+        var badHost = headers
+        badHost[HTTPHeaderName.host] = "other.example"
+        #expect(await transport.handleRequest(HTTPRequest(method: "PUT", headers: badOrigin)).statusCode == 403)
+        #expect(await transport.handleRequest(HTTPRequest(method: "PUT", headers: badHost)).statusCode == 421)
+        #expect(await transport.handleRequest(HTTPRequest(method: "GET")).statusCode == 405)
+        await transport.disconnect()
+
+        let bearer = BearerTokenValidator(
+            resourceMetadataURL: URL(string: "https://example.com/.well-known/oauth-protected-resource/mcp")!,
+            resourceIdentifier: URL(string: "https://example.com/mcp")!,
+            tokenVerifier: { _, _, _ in .valid(BearerTokenInfo()) })
+        let authenticated = StatelessHTTPServerTransport(validators: [bearer])
+        try await authenticated.connect()
+        #expect(await authenticated.handleRequest(HTTPRequest(method: "PUT")).statusCode == 401)
+        await authenticated.disconnect()
+    }
+}
