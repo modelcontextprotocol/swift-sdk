@@ -53,7 +53,12 @@ struct ResponseBody: AsyncSequence, Sendable {
             /// The bytes of the current chunk not read yet, or of the next one.
             mutating func nextChunk() async throws -> Data? {
                 guard try await fill() else { return nil }
-                defer { index = chunk.endIndex }
+                // Drop the chunk here instead of holding it through the next
+                // `fill()`'s wait: the returned slice keeps the bytes the caller needs.
+                defer {
+                    chunk = Data()
+                    index = 0
+                }
                 return chunk[index...]
             }
 

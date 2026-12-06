@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import MCP
@@ -17,27 +18,28 @@ struct ResponseBodyTests {
             var failAtEnd = false
         }
 
-        private static let lock = NSLock()
-        /// `nonisolated(unsafe)`: `lock` guards it.
-        nonisolated(unsafe) private static var scripts: [String: Script] = [:]
+        private static let scripts = Mutex<[String: Script]>([:])
 
         static func url(_ script: Script) -> URL {
             let key = UUID().uuidString
-            lock.withLock { scripts[key] = script }
+            scripts.withLock { $0[key] = script }
             return URL(string: "http://localhost/\(key)")!
         }
+
+        /// Long enough for the longest body the tests serve.
+        private static let pattern = Data((0..<((1 << 20) + 4)).map { UInt8(truncatingIfNeeded: $0 % 251) })
 
         /// The bytes of the body from `offset`: a pattern, so a byte read
         /// twice or out of order shows.
         static func bytes(_ offset: Int, _ count: Int) -> Data {
-            Data((offset..<(offset + count)).map { UInt8(truncatingIfNeeded: $0 % 251) })
+            Data(pattern[offset..<(offset + count)])
         }
 
         override class func canInit(with request: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
         override func startLoading() {
             let url = request.url!
-            let script = Self.lock.withLock { Self.scripts[url.lastPathComponent] }!
+            let script = Self.scripts.withLock { $0.removeValue(forKey: url.lastPathComponent) }!
             let response = HTTPURLResponse(
                 url: url, statusCode: 200, httpVersion: "HTTP/1.1",
                 headerFields: ["Content-Type": "application/json"])!
@@ -78,6 +80,7 @@ struct ResponseBodyTests {
             ([mib, 3], [mib - 1, mib, mib + 1, mib + 2, mib + 3, mib + 4]),
             ([], [0, 1, .max]),
             ([1, 1, 1, 1], [1, 2, 3, 4, 5]),
+            ([5, 0, 5], [0, 5, 6, 10, 11]),
         ]
         for (chunks, limits) in cases {
             let length = chunks.reduce(0, +)
@@ -116,7 +119,7 @@ struct ResponseBodyTests {
 
     @Test("Bytes read one at a time match the body")
     func byteIteration() async throws {
-        let data = try await withScriptedBody(.init(chunks: [3, 4, 1])) { body in
+        let data = try await withScriptedBody(.init(chunks: [3, 0, 4, 1])) { body in
             var out = Data()
             for try await byte in body { out.append(byte) }
             return out
