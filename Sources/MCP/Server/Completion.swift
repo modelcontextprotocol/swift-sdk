@@ -89,6 +89,26 @@ public enum CompletionReference: Hashable, Codable, Sendable {
     }
 }
 
+extension CompletionReference {
+    /// Creates a prompt completion reference for `name`.
+    ///
+    /// - Parameters:
+    ///   - name: The name of the prompt.
+    ///   - title: Optional human-readable prompt title.
+    /// - Returns: A ``CompletionReference`` targeting the prompt.
+    public static func prompt(named name: String, title: String? = nil) -> CompletionReference {
+        .prompt(PromptReference(name: name, title: title))
+    }
+
+    /// Creates a resource or resource-template completion reference for `uri`.
+    ///
+    /// - Parameter uri: The URI or URI template of the resource.
+    /// - Returns: A ``CompletionReference`` targeting the resource.
+    public static func resource(uri: String) -> CompletionReference {
+        .resource(ResourceReference(uri: uri))
+    }
+}
+
 // MARK: - Completion Request
 
 /// To get completion suggestions, clients send a `completion/complete` request.

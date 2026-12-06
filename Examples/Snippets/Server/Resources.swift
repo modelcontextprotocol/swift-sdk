@@ -63,3 +63,19 @@ func resourceDidChange(_ uri: String, on server: Server) async throws {
     try await server.notify(ResourceUpdatedNotification.message(uri: uri))
 }
 // endsnippet
+
+// snippet: resources-high-level
+func registerHighLevelResources(on server: Server) async throws {
+    await server.addResource(
+        Resource(name: "readme", uri: "file:///project/README.md", title: "README", mimeType: "text/markdown")
+    ) { _ in
+        [.text("# Project\n", uri: "file:///project/README.md", mimeType: "text/markdown")]
+    }
+    try await server.addResourceTemplate(
+        Resource.Template(uriTemplate: "file:///project/{+path}", name: "project-file", mimeType: "text/plain")
+    ) { uri, variables, _ in
+        let path = variables["path"] ?? ""
+        return [.text("Contents of \(path)", uri: uri)]
+    }
+}
+// endsnippet

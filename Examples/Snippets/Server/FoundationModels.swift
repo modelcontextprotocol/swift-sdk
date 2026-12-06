@@ -88,4 +88,27 @@ import MCP
         }
     }
     // endsnippet
+
+    // snippet: foundation-models-high-level
+    @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+    func registerHighLevelFoundationModelsTools(on server: Server) async throws {
+        try await server.addTool(UVIndexTool(), annotations: [.readOnly])
+
+        try await server.addTool(
+            name: "get_daily_forecast",
+            description: "Daily highs for a city",
+            arguments: ForecastQuery.self,
+            output: DailyForecast.self
+        ) { query, _ in
+            guard (1...7).contains(query.days) else {
+                // Throw `MCPError` to send a JSON-RPC protocol error (-32602
+                // here); throw a `LocalizedError` instead to return a tool
+                // error result (`isError: true`) per SEP-1303.
+                throw MCPError.invalidParams("days must be between 1 and 7")
+            }
+            let highs = (1...query.days).map { 18 + Double($0) }
+            return DailyForecast(city: query.city, highs: highs)
+        }
+    }
+    // endsnippet
 #endif

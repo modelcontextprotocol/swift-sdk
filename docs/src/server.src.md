@@ -61,7 +61,18 @@ Over HTTP, one `Server` on a `StatelessHTTPServerTransport` serves stateless req
 
 ## Tools
 
-A tool is a function the client's model can call. A server lists its tools in a `tools/list` handler and runs them in a `tools/call` handler. Registering either handler derives the `tools` capability automatically when `capabilities:` is omitted; pass explicit `capabilities:` when you need `listChanged: true` or explicit capability control.
+A tool is a function the client's model can call. You can register tools individually with `addTool`—which derives `capabilities.tools(listChanged: true)` when `Server` is created with `capabilities: nil`, decodes typed `Decodable` arguments, serializes `Encodable` structured output, and emits `notifications/tools/list_changed` when `tools.listChanged` is `true`—or implement `tools/list` and `tools/call` directly with `setHandler(for:_:)`.
+
+### Registering tools individually
+
+`addTool` provides three non-ambiguous overloads: raw `[String: Value]` arguments, strongly typed `Decodable` arguments, and strongly typed `Decodable` arguments with `Encodable` structured output:
+
+%include Examples/Snippets/Server/Tools.swift tools-high-level
+
+- Decoding failures on typed `Decodable` or `Generable` arguments return a sanitized `CallTool.Result.error(...)` (`isError: true`, SEP-1303) so the model can correct its call (inline at 2026-07-28 without creating a task; wrapped in a task for 2025-11-25 task-augmented calls). Non-`MCPError`, non-`CancellationError` errors thrown by any `addTool` handler also become `isError: true` results using `LocalizedError.errorDescription` when available or `"The tool failed."` otherwise; `MCPError` and `CancellationError` propagate unchanged. Unknown tool names throw `MCPError.invalidParams` (-32602).
+- The `output:` overload populates both `structuredContent` (when the value encodes as a JSON object) and a serialized JSON text block for clients that read only `content`.
+- Call `remove()` on the returned `Server.ToolRegistration` or `server.removeTool(named:)` to unregister a tool at runtime; both emit `ToolListChangedNotification` when the server is running and declares `tools.listChanged == true`.
+- If you install a low-level `ListTools` or `CallTool` handler with `setHandler(for:_:)`, it overrides the tool registry (and logs a warning); read `server.registeredTools` or delegate with `server.callRegisteredTool(_:context:)` inside your handler.
 
 ### Tool definitions
 
@@ -71,6 +82,7 @@ A tool is a function the client's model can call. A server lists its tools in a 
 
 - Give each tool a unique name of 1 to 128 characters: ASCII letters, digits, `_`, `-` and `.`, such as `getUser`, `DATA_EXPORT_v2` or `admin.tools.list` (SEP-986). Names are case-sensitive. `Tool.isValidName(_:)` checks the format. The SDK lists a tool with another name, and logs a warning once for each such name, and for each name that a `tools/list` result has more than once. A Swift client logs a warning for each name that does not have the format.
 - `description` has no default value: pass `nil` when the tool has none. A `nil` description is left out of the JSON.
+- `inputSchema` defaults to `["type": "object"]`, so parameterless tools can omit it (`Tool(name: "ping", description: "Checks health")`).
 - `annotations` are hints for clients (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`, `title`). Clients must not trust them from untrusted servers.
 - The SDK does not validate arguments against `inputSchema`. Check them in the handler.
 
@@ -121,7 +133,7 @@ A tool can fail in two ways:
 | The tool ran and failed | Return `.error("...")` (a result with `isError: true`) | A normal result. The model reads the content and can correct its call. |
 | The request is wrong | Throw an `MCPError` | A JSON-RPC error with that code |
 
-Other errors thrown by a handler become -32603 with the error's `localizedDescription` as the message. A handler that throws `CancellationError` sends no response: this is how a cancelled request ends.
+Other errors thrown by a low-level `setHandler(for: CallTool.self)` handler become -32603 with the error's `localizedDescription` as the message. With high-level `addTool` registrations, non-`MCPError`, non-`CancellationError` errors instead become sanitized `isError: true` tool results (`LocalizedError.errorDescription` when available, or `"The tool failed."` otherwise) per SEP-1303. A handler that throws `CancellationError` sends no response: this is how a cancelled request ends.
 
 Errors the SDK returns before the handler runs:
 
@@ -166,16 +178,24 @@ An existing `FoundationModels.Tool` can be served unchanged. `MCP.Tool(_:title:a
 
 `call(_:)` returns an error the tool throws as a result with `isError: true`, so that the model can correct its call. The text is the error's `errorDescription` when it conforms to `LocalizedError`, and `The tool failed.` otherwise, because the bridged `localizedDescription` of other errors names your module and types; conform the error to `LocalizedError` (or catch errors in the tool) to send a specific message. It throws `MCPError` and `CancellationError` unchanged; decoding failures on incoming arguments still answer -32602.
 
+With the high-level server API, register a `FoundationModels.Tool` or a `@Generable` closure directly via `addTool` (invalid incoming arguments return `isError: true` per SEP-1303):
+
+%include Examples/Snippets/Server/FoundationModels.swift foundation-models-high-level
+
 [`Examples/foundation-models/main.swift`](../Examples/foundation-models/main.swift) (`FoundationModelsExample`) is a runnable checklist app that runs three `FoundationModels.Tool` types locally inside a `LanguageModelSession` and exports the same tools over a stdio MCP `Server` (`--mcp`) so external MCP clients such as OpenCode can call them against the same store.
 
 ## Prompts
 
-A prompt is a message template the user selects in the client. Every prompt has a name and a list of string arguments. List prompts in a `prompts/list` handler and expand them in a `prompts/get` handler; registering either handler derives the `prompts` capability automatically when `capabilities:` is omitted (pass explicit `capabilities:` when you need `listChanged: true`).
+A prompt is a message template the user selects in the client. Every prompt has a name and a list of string arguments. Register prompts individually with `addPrompt(_:handler:)`—which derives `capabilities.prompts(listChanged: true)` when `Server` is created with `capabilities: nil`, validates `isRequired` arguments automatically, and emits `PromptListChangedNotification` on dynamic changes when `prompts.listChanged` is `true`—or implement `prompts/list` and `prompts/get` directly with `setHandler(for:_:)`.
+
+%include Examples/Snippets/Server/Prompts.swift prompts-high-level
+
+Using low-level handlers directly:
 
 %include Examples/Snippets/Server/Prompts.swift prompts-register
 
 - `params.arguments` is a `[String: String]?`.
-- `Prompt.Argument.isRequired` is information for the client. The SDK does not enforce it. Throw `MCPError.invalidParams` (-32602) for a missing argument or an unknown prompt.
+- High-level `addPrompt(_:handler:)` enforces `Prompt.Argument.isRequired` automatically and throws `MCPError.invalidParams` (-32602) for a missing required argument or an unknown prompt. With a low-level `setHandler(for: GetPrompt.self)` handler, `isRequired` is information for the client and the handler validates arguments itself.
 - At 2026-07-28 `prompts/get` without the `prompts` capability fails with -32601.
 
 ### Prompt message content
@@ -194,7 +214,13 @@ A message is `.user(_:)` or `.assistant(_:)` with one `ContentBlock` (`Prompt.Me
 
 ## Resources
 
-A resource is data identified by a URI that the client can read, such as a file or a database schema. Register handlers for `resources/list`, `resources/templates/list` and `resources/read`; registering any of them derives the `resources` capability automatically when `capabilities:` is omitted (pass explicit `capabilities:` when you need `listChanged: true`, or `subscribe: true` without registering a `resources/subscribe` handler).
+A resource is data identified by a URI that the client can read, such as a file or a database schema. Register static resources and RFC 6570 Level-1 (`{var}`), reserved (`{+var}`), and path-segment (`{/var}`) URI templates individually with `addResource(_:handler:)` and `addResourceTemplate(_:handler:)`—which validate templates on registration (throwing `MCPError.invalidParams` for malformed or unsupported templates), derive `capabilities.resources(listChanged: true)` (preserving any `subscribe` flag) when `Server` is created with `capabilities: nil`, match static URIs before templates (ordered by longest literal prefix), throw `MCPError.resourceNotFound(uri:)` for unmatched URIs, coexist with `serveAppResources` and `serveSkills`, and emit `ResourceListChangedNotification` on dynamic changes when `resources.listChanged` is `true`—or register low-level handlers with `setHandler(for:_:)`.
+
+> **Security note:** Percent-decoded URI template variable values—even from single-segment `{var}` or `{/var}` expressions—may contain `/`, `..`, or NUL bytes via percent-escapes such as `%2F`, `%2E%2E`, or `%00`. Handlers that map template variables to filesystem paths must canonicalize the resolved path and verify containment within an allowed root directory.
+
+%include Examples/Snippets/Server/Resources.swift resources-high-level
+
+Using low-level handlers directly:
 
 %include Examples/Snippets/Server/Resources.swift resources-register
 
@@ -208,7 +234,7 @@ A resource is data identified by a URI that the client can read, such as a file 
 
 ### Resource templates
 
-A `Resource.Template` describes a family of URIs with an RFC 6570 `uriTemplate`, such as `file:///project/{path}`. The SDK does not match URIs against templates: the `resources/read` handler receives the concrete URI and decides what it refers to. Offer completions for template variables with a [completion](#completion) handler.
+A `Resource.Template` describes a family of URIs with an RFC 6570 `uriTemplate`, such as `file:///project/{path}`. High-level `addResourceTemplate(_:handler:)` validates the template (supporting `{var}`, `{+var}`, and `{/var}`), matches incoming `resources/read` URIs by longest literal prefix, and passes the concrete URI and percent-decoded `variables` to your handler. With a low-level `setHandler(for: ReadResource.self)` handler, the SDK does not match URIs against templates: the handler receives the concrete URI and decides what it refers to. Offer completions for template variables with a [completion](#completion) handler.
 
 ### Resource subscriptions
 
@@ -230,7 +256,7 @@ A client can ask to be told when a resource changes. The two eras use different 
 
 ## List-changed notifications
 
-A server whose tools, prompts or resources change at run time tells clients with `notifications/tools/list_changed`, `notifications/prompts/list_changed` or `notifications/resources/list_changed`. The SDK does not send them for you: call `notify` after each change. Declare `listChanged: true` on the matching capability: the flag says the server sends the notification, not that the list changed.
+A server whose tools, prompts or resources change at run time tells clients with `notifications/tools/list_changed`, `notifications/prompts/list_changed` or `notifications/resources/list_changed`. High-level `add*` and `remove*` APIs (`addTool`/`removeTool`, `addPrompt`/`removePrompt`, `addResource`/`removeResource`, `addResourceTemplate`/`removeResourceTemplate`) emit these notifications automatically while the server is running and the matching `listChanged` capability is declared, coalescing duplicate pending notifications for the same method. With low-level `setHandler(for:_:)` handlers, the SDK does not send them for you: call `notify` after each change. Declare `listChanged: true` on the matching capability: the flag says the server sends the notification, not that the list changed.
 
 %include Examples/Snippets/Server/Notifications.swift list-changed
 
@@ -444,7 +470,7 @@ At 2025-11-25 the server that created a task sends `notifications/tasks/status` 
 
 ## Skills
 
-A skill is a directory of files with a `SKILL.md` at its root, whose YAML frontmatter has a `name` and a `description` ([Agent Skills](https://agentskills.io/specification)). The skills extension (SEP-2640) serves each file as a resource, at `skill://<skill-path>/<file-path>`, and lists the skills with `skills/list`. `serveSkills(from:)` serves a catalog of them:
+A skill is a directory of files with a `SKILL.md` at its root, whose YAML frontmatter has a `name` and a `description` ([Agent Skills](https://agentskills.io/specification)). The skills extension (SEP-2640) serves each file as a resource, at `skill://<skill-path>/<file-path>`, and lists the skills with `skills/list`. `serveSkills(_:listsInResources:)` serves an array of `SkillPackage`s in memory, and `serveSkills(from:listsInResources:)` serves any `SkillCatalog`:
 
 %include Examples/Snippets/Server/Skills.swift skills-server
 
@@ -477,7 +503,7 @@ Creating a package checks the skill and throws `SkillPackage.ValidationError` fo
 
 The package computes the entry: every file with the SHA-256 and length of its bytes, `SKILL.md` first, and the frontmatter as JSON. The frontmatter is read as YAML 1.2 with the core schema, as the other implementations read it: `yes` and `2024-01-01` stay strings. Read from a directory, files whose names start with `.` are skipped, and so are links that lead out of the directory or to a file under such a name inside it. Files are sent as `text` when they are UTF-8 with a textual MIME type, chosen from the extension, and as `blob` otherwise.
 
-`InMemorySkillCatalog` serves packages, 100 to a page, and reads every directory of the namespace: each skill's root and subdirectories, and the prefixes of the paths, such as `skill://acme`. Of packages with the same skill URI, the last one is served. A cursor it did not issue, or past the end, is -32602. After `replaceSkills(with:)`, send a `ResourceListChangedNotification`, and declare `capabilities: [.resources(listChanged: true)]`, as the snippet above does: `serveSkills` declares `resources` without it, and listen streams carry the notification only when it is declared.
+`InMemorySkillCatalog` serves packages, 100 to a page, and reads every directory of the namespace: each skill's root and subdirectories, and the prefixes of the paths, such as `skill://acme`. Of packages with the same skill URI, the last one is served. A cursor it did not issue, or past the end, is -32602. Mutate the catalog at run time with `add(_:)` (replacing a matching skill URI in place while preserving listing order), `remove(uri:)`, or `replaceSkills(with:)`. After mutating the catalog, send a `ResourceListChangedNotification`, and declare `capabilities: [.resources(listChanged: true)]`, as the snippet above does: `serveSkills` declares `resources` without it, and listen streams carry the notification only when it is declared.
 
 ### Custom catalogs
 
@@ -578,11 +604,19 @@ A handler sets its own hints on the result; they win over the configuration:
 
 ## Completion
 
-A server can suggest values for prompt arguments and resource template variables as the user types. Register a `completion/complete` handler, which derives the `completions` capability automatically when `capabilities:` is omitted (or declare `.completions` when passing explicit `capabilities:`). `params.reference` names the prompt (`.prompt`) or template (`.resource`), `params.argument` has the name and the partial value, and `params.context?.arguments` has the arguments already resolved.
+A server can suggest values for prompt arguments and resource template variables as the user types. Register completion handlers individually with `addCompletion(for:argument:handler:)`—using `.prompt(named:)` or `.resource(uri:)`—which derives `capabilities.completions` when `Server` is created with `capabilities: nil`, prefers argument-specific handlers over reference-wide (`argument: nil`) fallbacks, and automatically enforces the specification's 100-item limit:
+
+%include Examples/Snippets/Server/Utilities.swift completion-high-level
+
+- Prompt references match by `name` only (`title` is ignored). Unmatched references or arguments return an empty result (`values: []`).
+- Call `remove()` on the returned `Server.CompletionRegistration` or `server.removeCompletion(for:argument:)` to unregister a completion handler.
+- If you install a low-level `Complete` handler with `setHandler(for:_:)`, it overrides the completion registry (and logs a warning); delegate with `server.completeRegisteredArgument(_:context:)` inside your handler.
+
+Using a low-level `completion/complete` handler directly (declare the `completions` capability or omit `capabilities:`): `params.reference` names the prompt (`.prompt`) or template (`.resource`), `params.argument` has the name and the partial value, and `params.context?.arguments` has the arguments already resolved.
 
 %include Examples/Snippets/Server/Utilities.swift completion
 
-- Return at most 100 values. The SDK does not enforce the limit.
+- Return at most 100 values. Low-level `setHandler(for: Complete.self)` handlers do not enforce the limit automatically; `addCompletion` clamps results over 100 values with `hasMore = true`.
 - At 2026-07-28 `completion/complete` without the `completions` capability fails with -32601.
 
 ## Logging
@@ -620,6 +654,8 @@ Every request handler receives a `Server.HandlerContext` as its second parameter
 | `isStateless` | `false` | `true` |
 | `profile` | `ProtocolProfile` of `protocolVersion`: flags such as `allowsServerRequests`, `usesSubscriptionsListen`, `usesStandardHeaders` | Same |
 | `httpRequest` | The `HTTPRequest`, if the transport provides one | Same |
+| `inputResponses` | Bridged answers from multi round-trip retries, if any | From the request's `inputResponses`, if sent |
+| `requestState` | Plaintext state echoed from the previous round, if any | Unsealed from the request's `requestState`, if sent |
 
 Read capabilities from the context, not from what one client sent earlier: at 2026-07-28 each request declares its own.
 
@@ -635,19 +671,19 @@ Pass `context` explicitly to helpers or into `Task.detached`. Its data propertie
 
 ## Capabilities and extensions
 
-When `capabilities` is omitted (`nil`, the default) in `Server.init`, the SDK derives server capabilities automatically from every application handler registered with `setHandler(for:_:)`, and merges them with SDK extensions (`serveTasks(with:)`, `serveSkills(from:listsInResources:)`, `serveAppResources(_:listsInResources:)`). Built-in default handlers (`initialize`, `ping`, `server/discover`, `subscriptions/listen`, and the default `logging/setLevel` handler) do not trigger derivation, so a server with no application handlers advertises `{}`.
+When `capabilities` is omitted (`nil`, the default) in `Server.init`, the SDK derives server capabilities automatically from high-level registrations (`addTool`, `addPrompt`, `addResource`, `addResourceTemplate`, `addCompletion`) and application handlers registered with `setHandler(for:_:)`, and merges them with SDK extensions (`serveTasks(with:)`, `serveSkills(_:listsInResources:)`, `serveSkills(from:listsInResources:)`, `serveAppResources(_:listsInResources:)`). High-level registrations for tools, prompts, and resources automatically enable `listChanged: true` on their capability. Built-in default handlers (`initialize`, `ping`, `server/discover`, `subscriptions/listen`, and the default `logging/setLevel` handler) do not trigger derivation, so a server with no application handlers advertises `{}`.
 
-Pass explicit `capabilities:` (for example `capabilities: [.tools(listChanged: true), .resources(subscribe: true)]` or `capabilities: []`) when you need `listChanged`, `.resources(subscribe: true)` for 2026-07-28 `subscriptions/listen` without registering handshake `resources/subscribe` handlers, `experimental`, `extensions`, the built-in `logging/setLevel` handler, or exact control over advertised capabilities. Passing any non-`nil` value disables automatic derivation. The server sends its capabilities in the `initialize` and `server/discover` results, and checks them on each stateless request.
+Pass explicit `capabilities:` (for example `capabilities: [.tools(listChanged: true), .resources(subscribe: true)]` or `capabilities: []`) when you need `listChanged` with low-level `setHandler(for:_:)`, `.resources(subscribe: true)` for 2026-07-28 `subscriptions/listen` without registering handshake `resources/subscribe` handlers, `experimental`, `extensions`, the built-in `logging/setLevel` handler, or exact control over advertised capabilities. Passing any non-`nil` value disables automatic derivation. The server sends its capabilities in the `initialize` and `server/discover` results, and checks them on each stateless request.
 
 | Capability | Methods | How it is enabled / options |
 | --- | --- | --- |
-| `tools` | `tools/list`, `tools/call` | Derived from `setHandler`; option `listChanged` |
-| `prompts` | `prompts/list`, `prompts/get` | Derived from `setHandler`; option `listChanged` |
-| `resources` | `resources/list`, `resources/templates/list`, `resources/read`, `resources/subscribe` (handshake), `resources/unsubscribe` (handshake) | Derived from `setHandler` (`resources/subscribe` sets `subscribe: true`); options `listChanged`, `subscribe` |
-| `completions` | `completion/complete` | Derived from `setHandler` |
+| `tools` | `tools/list`, `tools/call` | Derived from `addTool` (sets `listChanged: true`) or `setHandler`; option `listChanged` |
+| `prompts` | `prompts/list`, `prompts/get` | Derived from `addPrompt` (sets `listChanged: true`) or `setHandler`; option `listChanged` |
+| `resources` | `resources/list`, `resources/templates/list`, `resources/read`, `resources/subscribe` (handshake), `resources/unsubscribe` (handshake) | Derived from `addResource` / `addResourceTemplate` (sets `listChanged: true`, preserving `subscribe`) or `setHandler` (`resources/subscribe` sets `subscribe: true`); options `listChanged`, `subscribe` |
+| `completions` | `completion/complete` | Derived from `addCompletion` or `setHandler` |
 | `logging` | `logging/setLevel` (handshake) | Derived from `setHandler(for: SetLoggingLevel.self)`; declare explicitly to use the SDK's built-in handler |
 | `tasks` (2025-11-25) | `tasks/get`, `tasks/result`, `tasks/cancel`, `tasks/list` | Set by `serveTasks(with:)`; see [Tasks](#tasks) |
-| `extensions["io.modelcontextprotocol/skills"]` | `skills/list`, `skills/get`, `resources/directory/read` | Set by `serveSkills(from:)`, or derived from `setHandler` (also derives `resources`; `resources/directory/read` enables `directoryRead`); see [Skills](#skills) |
+| `extensions["io.modelcontextprotocol/skills"]` | `skills/list`, `skills/get`, `resources/directory/read` | Set by `serveSkills(_:)` / `serveSkills(from:)`, or derived from `setHandler` (also derives `resources`; `resources/directory/read` enables `directoryRead`); see [Skills](#skills) |
 
 At 2026-07-28 the SDK answers -32601 for the methods of an undeclared capability, and listen streams honor only the declared `listChanged` and `subscribe` options. At handshake a registered handler runs whether or not the capability is declared, so omit `capabilities:` for automatic derivation or declare every capability you implement.
 

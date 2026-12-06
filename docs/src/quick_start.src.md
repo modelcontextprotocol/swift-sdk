@@ -32,20 +32,23 @@ The library depends on swift-system, swift-log and swift-crypto.
 
 ## A stdio server
 
-A `Server` holds the server's name, version and capabilities, and one handler
-per method. This server handles `tools/list` and `tools/call` and runs over
-standard input and output until standard input closes
+A `Server` holds the server's name, version, and registered features. This
+server registers a `greet` tool and runs over standard input and output until
+standard input closes
 ([`Examples/hello-server/main.swift`](../Examples/hello-server/main.swift)):
 
 %include Examples/hello-server/main.swift hello-server
 
 - `capabilities:` is optional: omitting it (`Server(name:version:)`) derives
-  capabilities automatically from the handlers you register (here `tools`). Pass
-  `capabilities:` explicitly when you need flags such as `listChanged: true`,
-  custom `extensions`, or `[]` to disable derivation. See
+  capabilities automatically from the features and handlers you register (here
+  `tools` with `listChanged: true`). Pass `capabilities:` explicitly when you
+  want to override derivation, declare custom `extensions`, or pass `[]`. See
   [server.md](server.md#capabilities-and-extensions).
-- `setHandler(for:_:)` registers one handler per method type. The
-  handler receives the decoded parameters and request context and returns the result.
+- `addTool` registers a tool for both `tools/list` and `tools/call` (with
+  overloads for typed `Decodable` arguments and `Encodable` structured output),
+  alongside `addPrompt`, `addResource`, `addResourceTemplate`, and
+  `addCompletion`. For custom pagination, dynamic catalogs, or low-level method
+  dispatch, use `setHandler(for:_:)` (see [server.md](server.md#tools)).
 - Throwing an `MCPError` sends a JSON-RPC error. A tool failure that the model
   should see is a result with `isError: true` (`.error(...)`) instead; see [server.md](server.md#errors-and-iserror).
 - `start(transport:)` connects the transport and returns. The server handles

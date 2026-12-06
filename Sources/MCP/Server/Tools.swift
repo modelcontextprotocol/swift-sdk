@@ -249,7 +249,7 @@ public struct Tool: Hashable, Codable, Sendable {
     /// - Parameters:
     ///   - name: See ``name``.
     ///   - description: See ``description``.
-    ///   - inputSchema: See ``inputSchema``.
+    ///   - inputSchema: See ``inputSchema``. Defaults to `["type": "object"]`.
     ///   - title: See ``title``.
     ///   - annotations: See ``annotations``.
     ///   - outputSchema: See ``outputSchema``.
@@ -259,7 +259,7 @@ public struct Tool: Hashable, Codable, Sendable {
     public init(
         name: String,
         description: String?,
-        inputSchema: Value,
+        inputSchema: Value = ["type": "object"],
         title: String? = nil,
         annotations: Annotations = [],
         outputSchema: Value? = nil,

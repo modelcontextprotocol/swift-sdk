@@ -24,10 +24,7 @@ let dashboardHTML = """
     """
 
 func makeWeatherAppServer() async throws -> Server {
-    let server = Server(
-        name: "weather-app-server",
-        version: "1.0.0",
-        capabilities: [.tools])
+    let server = Server(name: "weather-app-server", version: "1.0.0")
 
     let dashboard = try UIResource(
         uri: "ui://weather/dashboard.html",

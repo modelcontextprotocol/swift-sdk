@@ -407,7 +407,7 @@ public actor Server {
     /// The server connection
     private var connection: (any Transport)?
     /// The server logger
-    private var logger: Logger? { connection?.logger }
+    var logger: Logger? { connection?.logger }
 
     private let encoder: JSONEncoder = {
         let e = JSONEncoder()
@@ -435,9 +435,9 @@ public actor Server {
     /// For example, this information MAY be added to the system prompt.
     public nonisolated let instructions: String?
     /// The server capabilities
-    public private(set) var capabilities: Capabilities
+    public internal(set) var capabilities: Capabilities
     /// Whether capabilities are derived automatically from registered handlers.
-    private let derivesCapabilities: Bool
+    let derivesCapabilities: Bool
     /// Whether the caller explicitly declared `skills.directoryRead == true` in `Server.init`.
     private let explicitlyDeclaredDirectoryRead: Bool
     /// The server configuration
@@ -449,6 +449,16 @@ public actor Server {
     /// The methods whose handler is the SDK's default, which `start` may
     /// replace; a handler registered with `setHandler(for:_:)` is never replaced.
     private var defaultHandlerMethods: Set<ExactString> = []
+    /// High-level tool registry backing `addTool` / `removeTool`.
+    var toolRegistry = ToolRegistry()
+    /// High-level prompt registry backing `addPrompt` / `removePrompt`.
+    var promptRegistry = PromptRegistry()
+    /// High-level resource and template registry backing `addResource` / `addResourceTemplate`.
+    var resourceRegistry = ResourceRegistry()
+    /// High-level completion registry backing `addCompletion` / `removeCompletion`.
+    var completionRegistry = CompletionRegistry()
+    /// Warnings generated during registration before a transport logger is attached.
+    private var pendingRegistryWarnings: [String] = []
     /// The level of the last `logging/setLevel` on this connection; `nil`
     /// before one, when every message is sent.
     private var clientLogLevel: LogLevel?
@@ -521,6 +531,14 @@ public actor Server {
 
     /// Whether the server is initialized
     private var isInitialized = false
+    /// Server capabilities negotiated in `initialize` for the active stateful handshake session.
+    private var negotiatedCapabilities: Capabilities?
+    /// Pending handshake `list_changed` notifications awaiting serialized FIFO delivery.
+    private var pendingHandshakeListChanged: [(method: String, data: Data)] = []
+    /// The active drain task sending `pendingHandshakeListChanged`.
+    private var handshakeListChangedDrainTask: Task<Void, Never>?
+    /// Monotonic identifier for `handshakeListChangedDrainTask` to avoid stale cleanup.
+    private var handshakeListChangedDrainID: UInt64 = 0
     /// The client information
     private var clientInfo: Implementation?
     /// The client capabilities
@@ -580,16 +598,21 @@ public actor Server {
     /// Creates a server with its name and version.
     ///
     /// When `capabilities` is `nil` (the default), capabilities are derived
-    /// automatically from the handlers registered with ``setHandler(for:_:)``
-    /// and merged with SDK extensions such as ``serveTasks(with:)``,
+    /// automatically from the handlers registered with ``setHandler(for:_:)``,
+    /// high-level registrations (`addTool`, ``addPrompt(_:handler:)``,
+    /// ``addResource(_:handler:)``, ``addResourceTemplate(_:handler:)``,
+    /// ``addCompletion(for:argument:handler:)``),
+    /// and SDK extensions such as ``serveTasks(with:)``,
     /// ``serveSkills(from:listsInResources:)``, and
-    /// ``serveAppResources(_:listsInResources:)``.
+    /// ``serveAppResources(_:listsInResources:)``. High-level registrations for
+    /// tools, prompts, and resources automatically enable `listChanged: true`.
     ///
-    /// Pass explicit capabilities (for example to advertise `listChanged`,
-    /// `.resources(subscribe: true)` for 2026-07-28 `subscriptions/listen`
-    /// without handshake subscribe handlers, the built-in `logging/setLevel`
-    /// handler, `experimental` or `extensions` settings, or `[]` to disable
-    /// derivation) as an array literal or ``Capabilities`` value:
+    /// Pass explicit capabilities (for example to advertise `listChanged` with
+    /// low-level ``setHandler(for:_:)``, `.resources(subscribe: true)` for
+    /// 2026-07-28 `subscriptions/listen` without handshake subscribe handlers,
+    /// the built-in `logging/setLevel` handler, `experimental` or `extensions`
+    /// settings, or `[]` to disable derivation) as an array literal or
+    /// ``Capabilities`` value:
     /// ```swift
     /// let server = Server(
     ///     name: "my-server",
@@ -636,11 +659,16 @@ public actor Server {
     /// Creates a server.
     ///
     /// When `capabilities` is `nil` (the default), capabilities are derived
-    /// automatically from the handlers registered with ``setHandler(for:_:)``
-    /// and merged with SDK extensions such as ``serveTasks(with:)``,
+    /// automatically from the handlers registered with ``setHandler(for:_:)``,
+    /// high-level registrations (`addTool`, ``addPrompt(_:handler:)``,
+    /// ``addResource(_:handler:)``, ``addResourceTemplate(_:handler:)``,
+    /// ``addCompletion(for:argument:handler:)``),
+    /// and SDK extensions such as ``serveTasks(with:)``,
     /// ``serveSkills(from:listsInResources:)``, and
-    /// ``serveAppResources(_:listsInResources:)``. Pass explicit capabilities
-    /// (for example to advertise `listChanged`, `.resources(subscribe: true)`
+    /// ``serveAppResources(_:listsInResources:)``. High-level registrations for
+    /// tools, prompts, and resources automatically enable `listChanged: true`.
+    /// Pass explicit capabilities (for example to advertise `listChanged` with
+    /// low-level ``setHandler(for:_:)``, `.resources(subscribe: true)`
     /// for 2026-07-28 `subscriptions/listen` without handshake subscribe
     /// handlers, the built-in `logging/setLevel` handler, `experimental` or
     /// `extensions` settings, or `[]` to disable automatic derivation).
@@ -768,12 +796,23 @@ public actor Server {
         let generation = connectionGeneration
         func stopped() -> Bool { isStopping || connectionGeneration != generation || run != loopRun }
         isInitialized = false
+        negotiatedCapabilities = nil
+        pendingHandshakeListChanged.removeAll()
+        handshakeListChangedDrainTask?.cancel()
+        handshakeListChangedDrainTask = nil
         clientInfo = nil
         clientCapabilities = nil
         protocolVersion = nil
         servedStatelessRequest = false
         clientLogLevel = nil
         self.connection = transport
+        if !pendingRegistryWarnings.isEmpty {
+            let warnings = pendingRegistryWarnings
+            pendingRegistryWarnings = []
+            for warning in warnings {
+                logger?.warning("\(warning)")
+            }
+        }
         registerDefaultHandlers()
         if !registeredCancellationHandler {
             registeredCancellationHandler = true
@@ -958,6 +997,9 @@ public actor Server {
     /// or a failed start already settled it.
     private func loopDidEnd(run: Int, error: (any Swift.Error)?) {
         guard run == loopRun, loopOutcome == nil else { return }
+        pendingHandshakeListChanged.removeAll()
+        handshakeListChangedDrainTask?.cancel()
+        handshakeListChangedDrainTask = nil
         let outcome: Result<Void, any Swift.Error> = error.map { .failure($0) } ?? .success(())
         loopOutcome = outcome
         let waiters = loopWaiters
@@ -1079,7 +1121,11 @@ public actor Server {
 
         // The handshake belongs to the connection: after a restart the next
         // client sends its own `initialize`.
+        pendingHandshakeListChanged.removeAll()
+        handshakeListChangedDrainTask?.cancel()
+        handshakeListChangedDrainTask = nil
         isInitialized = false
+        negotiatedCapabilities = nil
         clientInfo = nil
         clientCapabilities = nil
         protocolVersion = nil
@@ -1198,6 +1244,7 @@ public actor Server {
         for method: M.Type,
         _ handler: @escaping @Sendable (M.Parameters, HandlerContext) async throws -> M.Result
     ) {
+        warnIfOverridingRegistry(for: M.name)
         installHandler(for: method, handler)
         defaultHandlerMethods.remove(ExactString(M.name))
         if derivesCapabilities {
@@ -1244,7 +1291,7 @@ public actor Server {
 
     /// Registers a default handler unless the application registered one.
     /// Does not derive capabilities.
-    private func registerDefault<M: Method>(
+    func registerDefault<M: Method>(
         _ type: M.Type,
         handler: @escaping @Sendable (M.Parameters, HandlerContext) async throws -> M.Result
     ) {
@@ -1252,6 +1299,166 @@ public actor Server {
         guard methodHandlers[name] == nil || defaultHandlerMethods.contains(name) else { return }
         installHandler(for: type, handler)
         defaultHandlerMethods.insert(name)
+    }
+
+    /// Whether an application handler (registered via `setHandler(for:_:)`) is
+    /// installed for `method`.
+    func hasApplicationHandler<M: Method>(for method: M.Type) -> Bool {
+        let key = ExactString(M.name)
+        return methodHandlers[key] != nil && !defaultHandlerMethods.contains(key)
+    }
+
+    /// Logs a warning about registry configuration, deferring until `start(transport:)`
+    /// if no transport logger is attached yet.
+    func logRegistryWarning(_ message: String) {
+        if let logger {
+            logger.warning("\(message)")
+        } else if pendingRegistryWarnings.count < 32, !pendingRegistryWarnings.contains(message) {
+            pendingRegistryWarnings.append(message)
+        }
+    }
+
+    /// Emits a list-changed notification when the server is running and declares
+    /// the matching `listChanged` capability flag.
+    ///
+    /// Open 2026-07-28 `subscriptions/listen` streams receive the event
+    /// synchronously on the server actor (avoiding races with
+    /// ``closeSubscriptions()`` or ``stop()``); initialized handshake connections
+    /// receive it in FIFO order through a single tracked per-connection drain task
+    /// gated by `negotiatedCapabilities`, `isRunning`, and `connectionGeneration`.
+    /// Duplicate pending notifications with the same `method` are coalesced while
+    /// preserving FIFO order across distinct methods; a mutation arriving while
+    /// a send is already in flight still queues a follow-up notification.
+    func emitListChanged<N: Notification>(_ notification: Message<N>) {
+        guard isRunning, !isStopping, connection != nil else { return }
+        guard let event = SubscriptionEvent(notification) else { return }
+
+        if !listeners.isEmpty, isListChangedDeclared(for: event, in: capabilities) {
+            publish(event, to: nil)
+        }
+        guard isInitialized,
+            let negotiatedCapabilities,
+            isListChangedDeclared(for: event, in: negotiatedCapabilities)
+        else { return }
+
+        guard !pendingHandshakeListChanged.contains(where: { $0.method == notification.method }) else {
+            return
+        }
+
+        let data: Data
+        do {
+            data = try encoder.encode(notification)
+        } catch {
+            logger?.debug(
+                "List-changed notification not encoded",
+                metadata: ["method": "\(notification.method)", "error": "\(error)"])
+            return
+        }
+
+        pendingHandshakeListChanged.append((method: notification.method, data: data))
+        guard handshakeListChangedDrainTask == nil else { return }
+
+        let generation = connectionGeneration
+        handshakeListChangedDrainID &+= 1
+        let drainID = handshakeListChangedDrainID
+        handshakeListChangedDrainTask = Task { [weak self] in
+            await self?.drainHandshakeListChanged(generation: generation, drainID: drainID)
+        }
+    }
+
+    /// Waits for any active handshake `list_changed` drain task to finish.
+    func flushHandshakeListChanged() async {
+        while let drainTask = handshakeListChangedDrainTask {
+            await drainTask.value
+        }
+    }
+
+    private func isListChangedDeclared(
+        for event: SubscriptionEvent,
+        in declaredCapabilities: Capabilities
+    ) -> Bool {
+        switch event {
+        case .toolsListChanged: return declaredCapabilities.tools?.listChanged == true
+        case .promptsListChanged: return declaredCapabilities.prompts?.listChanged == true
+        case .resourcesListChanged: return declaredCapabilities.resources?.listChanged == true
+        case .resourceUpdated, .task: return false
+        }
+    }
+
+    private func drainHandshakeListChanged(generation: Int, drainID: UInt64) async {
+        defer {
+            if handshakeListChangedDrainID == drainID {
+                handshakeListChangedDrainTask = nil
+            }
+        }
+        while !Task.isCancelled,
+            isRunning,
+            !isStopping,
+            isInitialized,
+            generation == connectionGeneration,
+            let connection,
+            !pendingHandshakeListChanged.isEmpty
+        {
+            let next = pendingHandshakeListChanged.removeFirst()
+            do {
+                try await connection.send(next.data, options: TransportSendOptions(relatedRequestID: nil))
+            } catch {
+                logger?.debug(
+                    "List-changed notification not sent",
+                    metadata: ["method": "\(next.method)", "error": "\(error)"])
+            }
+        }
+        if handshakeListChangedDrainID == drainID,
+            generation == connectionGeneration,
+            !isRunning || isStopping || !isInitialized
+        {
+            pendingHandshakeListChanged.removeAll()
+        }
+    }
+
+    /// Warns when `setHandler(for:_:)` overrides methods backed by a non-empty
+    /// high-level registry.
+    private func warnIfOverridingRegistry(for method: String) {
+        switch method {
+        case ListTools.name, CallTool.name:
+            if !toolRegistry.isEmpty {
+                logRegistryWarning(
+                    "setHandler(for: \(method)) overrides high-level tools registered with addTool; read registeredTools or delegate to callRegisteredTool(_:context:) inside your handler."
+                )
+            }
+        case ListPrompts.name, GetPrompt.name:
+            if !promptRegistry.isEmpty {
+                logRegistryWarning(
+                    "setHandler(for: \(method)) overrides high-level prompts registered with addPrompt; read registeredPrompts or delegate to getRegisteredPrompt(_:context:) inside your handler."
+                )
+            }
+        case ListResources.name:
+            if resourceRegistry.hasResources {
+                logRegistryWarning(
+                    "setHandler(for: \(method)) overrides high-level resources registered with addResource; read registeredResources inside your handler."
+                )
+            }
+        case ListResourceTemplates.name:
+            if resourceRegistry.hasTemplates {
+                logRegistryWarning(
+                    "setHandler(for: \(method)) overrides high-level resource templates registered with addResourceTemplate; read registeredResourceTemplates inside your handler."
+                )
+            }
+        case ReadResource.name:
+            if resourceRegistry.hasResources || resourceRegistry.hasTemplates {
+                logRegistryWarning(
+                    "setHandler(for: \(method)) overrides high-level resources registered with addResource/addResourceTemplate; delegate to readRegisteredResource(_:context:) inside your handler."
+                )
+            }
+        case Complete.name:
+            if !completionRegistry.isEmpty {
+                logRegistryWarning(
+                    "setHandler(for: \(method)) overrides high-level completions registered with addCompletion; delegate to completeRegisteredArgument(_:context:) inside your handler."
+                )
+            }
+        default:
+            break
+        }
     }
 
     // MARK: - Tasks (SEP-1686, SEP-2663)
@@ -1648,11 +1855,16 @@ public actor Server {
     private func installResourceSource(_ source: BuiltInResourceSource) {
         builtInResourceSources = builtInResourceSources.installing(source)
         if capabilities.resources == nil { capabilities.resources = .init() }
-        // Built-in resources are read before these; they answer for the rest.
-        registerDefault(ReadResource.self) { params, _ in
-            throw MCPError.resourceNotFound(uri: params.uri)
+        // Built-in resources are read before these; install fallbacks only when
+        // neither an application handler nor the resource registry installed one.
+        if methodHandlers[ExactString(ReadResource.name)] == nil {
+            registerDefault(ReadResource.self) { params, _ in
+                throw MCPError.resourceNotFound(uri: params.uri)
+            }
         }
-        registerDefault(ListResources.self) { _, _ in ListResources.Result(resources: []) }
+        if methodHandlers[ExactString(ListResources.name)] == nil {
+            registerDefault(ListResources.self) { _, _ in ListResources.Result(resources: []) }
+        }
     }
 
     // MARK: - Multi round-trip requests (SEP-2322)
@@ -1720,7 +1932,10 @@ public actor Server {
         var stateOnlyDelay = MRTR.stateOnlyInitialDelay
         while true {
             try Task.checkCancellation()
-            let result = try await handler(params as! M.Parameters, context)
+            var roundContext = context
+            roundContext.inputResponses = params.inputResponses
+            roundContext.requestState = params.requestState
+            let result = try await handler(params as! M.Parameters, roundContext)
             guard var asking = result as? any InputRequiringResult else { return result }
             if asking.isInputRequired, asking.hasContent {
                 await logger?.error("Handler returned both content and input requests", metadata: ["method": "\(M.name)"])
@@ -2370,7 +2585,7 @@ public actor Server {
 
     /// The most events buffered for a listen stream; older ones are dropped.
     /// Events are level triggers ("refetch"), so dropping duplicates is safe.
-    private static let listenerBufferSize = 256
+    static let listenerBufferSize = 256
 
     private func publish(_ event: SubscriptionEvent, to recipients: ((HandlerContext) -> Bool)?) {
         for listener in listeners.values
@@ -3339,8 +3554,8 @@ public actor Server {
         let resourceSources =
             request.method == ReadResource.name || request.method == ListResources.name ? builtInResourceSources : []
         let applicationList =
-            defaultHandlerMethods.contains(ExactString(ListResources.name))
-            ? nil : methodHandlers[ExactString(ListResources.name)]
+            (!defaultHandlerMethods.contains(ExactString(ListResources.name)) || resourceRegistry.hasResources)
+            ? methodHandlers[ExactString(ListResources.name)] : nil
         let handlerContext = dispatchContext
         // Checked in the handler task, after the admission check, so it can be
         // cancelled and an unauthorized client cannot trigger it.
@@ -3432,13 +3647,19 @@ public actor Server {
                 }
                 if request.method == Initialize.name, !handlerContext.isStateless,
                     case .success(let value) = response.result,
-                    let params = initializeParams
+                    let params = initializeParams,
+                    !self.isInitialized
                 {
                     let negotiated =
                         value.objectValue?["protocolVersion"]?.stringValue ?? params.protocolVersion
+                    let negotiatedCaps: Capabilities? = value.objectValue?["capabilities"].flatMap { capValue in
+                        guard let data = try? self.encoder.encode(capValue) else { return nil }
+                        return try? self.decoder.decode(Capabilities.self, from: data)
+                    }
                     self.completeCustomInitialize(
                         params: params,
                         protocolVersion: negotiated,
+                        capabilities: negotiatedCaps,
                         generation: generation,
                         context: context
                     )
@@ -3905,16 +4126,19 @@ public actor Server {
         let negotiatedProtocolVersion =
             handshakeVersions.contains(clientRequestedVersion) ? clientRequestedVersion : newest
 
+        let advertised = advertisedCapabilities(for: negotiatedProtocolVersion)
+
         if !isSessionless {
             clientInfo = params.clientInfo
             clientCapabilities = params.capabilities
             protocolVersion = negotiatedProtocolVersion
+            negotiatedCapabilities = advertised
             isInitialized = true
         }
 
         return Initialize.Result(
             protocolVersion: negotiatedProtocolVersion,
-            capabilities: advertisedCapabilities(for: negotiatedProtocolVersion),
+            capabilities: advertised,
             serverInfo: info,
             instructions: instructions
         )
@@ -3924,6 +4148,7 @@ public actor Server {
     private func completeCustomInitialize(
         params: Initialize.Parameters,
         protocolVersion: String,
+        capabilities: Capabilities?,
         generation: Int,
         context: HandlerContext
     ) {
@@ -3934,6 +4159,7 @@ public actor Server {
         clientInfo = params.clientInfo
         clientCapabilities = params.capabilities
         self.protocolVersion = protocolVersion
+        negotiatedCapabilities = capabilities ?? Capabilities()
         isInitialized = true
     }
 

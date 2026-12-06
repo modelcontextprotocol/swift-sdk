@@ -16,10 +16,7 @@ import MCP
 // MARK: - Server
 
 func makeReportServer(tasks: TaskManager) async -> Server {
-    let server = Server(
-        name: "report-tasks-server",
-        version: "1.0.0",
-        capabilities: [.tools])
+    let server = Server(name: "report-tasks-server", version: "1.0.0")
 
     // Install task handlers before calling `start(transport:)`:
     // `tasks/get` and `tasks/cancel` in both eras, `tasks/result` and `tasks/list`
@@ -37,15 +34,8 @@ func makeReportServer(tasks: TaskManager) async -> Server {
         ],
         execution: .taskOptional)
 
-    await server.setHandler(for: ListTools.self) { _, _ in
-        [generateReport]
-    }
-
-    await server.setHandler(for: CallTool.self) { params, context in
-        guard params.name == generateReport.name else {
-            throw MCPError.invalidParams("Unknown tool: \(params.name)")
-        }
-        let quarter = params.arguments?["quarter"]?.stringValue ?? "Q4"
+    await server.addTool(generateReport) { arguments, context in
+        let quarter = arguments["quarter"]?.stringValue ?? "Q4"
 
         return try await context.runAsTask { task in
             await task.setStatusMessage("Collecting \(quarter) metrics")

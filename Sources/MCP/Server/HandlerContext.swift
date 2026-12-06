@@ -95,6 +95,16 @@ extension Server {
         /// Whether the request is a self-contained 2026-07-28 request.
         public let isStateless: Bool
 
+        /// The client's responses to the server's input requests on a multi
+        /// round-trip retry (SEP-2322), keyed as the requests were; `nil` on
+        /// the first round or for methods that do not carry input responses.
+        public internal(set) var inputResponses: [String: InputResponse]?
+
+        /// The plaintext `requestState` echoed from the previous round of a
+        /// multi round-trip request (SEP-2322); `nil` on the first round or
+        /// when no state was sent.
+        public internal(set) var requestState: String?
+
         /// The feature profile of ``protocolVersion``.
         public var profile: ProtocolProfile? { protocolVersion.map(Version.profile(for:)) }
 
@@ -129,6 +139,8 @@ extension Server {
         ///   - clientInfo: See ``clientInfo``.
         ///   - logLevel: See ``logLevel``.
         ///   - isStateless: See ``isStateless``.
+        ///   - inputResponses: See ``inputResponses``.
+        ///   - requestState: See ``requestState``.
         public init(
             requestID: ID,
             method: String,
@@ -138,7 +150,9 @@ extension Server {
             clientCapabilities: Client.Capabilities? = nil,
             clientInfo: Implementation? = nil,
             logLevel: LogLevel? = nil,
-            isStateless: Bool = false
+            isStateless: Bool = false,
+            inputResponses: [String: InputResponse]? = nil,
+            requestState: String? = nil
         ) {
             self.requestID = requestID
             self.method = method
@@ -149,6 +163,8 @@ extension Server {
             self.clientInfo = clientInfo
             self.logLevel = logLevel
             self.isStateless = isStateless
+            self.inputResponses = inputResponses
+            self.requestState = requestState
             self.lifetime = RequestLifetime()
             self.server = nil
         }
@@ -176,6 +192,8 @@ extension Server {
             self.clientInfo = clientInfo
             self.logLevel = logLevel
             self.isStateless = isStateless
+            self.inputResponses = nil
+            self.requestState = nil
             self.lifetime = lifetime
             self.server = server
         }
