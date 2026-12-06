@@ -494,8 +494,10 @@ public actor Server {
     /// ``serveSkills(from:listsInResources:)``.
     private var builtInResourceSources: [BuiltInResourceSource] = []
     /// This server's observer of `taskManager`'s changes.
-    private var taskObserver: Int?
-    private var observingTasks = false
+    private(set) var taskObserver: Int?
+    private var observingGeneration: Int?
+    /// Suspends observer registration in lifecycle tests.
+    private var beforeAddingTaskObserver: (@Sendable () async -> Void)?
     /// The 2025-11-25 tasks this server created, by the status last sent in
     /// `notifications/tasks/status`, with when each task expires.
     private var notifiedTasks: [String: (status: TaskStatus, expiresAt: Date?)] = [:]
@@ -1023,9 +1025,9 @@ public actor Server {
         let ending = listeners.values.compactMap { listenRequests[$0.context.requestID] }
         for handling in ending { await handling.value }
 
+        observingGeneration = nil
         if let manager = taskManager, let token = taskObserver {
             taskObserver = nil
-            observingTasks = false
             await manager.removeObserver(token)
         }
         notifiedTasks = [:]
@@ -1454,16 +1456,16 @@ public actor Server {
     }
 
     /// Starts observing the task manager's changes, once.
-    private func observeTasks(_ manager: TaskManager) async {
-        guard !observingTasks else { return }
-        observingTasks = true
+    func observeTasks(_ manager: TaskManager) async {
         let generation = connectionGeneration
+        guard observingGeneration != generation else { return }
+        observingGeneration = generation
+        if let beforeAddingTaskObserver { await beforeAddingTaskObserver() }
         let token = await manager.addObserver { [weak self] record in
             await self?.taskChanged(record)
         }
-        guard !Task.isCancelled, !isStopping, connection != nil,
-            generation == connectionGeneration else {
-            observingTasks = false
+        guard !isStopping, connection != nil, generation == connectionGeneration else {
+            if observingGeneration == generation { observingGeneration = nil }
             await manager.removeObserver(token)
             return
         }
@@ -1878,6 +1880,11 @@ public actor Server {
     /// Installs a test hook that runs just before `send(_:)` registers a request.
     func setBeforeRegisteringOutgoingRequest(_ hook: (@Sendable () async -> Void)?) {
         beforeRegisteringOutgoingRequest = hook
+    }
+
+    /// Installs a test hook before the task observer is registered.
+    func setBeforeAddingTaskObserver(_ hook: (@Sendable () async -> Void)?) {
+        beforeAddingTaskObserver = hook
     }
 
     /// Whether `error` is local or the transport's, not the client's answer.
