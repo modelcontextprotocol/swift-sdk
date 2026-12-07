@@ -199,7 +199,23 @@ struct MultiRoundTripWireTests {
                 await serverTaskID.record(task.taskID)
                 let replies = try await task.requestInput([
                     "r": .listRoots(meta: customMeta),
-                    "e": .elicitation(message: "Confirm?", meta: customMeta),
+                    "ef": .elicitation(message: "Confirm?", meta: customMeta),
+                    "eu": .elicitation(
+                        message: "Authorize",
+                        url: "https://example.com/auth",
+                        elicitationID: "elicit-url",
+                        meta: customMeta
+                    ),
+                    "ex": .elicitation(
+                        .unknown(
+                            mode: "custom-mode",
+                            [
+                                "mode": "custom-mode",
+                                "message": "Custom",
+                                "_meta": .object(customMeta.fields),
+                            ]
+                        )
+                    ),
                     "s": .sampling(.init(messages: [.user("Hi")], maxTokens: 8, meta: customMeta)),
                     "u": .unknown(
                         method: Approve.name,
@@ -211,7 +227,9 @@ struct MultiRoundTripWireTests {
                     ),
                 ])
                 let rootURI = replies["r"]?.roots?.first?.uri ?? "none"
-                let action = replies["e"]?.elicitation?.action.rawValue ?? "none"
+                let formAction = replies["ef"]?.elicitation?.action.rawValue ?? "none"
+                let urlAction = replies["eu"]?.elicitation?.action.rawValue ?? "none"
+                let unknownElicitAction = replies["ex"]?.elicitation?.action.rawValue ?? "none"
                 let model = replies["s"]?.sampling?.model ?? "none"
                 let approved: Bool
                 if case .unknown(let value)? = replies["u"] {
@@ -219,7 +237,8 @@ struct MultiRoundTripWireTests {
                 } else {
                     approved = false
                 }
-                return .init(content: [.text("\(rootURI)|\(action)|\(model)|\(approved)")])
+                return .init(
+                    content: [.text("\(rootURI)|\(formAction)|\(urlAction)|\(unknownElicitAction)|\(model)|\(approved)")])
             }
         }
 
@@ -231,7 +250,7 @@ struct MultiRoundTripWireTests {
         let unknownMeta = Recorder<Metadata?>()
         let client = Client(
             info: .init(name: "probe", version: "1.0"),
-            capabilities: [.roots, .elicitation, .sampling],
+            capabilities: [.roots, .elicitation(form: true, url: true), .sampling],
             configuration: .init(
                 protocolMode: .handshake,
                 tasks: .init(minimumPollInterval: .milliseconds(5))
@@ -258,10 +277,18 @@ struct MultiRoundTripWireTests {
         _ = try await client.listTools()
 
         let result = try await client.callTool(name: "check-task")
-        #expect(text(result) == "file:///task-root|accept|m1|true")
+        #expect(text(result) == "file:///task-root|accept|accept|accept|m1|true")
         let actualTaskID = try #require(await serverTaskID.values.first ?? nil)
-        for recorder in [rootsMeta, elicitationMeta, samplingMeta, unknownMeta] {
-            let meta = try #require(await recorder.values.first ?? nil)
+        let recordedElicitations = await elicitationMeta.values
+        #expect(recordedElicitations.count == 3)
+        let allMetas =
+            await rootsMeta.values
+            + recordedElicitations
+            + (await samplingMeta.values)
+            + (await unknownMeta.values)
+        #expect(allMetas.count == 6)
+        for maybeMeta in allMetas {
+            let meta = try #require(maybeMeta)
             #expect(meta["vendor.example/trace"] == .object(["step": .string("task-input")]))
             #expect(meta.relatedTaskID == actualTaskID)
             #expect(meta.relatedTaskID != "spoofed-task-id")

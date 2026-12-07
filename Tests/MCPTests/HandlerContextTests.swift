@@ -1693,6 +1693,39 @@ struct HandlerContextTests {
         #expect(context.meta?["vendor.example/hb"] == .string("42"))
     }
 
+    @Test("Client.handleIncomingRequest drops unknown-method replies when cancelled before starting")
+    func clientHandleIncomingRequestCancelledBeforeStartSendsNoReply() async throws {
+        let client = Client(info: .init(name: "cancel-client", version: "1.0.0"))
+        let transport = MockTransport()
+        try await transport.connect()
+
+        let request = Request<AnyMethod>(
+            id: .string("pre-cancelled"),
+            method: "vendor.example/unregistered",
+            params: .object([:])
+        )
+        let peer = Client.PeerSnapshot(
+            protocolVersion: Version.latestHandshake,
+            serverCapabilities: nil,
+            serverInfo: nil
+        )
+        let (entered, signalEntered) = AsyncStream<Void>.makeStream()
+        let (proceed, signalProceed) = AsyncStream<Void>.makeStream()
+        let task = Task {
+            signalEntered.yield()
+            signalEntered.finish()
+            for await _ in proceed { break }
+            await client.handleIncomingRequest(request, peer: peer, on: transport)
+        }
+        for await _ in entered { break }
+        task.cancel()
+        signalProceed.yield()
+        signalProceed.finish()
+        await task.value
+
+        #expect(await transport.sentMessages.isEmpty)
+    }
+
     @Test("Client.HandlerContext public initializer supports both legacy and extended arguments")
     func clientHandlerContextInitializerCompatibility() {
         let bare = Client.HandlerContext(origin: .request(1))

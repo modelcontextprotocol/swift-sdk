@@ -3766,7 +3766,7 @@ public actor Client {
         }
     }
 
-    private struct PeerSnapshot: Sendable {
+    struct PeerSnapshot: Sendable {
         let protocolVersion: String?
         let serverCapabilities: Server.Capabilities?
         let serverInfo: Implementation?
@@ -3825,7 +3825,7 @@ public actor Client {
         return true
     }
 
-    private func handleIncomingRequest(
+    func handleIncomingRequest(
         _ request: Request<AnyMethod>,
         peer: PeerSnapshot,
         on transport: any Transport

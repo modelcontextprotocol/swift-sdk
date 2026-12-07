@@ -455,6 +455,9 @@ public enum CancelTask: Method {
 
         /// The cancelled task (2025-11-25); `nil` for the acknowledgement of
         /// 2026-07-28.
+        ///
+        /// Assigning a new value replaces the stored variant and its metadata
+        /// rather than carrying prior ``meta`` across transitions.
         public var task: TaskSnapshot? {
             get {
                 if case .task(let snapshot) = storage { return snapshot }

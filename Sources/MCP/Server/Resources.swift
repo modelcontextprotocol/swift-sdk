@@ -840,6 +840,11 @@ public enum ResourceUpdatedNotification: Notification {
 
     /// Creates a `notifications/resources/updated` notification message for `uri`.
     ///
+    /// On 2026-07-28 `subscriptions/listen` streams, `meta` is forwarded to
+    /// every matching subscriber (with `io.modelcontextprotocol/subscriptionId`
+    /// overwritten per stream). Avoid attaching caller-private or request-scoped
+    /// metadata to broadcast notifications.
+    ///
     /// - Parameters:
     ///   - uri: The URI of the resource that changed.
     ///   - meta: Optional notification-level metadata, sent as `params._meta`.

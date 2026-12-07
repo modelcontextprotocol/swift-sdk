@@ -22,10 +22,9 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   `MCP.Method`, `MCP.Notification`, etc. where another module declares the same name
   ([details](docs/migration.md#name-collisions)).
 - Swift `_meta` properties (with fix-it tombstones) and `_meta:` initializer labels (without
-  tombstones) are renamed to `meta`; the JSON wire key remains `"_meta"`. `Ping`, `UpdateTask`,
+  tombstones) are renamed to `meta`; the JSON wire key remains `"_meta"`. `Ping`,
   `SubscribeToResource`, `UnsubscribeFromResource`, and `SetLoggingLevel` define dedicated
-  `Result` structs carrying `meta: Metadata?` (instead of aliasing `Empty`), and
-  `InputRequest.listRoots(meta:)` carries optional request metadata
+  `Result` structs carrying `meta: Metadata?` (instead of aliasing `Empty`)
   ([details](docs/migration.md#meta)).
 - Handler registration and context: `Server.setHandler(for:_:)` and `Client.setHandler(for:_:)`
   replace `withMethodHandler` and pass `(Parameters, HandlerContext)`;
@@ -300,8 +299,12 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 ### Features
 
 - 2026-07-28: per-request `_meta`, `DiscoverServer` (`server/discover`), `OpenSubscriptionStream`
-  (`subscriptions/listen`), `StatelessHTTPServerTransport`, `resultType`, multi round-trip
-  requests (`InputRequirement`) with sealed `requestState`, `Mcp-Method`/`Mcp-Name`/`Mcp-Param-*`
+  (`subscriptions/listen` — preserves custom notification `_meta` across every matching subscriber
+  while stamping `io.modelcontextprotocol/subscriptionId` per stream; avoid attaching
+  caller-private metadata to broadcast notifications), `StatelessHTTPServerTransport`,
+  `resultType`, multi round-trip requests (`InputRequirement`, with optional `meta` on
+  `InputRequest.listRoots(meta:)` and `InputRequest.elicitation(..., meta:)`) with sealed
+  `requestState`, `Mcp-Method`/`Mcp-Name`/`Mcp-Param-*`
   headers, cache hints, `extensions`, error codes -32020 to -32022.
 - `RequestHandle.progress` (`AsyncSequence` of progress updates) and `RequestHandle.cancel(reason:)`;
   `NotificationHandlerRegistration.remove()`.
@@ -309,8 +312,8 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   `Client.HandlerContext` (with `Origin`, `method`, `serverCapabilities`, `serverInfo`, and
   `profile`), `Client.discoverServer(meta:)`, `Client.submitToolCall(name:arguments:meta:)`
   (returning frozen `Client.ToolCallSubmission`), and `Client.perform(_:)`.
-- `Notification.message` factories accept optional `meta:`, and `CancelTask.Result` preserves
-  `_meta` on 2026-07-28 acknowledgements.
+- `Notification.message` factories accept optional `meta:`, and `UpdateTask.Result` and
+  `CancelTask.Result` preserve `_meta` on 2026-07-28 acknowledgements.
 - Local lifecycle `MCPError` cases (`notConnected`, `alreadyConnected`, `requestFinished`) and
   `MCPError.Code: Comparable`.
 - `HTTPServerTransport` protocol, `HTTPResponse` struct with frozen `Body`, `Tool.HeaderParameter`
@@ -322,7 +325,7 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   presets), `Server.Configuration` (`Option`, `.handshake`), `Client.Configuration` (`Option`,
   `.handshake`), `TaskManager.Configuration` (`Option`, `.default`), `CreateElicitation.Result`
   (`.accept`/`.decline`/`.cancel`), `CreateElicitation.Parameters` (`.form`/`.url`),
-  `InputRequest.elicitation(message:url:elicitationID:)`, `CreateSamplingMessage.ToolChoice`
+  `InputRequest.elicitation(message:url:elicitationID:meta:)`, `CreateSamplingMessage.ToolChoice`
   (`.auto`/`.required`/`.disabled`), `SkillsExtensionSettings`, `UIExtensionSettings`,
   `UIResourceMetadata.CSP` (`Directive`), `UIResourceMetadata.Permissions` (`Permission`),
   `SubscriptionFilter` (`Entry`, `.allListChanges`), `Tool.Annotations` (`Hint`), `Tool.Execution`
@@ -331,8 +334,8 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   handler results (`ListTools.Result`, `ListResources.Result`, `ListResourceTemplates.Result`,
   `ReadResource.Result`, `ListPrompts.Result`, `GetPrompt.Result`, `ListRoots.Result`,
   `Complete.Result`), `ContentBlock.textValue`, typed notification factories
-  (`ResourceUpdatedNotification.message(uri:)`,
-  `ElicitationCompleteNotification.message(elicitationID:)`), `Method.request(id:meta:)` for all
+  (`ResourceUpdatedNotification.message(uri:meta:)`,
+  `ElicitationCompleteNotification.message(elicitationID:meta:)`), `Method.request(id:meta:)` for all
   `NotRequired` methods, `Client.Configuration.MultiRoundTripOptions` (`.enabled`/`.disabled`),
   `Client.Configuration.TaskOptions` (`.enabled`), and `Client.SkillLoadingOptions` (`.default`).
 - Tasks for `tools/call` at 2025-11-25 (SEP-1686) and the 2026-07-28 tasks extension
@@ -406,6 +409,8 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 
 ### Fixes
 
+- Incoming server-to-client requests cancelled before dispatch begins on `Client` no longer send a
+  `methodNotFound` reply.
 - Prompt message content blocks keep `annotations` and `meta`, and `resourceLink` blocks keep
   `size`, `icons`, and `meta`.
 - `Response.id` (`ID?`) represents JSON `null` distinctly from `""`, and rejects a `null` ID on a

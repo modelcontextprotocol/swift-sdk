@@ -182,8 +182,8 @@ public struct Request<M: Method>: Hashable, Identifiable, Codable, Sendable {
     }
 }
 
-/// Decodes only `_meta` from a parameters object.
-private struct MetaProbe: Decodable {
+/// Encodes or decodes only `_meta` from a parameters object.
+struct MetaProbe: Codable {
     let meta: Metadata?
 
     private enum CodingKeys: String, CodingKey {
@@ -615,6 +615,12 @@ typealias AnyMessage = Message<AnyNotification>
 extension Notification where Parameters == Empty {
     /// Creates a message with empty parameters.
     ///
+    /// On 2026-07-28 `subscriptions/listen` streams, subscription notifications
+    /// forward `meta` to every matching subscriber (with
+    /// `io.modelcontextprotocol/subscriptionId` overwritten per stream). Avoid
+    /// attaching caller-private or request-scoped metadata to broadcast
+    /// notifications.
+    ///
     /// - Parameter meta: Optional notification-level metadata, sent as `params._meta`.
     /// - Returns: A notification message with ``Empty`` parameters.
     public static func message(meta: Metadata? = nil) -> Message<Self> {
@@ -624,6 +630,12 @@ extension Notification where Parameters == Empty {
 
 extension Notification {
     /// Creates a message with the given parameters.
+    ///
+    /// On 2026-07-28 `subscriptions/listen` streams, subscription notifications
+    /// forward `meta` to every matching subscriber (with
+    /// `io.modelcontextprotocol/subscriptionId` overwritten per stream). Avoid
+    /// attaching caller-private or request-scoped metadata to broadcast
+    /// notifications.
     ///
     /// - Parameters:
     ///   - parameters: The notification parameters.

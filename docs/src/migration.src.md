@@ -19,7 +19,7 @@ each change that breaks source code.
 |---|---|---|
 | Renamed API | 0.12.1 names follow the Swift API Design Guidelines; unavailable tombstones provide a fix-it or message | Apply compiler fix-its or see [Renamed API](#renamed-api) |
 | Name collisions & `Notification` | `Method`, `Notification`, `HTTPRequest`, `HTTPResponse`, `Tool`, `Prompt` and `Empty` keep their names; `Notification` drops `Hashable, Codable` and SDK notifications are caseless enums | Qualify `MCP.Method`, `MCP.Notification`, etc. where another module declares the name |
-| `meta` | Swift `_meta` properties and initializer labels are renamed to `meta` (wire key `_meta` unchanged); `Ping`, `UpdateTask`, `SubscribeToResource`, `UnsubscribeFromResource`, and `SetLoggingLevel` define `Result` structs with `meta` instead of `Empty`; `InputRequest.listRoots(meta:)` carries optional `meta` | Apply fix-its on properties; rename `_meta:` arguments to `meta:`; return `.init()` instead of `Empty()` in acknowledgement handlers; construct `.listRoots()` |
+| `meta` | Swift `_meta` properties and initializer labels are renamed to `meta` (wire key `_meta` unchanged); `Ping`, `SubscribeToResource`, `UnsubscribeFromResource`, and `SetLoggingLevel` define `Result` structs with `meta` instead of `Empty` | Apply fix-its on properties; rename `_meta:` arguments to `meta:`; return `.init()` instead of `Empty()` in acknowledgement handlers |
 | Handler registration & context | `setHandler(for:_:)` replaces `withMethodHandler`; handlers receive an explicit `Server.HandlerContext` or `Client.HandlerContext`; `Server.currentHandlerContext` is removed | Update handler registrations to take `(params, context)` and call `context.notify(...)` / `context.reportProgress(...)` |
 | Notification handlers | `addNotificationHandler(for:_:)` replaces `onNotification` and returns `NotificationHandlerRegistration`; `Client` drops `async` | Update registrations and call `await registration.remove()` to unsubscribe |
 | `RequestHandle` | Renamed from `RequestContext`; `requestID` → `id`; adds `progress` and `cancel(reason:)`; awaiting `value` cancels the request if the waiter is cancelled | Update type names; wrap in `Task { try await handle.value }.value` to wait without cancelling |
@@ -196,14 +196,11 @@ unchanged.
   an unavailable overload with `_meta:` would collide with or make calls
   ambiguous alongside `meta:`. Rename `_meta:` arguments to `meta:` in
   initializer calls.
-- `Ping`, `UpdateTask`, `SubscribeToResource`, `UnsubscribeFromResource`, and
+- `Ping`, `SubscribeToResource`, `UnsubscribeFromResource`, and
   `SetLoggingLevel` now declare dedicated `Result` structs carrying
   `public var meta: Metadata?` instead of aliasing `Empty` (each also provides
   `response(id:meta:)`). Handlers that returned `Empty()` for those methods
   return `.init()` (or `<Method>.Result()`) instead.
-- `InputRequest.listRoots(meta: Metadata? = nil)` carries optional request
-  metadata (`params._meta`); construct it with `.listRoots()` or
-  `.listRoots(meta:)`.
 
 ### Handler registration and context
 

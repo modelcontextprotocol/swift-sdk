@@ -143,14 +143,6 @@ extension InputRequest: Codable {
         case method, params
     }
 
-    private struct MetaOnlyParams: Codable {
-        let meta: Metadata?
-
-        private enum CodingKeys: String, CodingKey {
-            case meta = "_meta"
-        }
-    }
-
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let method = try container.decode(String.self, forKey: .method)
@@ -160,7 +152,7 @@ extension InputRequest: Codable {
         case CreateSamplingMessage.name:
             self = .sampling(try container.decode(CreateSamplingMessage.Parameters.self, forKey: .params))
         case ListRoots.name:
-            let meta = try container.decodeIfPresent(MetaOnlyParams.self, forKey: .params)?.meta
+            let meta = try container.decodeIfPresent(MetaProbe.self, forKey: .params)?.meta
             self = .listRoots(meta: meta)
         default:
             let params = try container.decodeIfPresent(Value.self, forKey: .params)
@@ -176,7 +168,7 @@ extension InputRequest: Codable {
         case .sampling(let params): try container.encode(params, forKey: .params)
         case .listRoots(let meta):
             if let meta {
-                try container.encode(MetaOnlyParams(meta: meta), forKey: .params)
+                try container.encode(MetaProbe(meta: meta), forKey: .params)
             } else {
                 try container.encode(Empty(), forKey: .params)
             }
