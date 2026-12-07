@@ -244,7 +244,7 @@ headers and authentication data there. The stateless transport also implements
 | | `StatefulHTTPServerTransport` | `StatelessHTTPServerTransport` |
 |---|---|---|
 | Revisions | handshake (2025-11-25 and earlier) | 2026-07-28; also handshake requests without a session |
-| HTTP methods | POST, GET (standalone SSE stream), DELETE (end session) | POST only; others 405 after the Host, Origin and authentication checks |
+| HTTP methods | POST, GET (standalone SSE stream), DELETE (end session); others 405 unless a validator answers (2xx, 304, 400 with `WWW-Authenticate`, 401, 403, 405, 421, 503) | POST only; others 405 unless a validator answers (2xx, 304, 400 with `WWW-Authenticate`, 401, 403, 405, 421, 503) |
 | Session | `Mcp-Session-Id`, one transport and one `Server` per session | none; one shared `Server` |
 | Response | SSE stream per POST; priming event; replay with `Last-Event-ID` | one JSON body, or SSE when notifications precede the response and the client accepts `text/event-stream` |
 | Request ids | client ids | rewritten to `mcp-http-<uuid>` per exchange, restored on the way out |

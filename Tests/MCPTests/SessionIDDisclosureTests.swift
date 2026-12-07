@@ -310,12 +310,21 @@ struct SessionIDDisclosureTests {
         let transport = StatefulHTTPServerTransport(
             sessionIDGenerator: DisclosureSessionIDGenerator(), validators: [], logger: logger)
         try await transport.connect()
-        let body = Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#.utf8)
-        _ = await transport.handleRequest(HTTPRequest(method: "POST", headers: headers, body: body))
+        let firstInitialize = Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#.utf8)
+        _ = await transport.handleRequest(HTTPRequest(method: "POST", headers: headers, body: firstInitialize))
+        try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"Refused"}}"#.utf8))
+        let secondInitialize = Data(#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#.utf8)
+        _ = await transport.handleRequest(HTTPRequest(method: "POST", headers: headers, body: secondInitialize))
         await transport.disconnect()
         #expect(captured.messages.contains { $0.contains("Session initialized") })
+        #expect(captured.messages.contains { $0.contains("Initialization failed; session dropped") })
         #expect(captured.messages.contains { $0.contains("Terminating session") })
-        #expect(!captured.messages.contains { $0.contains(sessionID) })
+        for entry in captured.entries {
+            #expect(!entry.message.contains(sessionID), "\(entry.message)")
+            #expect(
+                !entry.metadata.values.contains { $0.description.contains(sessionID) },
+                "\(entry.message): \(entry.metadata)")
+        }
     }
 
     @Test("Unsupported methods keep Bearer challenges and responder status")
