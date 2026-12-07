@@ -10,24 +10,6 @@ private actor CurrentPrincipal {
     func set(_ value: String?) { self.value = value }
 }
 
-private actor ListenResolverGate {
-    private(set) var waiting = 0
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    func resolve() async -> String? {
-        await withCheckedContinuation { continuation in
-            waiting += 1
-            waiters.append(continuation)
-        }
-        return "alice"
-    }
-
-    func open() {
-        for waiter in waiters { waiter.resume() }
-        waiters = []
-    }
-}
-
 private actor ListenCallCount {
     private(set) var value = 0
     func increment() { value += 1 }
@@ -182,11 +164,15 @@ struct SubscriptionPrincipalLimitTests {
     func nonPositiveLimit() async throws {
         for limit in [0, -1] {
             let server = makeServer(streams: 3, perPrincipal: limit)
-            let gate = ListenResolverGate()
-            await server.setSubscriptionPrincipal(PrincipalResolver { _ in await gate.resolve() })
+            let gate = ValidationGate()
+            defer { Task { await gate.open() } }
+            await server.setSubscriptionPrincipal(PrincipalResolver { _ in
+                await gate.wait()
+                return "alice"
+            })
             let client = try await connect(server)
             await expectRefused(client, message: "Too many open subscriptions/listen streams for this caller")
-            #expect(await gate.waiting == 0)
+            #expect(await gate.arrivals == 0)
             await client.disconnect()
             await server.stop()
         }
@@ -195,8 +181,12 @@ struct SubscriptionPrincipalLimitTests {
     @Test("Invalid filters and missing capabilities take precedence over stream limits")
     func validationPrecedesCapacity() async throws {
         let server = makeServer(streams: 0, perPrincipal: 0)
-        let gate = ListenResolverGate()
-        await server.setSubscriptionPrincipal(PrincipalResolver { _ in await gate.resolve() })
+        let gate = ValidationGate()
+        defer { Task { await gate.open() } }
+        await server.setSubscriptionPrincipal(PrincipalResolver { _ in
+            await gate.wait()
+            return "alice"
+        })
         let client = try await connect(server)
         defer { Task { await client.disconnect(); await server.stop() } }
 
@@ -210,20 +200,24 @@ struct SubscriptionPrincipalLimitTests {
         } throws: { error in
             (error as? MCPError)?.code == -32021
         }
-        #expect(await gate.waiting == 0)
+        #expect(await gate.arrivals == 0)
     }
 
     @Test("Concurrent listens cannot exceed the principal allowance")
     func concurrentResolution() async throws {
         let server = makeServer(streams: 3, perPrincipal: 1)
-        let gate = ListenResolverGate()
-        await server.setSubscriptionPrincipal(PrincipalResolver { _ in await gate.resolve() })
+        let gate = ValidationGate()
+        defer { Task { await gate.open() } }
+        await server.setSubscriptionPrincipal(PrincipalResolver { _ in
+            await gate.wait()
+            return "alice"
+        })
         let transport = MockTransport()
         try await server.start(transport: transport)
         defer { Task { await server.stop() } }
         await transport.queue(data: listenRequest(1))
         await transport.queue(data: listenRequest(2))
-        #expect(await eventually { await gate.waiting == 2 })
+        #expect(await eventually { await gate.arrivals == 2 })
         await gate.open()
         #expect(await eventually { await transport.sentMessages.count >= 2 })
         let sent = await transport.sentMessages
@@ -235,17 +229,21 @@ struct SubscriptionPrincipalLimitTests {
     @Test("Stopping while the resolver waits does not acknowledge the stream")
     func stopDuringResolution() async throws {
         let server = makeServer(streams: 3, perPrincipal: 1)
-        let gate = ListenResolverGate()
+        let gate = ValidationGate()
+        defer { Task { await gate.open() } }
         let authorized = ListenCallCount()
         await server.setSubscriptionAuthorizer { filter, _ in
             await authorized.increment()
             return filter
         }
-        await server.setSubscriptionPrincipal(PrincipalResolver { _ in await gate.resolve() })
+        await server.setSubscriptionPrincipal(PrincipalResolver { _ in
+            await gate.wait()
+            return "alice"
+        })
         let transport = MockTransport()
         try await server.start(transport: transport)
         await transport.queue(data: listenRequest(1))
-        #expect(await eventually { await gate.waiting == 1 })
+        #expect(await eventually { await gate.arrivals == 1 })
         await server.stop()
         await gate.open()
         #expect(await eventually { await server.listenRequestCount == 0 })
@@ -257,18 +255,22 @@ struct SubscriptionPrincipalLimitTests {
     @Test("Cancelling while the resolver waits does not authorize or acknowledge")
     func cancelDuringResolution() async throws {
         let server = makeServer(streams: 3, perPrincipal: 1)
-        let gate = ListenResolverGate()
+        let gate = ValidationGate()
+        defer { Task { await gate.open() } }
         let authorized = ListenCallCount()
         await server.setSubscriptionAuthorizer { filter, _ in
             await authorized.increment()
             return filter
         }
-        await server.setSubscriptionPrincipal(PrincipalResolver { _ in await gate.resolve() })
+        await server.setSubscriptionPrincipal(PrincipalResolver { _ in
+            await gate.wait()
+            return "alice"
+        })
         let transport = MockTransport()
         try await server.start(transport: transport)
         defer { Task { await server.stop() } }
         await transport.queue(data: listenRequest(1))
-        #expect(await eventually { await gate.waiting == 1 })
+        #expect(await eventually { await gate.arrivals == 1 })
         await transport.queue(data: Data(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#.utf8))
         await transport.queue(data: Data(#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#.utf8))
         #expect(await eventually { await transport.sentMessages.contains { $0.contains("\"id\":9") } })

@@ -496,6 +496,7 @@ public actor Server {
     /// This server's observer of `taskManager`'s changes.
     private(set) var taskObserver: Int?
     private var observingGeneration: Int?
+    private var observingTask: Task<Void, Never>?
     /// Suspends observer registration in lifecycle tests.
     private var beforeAddingTaskObserver: (@Sendable () async -> Void)?
     /// The 2025-11-25 tasks this server created, by the status last sent in
@@ -1026,6 +1027,7 @@ public actor Server {
         for handling in ending { await handling.value }
 
         observingGeneration = nil
+        observingTask = nil
         if let manager = taskManager, let token = taskObserver {
             taskObserver = nil
             await manager.removeObserver(token)
@@ -1457,19 +1459,36 @@ public actor Server {
 
     /// Starts observing the task manager's changes, once.
     func observeTasks(_ manager: TaskManager) async {
+        guard !isStopping, connection != nil, taskManager === manager else { return }
         let generation = connectionGeneration
-        guard observingGeneration != generation else { return }
+        if observingGeneration == generation {
+            if let observingTask { await observingTask.value }
+            return
+        }
         observingGeneration = generation
+        let registration = Task { [weak self] in
+            guard let self else { return }
+            await self.registerTaskObserver(manager, generation: generation)
+        }
+        observingTask = registration
+        await registration.value
+    }
+
+    private func registerTaskObserver(_ manager: TaskManager, generation: Int) async {
         if let beforeAddingTaskObserver { await beforeAddingTaskObserver() }
         let token = await manager.addObserver { [weak self] record in
             await self?.taskChanged(record)
         }
-        guard !isStopping, connection != nil, generation == connectionGeneration else {
-            if observingGeneration == generation { observingGeneration = nil }
+        guard !isStopping, connection != nil, generation == connectionGeneration, taskManager === manager else {
+            if observingGeneration == generation {
+                observingGeneration = nil
+                observingTask = nil
+            }
             await manager.removeObserver(token)
             return
         }
         taskObserver = token
+        observingTask = nil
     }
 
     /// Records a 2025-11-25 task this server created, for status notifications.
@@ -2482,12 +2501,11 @@ public actor Server {
         if let ids = requested.taskIDs, !ids.isEmpty {
             requested.taskIDs = try await visibleTasks(ids, context: context)
             try checkCapacity()
-            if let manager = taskManager {
+            if requested.taskIDs != nil, let manager = taskManager {
                 await observeTasks(manager)
                 try checkCapacity()
             }
         }
-        try checkCapacity()
         let filter = honored(requested)
         var meta = Metadata()
         meta.subscriptionID = context.requestID
