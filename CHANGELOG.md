@@ -372,6 +372,9 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   `Tool.ui` and `Resource.ui` read and write `_meta.ui`, and `Client.readAppResource` reads a view
   with its effective metadata and Content Security Policy. No View-Host bridge.
 - A built-in `logging/setLevel` handler that filters `Server.log`.
+- `Server.setSubscriptionPrincipal(_:)` and `Server.Configuration.maximumSubscriptionStreamsPerPrincipal`
+  (default 100) cap the `subscriptions/listen` streams one principal may hold, so one caller of a
+  shared server cannot take every stream.
 - `HTTPRequest.init(method:headerFields:body:path:)` takes the header field lines as received and
   `HTTPRequest.values(forHeader:)` returns each line's value, so the HTTP server transports refuse
   a repeated `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` or `Mcp-Param-*` header at

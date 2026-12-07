@@ -671,7 +671,7 @@ await server.setSubscriptionAuthorizer { filter, context in
 }
 ```
 
-`Server.Configuration.maximumSubscriptionStreams` (1000) caps the open streams and `maximumResourceSubscriptions` (256) the URIs, and the task ids, of one stream; duplicates are dropped before the acknowledgement.
+`Server.Configuration.maximumSubscriptionStreams` (1000) caps the open streams and `maximumResourceSubscriptions` (256) the URIs, and the task ids, of one stream; duplicates are dropped before the acknowledgement. Behind a transport that many callers share, such as `StatelessHTTPServerTransport`, one caller could hold every stream: call `setSubscriptionPrincipal(_:)` with a `PrincipalResolver` that returns the authenticated principal, and `maximumSubscriptionStreamsPerPrincipal` (100) caps each principal's open streams. Callers it returns `nil` for share one allowance. A limit of 1 can reject a replacement stream until the previous stream closes; allow at least 2 if clients overlap streams while reconnecting.
 
 ### Listening from the client
 
@@ -717,6 +717,7 @@ Errors:
 | -32600 from `subscribeToResource` | The server did not honor the URI (no `resources.subscribe`). |
 | -32603 "ended before it was acknowledged" | The server answered the listen request without an acknowledgement. |
 | -32600 "Too many open subscriptions/listen streams" | The server has `maximumSubscriptionStreams` streams open. |
+| -32600 "Too many open subscriptions/listen streams for this caller" | The caller's principal has `maximumSubscriptionStreamsPerPrincipal` streams open (only with `setSubscriptionPrincipal(_:)`). |
 | -32602 from the server | The filter names more than `maximumResourceSubscriptions` URIs, or a URI longer than 4096 bytes. |
 | HTTP 406 | A listen POST whose `Accept` lacks `text/event-stream`. |
 

@@ -84,6 +84,7 @@ schema cannot be resolved. Tool schemas are cached per `tools/list` handler
 | Messages buffered per stateless exchange | `StatelessHTTPServerTransport.maximumBufferedMessages` (1024) |
 | Replay store per stateful session | 1000 events and 16 MiB (`eventStoreCapacity`, `eventStoreByteCapacity`) |
 | Listen streams per server, URIs per stream | `maximumSubscriptionStreams` (1000), `maximumResourceSubscriptions` (256), 4096-byte URIs |
+| Listen streams per principal | `maximumSubscriptionStreamsPerPrincipal` (100), with `setSubscriptionPrincipal(_:)` |
 | `x-mcp-header` annotations, schema depth | 64, 32 |
 | `tools/list` pages read to resolve a schema | 100 |
 | Bridged multi round-trip rounds | 10 |
