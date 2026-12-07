@@ -326,4 +326,61 @@ struct SubscriptionPrincipalLimitTests {
         let options: Server.Configuration = [.maximumSubscriptionStreamsPerPrincipal(3)]
         #expect(options.maximumSubscriptionStreamsPerPrincipal == 3)
     }
+
+    @Test("In-flight listen requests reserve principal capacity before authorization and release it on failure")
+    func inFlightReservationBlocksBurstAndReleasesOnFailure() async throws {
+        let server = makeServer(streams: 3, perPrincipal: 1)
+        let current = CurrentPrincipal("alice")
+        let gate = ValidationGate()
+        defer { Task { await gate.open() } }
+        await server.setSubscriptionPrincipal(PrincipalResolver { _ in await current.value })
+        await server.setSubscriptionAuthorizer { filter, _ in
+            await gate.wait()
+            return filter
+        }
+        let transport = MockTransport()
+        try await server.start(transport: transport)
+        defer { Task { await server.stop() } }
+
+        // Request 1 reserves alice's slot and suspends inside the authorizer.
+        await transport.queue(data: listenRequest(1))
+        #expect(await eventually { await gate.arrivals == 1 })
+
+        // Request 2 for alice is refused immediately without entering the authorizer.
+        await transport.queue(data: listenRequest(2))
+        #expect(
+            await eventually {
+                await transport.sentMessages.contains {
+                    $0.contains("\"id\":2") && $0.contains("Too many open subscriptions/listen streams for this caller")
+                }
+            })
+        #expect(await gate.arrivals == 1)
+
+        // Another principal still enters the authorizer independently.
+        await current.set("bob")
+        await transport.queue(data: listenRequest(3))
+        #expect(await eventually { await gate.arrivals == 2 })
+
+        await gate.open()
+        #expect(await eventually { await server.openSubscriptionCount == 2 })
+
+        // Verify a failing authorizer releases the reserved slot for the same principal.
+        let failingServer = makeServer(streams: 3, perPrincipal: 1)
+        let attempts = ListenCallCount()
+        await failingServer.setSubscriptionPrincipal(PrincipalResolver { _ in "alice" })
+        await failingServer.setSubscriptionAuthorizer { filter, _ in
+            await attempts.increment()
+            if await attempts.value == 1 {
+                throw MCPError.invalidRequest("Denied")
+            }
+            return filter
+        }
+        let client = try await connect(failingServer)
+        defer { Task { await client.disconnect(); await failingServer.stop() } }
+        await #expect(throws: MCPError.self) {
+            _ = try await client.listen(for: .init(toolsListChanged: true))
+        }
+        _ = try await client.listen(for: .init(toolsListChanged: true))
+        #expect(await failingServer.openSubscriptionCount == 1)
+    }
 }

@@ -493,10 +493,20 @@ public actor Server {
     /// set by ``serveAppResources(_:listsInResources:)`` and
     /// ``serveSkills(from:listsInResources:)``.
     private var builtInResourceSources: [BuiltInResourceSource] = []
-    /// This server's observer of `taskManager`'s changes.
-    private(set) var taskObserver: Int?
-    private var observingGeneration: Int?
-    private var observingTask: Task<Void, Never>?
+    /// State of this server's observer of `taskManager`'s changes.
+    private enum TaskObserverState {
+        case idle
+        case registering(attempt: Int, generation: Int, manager: TaskManager, task: Task<Void, Never>)
+        case registered(generation: Int, manager: TaskManager, token: Int)
+    }
+    private var taskObserverState: TaskObserverState = .idle
+    private var nextTaskObserverAttempt = 0
+    var taskObserver: Int? {
+        if case .registered(_, _, let token) = taskObserverState { return token }
+        return nil
+    }
+    /// Concurrent callers awaiting an in-flight `observeTasks(_:)` registration (for tests).
+    private(set) var taskObserverWaiters = 0
     /// Suspends observer registration in lifecycle tests.
     private var beforeAddingTaskObserver: (@Sendable () async -> Void)?
     /// The 2025-11-25 tasks this server created, by the status last sent in
@@ -542,6 +552,10 @@ public actor Server {
     private var protocolVersion: String?
     /// Open `subscriptions/listen` streams.
     private var listeners: [Int: Listener] = [:]
+    /// Admitted `subscriptions/listen` requests still completing async setup before entering `listeners`.
+    private var inFlightListenCount = 0
+    /// Combined open and reserved in-flight `subscriptions/listen` counts per principal.
+    private var listenerCountsByPrincipal: [SubscriptionPrincipal: Int] = [:]
     private var nextListenerToken = 0
     /// The tasks handling `subscriptions/listen` requests, by request id, so
     /// that ``stop()`` can wait for the results of the streams it ends.
@@ -762,6 +776,7 @@ public actor Server {
         protocolVersion = nil
         servedStatelessRequest = false
         clientLogLevel = nil
+        notifiedTasks = [:]
         self.connection = transport
         registerDefaultHandlers()
         if !registeredCancellationHandler {
@@ -1026,10 +1041,9 @@ public actor Server {
         let ending = listeners.values.compactMap { listenRequests[$0.context.requestID] }
         for handling in ending { await handling.value }
 
-        observingGeneration = nil
-        observingTask = nil
-        if let manager = taskManager, let token = taskObserver {
-            taskObserver = nil
+        let previousObserver = taskObserverState
+        taskObserverState = .idle
+        if case .registered(_, let manager, let token) = previousObserver {
             await manager.removeObserver(token)
         }
         notifiedTasks = [:]
@@ -1043,6 +1057,8 @@ public actor Server {
         // connection are not answered from here on, and those whose handler
         // task is not registered yet do not start one.
         connectionGeneration += 1
+        inFlightListenCount = 0
+        listenerCountsByPrincipal = [:]
         let handlerTasks = pendingRequestTasks
         pendingRequestTasks = [:]
         let handlerLifetimes = pendingRequestLifetimes
@@ -1420,7 +1436,7 @@ public actor Server {
     ///   requires it.
     private func taskRuntime(
         for request: Request<AnyMethod>, context: HandlerContext, manager: TaskManager,
-        listing: inout ToolListing?
+        connectionGeneration: Int, listing: inout ToolListing?
     ) async throws -> TaskRuntime? {
         guard let generation = context.profile?.taskGeneration else { return nil }
         let params = request.params.objectValue
@@ -1451,7 +1467,10 @@ public actor Server {
             var runtime = TaskRuntime(
                 manager: manager, generation: .v1, accepted: augmented, requestedTTL: requested, support: support)
             if manager.configuration.sendsStatusNotifications {
-                runtime.created = { [weak self] record in await self?.trackTask(record) }
+                runtime.created = { [weak self, weak manager] record in
+                    guard let self, let manager else { return }
+                    await self.trackTask(record, generation: connectionGeneration, manager: manager)
+                }
             }
             return runtime
         }
@@ -1461,45 +1480,81 @@ public actor Server {
     func observeTasks(_ manager: TaskManager) async {
         guard !isStopping, connection != nil, taskManager === manager else { return }
         let generation = connectionGeneration
-        if observingGeneration == generation {
-            if let observingTask { await observingTask.value }
-            return
+        while true {
+            switch taskObserverState {
+            case .registered(let registeredGeneration, let registeredManager, _)
+                where registeredGeneration == generation && registeredManager === manager:
+                return
+            case .registering(_, let activeGeneration, let activeManager, let task)
+                where activeGeneration == generation && activeManager === manager:
+                taskObserverWaiters += 1
+                defer { taskObserverWaiters -= 1 }
+                await task.value
+                return
+            case .registered(_, let previousManager, let previousToken):
+                taskObserverState = .idle
+                await previousManager.removeObserver(previousToken)
+                guard !isStopping, connection != nil, generation == connectionGeneration, taskManager === manager else {
+                    return
+                }
+            case .idle, .registering:
+                nextTaskObserverAttempt += 1
+                let attempt = nextTaskObserverAttempt
+                let registration = Task { [weak self] in
+                    guard let self else { return }
+                    await self.registerTaskObserver(manager, generation: generation, attempt: attempt)
+                }
+                taskObserverState = .registering(
+                    attempt: attempt, generation: generation, manager: manager, task: registration)
+                await registration.value
+                return
+            }
         }
-        observingGeneration = generation
-        let registration = Task { [weak self] in
-            guard let self else { return }
-            await self.registerTaskObserver(manager, generation: generation)
-        }
-        observingTask = registration
-        await registration.value
     }
 
-    private func registerTaskObserver(_ manager: TaskManager, generation: Int) async {
-        if let beforeAddingTaskObserver { await beforeAddingTaskObserver() }
-        let token = await manager.addObserver { [weak self] record in
-            await self?.taskChanged(record)
+    private func registerTaskObserver(_ manager: TaskManager, generation: Int, attempt: Int) async {
+        func isCurrentAttempt() -> Bool {
+            guard !isStopping, connection != nil, generation == connectionGeneration, taskManager === manager,
+                case .registering(let currentAttempt, _, _, _) = taskObserverState, currentAttempt == attempt
+            else { return false }
+            return true
         }
-        guard !isStopping, connection != nil, generation == connectionGeneration, taskManager === manager else {
-            if observingGeneration == generation {
-                observingGeneration = nil
-                observingTask = nil
+        func clearIfCurrent() {
+            if case .registering(let currentAttempt, _, _, _) = taskObserverState, currentAttempt == attempt {
+                taskObserverState = .idle
             }
+        }
+        if let beforeAddingTaskObserver { await beforeAddingTaskObserver() }
+        guard isCurrentAttempt() else {
+            clearIfCurrent()
+            return
+        }
+        let token = await manager.addObserver { [weak self, weak manager] record in
+            guard let self, let manager else { return }
+            await self.taskChanged(record, generation: generation, manager: manager)
+        }
+        guard isCurrentAttempt() else {
+            clearIfCurrent()
             await manager.removeObserver(token)
             return
         }
-        taskObserver = token
-        observingTask = nil
+        taskObserverState = .registered(generation: generation, manager: manager, token: token)
     }
 
     /// Records a 2025-11-25 task this server created, for status notifications.
-    private func trackTask(_ record: TaskRecord) async {
-        guard let manager = taskManager else { return }
+    private func trackTask(_ record: TaskRecord, generation: Int, manager: TaskManager) async {
+        guard !Task.isCancelled, !isStopping, connection != nil,
+            generation == connectionGeneration, taskManager === manager
+        else { return }
         // A task that expired before it finished sends no last change:
         // forget it here.
         let now = Date()
         notifiedTasks = notifiedTasks.filter { $0.value.expiresAt.map { $0 > now } ?? true }
         notifiedTasks[record.id] = (record.snapshot(detailed: false).status, record.expiresAt)
         await observeTasks(manager)
+        if Task.isCancelled, generation == connectionGeneration {
+            notifiedTasks[record.id] = nil
+        }
     }
 
     /// The number of 2025-11-25 tasks tracked for status notifications.
@@ -1510,7 +1565,8 @@ public actor Server {
     /// Sends a task's change: `notifications/tasks/status` on the connection
     /// for a 2025-11-25 task this server created, `notifications/tasks` on
     /// the listen streams that name a 2026-07-28 task.
-    private func taskChanged(_ record: TaskRecord) async {
+    private func taskChanged(_ record: TaskRecord, generation: Int, manager: TaskManager) async {
+        guard !isStopping, generation == connectionGeneration, taskManager === manager else { return }
         switch record.generation {
         case .v1:
             guard let last = notifiedTasks[record.id]?.status else { return }
@@ -2313,7 +2369,7 @@ public actor Server {
 
     // MARK: - Subscriptions (2026-07-28)
 
-    private enum SubscriptionPrincipal: Equatable {
+    private enum SubscriptionPrincipal: Hashable {
         case anonymous
         case named(ExactString)
 
@@ -2330,10 +2386,6 @@ public actor Server {
         let tasks: Set<ExactString>
         /// The caller, for ``notify(_:where:)``.
         let context: HandlerContext
-        /// The caller's principal, when ``Server/setSubscriptionPrincipal(_:)``
-        /// set a resolver; counted against
-        /// ``Server/Configuration/maximumSubscriptionStreamsPerPrincipal``.
-        let principal: SubscriptionPrincipal?
         let events: AsyncStream<SubscriptionEvent>.Continuation
     }
 
@@ -2462,18 +2514,24 @@ public actor Server {
         guard let connection else {
             throw MCPError.notConnected
         }
+        let generation = connectionGeneration
         let principalResolver = subscriptionPrincipal
         var principal: SubscriptionPrincipal?
-        func checkCapacity() throws {
+        func checkActive() throws {
             try Task.checkCancellation()
-            guard !isStopping, let current = self.connection, current === connection else {
+            guard !isStopping, generation == connectionGeneration,
+                let current = self.connection, current === connection
+            else {
                 throw MCPError.connectionClosed
             }
-            guard listeners.count < configuration.maximumSubscriptionStreams else {
+        }
+        func checkCapacity() throws {
+            try checkActive()
+            guard listeners.count + inFlightListenCount < configuration.maximumSubscriptionStreams else {
                 throw MCPError.invalidRequest("Too many open \(OpenSubscriptionStream.name) streams")
             }
             guard let principal else { return }
-            let open = listeners.values.lazy.filter { $0.principal == principal }.count
+            let open = listenerCountsByPrincipal[principal, default: 0]
             guard open < configuration.maximumSubscriptionStreamsPerPrincipal else {
                 throw MCPError.invalidRequest("Too many open \(OpenSubscriptionStream.name) streams for this caller")
             }
@@ -2494,16 +2552,33 @@ public actor Server {
             principal = SubscriptionPrincipal(await principalResolver.principal(for: context))
             try checkCapacity()
         }
+        // Reserve global and per-principal slots before awaiting authorization,
+        // task lookups, or task observer registration so bursts cannot fan out
+        // past the configured limits while admission is suspended.
+        var hasInFlightReservation = true
+        inFlightListenCount += 1
+        if let principal {
+            listenerCountsByPrincipal[principal, default: 0] += 1
+        }
+        defer {
+            if generation == connectionGeneration {
+                if hasInFlightReservation { inFlightListenCount -= 1 }
+                if let principal {
+                    let remaining = (listenerCountsByPrincipal[principal] ?? 1) - 1
+                    listenerCountsByPrincipal[principal] = remaining > 0 ? remaining : nil
+                }
+            }
+        }
         if let authorize = subscriptionAuthorizer {
             requested = try checked(try await authorize(requested, context))
-            try checkCapacity()
+            try checkActive()
         }
         if let ids = requested.taskIDs, !ids.isEmpty {
             requested.taskIDs = try await visibleTasks(ids, context: context)
-            try checkCapacity()
+            try checkActive()
             if requested.taskIDs != nil, let manager = taskManager {
                 await observeTasks(manager)
-                try checkCapacity()
+                try checkActive()
             }
         }
         let filter = honored(requested)
@@ -2516,10 +2591,12 @@ public actor Server {
         nextListenerToken += 1
         // Register before the acknowledgement so no event is lost; the
         // acknowledgement is still first because only this task writes.
+        hasInFlightReservation = false
+        inFlightListenCount -= 1
         listeners[token] = Listener(
             filter: filter, resources: Set((filter.resourceSubscriptions ?? []).map { ExactString($0) }),
             tasks: Set((filter.taskIDs ?? []).map { ExactString($0) }),
-            context: context, principal: principal, events: continuation)
+            context: context, events: continuation)
         defer { listeners[token] = nil }
 
         let ack = Message<SubscriptionsAcknowledgedNotification>(
@@ -3442,7 +3519,8 @@ public actor Server {
                 if let manager = taskManager {
                     do {
                         context.taskRuntime = try await self.taskRuntime(
-                            for: request, context: handlerContext, manager: manager, listing: &listing)
+                            for: request, context: handlerContext, manager: manager,
+                            connectionGeneration: generation, listing: &listing)
                     } catch let error as MCPError {
                         return annotate(AnyMethod.response(id: request.id, error: error))
                     }
@@ -3532,6 +3610,9 @@ public actor Server {
                 let taskID = value.objectValue?["taskId"]?.stringValue
                     ?? value.objectValue?["task"]?.objectValue?["taskId"]?.stringValue
             {
+                if generation == connectionGeneration {
+                    notifiedTasks[taskID] = nil
+                }
                 _ = try? await manager.cancel(id: taskID)
                 return nil
             }
