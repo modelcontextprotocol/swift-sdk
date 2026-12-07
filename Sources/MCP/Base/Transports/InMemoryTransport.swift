@@ -9,12 +9,12 @@ import Synchronization
 ///   // Create a connected pair of transports
 ///   let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 ///
-///   // Use with client and server
-///   let client = Client(name: "MyApp", version: "1.0.0")
+///   // Use with server and client (start the server before connecting the client)
 ///   let server = Server(name: "MyServer", version: "1.0.0")
+///   let client = Client(name: "MyApp", version: "1.0.0")
 ///
-///   try await client.connect(transport: clientTransport)
 ///   try await server.start(transport: serverTransport)
+///   try await client.connect(transport: clientTransport)
 ///   ```
 public actor InMemoryTransport: Transport {
     /// Holds the paired transport so ``makePair(logger:)`` can wire both ends synchronously

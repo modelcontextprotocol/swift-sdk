@@ -191,14 +191,14 @@ Server transports:
 
 | Status | Transport | Cause |
 |---|---|---|
-| 400 | both | Empty body or invalid JSON-RPC; an unsupported `MCP-Protocol-Version` header (-32022). |
+| 400 | both | Empty body or invalid JSON-RPC after header and session checks; an unsupported `MCP-Protocol-Version` header (-32022). |
 | 400 | stateless | At 2026-07-28, JSON-RPC errors -32600, -32602, -32020, -32021 and -32022. |
 | 400 | stateful | No session yet (`Session not initialized`), a missing `Mcp-Session-Id` (also after the session ended), a second `initialize` on the session, an unknown `Last-Event-ID`, a stateless request (-32022). |
 | 403 | both | An `Origin` header that the `OriginValidator` does not allow. |
 | 404 | stateless | At 2026-07-28, -32601; any request after the transport stopped. |
-| 404 | stateful | An unknown or expired `Mcp-Session-Id`, including any ID sent after the session ended. |
-| 405 | stateless | Any method other than POST. The `Allow` header is `POST`. |
-| 405 | stateful | Any method other than GET, POST and DELETE. |
+| 404 | stateful | An unknown or expired `Mcp-Session-Id`, including any ID sent after the session ended; with `sessionPrincipal:`, a request whose principal did not create the session (after token rotation, or a principal lookup that returned `nil`). |
+| 405 | stateless | An unsupported method after validation. The transport sets `Allow: POST`; a responder's 405 keeps its own `Allow` header. Validator 2xx, 304, Bearer challenge 400, 401, 403, 421 and 503 responses take precedence. |
+| 405 | stateful | An unsupported method after validation. The transport sets `Allow: GET, POST, DELETE`; a responder's 405 keeps its own `Allow` header. Validator 2xx, 304, Bearer challenge 400, 401, 403, 421 and 503 responses take precedence. |
 | 406 | both | An `Accept` header without `application/json` (stateless), or without both `application/json` and `text/event-stream` (stateful POST). |
 | 409 | stateful | A second GET stream for the session. |
 | 415 | both | A POST whose `Content-Type` is not `application/json`. |

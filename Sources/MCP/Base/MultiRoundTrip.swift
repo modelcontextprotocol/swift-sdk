@@ -378,16 +378,21 @@ enum MRTR {
             debugDescription: "input_required result must include inputRequests or requestState")
     }
 
-    /// The resultType a decoded result declares, or the one its fields imply.
+    /// The resultType a result carries: `inputRequired` whenever
+    /// `inputRequirement` is set, otherwise any unknown declared type or `complete`.
     static func resultType(declared: ResultType?, inputRequirement: InputRequirement?) -> ResultType {
-        if let declared { return declared }
-        return inputRequirement != nil ? .inputRequired : .complete
+        if inputRequirement != nil { return .inputRequired }
+        return declared ?? .complete
     }
 
-    /// The resultType to store for a decoded result: `nil` for `complete`, so
-    /// that decoded and constructed complete results compare equal.
+    /// The unknown resultType to preserve for a decoded result: `nil` for
+    /// `complete` and `input_required` (whose state lives in `inputRequirement`),
+    /// so decoded, factory-built, and mutated results compare equal.
     static func declared(_ decoded: ResultType?) -> ResultType? {
-        decoded == .complete ? nil : decoded
+        switch decoded {
+        case nil, .complete, .inputRequired: return nil
+        default: return decoded
+        }
     }
 }
 

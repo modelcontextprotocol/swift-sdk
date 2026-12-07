@@ -68,7 +68,7 @@ each change that breaks source code.
 | Sampling with tools | `Client.Configuration.maximumContextInclusion` defaults to `.none`; tool-use/result rules and `sampling.tools` checked with -32602 / -32601 | Declare `sampling.tools`; raise `maximumContextInclusion` only if needed |
 | OAuth & HTTP redirects | Loopback URLs restricted to loopback peers; canonical RFC 3986 §6 resource URIs; same-origin credentials and redirect security; step-up key includes tool name for `tools/call` | Set `endpointOverrides` for local AS with remote MCP endpoint |
 | HTTP & stream transports | Terminated stateful session returns 400/404; 16 MiB message limit on stdio/network/HTTP; single-use transports (`connect()` after `disconnect()` throws `connectionClosed`); `HTTPClientTransport` connection limit 64 and SSE on Linux | Create a new transport to reconnect; raise `maximumMessageLength` on `NetworkTransport` if needed |
-| Exact code-point matching | `ID`, `ProgressToken`, task IDs/owners, method names, SEP-2243 headers/keys, subscription URIs and `RequestState` audiences compare by exact Unicode scalars | Send matching Unicode scalar spellings |
+| Exact code-point matching | `ID`, `ProgressToken`, task IDs/owners, `Mcp-Session-Id`, method names, SEP-2243 headers/keys, subscription URIs and `RequestState` audiences compare by exact Unicode scalars | Send matching Unicode scalar spellings |
 | Package & platforms | Swift 6.1 tools; adds swift-crypto and Yams, drops eventsource; minimums raised to macOS 15, iOS/iPadOS/Mac Catalyst/tvOS 18, watchOS 11, visionOS 2 | Use Xcode 16.3+, resolve packages, raise deployment targets (or stay on 0.12) |
 
 ## Breaking changes
@@ -91,7 +91,7 @@ internalized initializers — the table notes the reason.
 | `CancelledNotification.Parameters.requestId` | `requestID` | fix-it |
 | `Client.Batch.addRequest(_:)` | `add(_:)` (returns `RequestHandle`) | message |
 | `Client.Capabilities.Elicitation.URL` | `URLMode` | fix-it |
-| `Client.Configuration` / `Server.Configuration` `init(strict:)` / `.strict` | `init(isStrict:...)` / `.isStrict` | fix-it (`init`); none: shares name with `static .strict` (property) |
+| `Client.Configuration.init(strict:)` / `.strict` | `init(isStrict:...)` / `.isStrict` | fix-it (`init`); none: shares name with `static .strict` (property) |
 | `Client.Info` / `Server.Info` | `Implementation` | fix-it |
 | `Client.complete(promptName:...context:)` / `complete(resourceURI:...context:)` | `complete(...resolvedArguments:)` returning `Complete.Result` | message |
 | `Client.name` / `.title` / `.version` | `client.info.name` / `.title` / `.version` | message |
@@ -136,6 +136,7 @@ internalized initializers — the table notes the reason.
 | `ResourceSubscribe` / `ResourceUnsubscribe` | `SubscribeToResource` / `UnsubscribeFromResource` (gain `meta`) | fix-it |
 | `Sampling.Message.Content.asArray` | `blocks` | fix-it |
 | `Sampling.ToolResultContent.toolUseId` | `toolUseID` | fix-it |
+| `Server.Configuration.strict` | `isStrict` | none: shares name with `static .strict` |
 | `Server.HandlerContext.httpContext` | `httpRequest` | fix-it |
 | `Server.name` / `.title` / `.version` | `server.info.name` / `.title` / `.version` | message |
 | `Server.onNotification(_:handler:)` | `addNotificationHandler(for:_:)` | message |
@@ -1834,6 +1835,11 @@ The specification's rules for sampling with tools (SEP-1577) are checked:
   server is not strict. The previous release sent the request.
 
 ### HTTP server transports
+
+Both server transports return header validation errors before malformed-body errors. On an
+unsupported method, responder replies and authentication challenges take precedence over the
+transport's 405. The stateful transport does not add `Mcp-Session-Id` to validator responses;
+transport-owned errors echo it only when the request carried the same ID byte for byte.
 
 `StatefulHTTPServerTransport`:
 

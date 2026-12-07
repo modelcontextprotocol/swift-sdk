@@ -488,7 +488,11 @@ public enum ReadResource: Method {
         public var cacheScope: CacheScope?
 
         /// What the server asks the client for before the resource can be read (SEP-2322).
-        public var inputRequirement: InputRequirement?
+        public var inputRequirement: InputRequirement? {
+            didSet {
+                if inputRequirement != nil { declaredResultType = nil }
+            }
+        }
 
         private var declaredResultType: ResultType?
 
@@ -527,7 +531,6 @@ public enum ReadResource: Method {
         ) -> Result {
             var result = Result(contents: [], meta: meta)
             result.inputRequirement = requirement
-            result.declaredResultType = .inputRequired
             return result
         }
 
@@ -562,18 +565,19 @@ public enum ReadResource: Method {
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            declaredResultType = MRTR.declared(
-                try container.decodeIfPresent(ResultType.self, forKey: .resultType))
+            let rawResultType = try container.decodeIfPresent(ResultType.self, forKey: .resultType)
             meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
-            if declaredResultType == .inputRequired {
+            if rawResultType == .inputRequired {
                 inputRequirement = try MRTR.decodeInputRequirement(
                     from: container,
                     requestsKey: .inputRequests,
                     stateKey: .requestState,
                     resultTypeKey: .resultType)
+                declaredResultType = nil
                 contents = []
                 return
             }
+            declaredResultType = MRTR.declared(rawResultType)
             contents = try container.decode([Resource.Content].self, forKey: .contents)
             timeToLive = container.decodeDuration(forKey: .timeToLive)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)

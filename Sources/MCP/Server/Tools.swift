@@ -656,7 +656,11 @@ public enum CallTool: Method {
         }
 
         /// What the server asks the client for before the call can finish (SEP-2322).
-        public var inputRequirement: InputRequirement?
+        public var inputRequirement: InputRequirement? {
+            didSet {
+                if inputRequirement != nil { declaredResultType = nil }
+            }
+        }
 
         /// The task that runs the call, when the server runs it as one
         /// (SEP-1686, SEP-2663). The result then has no content: read the
@@ -732,7 +736,6 @@ public enum CallTool: Method {
         ) -> Result {
             var result = Result(meta: meta)
             result.inputRequirement = requirement
-            result.declaredResultType = .inputRequired
             return result
         }
 
@@ -741,7 +744,6 @@ public enum CallTool: Method {
             var result = Result()
             result.task = task.withoutOutcome
             if task.generation == .v2 { result.task?.meta = nil }
-            result.declaredResultType = task.generation == .v2 ? .task : nil
             return result
         }
 
@@ -793,35 +795,37 @@ public enum CallTool: Method {
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            declaredResultType = MRTR.declared(
-                try container.decodeIfPresent(ResultType.self, forKey: .resultType))
+            let rawResultType = try container.decodeIfPresent(ResultType.self, forKey: .resultType)
             meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
-            if declaredResultType == .task || (declaredResultType == nil && container.contains(.task)
+            if rawResultType == .task || (rawResultType == nil && container.contains(.task)
                 && !container.contains(.content))
             {
                 // 2026-07-28: the task's members are the result's; 2025-11-25:
                 // they are under `task`.
                 task =
-                    declaredResultType == .task
+                    rawResultType == .task
                     ? try TaskSnapshot(from: decoder).withoutOutcome
                     : try container.decode(TaskSnapshot.self, forKey: .task)
-                if declaredResultType == .task { task?.meta = nil }
+                if rawResultType == .task { task?.meta = nil }
+                declaredResultType = nil
                 content = []
                 structuredContent = nil
                 isError = false
                 return
             }
-            if declaredResultType == .inputRequired {
+            if rawResultType == .inputRequired {
                 inputRequirement = try MRTR.decodeInputRequirement(
                     from: container,
                     requestsKey: .inputRequests,
                     stateKey: .requestState,
                     resultTypeKey: .resultType)
+                declaredResultType = nil
                 content = []
                 structuredContent = nil
                 isError = false
                 return
             }
+            declaredResultType = MRTR.declared(rawResultType)
             content = try container.decode([Tool.Content].self, forKey: .content)
             structuredContent = try container.decodeIfPresent(
                 Value.self, forKey: .structuredContent)

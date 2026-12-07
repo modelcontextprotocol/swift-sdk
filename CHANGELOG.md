@@ -399,6 +399,9 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   `UnsubscribeFromResource.Parameters.init(uri:meta:)` are public, and
   `Client.subscribedResourceURIs` lists active handshake subscriptions in addition to 2026-07-28
   listen streams.
+- `StatefulHTTPServerTransport(sessionPrincipal:)` binds a session to the principal of the
+  `initialize` request that created it; requests from another principal get the 404 of an unknown
+  session.
 - `DataURL`: explicit RFC 2397 `data:` URL value type (`Codable`, `Hashable`, `Sendable`) with
   strict RFC 2045 token header validation and MIME type normalization.
 - From `main` after 0.12.1: `Implementation` carries `description`, `websiteURL` and `icons`, sent
@@ -411,6 +414,13 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 
 - Incoming server-to-client requests cancelled before dispatch begins on `Client` no longer send a
   `methodNotFound` reply.
+- HTTP server transports now return header validation errors before malformed-body errors.
+  On unsupported methods, validator responses with status 2xx, 304, Bearer challenge 400,
+  401, 403, 405, 421 or 503 take precedence over the transport's 405.
+  The stateful transport omits the session ID from validator responses, echoes it in
+  transport-owned errors only when the request carried the exact ID, and no longer logs raw IDs.
+- A refused `initialize` on the stateful transport closes the dropped session's streams and
+  forgets its stored events, so a session created next on the transport receives none of them.
 - Prompt message content blocks keep `annotations` and `meta`, and `resourceLink` blocks keep
   `size`, `icons`, and `meta`.
 - `Response.id` (`ID?`) represents JSON `null` distinctly from `""`, and rejects a `null` ID on a

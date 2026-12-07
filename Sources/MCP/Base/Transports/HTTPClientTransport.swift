@@ -11,8 +11,9 @@ import Synchronization
 /// An implementation of the MCP Streamable HTTP transport protocol for clients.
 ///
 /// This transport implements the [Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#streamable-http)
-/// of the Model Context Protocol. On stateless (2026-07-28) connections it
-/// also sends the `Mcp-Method`, `Mcp-Name` and `Mcp-Param-*` request headers.
+/// of the Model Context Protocol. On every POST it forwards caller-supplied
+/// request headers from ``TransportSendOptions/headers``, such as the `Mcp-Method`,
+/// `Mcp-Name`, and `Mcp-Param-*` headers that ``Client`` sets on stateless (2026-07-28) connections.
 ///
 /// It supports:
 /// - Sending JSON-RPC messages via HTTP POST requests
@@ -545,9 +546,10 @@ public actor HTTPClientTransport: Transport {
     /// ``abandonRequest(_:)`` aborts it. Any other POST, such as a
     /// notification's, ends when its response arrives or at ``disconnect()``.
     ///
-    /// `options.headers` are sent on the POST, such as the `Mcp-Param-*`
-    /// headers of a `tools/call` (SEP-2243). A header named there replaces
-    /// one the transport sets before it, such as `Mcp-Method`. Applied after
+    /// `options.headers` are sent on the POST, such as the `Mcp-Method`,
+    /// `Mcp-Name`, and `Mcp-Param-*` headers of a 2026-07-28 request
+    /// (SEP-2243). A header named there replaces one the transport sets
+    /// before it, such as `MCP-Protocol-Version`. Applied after
     /// it are the `requestModifier`, the authorizer's headers, and last
     /// `Mcp-Session-Id`, which the transport sets on a connection with a
     /// session. `options.relatedRequestID` is ignored: a client's messages
