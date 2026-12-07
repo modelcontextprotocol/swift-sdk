@@ -233,12 +233,7 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             )
 
             let responseText = samplingResult.content.blocks
-                .compactMap { block -> String? in
-                    if case .text(let text) = block {
-                        return text
-                    }
-                    return nil
-                }
+                .compactMap(\.textValue)
                 .joined(separator: "\n")
 
             return .init(content: [.text(responseText)], isError: false)
@@ -441,12 +436,12 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
 
     await server.setHandler(for: SubscribeToResource.self) { params, _ in
         await state.subscribe(to: params.uri)
-        return Empty()
+        return .init()
     }
 
     await server.setHandler(for: UnsubscribeFromResource.self) { params, _ in
         await state.unsubscribe(from: params.uri)
-        return Empty()
+        return .init()
     }
 
     // Prompts
@@ -490,7 +485,7 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
     await server.setHandler(for: SetLoggingLevel.self) { _, _ in
         // Accept any logging level (debug, info, notice, warning, error, critical, alert, emergency)
         // For conformance testing, we just accept it without doing anything
-        return Empty()
+        return .init()
     }
 
     await server.setHandler(for: Complete.self) { _, _ in

@@ -26,7 +26,7 @@ struct SamplingTests {
         let decodedTextMessage = try decoder.decode(Sampling.Message.self, from: textData)
 
         #expect(decodedTextMessage.role == .user)
-        if case .single(.text(let text)) = decodedTextMessage.content {
+        if case .single(.text(let text, _, _)) = decodedTextMessage.content {
             #expect(text == "Hello, world!")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -40,7 +40,7 @@ struct SamplingTests {
         let decodedImageMessage = try decoder.decode(Sampling.Message.self, from: imageData)
 
         #expect(decodedImageMessage.role == .assistant)
-        if case .single(.image(let data, let mimeType)) = decodedImageMessage.content {
+        if case .single(.image(let data, let mimeType, _, _)) = decodedImageMessage.content {
             #expect(data == Data("image bytes".utf8))
             #expect(mimeType == "image/png")
         } else {
@@ -164,7 +164,7 @@ struct SamplingTests {
         #expect(decoded.stopReason == .endTurn)
         #expect(decoded.role == .assistant)
 
-        if case .single(.text(let text)) = decoded.content {
+        if case .single(.text(let text, _, _)) = decoded.content {
             #expect(text == "The weather is sunny and 75°F.")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -280,7 +280,7 @@ struct SamplingTests {
         // Test user message factory method
         let userMessage: Sampling.Message = .user("Hello, world!")
         #expect(userMessage.role == .user)
-        if case .single(.text(let text)) = userMessage.content {
+        if case .single(.text(let text, _, _)) = userMessage.content {
             #expect(text == "Hello, world!")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -289,7 +289,7 @@ struct SamplingTests {
         // Test assistant message factory method
         let assistantMessage: Sampling.Message = .assistant("Hi there!")
         #expect(assistantMessage.role == .assistant)
-        if case .single(.text(let text)) = assistantMessage.content {
+        if case .single(.text(let text, _, _)) = assistantMessage.content {
             #expect(text == "Hi there!")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -299,7 +299,7 @@ struct SamplingTests {
         let imageMessage: Sampling.Message = .user(
             .image(Data("image bytes".utf8), mimeType: "image/png"))
         #expect(imageMessage.role == .user)
-        if case .single(.image(let data, let mimeType)) = imageMessage.content {
+        if case .single(.image(let data, let mimeType, _, _)) = imageMessage.content {
             #expect(data == Data("image bytes".utf8))
             #expect(mimeType == "image/png")
         } else {
@@ -312,7 +312,7 @@ struct SamplingTests {
         // Test string literal assignment
         let content: Sampling.Message.Content = "Hello from string literal"
 
-        if case .single(.text(let text)) = content {
+        if case .single(.text(let text, _, _)) = content {
             #expect(text == "Hello from string literal")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -320,7 +320,7 @@ struct SamplingTests {
 
         // Test in message creation
         let message: Sampling.Message = .user("Direct string literal")
-        if case .single(.text(let text)) = message.content {
+        if case .single(.text(let text, _, _)) = message.content {
             #expect(text == "Direct string literal")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -349,7 +349,7 @@ struct SamplingTests {
         let content: Sampling.Message.Content =
             "Hello \(userName), the temperature in \(location) is \(temperature)°F"
 
-        if case .single(.text(let text)) = content {
+        if case .single(.text(let text, _, _)) = content {
             #expect(text == "Hello Alice, the temperature in San Francisco is 72°F")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -358,7 +358,7 @@ struct SamplingTests {
         // Test in message creation with interpolation
         let message = Sampling.Message.user(
             "Welcome \(userName)! Today's weather in \(location) is \(temperature)°F")
-        if case .single(.text(let text)) = message.content {
+        if case .single(.text(let text, _, _)) = message.content {
             #expect(text == "Welcome Alice! Today's weather in San Francisco is 72°F")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -370,7 +370,7 @@ struct SamplingTests {
         let listMessage: Sampling.Message = .assistant(
             "You have \(count) items: \(items.joined(separator: ", "))")
 
-        if case .single(.text(let text)) = listMessage.content {
+        if case .single(.text(let text, _, _)) = listMessage.content {
             #expect(text == "You have 3 items: apples, bananas, oranges")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -387,7 +387,7 @@ struct SamplingTests {
         let userMessage: Sampling.Message = .user(
             "Hi, I'm \(customerName) and I have an issue with order \(orderNumber)")
         #expect(userMessage.role == .user)
-        if case .single(.text(let text)) = userMessage.content {
+        if case .single(.text(let text, _, _)) = userMessage.content {
             #expect(text == "Hi, I'm Bob and I have an issue with order ORD-12345")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -398,7 +398,7 @@ struct SamplingTests {
             "Hello \(customerName), I can help you with your \(issueType) issue for order \(orderNumber)"
         )
         #expect(assistantMessage.role == .assistant)
-        if case .single(.text(let text)) = assistantMessage.content {
+        if case .single(.text(let text, _, _)) = assistantMessage.content {
             #expect(
                 text
                     == "Hello Bob, I can help you with your delivery delay issue for order ORD-12345"
@@ -420,7 +420,7 @@ struct SamplingTests {
         #expect(conversation.count == 4)
 
         // Verify interpolated content
-        if case .single(.text(let text)) = conversation[2].content {
+        if case .single(.text(let text, _, _)) = conversation[2].content {
             #expect(text == "I have an issue with order ORD-12345 - it's a delivery delay")
         } else {
             #expect(Bool(false), "Expected text content")
@@ -611,7 +611,7 @@ struct SamplingIntegrationTests {
         #expect(result.model == "claude-4-sonnet")
         #expect(result.stopReason == .endTurn)
         #expect(result.role == .assistant)
-        if case .single(.text(let text)) = result.content {
+        if case .single(.text(let text, _, _)) = result.content {
             #expect(text == responseContentString)
         } else {
             Issue.record("Expected text content")
@@ -776,7 +776,7 @@ struct SamplingIntegrationTests {
 
         #expect(result.model == "test-model")
         #expect(result.role == .assistant)
-        if case .single(.text(let text)) = result.content {
+        if case .single(.text(let text, _, _)) = result.content {
             #expect(text == "Strict mode success")
         } else {
             Issue.record("Expected text content")
@@ -855,7 +855,7 @@ struct SamplingIntegrationTests {
         )
 
         #expect(result.model == "test-model")
-        if case .single(.text(let text)) = result.content {
+        if case .single(.text(let text, _, _)) = result.content {
             #expect(text == "Non-strict mode success")
         } else {
             Issue.record("Expected text content")
@@ -1231,7 +1231,7 @@ struct Sampling2025_11_25Tests {
         let decoded = try decoder.decode(Sampling.Message.self, from: data)
 
         #expect(decoded.role == .user)
-        if case .single(.audio(let audioData, let mimeType)) = decoded.content {
+        if case .single(.audio(let audioData, let mimeType, _, _)) = decoded.content {
             #expect(audioData == Data("audio bytes".utf8))
             #expect(mimeType == "audio/mp3")
         } else {
@@ -1397,5 +1397,50 @@ struct SamplingBinaryContentTests {
     func helpers() {
         #expect(Sampling.Message.Content.image(png, mimeType: "image/png") == .single(.image(png, mimeType: "image/png")))
         #expect(Sampling.Message.Content.audio(png, mimeType: "audio/wav") == .single(.audio(png, mimeType: "audio/wav")))
+    }
+
+    @Test("Sampling content blocks preserve annotations, nested _meta, and expose textValue")
+    func contentBlockAnnotationsAndMeta() throws {
+        let annotations = Annotations(audience: [.assistant], priority: 0.8)
+        let nestedMeta: Metadata = [
+            "vendor.example/trace": .object(["step": .int(1), "labels": .array([.string("a")])])
+        ]
+
+        let textContent = Sampling.Message.Content.text("hello", annotations: annotations, meta: nestedMeta)
+        let imageContent = Sampling.Message.Content.image(
+            png, mimeType: "image/png", annotations: annotations, meta: nestedMeta)
+        let audioContent = Sampling.Message.Content.audio(
+            png, mimeType: "audio/wav", annotations: annotations, meta: nestedMeta)
+
+        #expect(textContent.blocks.first?.textValue == "hello")
+        #expect(imageContent.blocks.first?.textValue == nil)
+        #expect(audioContent.blocks.first?.textValue == nil)
+
+        for content in [textContent, imageContent, audioContent] {
+            let block = try #require(content.blocks.first)
+            let data = try JSONEncoder().encode(block)
+            let wire = try JSONDecoder().decode(Value.self, from: data)
+            expectWire(
+                wire,
+                matches: [
+                    "annotations": ["audience": ["assistant"], "priority": 0.8],
+                    "_meta": ["vendor.example/trace": ["step": 1, "labels": ["a"]]],
+                ])
+            let decoded = try JSONDecoder().decode(Sampling.Message.Content.ContentBlock.self, from: data)
+            #expect(decoded == block)
+        }
+
+        // Absent annotations and _meta are omitted from the wire JSON across all three block kinds.
+        let bareBlocks: [Sampling.Message.Content.ContentBlock] = [
+            .text("plain"),
+            .image(png, mimeType: "image/png"),
+            .audio(png, mimeType: "audio/wav"),
+        ]
+        for bare in bareBlocks {
+            let bareData = try JSONEncoder().encode(bare)
+            let bareWire = try JSONDecoder().decode(Value.self, from: bareData)
+            expectWireLacks(bareWire, "annotations")
+            expectWireLacks(bareWire, "_meta")
+        }
     }
 }

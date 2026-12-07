@@ -91,16 +91,20 @@ public enum Sampling {
             /// ``Resource/Content`` in a `tool_result` block with both or neither of `text` and
             /// `blob` throws `DecodingError.dataCorrupted` and fails decoding of the containing
             /// message or result.
+            ///
+            /// > Important: Sampling is deprecated by the specification (SEP-2577) and can be
+            ///   removed in the first revision released on or after 2027-07-28. It works on every
+            ///   revision that has it. To migrate, call the API of an LLM provider from the server.
             public enum ContentBlock: Hashable, Sendable {
-                /// Text content
-                case text(String)
+                /// Text content.
+                case text(_ text: String, annotations: Annotations? = nil, meta: Metadata? = nil)
                 /// Image content: the image's bytes, sent base64-encoded in `data`, and its MIME type.
-                case image(_ data: Data, mimeType: String)
+                case image(_ data: Data, mimeType: String, annotations: Annotations? = nil, meta: Metadata? = nil)
                 /// Audio content: the audio's bytes, sent base64-encoded in `data`, and its MIME type.
-                case audio(_ data: Data, mimeType: String)
-                /// Tool use content
+                case audio(_ data: Data, mimeType: String, annotations: Annotations? = nil, meta: Metadata? = nil)
+                /// Tool use content.
                 case toolUse(Sampling.ToolUseContent)
-                /// Tool result content
+                /// Tool result content.
                 case toolResult(Sampling.ToolResultContent)
                 /// A block of a type the SDK does not know, from a later revision: its
                 /// `type` and the whole block as received.
@@ -110,14 +114,20 @@ public enum Sampling {
                 /// and number formatting may change.
                 case unknown(type: String, Value)
 
-                /// Replaced by ``image(_:mimeType:)``.
-                @available(*, unavailable, message: "Pass Data directly with .image(_:mimeType:) instead")
+                /// The text string when this block is ``text(_:annotations:meta:)``; otherwise `nil`.
+                public var textValue: String? {
+                    if case .text(let text, _, _) = self { return text }
+                    return nil
+                }
+
+                /// Replaced by ``image(_:mimeType:annotations:meta:)``.
+                @available(*, unavailable, message: "Pass Data directly with .image(_:mimeType:annotations:meta:) instead")
                 public static func image(data: String, mimeType: String) -> Self {
                     fatalError()
                 }
 
-                /// Replaced by ``audio(_:mimeType:)``.
-                @available(*, unavailable, message: "Pass Data directly with .audio(_:mimeType:) instead")
+                /// Replaced by ``audio(_:mimeType:annotations:meta:)``.
+                @available(*, unavailable, message: "Pass Data directly with .audio(_:mimeType:annotations:meta:) instead")
                 public static func audio(data: String, mimeType: String) -> Self {
                     fatalError()
                 }
@@ -145,10 +155,17 @@ public enum Sampling {
 
             /// Creates content from a text string.
             ///
-            /// - Parameter text: The text content.
+            /// - Parameters:
+            ///   - text: The text content.
+            ///   - annotations: Optional annotations describing audience, priority, or recency.
+            ///   - meta: Optional metadata for the block (`_meta`).
             /// - Returns: A single-block text ``Sampling/Message/Content``.
-            public static func text(_ text: String) -> Content {
-                .single(.text(text))
+            public static func text(
+                _ text: String,
+                annotations: Annotations? = nil,
+                meta: Metadata? = nil
+            ) -> Content {
+                .single(.text(text, annotations: annotations, meta: meta))
             }
 
             /// Creates content from an image's bytes, sent base64-encoded.
@@ -156,13 +173,20 @@ public enum Sampling {
             /// - Parameters:
             ///   - data: The raw image bytes.
             ///   - mimeType: The image's MIME type (for example `image/png`).
+            ///   - annotations: Optional annotations describing audience, priority, or recency.
+            ///   - meta: Optional metadata for the block (`_meta`).
             /// - Returns: A single-block image ``Sampling/Message/Content``.
-            public static func image(_ data: Data, mimeType: String) -> Content {
-                .single(.image(data, mimeType: mimeType))
+            public static func image(
+                _ data: Data,
+                mimeType: String,
+                annotations: Annotations? = nil,
+                meta: Metadata? = nil
+            ) -> Content {
+                .single(.image(data, mimeType: mimeType, annotations: annotations, meta: meta))
             }
 
-            /// Replaced by ``image(_:mimeType:)``.
-            @available(*, unavailable, message: "Pass Data directly with .image(_:mimeType:) instead")
+            /// Replaced by ``image(_:mimeType:annotations:meta:)``.
+            @available(*, unavailable, message: "Pass Data directly with .image(_:mimeType:annotations:meta:) instead")
             public static func image(data: String, mimeType: String) -> Content {
                 fatalError()
             }
@@ -172,13 +196,20 @@ public enum Sampling {
             /// - Parameters:
             ///   - data: The raw audio bytes.
             ///   - mimeType: The audio's MIME type (for example `audio/wav`).
+            ///   - annotations: Optional annotations describing audience, priority, or recency.
+            ///   - meta: Optional metadata for the block (`_meta`).
             /// - Returns: A single-block audio ``Sampling/Message/Content``.
-            public static func audio(_ data: Data, mimeType: String) -> Content {
-                .single(.audio(data, mimeType: mimeType))
+            public static func audio(
+                _ data: Data,
+                mimeType: String,
+                annotations: Annotations? = nil,
+                meta: Metadata? = nil
+            ) -> Content {
+                .single(.audio(data, mimeType: mimeType, annotations: annotations, meta: meta))
             }
 
-            /// Replaced by ``audio(_:mimeType:)``.
-            @available(*, unavailable, message: "Pass Data directly with .audio(_:mimeType:) instead")
+            /// Replaced by ``audio(_:mimeType:annotations:meta:)``.
+            @available(*, unavailable, message: "Pass Data directly with .audio(_:mimeType:annotations:meta:) instead")
             public static func audio(data: String, mimeType: String) -> Content {
                 fatalError()
             }
@@ -437,7 +468,7 @@ extension Sampling.Message: Codable {
 
 extension Sampling.Message.Content.ContentBlock: Codable {
     private enum CodingKeys: String, CodingKey {
-        case type, text, data, mimeType
+        case type, text, data, mimeType, annotations
         case id, name, input
         case toolUseID = "toolUseId"
         case content, structuredContent, isError
@@ -451,15 +482,21 @@ extension Sampling.Message.Content.ContentBlock: Codable {
         switch type {
         case "text":
             let text = try container.decode(String.self, forKey: .text)
-            self = .text(text)
+            let annotations = try container.decodeIfPresent(Annotations.self, forKey: .annotations)
+            let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
+            self = .text(text, annotations: annotations, meta: meta)
         case "image":
             let data = try container.decodeBase64(forKey: .data)
             let mimeType = try container.decode(String.self, forKey: .mimeType)
-            self = .image(data, mimeType: mimeType)
+            let annotations = try container.decodeIfPresent(Annotations.self, forKey: .annotations)
+            let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
+            self = .image(data, mimeType: mimeType, annotations: annotations, meta: meta)
         case "audio":
             let data = try container.decodeBase64(forKey: .data)
             let mimeType = try container.decode(String.self, forKey: .mimeType)
-            self = .audio(data, mimeType: mimeType)
+            let annotations = try container.decodeIfPresent(Annotations.self, forKey: .annotations)
+            let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
+            self = .audio(data, mimeType: mimeType, annotations: annotations, meta: meta)
         case "tool_use":
             let id = try container.decode(String.self, forKey: .id)
             let name = try container.decode(String.self, forKey: .name)
@@ -491,17 +528,23 @@ extension Sampling.Message.Content.ContentBlock: Codable {
         var container = encoder.container(keyedBy: CodingKeys.self)
 
         switch self {
-        case .text(let text):
+        case .text(let text, let annotations, let meta):
             try container.encode("text", forKey: .type)
             try container.encode(text, forKey: .text)
-        case .image(let data, let mimeType):
+            try container.encodeIfPresent(annotations, forKey: .annotations)
+            try container.encodeIfPresent(meta, forKey: .meta)
+        case .image(let data, let mimeType, let annotations, let meta):
             try container.encode("image", forKey: .type)
             try container.encodeBase64(data, forKey: .data)
             try container.encode(mimeType, forKey: .mimeType)
-        case .audio(let data, let mimeType):
+            try container.encodeIfPresent(annotations, forKey: .annotations)
+            try container.encodeIfPresent(meta, forKey: .meta)
+        case .audio(let data, let mimeType, let annotations, let meta):
             try container.encode("audio", forKey: .type)
             try container.encodeBase64(data, forKey: .data)
             try container.encode(mimeType, forKey: .mimeType)
+            try container.encodeIfPresent(annotations, forKey: .annotations)
+            try container.encodeIfPresent(meta, forKey: .meta)
         case .toolUse(let toolUse):
             try container.encode("tool_use", forKey: .type)
             try container.encode(toolUse.id, forKey: .id)

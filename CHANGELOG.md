@@ -22,7 +22,9 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   `MCP.Method`, `MCP.Notification`, etc. where another module declares the same name
   ([details](docs/migration.md#name-collisions)).
 - Swift `_meta` properties (with fix-it tombstones) and `_meta:` initializer labels (without
-  tombstones) are renamed to `meta`; the JSON wire key remains `"_meta"`
+  tombstones) are renamed to `meta`; the JSON wire key remains `"_meta"`. `Ping`,
+  `SubscribeToResource`, `UnsubscribeFromResource`, and `SetLoggingLevel` define dedicated
+  `Result` structs carrying `meta: Metadata?` (instead of aliasing `Empty`)
   ([details](docs/migration.md#meta)).
 - Handler registration and context: `Server.setHandler(for:_:)` and `Client.setHandler(for:_:)`
   replace `withMethodHandler` and pass `(Parameters, HandlerContext)`;
@@ -42,17 +44,18 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   `.text(_:annotations:meta:)` and `.resource(_:annotations:meta:)` drop their first labels
   (labeled patterns fail to compile), deprecated 0.12 short forms are unavailable, binary `image`
   and `audio` cases take unlabeled `Data` instead of base64 `String` (old `data: String` factories
-  are unavailable; pattern matches bind `Data`), `.resourceLink(Resource)` replaces the
-  six-argument case, and `Tool.Annotations` drops `ExpressibleByNilLiteral`
-  ([details](docs/migration.md#content-blocks-roles-and-annotations)).
+  are unavailable; pattern matches bind `Data`), `Sampling.Message.Content.ContentBlock` `.text`,
+  `.image`, and `.audio` carry `annotations` and `meta` matching `ContentBlock` (plus `textValue`),
+  `.resourceLink(Resource)` replaces the six-argument case, and `Tool.Annotations` drops
+  `ExpressibleByNilLiteral` ([details](docs/migration.md#content-blocks-roles-and-annotations)).
 - `Client.Info` and `Server.Info` are unified into `Implementation` (`websiteUrl` → `websiteURL`).
   `Client.init(info:capabilities:configuration:)` and `Server.init(info:...)` accept
   `Implementation` for display metadata (`title`, `description`, `websiteURL`, `icons`, whose flat
   initializer parameters are unavailable); `Client.init(name:version:...)` and
   `Server.init(name:version:...)` remain available as shorthands; `name`/`title`/`version` directly
-  on `Client` and `Server` are unavailable; `Client`'s `info`, `capabilities`, and `configuration`
-  are `nonisolated let`; and `Server`'s `capabilities` and `configuration` are `private(set)`
-  ([details](docs/migration.md#implementation)).
+  on `Client` and `Server` are unavailable; `Client`'s `info` and `configuration` are
+  `nonisolated let`; and `Client`'s `capabilities` and `Server`'s `capabilities` and
+  `configuration` are actor-isolated `private(set)` ([details](docs/migration.md#implementation)).
 - `MCPError.code` and `MCPError.serverError(code:)` are now `MCPError.Code` (`Comparable`,
   integer-literal) instead of `Int` ([details](docs/migration.md#mcperrorcode)).
 - `MCPError` has seven new cases since 0.12.1 (`resourceNotFound`, `headerMismatch`,
@@ -318,15 +321,21 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   SDK extensions (`serveTasks`, `serveSkills`, `serveAppResources`); pass explicit `capabilities:`
   (including `[]`) to disable derivation.
 - 2026-07-28: per-request `_meta`, `DiscoverServer` (`server/discover`), `OpenSubscriptionStream`
-  (`subscriptions/listen`), `StatelessHTTPServerTransport`, `resultType`, multi round-trip
-  requests (`InputRequirement`) with sealed `requestState`, `Mcp-Method`/`Mcp-Name`/`Mcp-Param-*`
+  (`subscriptions/listen` — preserves custom notification `_meta` across every matching subscriber
+  while stamping `io.modelcontextprotocol/subscriptionId` per stream; avoid attaching
+  caller-private metadata to broadcast notifications), `StatelessHTTPServerTransport`,
+  `resultType`, multi round-trip requests (`InputRequirement`, with optional `meta` on
+  `InputRequest.listRoots(meta:)` and `InputRequest.elicitation(..., meta:)`) with sealed
+  `requestState`, `Mcp-Method`/`Mcp-Name`/`Mcp-Param-*`
   headers, cache hints, `extensions`, error codes -32020 to -32022.
 - `RequestHandle.progress` (`AsyncSequence` of progress updates) and `RequestHandle.cancel(reason:)`;
   `NotificationHandlerRegistration.remove()`.
 - `Client.connectionInfo`, `Client.isConnected`, `Client.waitUntilDisconnected()`,
-  `Client.HandlerContext` (with `Origin`), `Client.discoverServer(meta:)`,
-  `Client.submitToolCall(name:arguments:meta:)` (returning frozen `Client.ToolCallSubmission`),
-  and `Client.perform(_:)`.
+  `Client.HandlerContext` (with `Origin`, `method`, `serverCapabilities`, `serverInfo`, and
+  `profile`), `Client.discoverServer(meta:)`, `Client.submitToolCall(name:arguments:meta:)`
+  (returning frozen `Client.ToolCallSubmission`), and `Client.perform(_:)`.
+- `Notification.message` factories accept optional `meta:`, and `UpdateTask.Result` and
+  `CancelTask.Result` preserve `_meta` on 2026-07-28 acknowledgements.
 - Client timeouts and retries: `RequestTimeout` (with `resetsOnProgress` and
   `maximumTotalDuration`), `RequestTimeoutError`, `RetryPolicy` (with exponential backoff,
   jitter, RFC 9110 `Retry-After` handling, transient error classification, and protocol
@@ -344,7 +353,7 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   presets), `Server.Configuration` (`Option`, `.handshake`), `Client.Configuration` (`Option`,
   `.handshake`), `TaskManager.Configuration` (`Option`, `.default`), `CreateElicitation.Result`
   (`.accept`/`.decline`/`.cancel`), `CreateElicitation.Parameters` (`.form`/`.url`),
-  `InputRequest.elicitation(message:url:elicitationID:)`, `CreateSamplingMessage.ToolChoice`
+  `InputRequest.elicitation(message:url:elicitationID:meta:)`, `CreateSamplingMessage.ToolChoice`
   (`.auto`/`.required`/`.disabled`), `SkillsExtensionSettings`, `UIExtensionSettings`,
   `UIResourceMetadata.CSP` (`Directive`), `UIResourceMetadata.Permissions` (`Permission`),
   `SubscriptionFilter` (`Entry`, `.allListChanges`), `Tool.Annotations` (`Hint`), `Tool.Execution`
@@ -353,8 +362,8 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   handler results (`ListTools.Result`, `ListResources.Result`, `ListResourceTemplates.Result`,
   `ReadResource.Result`, `ListPrompts.Result`, `GetPrompt.Result`, `ListRoots.Result`,
   `Complete.Result`), `ContentBlock.textValue`, typed notification factories
-  (`ResourceUpdatedNotification.message(uri:)`,
-  `ElicitationCompleteNotification.message(elicitationID:)`), `Method.request(id:meta:)` for all
+  (`ResourceUpdatedNotification.message(uri:meta:)`,
+  `ElicitationCompleteNotification.message(elicitationID:meta:)`), `Method.request(id:meta:)` for all
   `NotRequired` methods, `Client.Configuration.MultiRoundTripOptions` (`.enabled`/`.disabled`),
   `Client.Configuration.TaskOptions` (`.enabled`), and `Client.SkillLoadingOptions` (`.default`).
 - Tasks for `tools/call` at 2025-11-25 (SEP-1686) and the 2026-07-28 tasks extension
@@ -434,6 +443,8 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 
 ### Fixes
 
+- Incoming server-to-client requests cancelled before dispatch begins on `Client` no longer send a
+  `methodNotFound` reply.
 - HTTP server transports now return header validation errors before malformed-body errors.
   On unsupported methods, validator responses with status 2xx, 304, Bearer challenge 400,
   401, 403, 405, 421 or 503 take precedence over the transport's 405.

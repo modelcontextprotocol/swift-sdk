@@ -742,8 +742,8 @@ struct SubscriptionTests {
     @Test("subscribedResourceURIs lists handshake subscriptions until unsubscribe or disconnect")
     func testHandshakeSubscribedResourceURIs() async throws {
         let server = makeListenServer()
-        await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
-        await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
+        await server.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
+        await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in .init() }
         let client = try await connect(server, mode: .handshake)
         defer { Task { await server.stop() } }
 
@@ -761,8 +761,8 @@ struct SubscriptionTests {
     @Test("Handshake subscriptions keep canonically equivalent URIs distinct")
     func testHandshakeSubscriptionsMatchExactScalars() async throws {
         let server = makeListenServer()
-        await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
-        await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
+        await server.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
+        await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in .init() }
         let client = try await connect(server, mode: .handshake)
         defer { Task { await client.disconnect(); await server.stop() } }
 
@@ -794,7 +794,7 @@ struct SubscriptionTests {
         let server = makeListenServer()
         await server.setHandler(for: SubscribeToResource.self) { params, _ in
             guard params.uri == "test://a" else { throw MCPError.invalidParams("No resource at \(params.uri)") }
-            return Empty()
+            return .init()
         }
         await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in
             throw MCPError.internalError("Unsubscribe failed")
@@ -1150,6 +1150,133 @@ struct SubscriptionTests {
         #expect(subscription.notifications.resourceSubscriptions == ["public://a"])
         await #expect(throws: MCPError.self) { try await client.subscribeToResource(uri: "private://c") }
         await subscription.cancel()
+    }
+
+    @Test("subscriptions/listen preserves custom notification _meta and stamps the stream subscriptionId")
+    func testListenPreservesNotificationMeta() async throws {
+        let server = makeListenServer()
+        let client = try await connect(server)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        actor MetaInbox {
+            var toolMetas: [Metadata] = []
+            var resourceMetas: [Metadata] = []
+            func recordTool(_ meta: Metadata?) {
+                if let meta { toolMetas.append(meta) }
+            }
+            func recordResource(_ meta: Metadata?) {
+                if let meta { resourceMetas.append(meta) }
+            }
+            func toolMeta(for id: ID) -> Metadata? {
+                toolMetas.first { $0.subscriptionID == id }
+            }
+            func resourceMeta(for id: ID) -> Metadata? {
+                resourceMetas.first { $0.subscriptionID == id }
+            }
+            func hasBoth(for id: ID) -> Bool {
+                toolMeta(for: id) != nil && resourceMeta(for: id) != nil
+            }
+        }
+        let inbox = MetaInbox()
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { message in
+            await inbox.recordTool(message.meta)
+        }
+        await client.addNotificationHandler(for: ResourceUpdatedNotification.self) { message in
+            await inbox.recordResource(message.meta)
+        }
+
+        let subscription = try await client.listen(
+            for: .init(toolsListChanged: true, resourceSubscriptions: ["test://meta"]))
+        let customMeta: Metadata = [
+            "vendor.example/trace": .object(["id": .string("n-1")]),
+            MetaKey.subscriptionID: .string("spoofed"),
+            "progressToken": .string("tok-1"),
+            MetaKey.protocolVersion: .string(Version.v2026_07_28),
+            MetaKey.clientCapabilities: .object([:]),
+            MetaKey.clientInfo: .object(["name": .string("caller"), "version": .string("1")]),
+            MetaKey.logLevel: .string("debug"),
+        ]
+        try await server.notify(ToolListChangedNotification.message(meta: customMeta))
+        try await server.notify(ResourceUpdatedNotification.message(uri: "test://meta", meta: customMeta))
+
+        #expect(await eventually { await inbox.hasBoth(for: subscription.id) })
+        let toolMeta = try #require(await inbox.toolMeta(for: subscription.id))
+        let resourceMeta = try #require(await inbox.resourceMeta(for: subscription.id))
+        for received in [toolMeta, resourceMeta] {
+            #expect(received["vendor.example/trace"] == .object(["id": .string("n-1")]))
+            #expect(received.subscriptionID == subscription.id)
+            #expect(received["progressToken"] == nil)
+            #expect(received[MetaKey.protocolVersion] == nil)
+            #expect(received[MetaKey.clientCapabilities] == nil)
+            #expect(received[MetaKey.clientInfo] == nil)
+            #expect(received[MetaKey.logLevel] == nil)
+        }
+        #expect(await inbox.toolMetas.allSatisfy { $0.subscriptionID != .string("spoofed") })
+        #expect(await inbox.resourceMetas.allSatisfy { $0.subscriptionID != .string("spoofed") })
+        await subscription.cancel()
+    }
+
+    @Test("SubscriptionEvent merges custom params._meta and stamps subscriptionId over task snapshot _meta")
+    func testSubscriptionEventTaskAndCustomParamsMeta() throws {
+        // F1: .task snapshot _meta cannot override the stream's subscriptionId.
+        let snapshot: Value = [
+            "taskId": "task-1",
+            "status": "working",
+            "_meta": [
+                "vendor.example/taskTag": "alpha",
+                MetaKey.subscriptionID: "spoofed-stream",
+                MetaKey.clientInfo: ["name": "leak", "version": "1"],
+            ],
+        ]
+        let taskEvent = SubscriptionEvent.task(id: "task-1", snapshot: snapshot)
+        let taskMessage = taskEvent.message(subscriptionID: .string("real-stream"))
+        let encodedTask = try JSONDecoder().decode(Value.self, from: try JSONEncoder().encode(taskMessage))
+        let taskParamsMeta = try #require(encodedTask.objectValue?["params"]?.objectValue?["_meta"]?.objectValue)
+        #expect(taskParamsMeta["vendor.example/taskTag"] == .string("alpha"))
+        #expect(taskParamsMeta[MetaKey.subscriptionID] == .string("real-stream"))
+        #expect(taskParamsMeta[MetaKey.clientInfo] == nil)
+
+        // F2: custom Notification types carrying _meta inside Parameters preserve and merge it over Message.meta.
+        enum CustomResourceUpdated: MCP.Notification {
+            static let name = ResourceUpdatedNotification.name
+            struct Parameters: Hashable, Codable, Sendable {
+                let uri: String
+                let meta: Metadata?
+                private enum CodingKeys: String, CodingKey {
+                    case uri
+                    case meta = "_meta"
+                }
+            }
+        }
+        enum CustomToolsChanged: MCP.Notification {
+            static let name = ToolListChangedNotification.name
+            struct Parameters: Hashable, Codable, Sendable {
+                let meta: Metadata?
+                private enum CodingKeys: String, CodingKey {
+                    case meta = "_meta"
+                }
+            }
+        }
+
+        let resourceNotif = CustomResourceUpdated.message(
+            .init(uri: "test://custom", meta: ["vendor.example/a": "from-params", "vendor.example/shared": "params-wins"]),
+            meta: ["vendor.example/b": "from-envelope", "vendor.example/shared": "envelope-loses"]
+        )
+        let resourceEvent = try #require(SubscriptionEvent(resourceNotif))
+        let resourceMsg = resourceEvent.message(subscriptionID: .number(7))
+        #expect(resourceMsg.meta?["vendor.example/a"] == .string("from-params"))
+        #expect(resourceMsg.meta?["vendor.example/b"] == .string("from-envelope"))
+        #expect(resourceMsg.meta?["vendor.example/shared"] == .string("params-wins"))
+        #expect(resourceMsg.meta?.subscriptionID == .number(7))
+
+        let toolsNotif = CustomToolsChanged.message(
+            .init(meta: ["vendor.example/origin": "params"]),
+            meta: nil
+        )
+        let toolsEvent = try #require(SubscriptionEvent(toolsNotif))
+        let toolsMsg = toolsEvent.message(subscriptionID: .number(8))
+        #expect(toolsMsg.meta?["vendor.example/origin"] == .string("params"))
+        #expect(toolsMsg.meta?.subscriptionID == .number(8))
     }
 
     @Test("notify(_:where:) reaches only the streams of matching callers")

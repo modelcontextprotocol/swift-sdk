@@ -226,7 +226,7 @@ struct LoggingTests {
         // Register handler for setLoggingLevel on server
         await server.setHandler(for: SetLoggingLevel.self) { params, _ in
             await state.setLevel(params.level)
-            return Empty()
+            return .init()
         }
 
         try await server.start(transport: serverTransport)

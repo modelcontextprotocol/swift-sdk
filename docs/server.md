@@ -603,11 +603,11 @@ func registerSubscriptions(on server: Server, watched: WatchedResources) async {
     // clients use subscriptions/listen, which the SDK serves.
     await server.setHandler(for: SubscribeToResource.self) { params, _ in
         await watched.add(params.uri)
-        return Empty()
+        return .init()
     }
     await server.setHandler(for: UnsubscribeFromResource.self) { params, _ in
         await watched.remove(params.uri)
-        return Empty()
+        return .init()
     }
 }
 ```
@@ -735,7 +735,7 @@ The pieces:
 | Type | Values |
 | --- | --- |
 | `InputRequirement` | `.requests([String: InputRequest], requestState: String? = nil)`, `.requestState(String)` |
-| `InputRequest` | `.elicitation(_:)` (also `.elicitation(message:requestedSchema:)` for a form and `.elicitation(message:url:elicitationID:)` for a URL), `.sampling(_:)`, `.listRoots` |
+| `InputRequest` | `.elicitation(_:)` (also `.elicitation(message:requestedSchema:meta:)` for a form and `.elicitation(message:url:elicitationID:meta:)` for a URL), `.sampling(_:)`, `.listRoots(meta:)` |
 | `InputResponse` | Read with `.elicitation`, `.sampling` or `.roots` |
 | `requestState` | A string the handler writes and reads as plaintext. The SDK seals it on the way out. |
 | `resultType` | `.inputRequired` on such results, `.complete` otherwise |
@@ -755,7 +755,7 @@ func summarizeWorkspace(_ params: CallTool.Parameters) -> CallTool.Result {
     guard let roots = responses["roots"]?.roots, let summary = responses["summary"]?.sampling else {
         return .inputRequired(
             .requests([
-                "roots": .listRoots,
+                "roots": .listRoots(),
                 "summary": .sampling(
                     CreateSamplingMessage.Parameters(
                         messages: [.user(.text("Summarize the workspace layout."))], maxTokens: 200)),
@@ -810,10 +810,7 @@ func adviseTravel(_ params: CallTool.Parameters, maxRounds: Int = 4) throws -> C
     }
     if let reply = params.inputResponses?["model"]?.sampling {
         guard reply.stopReason == .toolUse else {
-            let answer = reply.content.blocks.compactMap { block -> ContentBlock? in
-                if case .text(let text) = block { return .text(text) }
-                return nil
-            }
+            let answer = reply.content.blocks.compactMap(\.textValue).map { ContentBlock.text($0) }
             return CallTool.Result(content: answer)
         }
         history.append(.assistant(reply.content))
@@ -1347,7 +1344,7 @@ func watchRoots(on server: Server, cache: RootsCache) async {
 }
 ```
 
-`notifications/roots/list_changed` exists only in the handshake era. At 2026-07-28 return a `.listRoots` input request instead, as in [Several requests in one round](#several-requests-in-one-round): the client sends its roots with the retry.
+`notifications/roots/list_changed` exists only in the handshake era. At 2026-07-28 return a `.listRoots()` input request instead, as in [Several requests in one round](#several-requests-in-one-round): the client sends its roots with the retry.
 
 ## Cacheable results
 

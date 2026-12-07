@@ -217,8 +217,12 @@ extension Server.HandlerContext {
 
     /// Sends a notification on this request's stream.
     ///
-    /// List-changed and resource-updated notifications are also delivered to matching
-    /// `subscriptions/listen` streams.
+    /// List-changed and resource-updated notifications are also broadcast to every
+    /// matching `subscriptions/listen` stream with their custom `_meta` intact
+    /// (client-request envelope keys are stripped and
+    /// `io.modelcontextprotocol/subscriptionId` is stamped per stream). Avoid
+    /// attaching caller-private metadata to broadcast notifications, or call
+    /// ``Server/notify(_:where:)`` to restrict recipients.
     ///
     /// - Parameter notification: The notification message to send.
     /// - Throws: ``MCPError/requestFinished`` after the handler returned; `CancellationError`

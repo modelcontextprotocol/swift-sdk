@@ -1558,7 +1558,7 @@ public actor Server {
         return record.snapshot(detailed: generation == .v2)
     }
 
-    private func serveUpdateTask(_ params: UpdateTask.Parameters, context: HandlerContext) async throws -> Empty {
+    private func serveUpdateTask(_ params: UpdateTask.Parameters, context: HandlerContext) async throws -> UpdateTask.Result {
         let (manager, context, generation) = try taskRequest(UpdateTask.name, context: context)
         guard generation == .v2 else {
             throw MCPError.methodNotFound("\(UpdateTask.name) is not available at this protocol version")
@@ -1567,7 +1567,7 @@ public actor Server {
             throw Self.unknownTask(params.taskID)
         }
         try await manager.submit(params.taskID, params.inputResponses)
-        return Empty()
+        return UpdateTask.Result()
     }
 
     private func serveCancelTask(
@@ -2131,27 +2131,63 @@ public actor Server {
         }
     }
 
+    private static func stampingRelatedTask(_ relatedTask: String?, onto meta: Metadata?) -> Metadata? {
+        guard let relatedTask else { return meta }
+        var combined = meta ?? Metadata()
+        combined.relatedTaskID = relatedTask
+        return combined
+    }
+
+    private static func stampingRelatedTask(_ relatedTask: String?, onto raw: Value) -> (Value, Metadata?) {
+        guard let relatedTask else { return (raw, nil) }
+        var object: [String: Value]
+        switch raw {
+        case .object(let fields): object = fields
+        case .null: object = [:]
+        default:
+            var meta = Metadata()
+            meta.relatedTaskID = relatedTask
+            return (raw, meta)
+        }
+        var meta = (object["_meta"]?.objectValue).map { Metadata(fields: $0) } ?? Metadata()
+        meta.relatedTaskID = relatedTask
+        object["_meta"] = .object(meta.fields)
+        return (.object(object), nil)
+    }
+
     private func fulfill(
         _ request: InputRequest,
         relatedTask: String?,
         context: HandlerContext?
     ) async throws -> InputResponse {
-        var meta: Metadata?
-        if let relatedTask {
-            meta = Metadata()
-            meta?.relatedTaskID = relatedTask
-        }
         switch request {
-        case .elicitation(let params):
-            return .elicitation(try await ask(CreateElicitation.request(params, meta: meta), context: context))
-        case .sampling(let params):
-            return .sampling(try await ask(CreateSamplingMessage.request(params, meta: meta), context: context))
-        case .listRoots:
-            return .roots(try await ask(ListRoots.request(meta: meta), context: context))
+        case .elicitation(var params):
+            var fallbackMeta: Metadata?
+            switch params {
+            case .form(var form):
+                form.meta = Self.stampingRelatedTask(relatedTask, onto: form.meta)
+                params = .form(form)
+            case .url(var url):
+                url.meta = Self.stampingRelatedTask(relatedTask, onto: url.meta)
+                params = .url(url)
+            case .unknown(let mode, let raw):
+                let (stamped, fallback) = Self.stampingRelatedTask(relatedTask, onto: raw)
+                params = .unknown(mode: mode, stamped)
+                fallbackMeta = fallback
+            }
+            return .elicitation(
+                try await ask(CreateElicitation.request(params, meta: fallbackMeta), context: context))
+        case .sampling(var params):
+            params.meta = Self.stampingRelatedTask(relatedTask, onto: params.meta)
+            return .sampling(try await ask(CreateSamplingMessage.request(params), context: context))
+        case .listRoots(let requestMeta):
+            let combined = Self.stampingRelatedTask(relatedTask, onto: requestMeta)
+            return .roots(try await ask(ListRoots.request(meta: combined), context: context))
         case .unknown(let method, let params):
+            let (stamped, fallback) = Self.stampingRelatedTask(relatedTask, onto: params)
             return .unknown(
                 try await ask(
-                    Request<UnknownInputRequest>(method: method, params: params, meta: meta),
+                    Request<UnknownInputRequest>(method: method, params: stamped, meta: fallback),
                     context: context))
         }
     }
@@ -2365,8 +2401,11 @@ public actor Server {
     /// `subscriptions/listen` streams and, on an initialized handshake
     /// connection, sent on the connection. To send a notification on a
     /// request's stream from inside a handler, call ``HandlerContext/notify(_:)``.
-    /// Every caller's matching stream receives them; use ``notify(_:where:)``
-    /// to reach only some callers.
+    /// Every caller's matching stream receives them, including any custom `_meta`
+    /// carried by the notification (client-request envelope keys are stripped and
+    /// `io.modelcontextprotocol/subscriptionId` is stamped per stream); avoid
+    /// attaching caller-private metadata here, or use ``notify(_:where:)`` to
+    /// reach only some callers.
     ///
     /// - Parameter notification: The notification message to send.
     /// - Throws: ``MCPError/notConnected`` when the server is not started, or
@@ -4246,14 +4285,14 @@ public actor Server {
         }
 
         // Ping
-        registerDefault(Ping.self) { _, _ in return Empty() }
+        registerDefault(Ping.self) { _, _ in return Ping.Result() }
 
         // Log level (handshake connections; 2026-07-28 sets it per request)
         if capabilities.logging != nil {
             registerDefault(SetLoggingLevel.self) { [weak self] params, context in
                 guard let self else { throw MCPError.internalError("Server is gone") }
                 try await self.setClientLogLevel(params.level, context: context)
-                return Empty()
+                return SetLoggingLevel.Result()
             }
         }
 

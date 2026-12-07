@@ -228,7 +228,7 @@ struct StatelessServerTests {
     func testDerivedCapabilitiesWire() async throws {
         let server = Server(name: "derived-wire", version: "1.0.0")
         await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
-        await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+        await server.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
         let wire = WireExchange(server: server)
         try await wire.start()
         defer { Task { await wire.stop() } }
@@ -274,7 +274,7 @@ struct StatelessServerTests {
     func testDerivedCapabilitiesInitializeWire() async throws {
         let server = Server(name: "derived-init-wire", version: "1.0.0")
         await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
-        await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+        await server.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
         let wire = WireExchange(server: server)
         try await wire.start()
         defer { Task { await wire.stop() } }
@@ -1055,7 +1055,7 @@ struct StatelessHTTPTests {
     @Test("subscriptions/listen honors resource URIs when resources.subscribe is derived from handlers")
     func testListenHonorsDerivedResourceSubscribe() async throws {
         let server = Server(name: "listen-derived", version: "1.0")
-        await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+        await server.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
         let transport = try await start(server)
         defer { Task { await server.stop() } }
 

@@ -642,8 +642,8 @@ public actor Client {
     @available(*, unavailable, message: "Use info.version")
     public nonisolated var version: String { fatalError() }
 
-    /// The client capabilities
-    public nonisolated let capabilities: Client.Capabilities
+    /// The client capabilities.
+    public private(set) var capabilities: Client.Capabilities
     /// The client configuration
     public nonisolated let configuration: Configuration
 
@@ -1532,22 +1532,48 @@ public actor Client {
             return nil
         }
 
+        /// The JSON-RPC method name of the request (for example `sampling/createMessage`),
+        /// or `""` when constructed without one.
+        public let method: String
+
         /// The protocol version of the connection.
         public let protocolVersion: String?
 
         /// The request's `_meta`.
         public let meta: Metadata?
 
+        /// The capabilities the server declared during discovery or `initialize`, if known.
+        public let serverCapabilities: Server.Capabilities?
+
+        /// The server implementation, if it identified itself.
+        public let serverInfo: Implementation?
+
+        /// The feature profile of ``protocolVersion``.
+        public var profile: ProtocolProfile? { protocolVersion.map(Version.profile(for:)) }
+
         /// Creates a handler context, for testing a client handler without a connection.
         ///
         /// - Parameters:
         ///   - origin: Where the request came from.
+        ///   - method: The JSON-RPC method name of the request. Defaults to `""`.
         ///   - protocolVersion: The protocol version of the connection, if any.
         ///   - meta: The request's `_meta`, if any.
-        public init(origin: Origin, protocolVersion: String? = nil, meta: Metadata? = nil) {
+        ///   - serverCapabilities: The server's declared capabilities, if known.
+        ///   - serverInfo: The server's implementation details, if known.
+        public init(
+            origin: Origin,
+            method: String = "",
+            protocolVersion: String? = nil,
+            meta: Metadata? = nil,
+            serverCapabilities: Server.Capabilities? = nil,
+            serverInfo: Implementation? = nil
+        ) {
             self.origin = origin
+            self.method = method
             self.protocolVersion = protocolVersion
             self.meta = meta
+            self.serverCapabilities = serverCapabilities
+            self.serverInfo = serverInfo
         }
     }
 
@@ -2378,6 +2404,8 @@ public actor Client {
         origin: (String) -> HandlerContext.Origin
     ) async throws -> [String: InputResponse] {
         let protocolVersion = negotiatedProtocolVersion
+        let serverCapabilities = self.serverCapabilities
+        let serverInfo = self.serverInfo
         var calls: [(String, InputRequest, RequestHandlerBox<HandlerContext>, AnyRequest, HandlerContext)] = []
         for (key, request) in requests {
             guard let handler = methodHandlers[ExactString(request.method)] else {
@@ -2387,7 +2415,14 @@ public actor Client {
             let meta: Metadata? = paramsValue.objectValue?["_meta"].flatMap { value in
                 try? decoder.decode(Metadata.self, from: encoder.encode(value))
             }
-            let context = HandlerContext(origin: origin(key), protocolVersion: protocolVersion, meta: meta)
+            let context = HandlerContext(
+                origin: origin(key),
+                method: request.method,
+                protocolVersion: protocolVersion,
+                meta: meta,
+                serverCapabilities: serverCapabilities,
+                serverInfo: serverInfo
+            )
             calls.append((key, request, handler, Request(method: request.method, params: paramsValue, meta: meta), context))
         }
         return try await withThrowingTaskGroup(of: (String, InputResponse).self) { group in
@@ -4402,9 +4437,14 @@ public actor Client {
         // Answered at once, outside the handler slots: it checks liveness.
         if request.method == Ping.name {
             if methodHandlers[ExactString(Ping.name)] != nil {
+                let peer = PeerSnapshot(
+                    protocolVersion: negotiatedProtocolVersion,
+                    serverCapabilities: serverCapabilities,
+                    serverInfo: serverInfo
+                )
                 startImmediateIncomingResponse(.ping) {
                     guard !Task.isCancelled else { return }
-                    await self.handleIncomingRequest(request, on: transport)
+                    await self.handleIncomingRequest(request, peer: peer, on: transport)
                 }
             } else {
                 let response = Response<AnyMethod>(id: request.id, result: .object([:]))
@@ -4486,11 +4526,22 @@ public actor Client {
         }
     }
 
+    struct PeerSnapshot: Sendable {
+        let protocolVersion: String?
+        let serverCapabilities: Server.Capabilities?
+        let serverInfo: Implementation?
+    }
+
     private func runIncomingRequest(_ request: Request<AnyMethod>, on transport: any Transport) {
         let token = UUID()
+        let peer = PeerSnapshot(
+            protocolVersion: negotiatedProtocolVersion,
+            serverCapabilities: serverCapabilities,
+            serverInfo: serverInfo
+        )
         let task = Task {
             await Client.$incomingHandlerToken.withValue(token) {
-                await self.handleIncomingRequest(request, on: transport)
+                await self.handleIncomingRequest(request, peer: peer, on: transport)
             }
             self.incomingRequestFinished(request.id, token: token)
         }
@@ -4534,7 +4585,12 @@ public actor Client {
         return true
     }
 
-    private func handleIncomingRequest(_ request: Request<AnyMethod>, on transport: any Transport) async {
+    func handleIncomingRequest(
+        _ request: Request<AnyMethod>,
+        peer: PeerSnapshot,
+        on transport: any Transport
+    ) async {
+        guard !Task.isCancelled else { return }
         logger?.trace(
             "Processing incoming request from server",
             metadata: ["method": "\(request.method)", "id": "\(request.id)"])
@@ -4558,8 +4614,11 @@ public actor Client {
         do {
             let context = HandlerContext(
                 origin: .request(request.id),
-                protocolVersion: negotiatedProtocolVersion,
-                meta: request.meta
+                method: request.method,
+                protocolVersion: peer.protocolVersion,
+                meta: request.meta,
+                serverCapabilities: peer.serverCapabilities,
+                serverInfo: peer.serverInfo
             )
             let response = try await handler(request, context: context)
             // A cancelled request is not answered.

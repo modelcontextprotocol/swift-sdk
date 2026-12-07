@@ -30,7 +30,7 @@ private func makeRoundTripServer(
                 return .init(content: [.text("root \(root.uri)")])
             }
             if params.requestState == "one", responses["model"]?.sampling != nil {
-                return .inputRequired(.requests(["roots": .listRoots], requestState: "two"))
+                return .inputRequired(.requests(["roots": .listRoots()], requestState: "two"))
             }
             return .inputRequired(
                 .requests(
@@ -123,7 +123,7 @@ struct MultiRoundTripWireTests {
         let requests: [String: InputRequest] = [
             "name": .elicitation(message: "Name?"),
             "model": .sampling(.init(messages: [.user(.text("Hi"))], maxTokens: 5)),
-            "roots": .listRoots,
+            "roots": .listRoots(),
         ]
         let value = try Value(encoding: requests)
         #expect(value.objectValue?["name"]?.objectValue?["method"] == "elicitation/create")
@@ -135,6 +135,164 @@ struct MultiRoundTripWireTests {
         #expect(
             try InputRequest(decoding: ["method": "tools/call", "params": [:]])
                 == .unknown(method: "tools/call", params: [:]))
+
+        // listRoots preserves _meta on encode/decode, accepts omitted params, and rejects malformed _meta.
+        let rootsMeta: Metadata = ["vendor.example/scope": .object(["tier": .int(2)])]
+        let withMeta = InputRequest.listRoots(meta: rootsMeta)
+        let withMetaWire = try Value(encoding: withMeta)
+        #expect(
+            withMetaWire == [
+                "method": "roots/list",
+                "params": ["_meta": ["vendor.example/scope": ["tier": 2]]],
+            ])
+        #expect(try InputRequest(decoding: withMetaWire) == withMeta)
+        #expect(try InputRequest(decoding: ["method": "roots/list"]) == .listRoots())
+        #expect(try InputRequest(decoding: ["method": "roots/list", "params": .null]) == .listRoots())
+        #expect(throws: DecodingError.self) {
+            _ = try InputRequest(decoding: ["method": "roots/list", "params": ["_meta": "bad"]])
+        }
+    }
+
+    @Test("InputRequest.listRoots(meta:) forwards _meta to client ListRoots handler in both 2026-07-28 and 2025-11-25")
+    func testListRootsInputRequestForwardsMeta() async throws {
+        let expectedMeta: Metadata = ["vendor.example/trace": .object(["step": .string("roots")])]
+        for mode in [Client.ProtocolMode.automatic, .handshake] {
+            let server = Server(info: .init(name: "roots-meta", version: "1.0"), capabilities: [.tools])
+            await server.setHandler(for: CallTool.self) { params, _ in
+                if let roots = params.inputResponses?["r"]?.roots {
+                    return .init(content: [.text(roots.first?.uri ?? "none")])
+                }
+                return .inputRequired(.requests(["r": .listRoots(meta: expectedMeta)]))
+            }
+            let receivedMeta = Recorder<Metadata?>()
+            let client = try await connect(server, mode: mode) { client in
+                await client.setHandler(for: ListRoots.self) { _, context in
+                    await receivedMeta.record(context.meta)
+                    return .init(roots: [Root(uri: "file:///meta-ok")])
+                }
+            }
+            defer { Task { await client.disconnect(); await server.stop() } }
+
+            let result = try await client.callTool(name: "check")
+            #expect(text(result) == "file:///meta-ok")
+            let recorded = await receivedMeta.values
+            #expect(recorded.count == 1)
+            #expect(recorded.first??["vendor.example/trace"] == .object(["step": .string("roots")]))
+        }
+    }
+
+    @Test("2025-11-25 task input requests merge custom _meta with the real related-task ID across all InputRequest cases")
+    func testTaskInputRequestsMergeRelatedTaskAcrossAllCasesOnHandshake() async throws {
+        let customMeta: Metadata = [
+            "vendor.example/trace": .object(["step": .string("task-input")]),
+            MetaKey.relatedTask: .object(["taskId": .string("spoofed-task-id")]),
+        ]
+        let server = Server(info: .init(name: "task-meta", version: "1.0"), capabilities: [.tools])
+        let manager = TaskManager(configuration: .init(pollInterval: .milliseconds(10)))
+        await server.serveTasks(with: manager)
+        await server.setHandler(for: ListTools.self) { _, _ in
+            .init(tools: [Tool(name: "check-task", description: nil, inputSchema: [:], execution: .taskRequired)])
+        }
+        let serverTaskID = Recorder<String?>()
+        await server.setHandler(for: CallTool.self) { _, context in
+            try await context.runAsTask { task in
+                await serverTaskID.record(task.taskID)
+                let replies = try await task.requestInput([
+                    "r": .listRoots(meta: customMeta),
+                    "ef": .elicitation(message: "Confirm?", meta: customMeta),
+                    "eu": .elicitation(
+                        message: "Authorize",
+                        url: "https://example.com/auth",
+                        elicitationID: "elicit-url",
+                        meta: customMeta
+                    ),
+                    "ex": .elicitation(
+                        .unknown(
+                            mode: "custom-mode",
+                            [
+                                "mode": "custom-mode",
+                                "message": "Custom",
+                                "_meta": .object(customMeta.fields),
+                            ]
+                        )
+                    ),
+                    "s": .sampling(.init(messages: [.user("Hi")], maxTokens: 8, meta: customMeta)),
+                    "u": .unknown(
+                        method: Approve.name,
+                        params: [
+                            "taskId": "payload",
+                            "src": "s",
+                            "_meta": .object(customMeta.fields),
+                        ]
+                    ),
+                ])
+                let rootURI = replies["r"]?.roots?.first?.uri ?? "none"
+                let formAction = replies["ef"]?.elicitation?.action.rawValue ?? "none"
+                let urlAction = replies["eu"]?.elicitation?.action.rawValue ?? "none"
+                let unknownElicitAction = replies["ex"]?.elicitation?.action.rawValue ?? "none"
+                let model = replies["s"]?.sampling?.model ?? "none"
+                let approved: Bool
+                if case .unknown(let value)? = replies["u"] {
+                    approved = value.objectValue?["ok"]?.boolValue ?? false
+                } else {
+                    approved = false
+                }
+                return .init(
+                    content: [.text("\(rootURI)|\(formAction)|\(urlAction)|\(unknownElicitAction)|\(model)|\(approved)")])
+            }
+        }
+
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let rootsMeta = Recorder<Metadata?>()
+        let elicitationMeta = Recorder<Metadata?>()
+        let samplingMeta = Recorder<Metadata?>()
+        let unknownMeta = Recorder<Metadata?>()
+        let client = Client(
+            info: .init(name: "probe", version: "1.0"),
+            capabilities: [.roots, .elicitation(form: true, url: true), .sampling],
+            configuration: .init(
+                protocolMode: .handshake,
+                tasks: .init(minimumPollInterval: .milliseconds(5))
+            )
+        )
+        await client.setHandler(for: ListRoots.self) { _, context in
+            await rootsMeta.record(context.meta)
+            return .init(roots: [Root(uri: "file:///task-root")])
+        }
+        await client.setElicitationHandler { _, context in
+            await elicitationMeta.record(context.meta)
+            return .accept([:])
+        }
+        await client.setHandler(for: CreateSamplingMessage.self) { _, context in
+            await samplingMeta.record(context.meta)
+            return .init(model: "m1", role: .assistant, content: .text("ok"))
+        }
+        await client.setHandler(for: Approve.self) { _, context in
+            await unknownMeta.record(context.meta)
+            return ["ok": true]
+        }
+        try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect(); await server.stop() } }
+        _ = try await client.listTools()
+
+        let result = try await client.callTool(name: "check-task")
+        #expect(text(result) == "file:///task-root|accept|accept|accept|m1|true")
+        let actualTaskID = try #require(await serverTaskID.values.first ?? nil)
+        let recordedElicitations = await elicitationMeta.values
+        #expect(recordedElicitations.count == 3)
+        let allMetas =
+            await rootsMeta.values
+            + recordedElicitations
+            + (await samplingMeta.values)
+            + (await unknownMeta.values)
+        #expect(allMetas.count == 6)
+        for maybeMeta in allMetas {
+            let meta = try #require(maybeMeta)
+            #expect(meta["vendor.example/trace"] == .object(["step": .string("task-input")]))
+            #expect(meta.relatedTaskID == actualTaskID)
+            #expect(meta.relatedTaskID != "spoofed-task-id")
+        }
     }
 
     @Test("Input responses decode by shape")
@@ -154,7 +312,7 @@ struct MultiRoundTripWireTests {
 
     @Test("Input-required results carry resultType and no content")
     func testInputRequiredResultCoding() throws {
-        let result = CallTool.Result.inputRequired(.requests(["x": .listRoots], requestState: "s"))
+        let result = CallTool.Result.inputRequired(.requests(["x": .listRoots()], requestState: "s"))
         #expect(result.resultType == .inputRequired)
         let value = try Value(encoding: result)
         #expect(
@@ -823,7 +981,7 @@ struct MultiRoundTripTests {
                 return .inputRequired(
                     .requests(["model": .sampling(.init(messages: [.user(.text("data:,hello"))], maxTokens: 10))]))
             }
-            guard case .single(.text(let text)) = sampled.content else { throw MCPError.internalError("Not text") }
+            guard case .single(.text(let text, _, _)) = sampled.content else { throw MCPError.internalError("Not text") }
             return .init(content: [.text(text, annotations: nil, meta: nil)])
         }
         let prompts = Recorder<Sampling.Message.Content>()

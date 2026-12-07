@@ -41,7 +41,7 @@ func summarizeWorkspace(_ params: CallTool.Parameters) -> CallTool.Result {
     guard let roots = responses["roots"]?.roots, let summary = responses["summary"]?.sampling else {
         return .inputRequired(
             .requests([
-                "roots": .listRoots,
+                "roots": .listRoots(),
                 "summary": .sampling(
                     CreateSamplingMessage.Parameters(
                         messages: [.user(.text("Summarize the workspace layout."))], maxTokens: 200)),
@@ -74,10 +74,7 @@ func adviseTravel(_ params: CallTool.Parameters, maxRounds: Int = 4) throws -> C
     }
     if let reply = params.inputResponses?["model"]?.sampling {
         guard reply.stopReason == .toolUse else {
-            let answer = reply.content.blocks.compactMap { block -> ContentBlock? in
-                if case .text(let text) = block { return .text(text) }
-                return nil
-            }
+            let answer = reply.content.blocks.compactMap(\.textValue).map { ContentBlock.text($0) }
             return CallTool.Result(content: answer)
         }
         history.append(.assistant(reply.content))

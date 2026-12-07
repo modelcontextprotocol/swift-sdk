@@ -1,5 +1,6 @@
 import Testing
 
+import struct Foundation.Data
 import struct Foundation.Date
 import class Foundation.JSONDecoder
 import class Foundation.JSONEncoder
@@ -338,6 +339,9 @@ struct MetaFieldsTests {
         MetaWireCase("Request<Ping>", isEnvelope: true) {
             Ping.request(id: .number(1), meta: $0)
         },
+        MetaWireCase("Ping.Result") {
+            Ping.Result(meta: $0)
+        },
         MetaWireCase("Message<InitializedNotification>", isEnvelope: true) {
             Message<InitializedNotification>(
                 Empty(),
@@ -380,6 +384,32 @@ struct MetaFieldsTests {
         MetaWireCase("Request<UpdateTask>", isEnvelope: true) {
             UpdateTask.request(.init(taskID: "t1", inputResponses: [:]), id: .number(1), meta: $0)
         },
+        MetaWireCase("UpdateTask.Result") {
+            UpdateTask.Result(meta: $0)
+        },
+        MetaWireCase("SubscribeToResource.Result") {
+            SubscribeToResource.Result(meta: $0)
+        },
+        MetaWireCase("UnsubscribeFromResource.Result") {
+            UnsubscribeFromResource.Result(meta: $0)
+        },
+        MetaWireCase("SetLoggingLevel.Result") {
+            SetLoggingLevel.Result(meta: $0)
+        },
+        MetaWireCase("InputRequest.listRoots", isEnvelope: true) {
+            InputRequest.listRoots(meta: $0)
+        },
+        MetaWireCase("InputRequest.elicitation(message:requestedSchema:meta:)", isEnvelope: true) {
+            InputRequest.elicitation(message: "Enter", meta: $0)
+        },
+        MetaWireCase("InputRequest.elicitation(message:url:elicitationID:meta:)", isEnvelope: true) {
+            InputRequest.elicitation(
+                message: "Auth",
+                url: "https://example.com",
+                elicitationID: "elicit-2",
+                meta: $0
+            )
+        },
         MetaWireCase("Request<CancelTask>", isEnvelope: true) {
             CancelTask.request(.init(taskID: "t1"), id: .number(1), meta: $0)
         },
@@ -388,6 +418,21 @@ struct MetaFieldsTests {
         },
         MetaWireCase("ListTasks.Result") {
             ListTasks.Result(tasks: [], meta: $0)
+        },
+        MetaWireCase("CancelTask.Result (stateless)") {
+            CancelTask.Result(meta: $0)
+        },
+        MetaWireCase("Notification.message(meta:)", isEnvelope: true) {
+            ToolListChangedNotification.message(meta: $0)
+        },
+        MetaWireCase("Notification.message(_:meta:)", isEnvelope: true) {
+            ResourceUpdatedNotification.message(.init(uri: "file:///a.txt"), meta: $0)
+        },
+        MetaWireCase("ResourceUpdatedNotification.message(uri:meta:)", isEnvelope: true) {
+            ResourceUpdatedNotification.message(uri: "file:///a.txt", meta: $0)
+        },
+        MetaWireCase("ElicitationCompleteNotification.message(elicitationID:meta:)", isEnvelope: true) {
+            ElicitationCompleteNotification.message(elicitationID: "elicit-1", meta: $0)
         },
         MetaWireCase("CreateElicitation.Parameters.Form") {
             CreateElicitation.Parameters.Form(message: "Enter", meta: $0)
@@ -411,6 +456,15 @@ struct MetaFieldsTests {
         },
         MetaWireCase("Sampling.Message") {
             Sampling.Message.user(.text("hi"), meta: $0)
+        },
+        MetaWireCase("Sampling.Message.Content.ContentBlock.text") {
+            Sampling.Message.Content.ContentBlock.text("hi", meta: $0)
+        },
+        MetaWireCase("Sampling.Message.Content.ContentBlock.image") {
+            Sampling.Message.Content.ContentBlock.image(Data([0x89, 0x50]), mimeType: "image/png", meta: $0)
+        },
+        MetaWireCase("Sampling.Message.Content.ContentBlock.audio") {
+            Sampling.Message.Content.ContentBlock.audio(Data([0x52, 0x49]), mimeType: "audio/wav", meta: $0)
         },
         MetaWireCase("Sampling.ToolUseContent") {
             Sampling.ToolUseContent(id: "u1", name: "t", input: [:], meta: $0)
@@ -513,5 +567,247 @@ struct MetaFieldsTests {
         #expect(meta.progressToken == "tok-1")
         meta["progressToken"] = nil
         #expect(meta.progressToken == nil)
+    }
+
+    @Test("Notification.message factories encode nested _meta and omit params when empty")
+    func testNotificationMessageFactoryMeta() throws {
+        let nested: Metadata = [
+            "vendor.example/trace": .object([
+                "spanId": .string("abc"),
+                "tags": .array([.string("a"), .int(2)]),
+            ])
+        ]
+
+        let emptyNoMeta = ToolListChangedNotification.message()
+        let emptyNoMetaValue = try Value(encoding: emptyNoMeta)
+        expectWireLacks(emptyNoMetaValue, "params")
+
+        let emptyWithMeta = ToolListChangedNotification.message(meta: nested)
+        let emptyWithMetaData = try JSONEncoder().encode(emptyWithMeta)
+        let emptyWithMetaValue = try JSONDecoder().decode(Value.self, from: emptyWithMetaData)
+        expectWire(
+            emptyWithMetaValue,
+            matches: [
+                "jsonrpc": "2.0",
+                "method": "notifications/tools/list_changed",
+                "params": ["_meta": ["vendor.example/trace": ["spanId": "abc", "tags": ["a", 2]]]],
+            ])
+        let decodedEmpty = try JSONDecoder().decode(
+            Message<ToolListChangedNotification>.self, from: emptyWithMetaData)
+        #expect(decodedEmpty == emptyWithMeta)
+
+        let paramWithMeta = ResourceUpdatedNotification.message(
+            .init(uri: "file:///notes.md"), meta: nested)
+        let paramData = try JSONEncoder().encode(paramWithMeta)
+        let paramValue = try JSONDecoder().decode(Value.self, from: paramData)
+        expectWire(
+            paramValue,
+            matches: [
+                "jsonrpc": "2.0",
+                "method": "notifications/resources/updated",
+                "params": [
+                    "uri": "file:///notes.md",
+                    "_meta": ["vendor.example/trace": ["spanId": "abc", "tags": ["a", 2]]],
+                ],
+            ])
+        let decodedParam = try JSONDecoder().decode(
+            Message<ResourceUpdatedNotification>.self, from: paramData)
+        #expect(decodedParam == paramWithMeta)
+    }
+
+    @Test("CancelTask.Result preserves nested _meta at 2026-07-28 and syncs with TaskSnapshot.meta")
+    func testCancelTaskResultMeta() throws {
+        let nested: Metadata = ["vendor.example/audit": .object(["actor": .string("bot"), "seq": .int(7)])]
+        let updated: Metadata = ["vendor.example/audit": .object(["actor": .string("ops"), "seq": .int(8)])]
+
+        // 2026-07-28 acknowledgement without _meta still encodes as {}.
+        let bare = CancelTask.Result()
+        #expect(try wireString(bare) == "{}")
+        #expect(bare.meta == nil)
+
+        // 2026-07-28 acknowledgement with nested _meta round-trips on the wire.
+        var ack = CancelTask.Result(meta: nested)
+        let ackData = try JSONEncoder().encode(ack)
+        let ackValue = try JSONDecoder().decode(Value.self, from: ackData)
+        expectWire(ackValue, matches: ["_meta": ["vendor.example/audit": ["actor": "bot", "seq": 7]]])
+        let decodedAck = try JSONDecoder().decode(CancelTask.Result.self, from: ackData)
+        #expect(decodedAck == ack)
+        #expect(decodedAck.task == nil)
+        #expect(decodedAck.meta == nested)
+
+        // Setting meta on a task == nil acknowledgement updates and encodes cleanly.
+        ack.meta = updated
+        #expect(ack.meta == updated)
+        ack.task = nil
+        #expect(ack.meta == updated)
+
+        // 2025-11-25 task-backed result keeps task.meta and result.meta synchronized.
+        let stamp = Date(timeIntervalSince1970: 1_767_225_600)
+        let v1Snapshot = TaskSnapshot(
+            taskID: "t-1",
+            status: .cancelled,
+            createdAt: stamp,
+            lastUpdatedAt: stamp,
+            timeToLive: nil,
+            pollInterval: nil,
+            meta: nil
+        )
+        let v1SnapshotWithMeta = TaskSnapshot(
+            taskID: "t-2",
+            status: .cancelled,
+            createdAt: stamp,
+            lastUpdatedAt: stamp,
+            timeToLive: nil,
+            pollInterval: nil,
+            meta: nested
+        )
+
+        // Omitting meta on init preserves task.meta.
+        let fromTaskMeta = CancelTask.Result(task: v1SnapshotWithMeta)
+        #expect(fromTaskMeta.meta == nested)
+        let fromTaskWire = try JSONDecoder().decode(Value.self, from: try JSONEncoder().encode(fromTaskMeta))
+        expectWire(
+            fromTaskWire,
+            matches: [
+                "taskId": "t-2",
+                "status": "cancelled",
+                "_meta": ["vendor.example/audit": ["actor": "bot", "seq": 7]],
+            ])
+
+        // Transitioning task: nil (with meta) -> snapshot -> nil clears standalone metadata
+        // so equality, hashing, and JSON round-trip invariants hold.
+        var transitioned = CancelTask.Result(meta: nested)
+        transitioned.task = v1Snapshot
+        let freshTaskResult = CancelTask.Result(task: v1Snapshot)
+        #expect(transitioned == freshTaskResult)
+        #expect(transitioned.hashValue == freshTaskResult.hashValue)
+        #expect(transitioned.meta == nil)
+        let decodedTransitioned = try JSONDecoder().decode(
+            CancelTask.Result.self, from: try JSONEncoder().encode(transitioned))
+        #expect(decodedTransitioned == transitioned)
+        transitioned.task = nil
+        #expect(transitioned.meta == nil)
+        #expect(transitioned == CancelTask.Result())
+
+        // Passing explicit meta alongside task sets task.meta and round-trips.
+        var wrapped = CancelTask.Result(task: v1Snapshot, meta: nested)
+        #expect(wrapped.meta == nested)
+        #expect(wrapped.task?.meta == nested)
+        let wrappedData = try JSONEncoder().encode(wrapped)
+        let decodedWrapped = try JSONDecoder().decode(CancelTask.Result.self, from: wrappedData)
+        #expect(decodedWrapped == wrapped)
+        #expect(decodedWrapped.meta == nested)
+
+        // Passing explicit meta alongside a task that already has meta overwrites task.meta.
+        let overwritten = CancelTask.Result(task: v1SnapshotWithMeta, meta: updated)
+        #expect(overwritten.meta == updated)
+        #expect(overwritten.task?.meta == updated)
+
+        // Annotated 2026-07-28 wire payloads (as emitted by StatelessRequests.annotate) decode cleanly.
+        let annotatedJSON = Data(
+            #"{"resultType":"complete","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"s","version":"1"},"vendor.example/k":"v"}}"#
+                .utf8)
+        let decodedAnnotatedCancel = try JSONDecoder().decode(CancelTask.Result.self, from: annotatedJSON)
+        #expect(decodedAnnotatedCancel.task == nil)
+        #expect(decodedAnnotatedCancel.meta?["vendor.example/k"] == .string("v"))
+        #expect(decodedAnnotatedCancel.meta?.serverInfo == Implementation(name: "s", version: "1"))
+
+        let decodedAnnotatedUpdate = try JSONDecoder().decode(UpdateTask.Result.self, from: annotatedJSON)
+        #expect(decodedAnnotatedUpdate.meta?["vendor.example/k"] == .string("v"))
+        #expect(decodedAnnotatedUpdate.meta?.serverInfo == Implementation(name: "s", version: "1"))
+
+        // Malformed _meta throws DecodingError on both acknowledgement result types.
+        let badMetaJSON = Data(#"{"_meta":"bad"}"#.utf8)
+        #expect(throws: DecodingError.self) {
+            _ = try JSONDecoder().decode(CancelTask.Result.self, from: badMetaJSON)
+        }
+        #expect(throws: DecodingError.self) {
+            _ = try JSONDecoder().decode(UpdateTask.Result.self, from: badMetaJSON)
+        }
+
+        // Mutating task?.meta reflects in result.meta and vice versa.
+        wrapped.task?.meta = updated
+        #expect(wrapped.meta == updated)
+        wrapped.meta = nil
+        #expect(wrapped.meta == nil)
+        #expect(wrapped.task?.meta == nil)
+    }
+
+    @Test("Acknowledgement results omit _meta when nil and encode nested _meta via response(id:meta:)")
+    func testAcknowledgementResultsWireFormat() throws {
+        let nested: Metadata = ["vendor.example/trace": .object(["span": .string("s-9"), "ok": .bool(true)])]
+        let expectedMetaWire: Value = ["vendor.example/trace": ["span": "s-9", "ok": true]]
+
+        func assertResponse<M: MCP.Method>(
+            id: ID,
+            defaultResponse: Response<M>,
+            metaResponse: Response<M>,
+            extractMeta: (M.Result) -> Metadata?
+        ) throws {
+            let defaultWire = try JSONDecoder().decode(Value.self, from: try JSONEncoder().encode(defaultResponse))
+            expectWire(
+                defaultWire,
+                matches: [
+                    "jsonrpc": "2.0",
+                    "id": try Value(encoding: id),
+                    "result": [:],
+                ])
+            let decodedDefault = try JSONDecoder().decode(
+                Response<M>.self, from: try JSONEncoder().encode(defaultResponse))
+            #expect(decodedDefault == defaultResponse)
+            if case .success(let value) = decodedDefault.result {
+                #expect(extractMeta(value) == nil)
+            } else {
+                Issue.record("Expected success result for default \(M.name) response")
+            }
+
+            let metaData = try JSONEncoder().encode(metaResponse)
+            let metaWire = try JSONDecoder().decode(Value.self, from: metaData)
+            expectWire(
+                metaWire,
+                matches: [
+                    "jsonrpc": "2.0",
+                    "id": try Value(encoding: id),
+                    "result": ["_meta": expectedMetaWire],
+                ])
+            let decodedMeta = try JSONDecoder().decode(Response<M>.self, from: metaData)
+            #expect(decodedMeta == metaResponse)
+            if case .success(let value) = decodedMeta.result {
+                #expect(extractMeta(value) == nested)
+            } else {
+                Issue.record("Expected success result for meta \(M.name) response")
+            }
+        }
+
+        try assertResponse(
+            id: 1,
+            defaultResponse: UpdateTask.response(id: 1),
+            metaResponse: UpdateTask.response(id: 1, meta: nested),
+            extractMeta: \.meta
+        )
+        try assertResponse(
+            id: 2,
+            defaultResponse: Ping.response(id: 2),
+            metaResponse: Ping.response(id: 2, meta: nested),
+            extractMeta: \.meta
+        )
+        try assertResponse(
+            id: 3,
+            defaultResponse: SubscribeToResource.response(id: 3),
+            metaResponse: SubscribeToResource.response(id: 3, meta: nested),
+            extractMeta: \.meta
+        )
+        try assertResponse(
+            id: 4,
+            defaultResponse: UnsubscribeFromResource.response(id: 4),
+            metaResponse: UnsubscribeFromResource.response(id: 4, meta: nested),
+            extractMeta: \.meta
+        )
+        try assertResponse(
+            id: 5,
+            defaultResponse: SetLoggingLevel.response(id: 5),
+            metaResponse: SetLoggingLevel.response(id: 5, meta: nested),
+            extractMeta: \.meta
+        )
     }
 }

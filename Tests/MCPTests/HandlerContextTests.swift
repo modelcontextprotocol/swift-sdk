@@ -1096,7 +1096,7 @@ struct HandlerContextTests {
         await server.setHandler(for: Ping.self) { _, context in
             #expect(context.method == Ping.name)
             await customPingCount.increment()
-            return Empty()
+            return .init()
         }
 
         let client = Client(info: .init(name: "client", version: "1.0"), configuration: .handshake)
@@ -1490,5 +1490,316 @@ struct HandlerContextTests {
         let result = try await callTask.value
         #expect(result.content == [.text("done")])
         #expect(await gateTransport.recordedOrder() == ["elicitation/create", "response"])
+    }
+
+    @Test("Client.HandlerContext exposes method, serverCapabilities, serverInfo, and profile on handshake requests")
+    func clientHandlerContextHandshakePeerFields() async throws {
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let serverInfo = Implementation(name: "peer-server", version: "2.1.0")
+        let serverCapabilities: Server.Capabilities = [
+            .tools,
+            .extension("vendor.example/search", settings: ["limit": 50]),
+        ]
+        let server = Server(info: serverInfo, capabilities: serverCapabilities, configuration: .handshake)
+        await server.setHandler(for: CallTool.self) { _, context in
+            _ = try await context.requestElicitation(
+                message: "Confirm",
+                requestedSchema: .init(),
+                meta: ["vendor.example/req": "r1"]
+            )
+            return .init(content: [.text("ok")])
+        }
+        try await server.start(transport: serverTransport)
+        defer { Task { await server.stop() } }
+
+        let captured = CapturedValue<Client.HandlerContext>()
+        let client = Client(
+            name: "peer-client",
+            version: "1.0.0",
+            capabilities: [.elicitation],
+            configuration: .handshake
+        )
+        #expect(await client.capabilities == [.elicitation])
+        await client.setElicitationHandler { _, context in
+            await captured.set(context)
+            return .accept([:])
+        }
+        _ = try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect() } }
+
+        _ = try await client.callTool(name: "ask")
+        let context = await captured.get()
+        #expect(context.method == CreateElicitation.name)
+        #expect(context.requestID != nil)
+        #expect(context.protocolVersion == Version.latestHandshake)
+        #expect(context.profile == Version.profile(for: Version.latestHandshake))
+        #expect(context.serverCapabilities == serverCapabilities)
+        #expect(context.serverInfo == serverInfo)
+        #expect(context.meta?["vendor.example/req"] == .string("r1"))
+    }
+
+    @Test("Client.HandlerContext exposes method, serverCapabilities, serverInfo, and profile on 2026-07-28 input requests")
+    func clientHandlerContextStatelessInputFields() async throws {
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let serverInfo = Implementation(name: "stateless-server", version: "3.0.0")
+        let serverCapabilities: Server.Capabilities = [
+            .tools,
+            .extension("vendor.example/audit", settings: ["mode": "strict"]),
+        ]
+        let server = Server(info: serverInfo, capabilities: serverCapabilities)
+        await server.setHandler(for: CallTool.self) { params, _ in
+            if params.inputResponses?["confirm"]?.elicitation != nil {
+                return .init(content: [.text("confirmed")])
+            }
+            return .inputRequired(.requests([
+                "confirm": .elicitation(
+                    message: "Proceed?",
+                    requestedSchema: .init(),
+                    meta: ["vendor.example/step": "confirm"]
+                )
+            ]))
+        }
+        try await server.start(transport: serverTransport)
+        defer { Task { await server.stop() } }
+
+        let captured = CapturedValue<Client.HandlerContext>()
+        let client = Client(
+            name: "stateless-client",
+            version: "1.0.0",
+            capabilities: [.elicitation]
+        )
+        await client.setElicitationHandler { _, context in
+            await captured.set(context)
+            return .accept([:])
+        }
+        _ = try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect() } }
+
+        let result = try await client.callTool(name: "confirm")
+        #expect(result.content == [.text("confirmed")])
+
+        let context = await captured.get()
+        if case .inputRequest(let key, _) = context.origin {
+            #expect(key == "confirm")
+        } else {
+            Issue.record("Expected inputRequest origin, got \(context.origin)")
+        }
+        #expect(context.requestID == nil)
+        #expect(context.method == CreateElicitation.name)
+        #expect(context.protocolVersion == Version.v2026_07_28)
+        #expect(context.profile == Version.profile(for: Version.v2026_07_28))
+        #expect(context.serverCapabilities == serverCapabilities)
+        #expect(context.serverInfo == serverInfo)
+        #expect(context.meta?["vendor.example/step"] == .string("confirm"))
+    }
+
+    @Test("Client.HandlerContext exposes method, serverCapabilities, serverInfo, and profile on 2026-07-28 task input requests")
+    func clientHandlerContextTaskInputFields() async throws {
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let serverInfo = Implementation(name: "task-server", version: "4.0.0")
+        let serverCapabilities: Server.Capabilities = [
+            .tools,
+            .extension("vendor.example/jobs", settings: ["priority": "high"]),
+        ]
+        let server = Server(info: serverInfo, capabilities: serverCapabilities)
+        let manager = TaskManager(configuration: .init(pollInterval: .milliseconds(10)))
+        await server.serveTasks(with: manager)
+        await server.setHandler(for: ListTools.self) { _, _ in
+            .init(tools: [Tool(name: "run-job", description: nil, inputSchema: [:], execution: .taskRequired)])
+        }
+        await server.setHandler(for: CallTool.self) { _, context in
+            try await context.runAsTask { task in
+                _ = try await task.requestElicitation(
+                    message: "Approve job?",
+                    requestedSchema: .init(),
+                    meta: ["vendor.example/jobStep": "approve"]
+                )
+                return .init(content: [.text("approved")])
+            }
+        }
+        try await server.start(transport: serverTransport)
+        defer { Task { await server.stop() } }
+
+        let captured = CapturedValue<Client.HandlerContext>()
+        let client = Client(
+            info: .init(name: "task-client", version: "1.0.0"),
+            capabilities: [.elicitation],
+            configuration: .init(
+                protocolMode: .stateless(version: Version.v2026_07_28),
+                tasks: .init(minimumPollInterval: .milliseconds(5))
+            )
+        )
+        await client.setElicitationHandler { _, context in
+            await captured.set(context)
+            return .accept([:])
+        }
+        _ = try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect() } }
+
+        let result = try await client.callTool(name: "run-job")
+        #expect(result.content == [.text("approved")])
+
+        let context = await captured.get()
+        if case .taskInput(let key, let taskID) = context.origin {
+            #expect(!key.isEmpty)
+            #expect(!taskID.isEmpty)
+        } else {
+            Issue.record("Expected taskInput origin, got \(context.origin)")
+        }
+        #expect(context.requestID == nil)
+        #expect(context.method == CreateElicitation.name)
+        #expect(context.protocolVersion == Version.v2026_07_28)
+        #expect(context.profile == Version.profile(for: Version.v2026_07_28))
+        #expect(context.serverCapabilities?.extensions?["vendor.example/jobs"] == ["priority": "high"])
+        #expect(context.serverCapabilities?.extensions?[ExtensionID.tasks] != nil)
+        #expect(context.serverInfo == serverInfo)
+        #expect(context.meta?["vendor.example/jobStep"] == .string("approve"))
+    }
+
+    @Test("Client.HandlerContext exposes peer context on incoming Ping requests")
+    func clientHandlerContextIncomingPingFields() async throws {
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let serverInfo = Implementation(name: "ping-server", version: "2.1.0")
+        let serverCapabilities: Server.Capabilities = [
+            .tools,
+            .extension("vendor.example/ping", settings: ["interval": 30]),
+        ]
+        let server = Server(info: serverInfo, capabilities: serverCapabilities)
+        try await server.start(transport: serverTransport)
+        defer { Task { await server.stop() } }
+
+        let captured = CapturedValue<Client.HandlerContext>()
+        let client = Client(
+            info: .init(name: "ping-client", version: "1.0.0"),
+            configuration: .handshake
+        )
+        await client.setHandler(for: Ping.self) { _, context in
+            await captured.set(context)
+            return Ping.Result(meta: ["vendor.example/pong": "ok"])
+        }
+        _ = try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect() } }
+
+        let reply = try await server.send(Ping.request(meta: ["vendor.example/hb": "42"])).value
+        #expect(reply.meta?["vendor.example/pong"] == .string("ok"))
+
+        let context = await captured.get()
+        #expect(context.method == Ping.name)
+        #expect(context.requestID != nil)
+        #expect(context.protocolVersion == Version.latestHandshake)
+        #expect(context.profile == Version.profile(for: Version.latestHandshake))
+        #expect(context.serverCapabilities == serverCapabilities)
+        #expect(context.serverInfo == serverInfo)
+        #expect(context.meta?["vendor.example/hb"] == .string("42"))
+    }
+
+    @Test("Client.handleIncomingRequest drops replies and skips registered handlers when cancelled before starting")
+    func clientHandleIncomingRequestCancelledBeforeStartSendsNoReply() async throws {
+        let client = Client(info: .init(name: "cancel-client", version: "1.0.0"))
+        let handlerInvoked = Flag()
+        await client.setHandler(for: Ping.self) { _, _ in
+            await handlerInvoked.set()
+            return .init()
+        }
+        let transport = MockTransport()
+        try await transport.connect()
+
+        let peer = Client.PeerSnapshot(
+            protocolVersion: Version.latestHandshake,
+            serverCapabilities: nil,
+            serverInfo: nil
+        )
+        for request in [
+            Request<AnyMethod>(id: .string("pre-cancelled-unknown"), method: "vendor.example/unregistered", params: .object([:])),
+            Request<AnyMethod>(id: .string("pre-cancelled-ping"), method: Ping.name, params: .object([:])),
+        ] {
+            let (entered, signalEntered) = AsyncStream<Void>.makeStream()
+            let (proceed, signalProceed) = AsyncStream<Void>.makeStream()
+            let task = Task {
+                signalEntered.yield()
+                signalEntered.finish()
+                for await _ in proceed { break }
+                await client.handleIncomingRequest(request, peer: peer, on: transport)
+            }
+            for await _ in entered { break }
+            task.cancel()
+            signalProceed.yield()
+            signalProceed.finish()
+            await task.value
+        }
+
+        #expect(await !handlerInvoked.isSet)
+        #expect(await transport.sentMessages.isEmpty)
+    }
+
+    @Test("Client.handleIncomingRequest delivers captured PeerSnapshot values even after disconnect clears live peer state")
+    func clientPeerSnapshotSurvivesDisconnect() async throws {
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let firstInfo = Implementation(name: "server-one", version: "1.0.0")
+        let firstCaps: Server.Capabilities = [.tools, .extension("vendor.example/one", settings: ["v": 1])]
+        let server = Server(info: firstInfo, capabilities: firstCaps)
+        try await server.start(transport: serverTransport)
+        defer { Task { await server.stop() } }
+
+        let client = Client(info: .init(name: "snap-client", version: "1.0.0"), configuration: .handshake)
+        let captured = CapturedValue<Client.HandlerContext>()
+        await client.setHandler(for: Ping.self) { _, context in
+            await captured.set(context)
+            return .init()
+        }
+        _ = try await client.connect(transport: clientTransport)
+
+        let snapshot = Client.PeerSnapshot(
+            protocolVersion: Version.latestHandshake,
+            serverCapabilities: firstCaps,
+            serverInfo: firstInfo
+        )
+        // Disconnect clears live negotiatedProtocolVersion / serverCapabilities / serverInfo on Client.
+        await client.disconnect()
+
+        let replayTransport = MockTransport()
+        try await replayTransport.connect()
+        let request = Request<AnyMethod>(id: .string("snap-1"), method: Ping.name, params: .object([:]))
+        await client.handleIncomingRequest(request, peer: snapshot, on: replayTransport)
+
+        let context = await captured.get()
+        #expect(context.method == Ping.name)
+        #expect(context.protocolVersion == Version.latestHandshake)
+        #expect(context.profile == Version.profile(for: Version.latestHandshake))
+        #expect(context.serverCapabilities == firstCaps)
+        #expect(context.serverInfo == firstInfo)
+    }
+
+    @Test("Client.HandlerContext public initializer supports both legacy and extended arguments")
+    func clientHandlerContextInitializerCompatibility() {
+        let bare = Client.HandlerContext(origin: .request(1))
+        #expect(bare.method == "")
+        #expect(bare.protocolVersion == nil)
+        #expect(bare.profile == nil)
+
+        let minimal = Client.HandlerContext(
+            origin: .request(1),
+            protocolVersion: Version.v2025_11_25,
+            meta: ["k": "v"]
+        )
+        #expect(minimal.method == "")
+        #expect(minimal.serverCapabilities == nil)
+        #expect(minimal.serverInfo == nil)
+        #expect(minimal.profile == Version.profile(for: Version.v2025_11_25))
+
+        let caps: Server.Capabilities = [.tools, .extension("vendor.example/x")]
+        let info = Implementation(name: "s", version: "1")
+        let full = Client.HandlerContext(
+            origin: .taskInput(key: "k1", taskID: "t1"),
+            method: CreateElicitation.name,
+            protocolVersion: Version.v2026_07_28,
+            meta: nil,
+            serverCapabilities: caps,
+            serverInfo: info
+        )
+        #expect(full.method == CreateElicitation.name)
+        #expect(full.serverCapabilities == caps)
+        #expect(full.serverInfo == info)
+        #expect(full.profile?.usesRequestMeta == true)
     }
 }

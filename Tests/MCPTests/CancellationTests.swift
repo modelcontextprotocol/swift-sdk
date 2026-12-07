@@ -102,7 +102,7 @@ struct CancellationTests {
 
         // Await the result through the handle
         let result = try await context.value
-        #expect(result == Empty())
+        #expect(result == Ping.Result())
 
         await client.disconnect()
         await server.stop()
@@ -211,7 +211,7 @@ struct CancellationTests {
         await server.setHandler(for: Ping.self) { _, _ in
             await started.set()
             try await Task.sleep(for: .seconds(10))
-            return Empty()
+            return .init()
         }
         _ = try await client.connect(transport: clientTransport)
 

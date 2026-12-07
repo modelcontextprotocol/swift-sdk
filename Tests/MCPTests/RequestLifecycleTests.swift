@@ -47,7 +47,7 @@ private func makeServer(
         case "sample":
             let result = try await context.requestSampling(
                 messages: [.user(.text("Hi"))], maxTokens: 10)
-            if case .text(let text)? = result.content.blocks.first {
+            if case .text(let text, _, _)? = result.content.blocks.first {
                 return .init(content: [.text(text)])
             }
             return .init(content: [])
@@ -928,7 +928,7 @@ struct ServerToClientLimitTests {
             await started.increment()
             // Ignore cancellation until released so tasks remain draining after reconnect.
             await Task { for await _ in release { break } }.value
-            return Empty()
+            return .init()
         }
 
         for index in 0..<Client.incomingPingLimit {
@@ -987,7 +987,7 @@ struct ServerToClientLimitTests {
             try await client.connect(transport: secondClientEnd)
             if Task.isCancelled { await wasCancelledAfterReconnect.set() }
             await handlerCompleted.set()
-            return Empty()
+            return .init()
         }
 
         try await firstServer.send(Data(#"{"jsonrpc":"2.0","id":"reconn","method":"ping"}"#.utf8))
@@ -997,7 +997,7 @@ struct ServerToClientLimitTests {
         #expect(await eventually { await client.inFlightPingResponseCount == 0 })
 
         // Verify the new connection is active and answers pings normally.
-        await client.setHandler(for: Ping.self) { _, _ in Empty() }
+        await client.setHandler(for: Ping.self) { _, _ in .init() }
         try await secondServer.send(Data(#"{"jsonrpc":"2.0","id":"on-second","method":"ping"}"#.utf8))
         let secondReply = try await responder.value
         #expect(secondReply.objectValue?["id"] == "on-second")
@@ -1022,12 +1022,12 @@ struct ServerToClientLimitTests {
                 await slowStarted.set()
                 for await _ in releaseSlow { break }
             }
-            return Empty()
+            return .init()
         }
         try await serverEnd.send(Data(#"{"jsonrpc":"2.0","id":"slow","method":"ping"}"#.utf8))
         #expect(await eventually { await slowStarted.isSet })
         // Reset handler to default fast ping for subsequent bursts while "slow" stays active.
-        await client.setHandler(for: Ping.self) { _, _ in Empty() }
+        await client.setHandler(for: Ping.self) { _, _ in .init() }
 
         let burst1Drained = Flag()
         let burst2Drained = Flag()
@@ -1482,7 +1482,7 @@ struct BatchTests {
         let slowWireID = try #require(batchItems.last?.objectValue?["id"])
 
         try await serverEnd.send(try JSONEncoder().encode(Ping.response(id: fastRequest.id)))
-        #expect(try await fast.value == Empty())
+        #expect(try await fast.value == Ping.Result())
 
         let waiter = Task { try await slow.value }
         waiter.cancel()

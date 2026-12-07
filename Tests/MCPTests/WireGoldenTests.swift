@@ -274,13 +274,13 @@ struct WireGoldenTests {
 
     @Test("InputRequirement wire goldens for requests, requests with state, state alone, and empty input_required")
     func testInputRequirementWireGoldens() throws {
-        let requestsOnly = CallTool.Result.inputRequired(.requests(["roots": .listRoots]))
+        let requestsOnly = CallTool.Result.inputRequired(.requests(["roots": .listRoots()]))
         let requestsOnlyWire =
             #"{"inputRequests":{"roots":{"method":"roots/list","params":{}}},"resultType":"input_required"}"#
         #expect(try wireString(requestsOnly) == requestsOnlyWire)
         #expect(try JSONDecoder().decode(CallTool.Result.self, from: Data(requestsOnlyWire.utf8)) == requestsOnly)
 
-        let withState = CallTool.Result.inputRequired(.requests(["roots": .listRoots], requestState: "s1"))
+        let withState = CallTool.Result.inputRequired(.requests(["roots": .listRoots()], requestState: "s1"))
         let withStateWire =
             #"{"inputRequests":{"roots":{"method":"roots/list","params":{}}},"requestState":"s1","resultType":"input_required"}"#
         #expect(try wireString(withState) == withStateWire)

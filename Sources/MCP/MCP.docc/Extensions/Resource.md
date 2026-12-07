@@ -50,8 +50,8 @@ try await server.addResourceTemplate(
 
 // `subscriptions/listen` (2026-07-28) is built into `Server`; register these two
 // handlers so 2025-11-25 handshake clients can also subscribe and unsubscribe.
-await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
-await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
+await server.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
+await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in .init() }
 
 // Broadcast updates to subscribers in both protocol eras:
 try await server.notify(ResourceUpdatedNotification.message(uri: settingsURI))

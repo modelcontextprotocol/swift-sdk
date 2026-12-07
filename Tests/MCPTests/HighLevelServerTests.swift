@@ -828,7 +828,7 @@ struct HighLevelServerTests {
         // Automatic capability derivation: SubscribeToResource sets subscribe: true,
         // and addResource/addResourceTemplate preserve subscribe: true while enabling listChanged: true.
         let server = Server(name: "res-server", version: "1.0.0")
-        await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+        await server.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
 
         try await server.addResourceTemplate(
             Resource.Template(uriTemplate: "file:///{+path}", name: "any-file")

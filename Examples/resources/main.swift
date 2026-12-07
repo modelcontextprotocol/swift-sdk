@@ -72,8 +72,8 @@ func makeResourcesServer(store: ConfigStore) async throws -> Server {
     // Handshake (2025-11-25) subscription handlers; registering them derives
     // `resources.subscribe = true` while preserving `listChanged: true`. At
     // 2026-07-28 the SDK serves `subscriptions/listen` automatically.
-    await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
-    await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
+    await server.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
+    await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in .init() }
 
     return server
 }

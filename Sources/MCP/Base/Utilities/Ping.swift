@@ -9,4 +9,31 @@
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/changelog
 public enum Ping: Method {
     public static let name: String = "ping"
+
+    /// The result of `ping`.
+    public struct Result: Hashable, Codable, Sendable {
+        /// Optional metadata about this result.
+        public var meta: Metadata?
+
+        /// Creates a `ping` result.
+        ///
+        /// - Parameter meta: See ``meta``.
+        public init(meta: Metadata? = nil) {
+            self.meta = meta
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case meta = "_meta"
+        }
+    }
+
+    /// Creates a `ping` response.
+    ///
+    /// - Parameters:
+    ///   - id: The ID of the request being answered.
+    ///   - meta: Optional result metadata.
+    /// - Returns: A success response carrying ``Result``.
+    public static func response(id: ID, meta: Metadata? = nil) -> Response<Self> {
+        Response(id: id, result: Result(meta: meta))
+    }
 }

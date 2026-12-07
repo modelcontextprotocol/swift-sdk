@@ -182,8 +182,8 @@ public struct Request<M: Method>: Hashable, Identifiable, Codable, Sendable {
     }
 }
 
-/// Decodes only `_meta` from a parameters object.
-private struct MetaProbe: Decodable {
+/// Encodes or decodes only `_meta` from a parameters object.
+struct MetaProbe: Codable {
     let meta: Metadata?
 
     private enum CodingKeys: String, CodingKey {
@@ -520,6 +520,12 @@ public struct Message<N: Notification>: Hashable, Codable, Sendable {
 
     /// Creates a notification message.
     ///
+    /// On 2026-07-28 `subscriptions/listen` streams, subscription notifications
+    /// forward custom `meta` to every matching subscriber (stripping client-request
+    /// envelope keys and overwriting `io.modelcontextprotocol/subscriptionId` per
+    /// stream). Avoid attaching caller-private metadata to broadcast notifications,
+    /// or use ``Server/notify(_:where:)`` for scoped delivery.
+    ///
     /// - Parameters:
     ///   - params: See ``params``.
     ///   - meta: See ``meta``.
@@ -615,19 +621,37 @@ typealias AnyMessage = Message<AnyNotification>
 extension Notification where Parameters == Empty {
     /// Creates a message with empty parameters.
     ///
+    /// On 2026-07-28 `subscriptions/listen` streams, subscription notifications
+    /// forward `meta` to every matching subscriber (with
+    /// `io.modelcontextprotocol/subscriptionId` overwritten per stream). Avoid
+    /// attaching caller-private or request-scoped metadata to broadcast
+    /// notifications.
+    ///
+    /// - Parameter meta: Optional notification-level metadata, sent as `params._meta`.
     /// - Returns: A notification message with ``Empty`` parameters.
-    public static func message() -> Message<Self> {
-        Message(Empty())
+    public static func message(meta: Metadata? = nil) -> Message<Self> {
+        Message(Empty(), meta: meta)
     }
 }
 
 extension Notification {
     /// Creates a message with the given parameters.
     ///
-    /// - Parameter parameters: The notification parameters.
+    /// On 2026-07-28 `subscriptions/listen` streams, subscription notifications
+    /// forward `meta` to every matching subscriber (with
+    /// `io.modelcontextprotocol/subscriptionId` overwritten per stream). Avoid
+    /// attaching caller-private or request-scoped metadata to broadcast
+    /// notifications.
+    ///
+    /// - Parameters:
+    ///   - parameters: The notification parameters.
+    ///   - meta: Optional notification-level metadata, sent as `params._meta`.
     /// - Returns: A notification message carrying `parameters`.
-    public static func message(_ parameters: Parameters) -> Message<Self> {
-        Message(parameters)
+    public static func message(
+        _ parameters: Parameters,
+        meta: Metadata? = nil
+    ) -> Message<Self> {
+        Message(parameters, meta: meta)
     }
 }
 

@@ -444,7 +444,7 @@ struct ServerDefaultHandlerTests {
         let pinged = AsyncStream<Void>.makeStream()
         await server.setHandler(for: Ping.self) { _, _ in
             pinged.continuation.yield()
-            return Empty()
+            return .init()
         }
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
@@ -1797,14 +1797,14 @@ struct DynamicServerCapabilitiesTests {
 
         // SubscribeToResource
         let subscribeServer = Server(name: "s", version: "1")
-        await subscribeServer.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+        await subscribeServer.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
         let subscribeCaps = await subscribeServer.capabilities
         #expect(subscribeCaps == .init(resources: .init(subscribe: true)))
         expectOnlyDeclared(resourceMethods, in: subscribeCaps)
 
         // UnsubscribeFromResource derives resources without subscribe: true
         let unsubscribeServer = Server(name: "s", version: "1")
-        await unsubscribeServer.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
+        await unsubscribeServer.setHandler(for: UnsubscribeFromResource.self) { _, _ in .init() }
         let unsubscribeCaps = await unsubscribeServer.capabilities
         #expect(unsubscribeCaps == .init(resources: .init(subscribe: false, listChanged: false)))
         expectOnlyDeclared(resourceMethods, in: unsubscribeCaps)
@@ -1818,7 +1818,7 @@ struct DynamicServerCapabilitiesTests {
 
         // SetLoggingLevel
         let loggingServer = Server(name: "s", version: "1")
-        await loggingServer.setHandler(for: SetLoggingLevel.self) { _, _ in Empty() }
+        await loggingServer.setHandler(for: SetLoggingLevel.self) { _, _ in .init() }
         let loggingCaps = await loggingServer.capabilities
         #expect(loggingCaps == .init(logging: .init()))
         expectOnlyDeclared([], in: loggingCaps)
@@ -1855,7 +1855,7 @@ struct DynamicServerCapabilitiesTests {
         // Custom / built-in methods derive nothing
         let customServer = Server(name: "s", version: "1")
         await customServer.setHandler(for: CustomMethod.self) { _, _ in Empty() }
-        await customServer.setHandler(for: Ping.self) { _, _ in Empty() }
+        await customServer.setHandler(for: Ping.self) { _, _ in .init() }
         let customCaps = await customServer.capabilities
         #expect(customCaps == .init())
         expectOnlyDeclared([], in: customCaps)
@@ -1884,12 +1884,12 @@ struct DynamicServerCapabilitiesTests {
             .init(contents: [.text("data", uri: params.uri)])
         }
         await server.setHandler(for: ListResourceTemplates.self) { _, _ in .init(templates: []) }
-        await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
-        await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
+        await server.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
+        await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in .init() }
         await server.setHandler(for: Complete.self) { _, _ in .init(completion: .init(values: ["a"])) }
         await server.setHandler(for: SetLoggingLevel.self) { params, _ in
             await logLevelRecorder.record(params.level)
-            return Empty()
+            return .init()
         }
 
         let expected = Server.Capabilities(
@@ -1955,9 +1955,9 @@ struct DynamicServerCapabilitiesTests {
         await server.setHandler(for: CallTool.self) { _, _ in .text("ok") }
         await server.setHandler(for: ListPrompts.self) { _, _ in .init(prompts: []) }
         await server.setHandler(for: ReadResource.self) { _, _ in .init(contents: []) }
-        await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+        await server.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
         await server.setHandler(for: Complete.self) { _, _ in .init(completion: .init(values: [])) }
-        await server.setHandler(for: SetLoggingLevel.self) { _, _ in Empty() }
+        await server.setHandler(for: SetLoggingLevel.self) { _, _ in .init() }
         await server.setHandler(for: ListSkills.self) { _, _ in .init(skills: []) }
         await server.setHandler(for: GetSkill.self) { params, _ in
             .init(skill: Skill(uri: params.uri, frontmatter: ["name": "s", "description": "d"], resources: .dynamic))
@@ -2003,9 +2003,9 @@ struct DynamicServerCapabilitiesTests {
         await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
         await server.setHandler(for: ListPrompts.self) { _, _ in .init(prompts: []) }
         await server.setHandler(for: ReadResource.self) { _, _ in .init(contents: []) }
-        await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+        await server.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
         await server.setHandler(for: Complete.self) { _, _ in .init(completion: .init(values: [])) }
-        await server.setHandler(for: SetLoggingLevel.self) { _, _ in Empty() }
+        await server.setHandler(for: SetLoggingLevel.self) { _, _ in .init() }
 
         let caps = await server.capabilities
         #expect(caps == .init(tools: .init(listChanged: true)))
@@ -2033,7 +2033,7 @@ struct DynamicServerCapabilitiesTests {
         // Explicit resources(listChanged: true) neither downgrades listChanged nor auto-upgrades subscribe
         let explicitResources = Server(
             name: "explicit-resources", version: "1.0", capabilities: [.resources(listChanged: true)])
-        await explicitResources.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+        await explicitResources.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
         #expect(await explicitResources.capabilities.resources == .init(subscribe: false, listChanged: true))
     }
 
@@ -2070,16 +2070,16 @@ struct DynamicServerCapabilitiesTests {
     func derivationDoesNotDowngradeResourceFlags() async {
         // SubscribeToResource before ReadResource / ListResources / ListResourceTemplates / UnsubscribeFromResource
         let subscribeFirst = Server(name: "s", version: "1")
-        await subscribeFirst.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+        await subscribeFirst.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
         await subscribeFirst.setHandler(for: ReadResource.self) { _, _ in .init(contents: []) }
         await subscribeFirst.setHandler(for: ListResources.self) { _, _ in .init(resources: []) }
         await subscribeFirst.setHandler(for: ListResourceTemplates.self) { _, _ in .init(templates: []) }
-        await subscribeFirst.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
+        await subscribeFirst.setHandler(for: UnsubscribeFromResource.self) { _, _ in .init() }
         #expect(await subscribeFirst.capabilities.resources == .init(subscribe: true, listChanged: false))
 
         // UnsubscribeFromResource alone or with ReadResource does not set subscribe: true
         let unsubscribeFirst = Server(name: "s", version: "1")
-        await unsubscribeFirst.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
+        await unsubscribeFirst.setHandler(for: UnsubscribeFromResource.self) { _, _ in .init() }
         #expect(await unsubscribeFirst.capabilities.resources == .init(subscribe: false, listChanged: false))
         await unsubscribeFirst.setHandler(for: ReadResource.self) { _, _ in .init(contents: []) }
         #expect(await unsubscribeFirst.capabilities.resources == .init(subscribe: false, listChanged: false))
@@ -2088,15 +2088,15 @@ struct DynamicServerCapabilitiesTests {
         let readFirst = Server(name: "s", version: "1")
         await readFirst.setHandler(for: ReadResource.self) { _, _ in .init(contents: []) }
         #expect(await readFirst.capabilities.resources == .init(subscribe: false, listChanged: false))
-        await readFirst.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+        await readFirst.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
         #expect(await readFirst.capabilities.resources == .init(subscribe: true, listChanged: false))
-        await readFirst.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
+        await readFirst.setHandler(for: UnsubscribeFromResource.self) { _, _ in .init() }
         #expect(await readFirst.capabilities.resources == .init(subscribe: true, listChanged: false))
 
         // ReadResource before UnsubscribeFromResource keeps subscribe: false
         let readThenUnsubscribe = Server(name: "s", version: "1")
         await readThenUnsubscribe.setHandler(for: ReadResource.self) { _, _ in .init(contents: []) }
-        await readThenUnsubscribe.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
+        await readThenUnsubscribe.setHandler(for: UnsubscribeFromResource.self) { _, _ in .init() }
         #expect(await readThenUnsubscribe.capabilities.resources == .init(subscribe: false, listChanged: false))
     }
 
@@ -2152,7 +2152,7 @@ struct DynamicServerCapabilitiesTests {
         // by subsequent ListSkills/GetSkill or serveSkills(from: catalogWithoutDirectoryRead)
         do {
             let server = Server(name: "skills-dir", version: "1.0")
-            await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+            await server.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
             await server.setHandler(for: ReadResourceDirectory.self) { _, _ in
                 .init(resources: [Resource(name: "SKILL.md", uri: sampleSkill.uri)])
             }
@@ -2228,7 +2228,7 @@ struct DynamicServerCapabilitiesTests {
         // serveSkills + serveAppResources + derived tools + SubscribeToResource (order independence)
         do {
             let server = Server(name: "all-extensions", version: "1.0")
-            await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+            await server.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
             await server.serveSkills(from: InMemorySkillCatalog([skill]))
             await server.serveAppResources([appView])
             await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
@@ -2258,7 +2258,7 @@ struct DynamicServerCapabilitiesTests {
             let server = Server(name: "skills-then-subscribe", version: "1.0")
             await server.serveSkills(from: InMemorySkillCatalog([skill]))
             #expect(await server.capabilities.resources == .init(subscribe: false))
-            await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
+            await server.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
             #expect(await server.capabilities.resources == .init(subscribe: true))
             #expect(await server.capabilities.skills != nil)
         }
