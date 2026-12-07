@@ -30,10 +30,11 @@ import Foundation
 /// side-effecting methods such as `tools/call` are not automatically retried unless
 /// ``retriesNonIdempotentMethods`` is `true` or you opt in per call with
 /// ``Client/withRetry(policy:shouldRetry:operation:)``. Similarly, if a
-/// `resources/read` or `prompts/get` multi-round-trip exchange enters an
-/// input-required round (Round 2+, after elicitation, sampling, or roots), failures
-/// in Round 2+ are not automatically retried unless ``retriesNonIdempotentMethods``
-/// is `true` (normal Round 1 failures remain auto-retried).
+/// `resources/read` or `prompts/get` request already carries `inputResponses` or
+/// `requestState`, or a multi-round-trip exchange enters an input-required round
+/// (Round 2+, after elicitation, sampling, or roots), failures are not automatically
+/// retried unless ``retriesNonIdempotentMethods`` is `true` (normal Round 1 failures
+/// remain auto-retried).
 ///
 /// Its `Codable` form stores ``initialDelay`` and ``maximumDelay`` in whole
 /// milliseconds under `initialDelayMs` and `maximumDelayMs`.
@@ -97,9 +98,9 @@ public struct RetryPolicy: Hashable, Codable, Sendable {
 
     /// Whether ``Client/perform(_:)`` and typed convenience methods may
     /// automatically retry non-idempotent methods such as `tools/call`,
-    /// `tasks/cancel`, and `tasks/update`, as well as multi-round-trip
-    /// `resources/read` and `prompts/get` exchanges that have already entered an
-    /// input-required round (Round 2+).
+    /// `tasks/cancel`, and `tasks/update`, as well as `resources/read` and
+    /// `prompts/get` requests that already carry `inputResponses` or
+    /// `requestState` or have entered an input-required round (Round 2+).
     ///
     /// Defaults to `false`.
     public var retriesNonIdempotentMethods: Bool

@@ -1313,7 +1313,6 @@ struct ClientRetryTests {
 
         // Reconnect while the old request is sleeping in backoff
         _ = try await client.connect(transport: secondTransport)
-        clock.advance(by: .seconds(120))
 
         do {
             _ = try await callTask.value
@@ -1459,6 +1458,75 @@ struct ClientRetryTests {
             }
             #expect(await transport.recordedRequests.count == 1)
             #expect(clock.recordedSleeps.isEmpty)
+            await client.disconnect()
+        }
+
+        // Custom Method targeting resources/read carrying requestState (not conforming to internal InputRespondingParameters) -> no retry
+        do {
+            enum CustomReadResource: MCP.Method {
+                static let name = ReadResource.name
+                struct Parameters: Hashable, Codable, Sendable {
+                    let uri: String
+                    let requestState: String?
+                }
+                typealias Result = ReadResource.Result
+            }
+
+            let clock = TestClock(autoAdvance: true)
+            let transport = ScriptedRetryTransport(steps: [
+                .fail(MCPError.transportError(HTTPStatusError(statusCode: 503))),
+                .succeedResource("should-not-retry"),
+            ])
+            let client = Client(
+                name: "test",
+                version: "1.0",
+                configuration: [
+                    .stateless(version: Version.v2026_07_28),
+                    .multiRoundTrip(.disabled),
+                    .retryPolicy(.exponentialBackoff(maximumAttempts: 3, initialDelay: .milliseconds(50), usesJitter: false)),
+                ]
+            )
+            await client.setSleeper(clock.sleeper)
+            _ = try await client.connect(transport: transport)
+
+            let customRequest = CustomReadResource.request(.init(uri: "file:///doc.txt", requestState: "custom-r2"))
+            do {
+                _ = try await client.perform(customRequest)
+                Issue.record("Expected HTTP 503 without retry for custom Round 2+ Method")
+            } catch let error as MCPError {
+                #expect(RetryPolicy.httpStatusError(from: error)?.statusCode == 503)
+            }
+            #expect(await transport.recordedRequests.count == 1)
+            #expect(clock.recordedSleeps.isEmpty)
+            await client.disconnect()
+        }
+
+        // Dynamic AnyMethod request with explicit null requestState -> treated as Round 1 and still retried
+        do {
+            let clock = TestClock(autoAdvance: true)
+            let transport = ScriptedRetryTransport(steps: [
+                .fail(MCPError.transportError(HTTPStatusError(statusCode: 503))),
+                .succeedResource("null-state-retried"),
+            ])
+            let client = Client(
+                name: "test",
+                version: "1.0",
+                configuration: [
+                    .stateless(version: Version.v2026_07_28),
+                    .multiRoundTrip(.disabled),
+                    .retryPolicy(.exponentialBackoff(maximumAttempts: 3, initialDelay: .milliseconds(50), usesJitter: false)),
+                ]
+            )
+            await client.setSleeper(clock.sleeper)
+            _ = try await client.connect(transport: transport)
+
+            let anyNullRequest = Request<AnyMethod>(
+                method: ReadResource.name,
+                params: .object(["uri": .string("file:///doc.txt"), "requestState": .null])
+            )
+            _ = try await client.perform(anyNullRequest)
+            #expect(await transport.recordedRequests.count == 2)
+            #expect(clock.recordedSleeps == [.milliseconds(50)])
             await client.disconnect()
         }
 

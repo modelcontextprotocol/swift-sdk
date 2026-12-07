@@ -4729,39 +4729,37 @@ struct ClientTimeoutTests {
     @Test("Extreme Duration.seconds(Int64.max) values do not trap in AsyncSleeper.live, withTimeout, or clampedDeadline")
     func extremeDurationsDoNotTrap() async throws {
         let now = ContinuousClock.now
+        #expect(AsyncSleeper.advance(now, by: .seconds(Int64.max)) == now + AsyncSleeper.maxSleepDuration)
+        #expect(AsyncSleeper.clampedAdd(.seconds(Int64.max), .seconds(Int64.max)) == AsyncSleeper.maxSleepDuration)
         let computed = Client.clampedDeadline(
             hardAnchor: now,
             inactivityAnchor: now,
             inactivity: .seconds(Int64.max),
             maximumTotal: .seconds(Int64.max)
         )
-        #expect(computed.deadline > now)
+        #expect(computed.deadline == now + AsyncSleeper.maxSleepDuration)
 
         let value = try await Client.withTimeout(.seconds(Int64.max)) {
             return 42
         }
         #expect(value == 42)
 
-        // Verify AsyncSleeper.live.sleepFor and sleepUntil suspend cleanly on extreme durations without trapping.
-        let sleepForTask = Task {
-            try await AsyncSleeper.live.sleepFor(.seconds(Int64.max))
-        }
-        try await Task.sleep(for: .milliseconds(20))
-        sleepForTask.cancel()
+        // Verify AsyncSleeper.live.sleepFor and sleepUntil actually enter Task.sleep uncancelled
+        // on raw extreme durations/deadlines and remain parked without trapping or returning early.
         do {
-            try await sleepForTask.value
-            Issue.record("Expected CancellationError from cancelled live sleepFor")
-        } catch is CancellationError {}
+            try await Client.withTimeout(.milliseconds(20)) {
+                try await AsyncSleeper.live.sleepFor(.seconds(Int64.max))
+            }
+            Issue.record("Expected RequestTimeoutError while live sleepFor is parked")
+        } catch is RequestTimeoutError {}
 
-        let sleepUntilTask = Task {
-            try await AsyncSleeper.live.sleepUntil(AsyncSleeper.advance(ContinuousClock.now, by: .seconds(Int64.max)))
-        }
-        try await Task.sleep(for: .milliseconds(20))
-        sleepUntilTask.cancel()
         do {
-            try await sleepUntilTask.value
-            Issue.record("Expected CancellationError from cancelled live sleepUntil")
-        } catch is CancellationError {}
+            let overflowingDeadline = ContinuousClock.now + .seconds(Int64.max)
+            try await Client.withTimeout(.milliseconds(20)) {
+                try await AsyncSleeper.live.sleepUntil(overflowingDeadline)
+            }
+            Issue.record("Expected RequestTimeoutError while live sleepUntil is parked")
+        } catch is RequestTimeoutError {}
 
         // Overflowing Retry-After header with extreme maximumDelay clamps safely.
         let extremePolicy = RetryPolicy(
@@ -4931,84 +4929,98 @@ struct ClientTimeoutTests {
             await client.disconnect()
         }
 
-        // Scenario B: Progress notification arrives while watchdog is suspended inside authorizationDuration.
-        do {
-            actor BlockingAuthTransport: Transport {
-                nonisolated let logger = Logger(label: "mcp.test.progress-during-auth")
-                private let stream: AsyncThrowingStream<Data, Swift.Error>
-                private let continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation
-                private var isConnected = false
-                private(set) var callID: ID?
-                private let callSentSignal = TestSignal()
-                private let authBlockedSignal = TestSignal()
-                private let authGate = TestSignal()
-                private var blockedOnce = false
+        // Scenario B: Progress arrives while watchdog is suspended in post-progress auth (after lastProgress read).
+        // Scenario C: Progress arriving while suspended at/after maximumTotalDuration cannot bypass the hard cap.
+        actor PostProgressBlockingAuthTransport: Transport {
+            nonisolated let logger = Logger(label: "mcp.test.progress-during-post-auth")
+            private let stream: AsyncThrowingStream<Data, Swift.Error>
+            private let continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation
+            private var isConnected = false
+            private(set) var callID: ID?
+            private let initialAnchor: ContinuousClock.Instant
+            private let callSentSignal = TestSignal()
+            private let authBlockedSignal = TestSignal()
+            private let authGate = TestSignal()
+            private var shouldBlockPostProgressAuth = false
+            private var didBlockOnce = false
+            private(set) var recordedAuthSince: [ContinuousClock.Instant] = []
 
-                init() {
-                    var continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation!
-                    self.stream = AsyncThrowingStream { continuation = $0 }
-                    self.continuation = continuation
-                }
+            init(initialAnchor: ContinuousClock.Instant) {
+                self.initialAnchor = initialAnchor
+                var continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation!
+                self.stream = AsyncThrowingStream { continuation = $0 }
+                self.continuation = continuation
+            }
 
-                func connect() async throws { isConnected = true }
-                func disconnect() async {
-                    isConnected = false
-                    authGate.signal()
-                    continuation.finish()
-                }
-                func receive() async -> AsyncThrowingStream<Data, Swift.Error> { stream }
+            func connect() async throws { isConnected = true }
+            func disconnect() async {
+                isConnected = false
+                authGate.signal()
+                continuation.finish()
+            }
+            func receive() async -> AsyncThrowingStream<Data, Swift.Error> { stream }
 
-                func send(_ data: Data, options: TransportSendOptions) async throws {
-                    guard isConnected else { throw MCPError.notConnected }
-                    let obj = (try? JSONDecoder().decode(Value.self, from: data))?.objectValue ?? [:]
-                    guard let method = obj["method"]?.stringValue, let rawID = obj["id"] else { return }
-                    let id = try JSONDecoder().decode(ID.self, from: JSONEncoder().encode(rawID))
-                    if method == DiscoverServer.name {
-                        let reply = DiscoverServer.response(
-                            id: id,
-                            result: .init(supportedVersions: [Version.v2026_07_28], capabilities: [.tools])
-                        )
-                        continuation.yield(try JSONEncoder().encode(reply))
-                    } else if method == CallTool.name {
-                        callID = id
-                        callSentSignal.signal()
-                    }
-                }
-
-                func enqueueResponse<M: MCP.Method>(_ response: Response<M>) throws {
-                    continuation.yield(try JSONEncoder().encode(response))
-                }
-
-                func enqueueNotification<N: MCP.Notification>(_ notification: Message<N>) throws {
-                    continuation.yield(try JSONEncoder().encode(notification))
-                }
-
-                func waitForCallSent() async throws {
-                    try await callSentSignal.wait(description: "call sent")
-                }
-
-                func waitForAuthBlocked() async throws {
-                    try await authBlockedSignal.wait(description: "auth check blocked")
-                }
-
-                func releaseAuth() {
-                    authGate.signal()
-                }
-
-                func abandonRequest(_ id: ID) async -> Bool { true }
-
-                func authorizationDuration(of id: ID, since start: ContinuousClock.Instant) async -> Duration? {
-                    if !blockedOnce {
-                        blockedOnce = true
-                        authBlockedSignal.signal()
-                        try? await authGate.wait(description: "auth gate")
-                    }
-                    return .zero
+            func send(_ data: Data, options: TransportSendOptions) async throws {
+                guard isConnected else { throw MCPError.notConnected }
+                let obj = (try? JSONDecoder().decode(Value.self, from: data))?.objectValue ?? [:]
+                guard let method = obj["method"]?.stringValue, let rawID = obj["id"] else { return }
+                let id = try JSONDecoder().decode(ID.self, from: JSONEncoder().encode(rawID))
+                if method == DiscoverServer.name {
+                    let reply = DiscoverServer.response(
+                        id: id,
+                        result: .init(supportedVersions: [Version.v2026_07_28], capabilities: [.tools])
+                    )
+                    continuation.yield(try JSONEncoder().encode(reply))
+                } else if method == CallTool.name {
+                    callID = id
+                    callSentSignal.signal()
                 }
             }
 
+            func enqueueResponse<M: MCP.Method>(_ response: Response<M>) throws {
+                continuation.yield(try JSONEncoder().encode(response))
+            }
+
+            func enqueueNotification<N: MCP.Notification>(_ notification: Message<N>) throws {
+                continuation.yield(try JSONEncoder().encode(notification))
+            }
+
+            func waitForCallSent() async throws {
+                try await callSentSignal.wait(description: "call sent")
+            }
+
+            func enableBlockOnPostProgressAuth() {
+                shouldBlockPostProgressAuth = true
+            }
+
+            func waitForAuthBlocked() async throws {
+                try await authBlockedSignal.wait(description: "post-progress auth check blocked")
+            }
+
+            func releaseAuth() {
+                authGate.signal()
+            }
+
+            func abandonRequest(_ id: ID) async -> Bool { true }
+
+            func authorizationDuration(of id: ID, since start: ContinuousClock.Instant) async -> Duration? {
+                recordedAuthSince.append(start)
+                // Only block on the post-progress authSinceProgress call (start > initialAnchor),
+                // after the initial lastProgress(for:) check has already recorded observedProgressFloor.
+                if shouldBlockPostProgressAuth && !didBlockOnce && start > initialAnchor {
+                    didBlockOnce = true
+                    authBlockedSignal.signal()
+                    try? await authGate.wait(description: "post-progress auth gate")
+                }
+                return .zero
+            }
+        }
+
+        // Scenario B: Post-await progress re-check extends inactivity deadline when hard cap has not elapsed.
+        do {
             let clock = TestClock()
-            let transport = BlockingAuthTransport()
+            let t0 = clock.now
+            let transport = PostProgressBlockingAuthTransport(initialAnchor: t0)
             let client = Client(
                 name: "test",
                 version: "1.0",
@@ -5019,32 +5031,49 @@ struct ClientTimeoutTests {
             )
             await client.setSleeper(clock.sleeper)
 
-            let progressReceived = TestSignal()
-            await client.addNotificationHandler(for: ProgressNotification.self) { _ in
-                progressReceived.signal()
+            let progress1Received = TestSignal()
+            let progress2Received = TestSignal()
+            await client.addNotificationHandler(for: ProgressNotification.self) { message in
+                if message.params.progress == 1 {
+                    progress1Received.signal()
+                } else if message.params.progress == 2 {
+                    progress2Received.signal()
+                }
             }
 
             _ = try await client.connect(transport: transport)
 
-            let token = ProgressToken.string("progress-during-await")
+            let token = ProgressToken.string("progress-during-post-await")
             let callTask = Task {
                 try await client.callTool(name: "op", meta: Metadata(progressToken: token))
             }
             try await transport.waitForCallSent()
             try await clock.waitForWaiters(atLeast: 1)
 
-            // t=5s: watchdog wakes and enters authorizationDuration.
-            clock.advance(by: .seconds(5))
-            try await transport.waitForAuthBlocked()
-
-            // While watchdog is suspended in authorizationDuration, progress arrives at t=5s.
+            // t=2s: initial progress establishes observedProgressFloor = t2.
+            clock.advance(by: .seconds(2))
             try await transport.enqueueNotification(
                 ProgressNotification.message(.init(progressToken: token, progress: 1, total: 2))
             )
-            try await progressReceived.wait(description: "progress during auth")
+            try await progress1Received.wait(description: "progress 1")
+
+            // t=5s: watchdog wakes, reads lastProgress = t2, and re-arms for t=7s.
+            clock.advance(by: .seconds(3))
+            try await clock.waitForWaiters(atLeast: 1)
+
+            // Block inside post-progress authSinceProgress (start == t2 > initialAnchor) at t=7s.
+            await transport.enableBlockOnPostProgressAuth()
+            clock.advance(by: .seconds(2))
+            try await transport.waitForAuthBlocked()
+
+            // While suspended in authSinceProgress (after lastProgress(for:) already ran), progress 2 arrives at t=7s.
+            try await transport.enqueueNotification(
+                ProgressNotification.message(.init(progressToken: token, progress: 2, total: 2))
+            )
+            try await progress2Received.wait(description: "progress 2 during post-progress auth")
             await transport.releaseAuth()
 
-            // Watchdog must observe the newly arrived progress and re-arm for t=10s instead of expiring!
+            // Post-await progress re-check must detect t7 != t2 and re-arm for t=12s instead of expiring at t=7s!
             try await clock.waitForWaiters(atLeast: 1)
             #expect(clock.waiterCount == 1)
 
@@ -5054,6 +5083,87 @@ struct ClientTimeoutTests {
             )
             let result = try await callTask.value
             #expect(result.content == [.text("alive")])
+            await client.disconnect()
+        }
+
+        // Scenario C: Progress arriving while suspended at maximumTotalDuration must not livelock or bypass the hard cap.
+        do {
+            let clock = TestClock()
+            let t0 = clock.now
+            let transport = PostProgressBlockingAuthTransport(initialAnchor: t0)
+            let client = Client(
+                name: "test",
+                version: "1.0",
+                configuration: [
+                    .stateless(version: Version.v2026_07_28),
+                    .requestTimeout(.seconds(5), resetsOnProgress: true, maximumTotalDuration: .seconds(10)),
+                ]
+            )
+            await client.setSleeper(clock.sleeper)
+
+            let progress1Received = TestSignal()
+            let progress2Received = TestSignal()
+            let progress3Received = TestSignal()
+            await client.addNotificationHandler(for: ProgressNotification.self) { message in
+                if message.params.progress == 1 {
+                    progress1Received.signal()
+                } else if message.params.progress == 2 {
+                    progress2Received.signal()
+                } else if message.params.progress == 3 {
+                    progress3Received.signal()
+                }
+            }
+
+            _ = try await client.connect(transport: transport)
+
+            let token = ProgressToken.string("hard-cap-no-livelock")
+            let callTask = Task {
+                try await client.callTool(name: "streaming-op", meta: Metadata(progressToken: token))
+            }
+            try await transport.waitForCallSent()
+            try await clock.waitForWaiters(atLeast: 1)
+
+            // t=4s: progress 1; t=5s: watchdog re-arms for t=9s.
+            clock.advance(by: .seconds(4))
+            try await transport.enqueueNotification(
+                ProgressNotification.message(.init(progressToken: token, progress: 1, total: 3))
+            )
+            try await progress1Received.wait(description: "progress 1")
+            clock.advance(by: .seconds(1))
+            try await clock.waitForWaiters(atLeast: 1)
+
+            // t=8s: progress 2; t=9s: watchdog clamps next deadline to hard cap t=10s.
+            clock.advance(by: .seconds(3))
+            try await transport.enqueueNotification(
+                ProgressNotification.message(.init(progressToken: token, progress: 2, total: 3))
+            )
+            try await progress2Received.wait(description: "progress 2")
+            clock.advance(by: .seconds(1))
+            try await clock.waitForWaiters(atLeast: 1)
+
+            // t=10s: hard cap reached; block inside post-progress auth and deliver progress 3 while blocked.
+            await transport.enableBlockOnPostProgressAuth()
+            clock.advance(by: .seconds(1))
+            let t10 = clock.now
+            try await transport.waitForAuthBlocked()
+
+            try await transport.enqueueNotification(
+                ProgressNotification.message(.init(progressToken: token, progress: 3, total: 3))
+            )
+            try await progress3Received.wait(description: "progress 3 at hard cap")
+            await transport.releaseAuth()
+
+            // Hard cap has elapsed -> must expire immediately with maximumTotalDuration (10s),
+            // without running a redundant re-check pass for progress 3 (since: t10).
+            do {
+                _ = try await callTask.value
+                Issue.record("Expected RequestTimeoutError at maximumTotalDuration t=10s")
+            } catch let error as RequestTimeoutError {
+                #expect(error.method == CallTool.name)
+                #expect(error.timeout == .seconds(10))
+            }
+            #expect(await !transport.recordedAuthSince.contains(t10))
+
             await client.disconnect()
         }
     }
@@ -5067,6 +5177,8 @@ struct ClientTimeoutTests {
             private var isConnected = false
             private(set) var sentMethods: [String] = []
             private(set) var abandonSawCancellation: Bool?
+            private let listToolsSentSignal = TestSignal()
+            private let allowAbandonCheckSignal = TestSignal()
             private let abandonFinishedSignal = TestSignal()
 
             init() {
@@ -5078,6 +5190,7 @@ struct ClientTimeoutTests {
             func connect() async throws { isConnected = true }
             func disconnect() async {
                 isConnected = false
+                allowAbandonCheckSignal.signal()
                 continuation.finish()
             }
             func receive() async -> AsyncThrowingStream<Data, Swift.Error> { stream }
@@ -5094,12 +5207,22 @@ struct ClientTimeoutTests {
                         result: .init(supportedVersions: [Version.v2026_07_28], capabilities: [.tools])
                     )
                     continuation.yield(try JSONEncoder().encode(reply))
+                } else if method == ListTools.name {
+                    listToolsSentSignal.signal()
                 }
             }
 
+            func waitForListToolsSent() async throws {
+                try await listToolsSentSignal.wait(description: "tools/list sent")
+            }
+
+            func allowAbandonCheck() {
+                allowAbandonCheckSignal.signal()
+            }
+
             func abandonRequest(_ id: ID) async -> Bool {
-                // Yield once to give the caller's defer { timer.cancel() } a chance to cancel the watchdog task.
-                await Task.yield()
+                // Wait until the caller's awaitResult has returned and run defer { timer.cancel() }.
+                try? await allowAbandonCheckSignal.wait(description: "allow abandon cancellation check")
                 let cancelled = Task.isCancelled
                 abandonSawCancellation = cancelled
                 abandonFinishedSignal.signal()
@@ -5125,6 +5248,7 @@ struct ClientTimeoutTests {
         _ = try await client.connect(transport: transport)
 
         let callTask = Task { try await client.listTools() }
+        try await transport.waitForListToolsSent()
         try await clock.waitForWaiters(atLeast: 1)
 
         clock.advance(by: .seconds(2))
@@ -5137,10 +5261,11 @@ struct ClientTimeoutTests {
             #expect(error.timeout == .seconds(2))
         }
 
+        // Now that callTask.value has exited (so defer { timer.cancel() } has definitely run),
+        // release abandonRequest to observe whether its task inherited watchdog cancellation.
+        await transport.allowAbandonCheck()
         try await transport.waitForAbandonFinished()
         #expect(await transport.abandonSawCancellation == false)
-        // Give any spurious cancellation notification a moment if the bug were present.
-        await Task.yield()
         #expect(await !transport.sentMethods.contains(CancelledNotification.name))
         await client.disconnect()
     }

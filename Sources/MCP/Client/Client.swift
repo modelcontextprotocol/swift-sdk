@@ -1753,6 +1753,34 @@ public actor Client {
         }
     }
 
+    /// Whether `request` already carries caller-supplied Round 2+ MRTR state
+    /// (`inputResponses` or `requestState`).
+    private static func carriesInputRoundState<M: Method>(for request: Request<M>) -> Bool {
+        if let responding = request.params as? any InputRespondingParameters {
+            return responding.inputResponses != nil || responding.requestState != nil
+        }
+        guard MRTR.carriers.contains(request.method) else {
+            return false
+        }
+        if let value = request.params as? Value {
+            return hasNonNullInputRoundState(in: value)
+        }
+        // Custom `Method` types targeting an MRTR carrier cannot adopt internal
+        // `InputRespondingParameters`; inspect their encoded JSON representation
+        // and fail closed if encoding fails.
+        guard let encoded = try? Value(encoding: request.params) else {
+            return true
+        }
+        return hasNonNullInputRoundState(in: encoded)
+    }
+
+    private static func hasNonNullInputRoundState(in value: Value) -> Bool {
+        guard let object = value.objectValue else { return false }
+        let hasResponses = object["inputResponses"].map { $0 != .null } ?? false
+        let hasState = object["requestState"].map { $0 != .null } ?? false
+        return hasResponses || hasState
+    }
+
     /// Sends a request and awaits its response, applying ``Configuration/requestTimeout``
     /// and ``Configuration/retryPolicy``.
     ///
@@ -1775,18 +1803,11 @@ public actor Client {
     ///   ``ResultDecodingError`` if the response cannot be decoded as
     ///   `M.Result`, or a transport error.
     public func perform<M: Method>(_ request: Request<M>) async throws -> M.Result {
-        let carriesInputRoundState: Bool = {
-            if let responding = request.params as? any InputRespondingParameters {
-                return responding.inputResponses != nil || responding.requestState != nil
-            }
-            if let object = (request.params as? Value)?.objectValue {
-                return object["inputResponses"] != nil || object["requestState"] != nil
-            }
-            return false
-        }()
+        let allowsMethodRetry = configuration.retryPolicy.allowsRetry(forMethod: request.method)
         let allowsRetry =
-            configuration.retryPolicy.allowsRetry(forMethod: request.method)
-            && (!carriesInputRoundState || configuration.retryPolicy.retriesNonIdempotentMethods)
+            allowsMethodRetry
+            && (configuration.retryPolicy.retriesNonIdempotentMethods
+                || !Self.carriesInputRoundState(for: request))
         let policy = allowsRetry ? configuration.retryPolicy : .none
         let requestTimeout = configuration.requestTimeout
         let sleeper = self.sleeper

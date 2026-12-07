@@ -41,6 +41,17 @@ internal struct AsyncSleeper: Sendable {
     static let maxSleepSeconds: Int64 = 1_000_000_000_000_000
     static let maxSleepDuration: Duration = .seconds(maxSleepSeconds)
 
+    /// Clamps `duration` to `[.zero, maxSleepDuration]`.
+    static func clamp(_ duration: Duration) -> Duration {
+        min(max(duration, .zero), maxSleepDuration)
+    }
+
+    /// Saturating addition of two non-negative durations capped at `maxSleepDuration`,
+    /// preventing `Int128` overflow when a custom transport returns extreme durations.
+    static func clampedAdd(_ lhs: Duration, _ rhs: Duration) -> Duration {
+        clamp(clamp(lhs) + clamp(rhs))
+    }
+
     /// Advances `instant` by `duration`, clamping `duration` to
     /// `[.zero, maxSleepDuration]` so extreme sentinel values (such as
     /// `.seconds(.max)`) cannot overflow `ContinuousClock.Instant` arithmetic.
@@ -48,7 +59,7 @@ internal struct AsyncSleeper: Sendable {
         _ instant: ContinuousClock.Instant,
         by duration: Duration
     ) -> ContinuousClock.Instant {
-        instant + min(max(duration, .zero), maxSleepDuration)
+        instant + clamp(duration)
     }
 
     static let live = AsyncSleeper(
@@ -174,10 +185,10 @@ extension Client {
         for dispatch in dispatches {
             let measured: Duration
             if let duration = await transport.authorizationDuration(of: dispatch.id, since: floor) {
-                measured = max(.zero, duration)
+                measured = AsyncSleeper.clamp(duration)
             } else if let ended = await transport.authorizationEnd(of: dispatch.id) {
                 let intervalStart = max(dispatch.dispatchedAt, floor)
-                measured = ended > intervalStart ? (ended - intervalStart) : .zero
+                measured = ended > intervalStart ? AsyncSleeper.clamp(ended - intervalStart) : .zero
             } else {
                 measured = .zero
             }
@@ -186,7 +197,7 @@ extension Client {
             }
             guard !Task.isCancelled else { break }
         }
-        return observed.values.reduce(.zero, +)
+        return observed.values.reduce(.zero, AsyncSleeper.clampedAdd)
     }
 
     /// Awaits a `server/discover` result under ``Configuration/discoveryTimeout``.
@@ -317,6 +328,7 @@ extension Client {
                 guard await self.isRequestActive(id: requestID) else { return }
 
                 var computed: (deadline: ContinuousClock.Instant, reportedTimeout: Duration)
+                var now = sleeper.now()
                 while true {
                     guard !Task.isCancelled else { return }
                     guard await self.isRequestActive(id: requestID) else { return }
@@ -346,7 +358,9 @@ extension Client {
                         guard !Task.isCancelled else { return }
                     }
 
-                    var hardAnchor = AsyncSleeper.advance(initialAnchor, by: hardAuth + observedHardLocalInput)
+                    var hardAnchor = AsyncSleeper.advance(
+                        initialAnchor, by: AsyncSleeper.clampedAdd(hardAuth, observedHardLocalInput)
+                    )
                     var inactivityAnchor = hardAnchor
                     var needsRecompute = false
 
@@ -406,10 +420,12 @@ extension Client {
                                 )
                                 guard !Task.isCancelled else { return }
                             }
-                            hardAnchor = AsyncSleeper.advance(initialAnchor, by: hardAuth + observedHardLocalInput)
+                            hardAnchor = AsyncSleeper.advance(
+                                initialAnchor, by: AsyncSleeper.clampedAdd(hardAuth, observedHardLocalInput)
+                            )
 
                             // If new local input or OAuth ran during the hard-cap refresh
-                            // awaits above, recompute post-progress figures before clamping
+                            // awaits above, recompute post-progress figures before expiring
                             // so `max(hardAnchor, lastProgress + ...)` cannot drop the
                             // post-progress offset.
                             if observedHardLocalInput > prevHardLocalInput || hardAuth > prevHardAuth {
@@ -419,23 +435,10 @@ extension Client {
 
                         inactivityAnchor = max(
                             hardAnchor,
-                            AsyncSleeper.advance(lastProgress, by: authSinceProgress + observedProgressLocalInput)
+                            AsyncSleeper.advance(
+                                lastProgress, by: AsyncSleeper.clampedAdd(authSinceProgress, observedProgressLocalInput)
+                            )
                         )
-                    }
-
-                    // Re-check whether a progress notification arrived while suspended
-                    // in any of the awaits above before deciding to expire.
-                    if !needsRecompute, resetsOnProgress {
-                        if let latestProgress = await self.lastProgress(for: requestID),
-                            latestProgress > initialAnchor,
-                            latestProgress != observedProgressFloor
-                        {
-                            needsRecompute = true
-                        }
-                    }
-
-                    if needsRecompute {
-                        continue
                     }
 
                     guard !Task.isCancelled else { return }
@@ -447,12 +450,32 @@ extension Client {
                         inactivity: effectiveDuration,
                         maximumTotal: effectiveMaxTotal
                     )
+                    now = sleeper.now()
+                    if computed.deadline > now {
+                        break
+                    }
+                    if needsRecompute {
+                        continue
+                    }
+
+                    // Before expiring, re-check whether a progress notification arrived
+                    // while suspended in the awaits above, unless the hard total cap
+                    // has already elapsed or the inactivity window is zero.
+                    let hardCapElapsed =
+                        effectiveMaxTotal.map { AsyncSleeper.advance(hardAnchor, by: $0) <= now } ?? false
+                    if resetsOnProgress, effectiveDuration > .zero, !hardCapElapsed,
+                        let latestProgress = await self.lastProgress(for: requestID),
+                        latestProgress > initialAnchor,
+                        latestProgress != observedProgressFloor
+                    {
+                        continue
+                    }
                     break
                 }
 
                 reportedTimeout = computed.reportedTimeout
 
-                if computed.deadline > sleeper.now() {
+                if computed.deadline > now {
                     deadline = computed.deadline
                     continue
                 }

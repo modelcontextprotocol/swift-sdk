@@ -826,8 +826,17 @@ public actor HTTPClientTransport: Transport {
         authorizations.values.reduce(0) { $0 + $1.waiters.count }
     }
 
+    /// Maximum number of authorization/modifier intervals tracked per request
+    /// (covering initial POST challenges and bounded POST SSE resumptions) so an
+    /// untrusted server cannot grow `Authorization.intervals` unboundedly or
+    /// extend request deadlines indefinitely via repeated resumption challenges.
+    private static let maxAuthorizationIntervalsPerRequest = 32
+
     private func beginAuthorization(for id: ID) -> ContinuousClock.Instant? {
-        guard authorizer != nil || requestModifier != nil else { return nil }
+        guard isConnected, !Task.isCancelled, authorizer != nil || requestModifier != nil else { return nil }
+        guard (authorizations[id]?.intervals.count ?? 0) < Self.maxAuthorizationIntervalsPerRequest else {
+            return nil
+        }
         authorizations[id, default: Authorization()].active += 1
         return now()
     }
@@ -1801,6 +1810,7 @@ public actor HTTPClientTransport: Transport {
             attempts += 1
             seenEventIDs.insert(resumeFrom)
             try await Task.sleep(for: .milliseconds(retry ?? retryInterval))
+            guard isConnected, !Task.isCancelled else { return }
             logger.debug(
                 "Resuming a response stream", metadata: ["lastEventID": "\(resumeFrom)", "attempt": "\(attempts)"])
 
