@@ -1501,6 +1501,55 @@ struct ClientRetryTests {
             await client.disconnect()
         }
 
+        // Round 1 custom Method targeting resources/read with requestState: nil -> still auto-retried
+        do {
+            enum CustomReadResource: MCP.Method {
+                static let name = ReadResource.name
+                struct Parameters: Hashable, Codable, Sendable {
+                    let uri: String
+                    let requestState: String?
+                }
+                typealias Result = ReadResource.Result
+            }
+
+            let clock = TestClock(autoAdvance: true)
+            let transport = ScriptedRetryTransport(steps: [
+                .fail(MCPError.transportError(HTTPStatusError(statusCode: 503))),
+                .succeedResource("custom-r1-retried"),
+            ])
+            let client = Client(
+                name: "test",
+                version: "1.0",
+                configuration: [
+                    .stateless(version: Version.v2026_07_28),
+                    .multiRoundTrip(.disabled),
+                    .retryPolicy(.exponentialBackoff(maximumAttempts: 3, initialDelay: .milliseconds(50), usesJitter: false)),
+                ]
+            )
+            await client.setSleeper(clock.sleeper)
+            _ = try await client.connect(transport: transport)
+
+            let customRound1 = CustomReadResource.request(.init(uri: "file:///doc.txt", requestState: nil))
+            let result = try await client.perform(customRound1)
+            #expect(result.contents.first?.body == .text("custom-r1-retried"))
+            #expect(await transport.recordedRequests.count == 2)
+            #expect(clock.recordedSleeps == [.milliseconds(50)])
+            await client.disconnect()
+        }
+
+        // Fail-closed: custom Method on an MRTR carrier whose Parameters fail to encode is treated as carrying state
+        do {
+            enum UnencodableReadResource: MCP.Method {
+                static let name = ReadResource.name
+                struct Parameters: Hashable, Codable, Sendable {
+                    struct EncodeFailure: Error {}
+                    func encode(to encoder: Encoder) throws { throw EncodeFailure() }
+                }
+                typealias Result = ReadResource.Result
+            }
+            #expect(Client.carriesInputRoundState(for: UnencodableReadResource.request(.init())) == true)
+        }
+
         // Dynamic AnyMethod request with explicit null requestState -> treated as Round 1 and still retried
         do {
             let clock = TestClock(autoAdvance: true)

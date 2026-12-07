@@ -328,7 +328,7 @@ extension Client {
                 guard await self.isRequestActive(id: requestID) else { return }
 
                 var computed: (deadline: ContinuousClock.Instant, reportedTimeout: Duration)
-                var now = sleeper.now()
+                var now: ContinuousClock.Instant
                 while true {
                     guard !Task.isCancelled else { return }
                     guard await self.isRequestActive(id: requestID) else { return }
@@ -451,19 +451,23 @@ extension Client {
                         maximumTotal: effectiveMaxTotal
                     )
                     now = sleeper.now()
-                    if computed.deadline > now {
-                        break
+                    if let effectiveMaxTotal {
+                        let hardDeadline = AsyncSleeper.advance(hardAnchor, by: effectiveMaxTotal)
+                        if hardDeadline <= now {
+                            computed = (hardDeadline, effectiveMaxTotal)
+                            break
+                        }
                     }
                     if needsRecompute {
                         continue
                     }
+                    if computed.deadline > now {
+                        break
+                    }
 
                     // Before expiring, re-check whether a progress notification arrived
-                    // while suspended in the awaits above, unless the hard total cap
-                    // has already elapsed or the inactivity window is zero.
-                    let hardCapElapsed =
-                        effectiveMaxTotal.map { AsyncSleeper.advance(hardAnchor, by: $0) <= now } ?? false
-                    if resetsOnProgress, effectiveDuration > .zero, !hardCapElapsed,
+                    // while suspended in the awaits above (hard cap has not elapsed).
+                    if resetsOnProgress, effectiveDuration > .zero,
                         let latestProgress = await self.lastProgress(for: requestID),
                         latestProgress > initialAnchor,
                         latestProgress != observedProgressFloor

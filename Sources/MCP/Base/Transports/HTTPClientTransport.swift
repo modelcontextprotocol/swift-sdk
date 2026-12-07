@@ -180,6 +180,9 @@ public actor HTTPClientTransport: Transport {
         var lastEnded: ContinuousClock.Instant?
         /// Measured `[start, end]` intervals spent in authorization or `requestModifier` calls.
         var intervals: [AuthorizationInterval] = []
+        /// Whether reaching ``HTTPClientTransport/maxAuthorizationIntervalsPerRequest``
+        /// has already been logged for this request.
+        var didLogIntervalCap = false
         /// Callers of ``HTTPClientTransport/authorizationEnd(of:)`` or
         /// ``HTTPClientTransport/authorizationDuration(of:since:)`` waiting for `active` to reach 0.
         var waiters: [(id: UUID, continuation: CheckedContinuation<Void, Never>)] = []
@@ -826,17 +829,18 @@ public actor HTTPClientTransport: Transport {
         authorizations.values.reduce(0) { $0 + $1.waiters.count }
     }
 
-    /// Maximum number of authorization/modifier intervals tracked per request
-    /// (covering initial POST challenges and bounded POST SSE resumptions) so an
-    /// untrusted server cannot grow `Authorization.intervals` unboundedly or
-    /// extend request deadlines indefinitely via repeated resumption challenges.
-    private static let maxAuthorizationIntervalsPerRequest = 32
+    /// Maximum number of distinct non-zero authorization/modifier intervals
+    /// stored per request so an untrusted server cannot grow
+    /// `Authorization.intervals` unboundedly across repeated POST SSE resumptions.
+    static let maxAuthorizationIntervalsPerRequest = 32
+
+    /// Number of stored authorization intervals for `id` (for tests).
+    func authorizationIntervalCount(for id: ID) -> Int {
+        authorizations[id]?.intervals.count ?? completedAuthorizations[id]?.intervals.count ?? 0
+    }
 
     private func beginAuthorization(for id: ID) -> ContinuousClock.Instant? {
         guard isConnected, !Task.isCancelled, authorizer != nil || requestModifier != nil else { return nil }
-        guard (authorizations[id]?.intervals.count ?? 0) < Self.maxAuthorizationIntervalsPerRequest else {
-            return nil
-        }
         authorizations[id, default: Authorization()].active += 1
         return now()
     }
@@ -846,7 +850,24 @@ public actor HTTPClientTransport: Transport {
         if var state = authorizations[id] {
             state.active -= 1
             state.lastEnded = ended
-            state.intervals.append(AuthorizationInterval(start: started, end: ended))
+            if ended > started {
+                if let last = state.intervals.last, started <= last.end {
+                    state.intervals[state.intervals.count - 1] = AuthorizationInterval(
+                        start: last.start, end: max(last.end, ended)
+                    )
+                } else if state.intervals.count < Self.maxAuthorizationIntervalsPerRequest {
+                    state.intervals.append(AuthorizationInterval(start: started, end: ended))
+                } else if !state.didLogIntervalCap {
+                    state.didLogIntervalCap = true
+                    logger.debug(
+                        "Authorization interval cap reached for request",
+                        metadata: [
+                            "requestID": "\(id)",
+                            "limit": "\(Self.maxAuthorizationIntervalsPerRequest)",
+                        ]
+                    )
+                }
+            }
             if state.active == 0 {
                 state.resumeWaiters()
             }

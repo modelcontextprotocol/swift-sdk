@@ -861,6 +861,9 @@ public actor Client {
     var inFlightPingResponseCount: Int { pingResponses.count }
     /// Active plus draining refusal response tasks (for tests).
     var inFlightRefusalResponseCount: Int { refusalResponses.count }
+    /// Timeout-cancellation tasks currently in flight (for tests).
+    private var inFlightTimeoutCancellations = 0
+    var inFlightTimeoutCancellationCount: Int { inFlightTimeoutCancellations }
 
     /// Notifications in arrival order. Their handlers run one at a time.
     private var inboundQueue: AsyncStream<Message<AnyNotification>>.Continuation?
@@ -1755,7 +1758,7 @@ public actor Client {
 
     /// Whether `request` already carries caller-supplied Round 2+ MRTR state
     /// (`inputResponses` or `requestState`).
-    private static func carriesInputRoundState<M: Method>(for request: Request<M>) -> Bool {
+    static func carriesInputRoundState<M: Method>(for request: Request<M>) -> Bool {
         if let responding = request.params as? any InputRespondingParameters {
             return responding.inputResponses != nil || responding.requestState != nil
         }
@@ -2133,6 +2136,7 @@ public actor Client {
         generation: Int
     ) {
         guard connectionGeneration == generation else { return }
+        inFlightTimeoutCancellations += 1
         Task { [weak self] in
             await self?.sendTimeoutCancellation(
                 requestID: requestID,
@@ -2151,6 +2155,7 @@ public actor Client {
         cancelsOnTimeout: Bool,
         generation: Int
     ) async {
+        defer { inFlightTimeoutCancellations -= 1 }
         guard connectionGeneration == generation else { return }
         guard cancelsOnTimeout else {
             await connection?.abandonRequest(requestID)
