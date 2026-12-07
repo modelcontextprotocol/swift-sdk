@@ -450,6 +450,10 @@ public actor Server {
     public nonisolated let instructions: String?
     /// The server capabilities
     public private(set) var capabilities: Capabilities
+    /// Whether capabilities are derived automatically from registered handlers.
+    private let derivesCapabilities: Bool
+    /// Whether the caller explicitly declared `skills.directoryRead == true` in `Server.init`.
+    private let explicitlyDeclaredDirectoryRead: Bool
     /// The server configuration
     public private(set) var configuration: Configuration
 
@@ -606,12 +610,22 @@ public actor Server {
 
     /// Creates a server with its name and version.
     ///
-    /// Prefer passing array literals for `capabilities` and `configuration`:
+    /// When `capabilities` is `nil` (the default), capabilities are derived
+    /// automatically from the handlers registered with ``setHandler(for:_:)``
+    /// and merged with SDK extensions such as ``serveTasks(with:)``,
+    /// ``serveSkills(from:listsInResources:)``, and
+    /// ``serveAppResources(_:listsInResources:)``.
+    ///
+    /// Pass explicit capabilities (for example to advertise `listChanged`,
+    /// `.resources(subscribe: true)` for 2026-07-28 `subscriptions/listen`
+    /// without handshake subscribe handlers, the built-in `logging/setLevel`
+    /// handler, `experimental` or `extensions` settings, or `[]` to disable
+    /// derivation) as an array literal or ``Capabilities`` value:
     /// ```swift
     /// let server = Server(
     ///     name: "my-server",
     ///     version: "1.0.0",
-    ///     capabilities: [.tools, .resources(subscribe: true)],
+    ///     capabilities: [.tools(listChanged: true), .resources(subscribe: true)],
     ///     configuration: [.strict]
     /// )
     /// ```
@@ -624,7 +638,8 @@ public actor Server {
     ///   - name: The server's implementation name.
     ///   - version: The server's implementation version.
     ///   - instructions: How to use the server, for the client's model.
-    ///   - capabilities: The features the server provides.
+    ///   - capabilities: The features the server provides, or `nil` to derive
+    ///     them automatically from registered handlers.
     ///   - configuration: Protocol and validation settings.
     ///   - requestStateProtection: How the `requestState` of input-required
     ///     results is protected at 2026-07-28 (SEP-2322).
@@ -634,7 +649,7 @@ public actor Server {
         name: String,
         version: String,
         instructions: String? = nil,
-        capabilities: Server.Capabilities = [],
+        capabilities: Server.Capabilities? = nil,
         configuration: Configuration = .default,
         requestStateProtection: RequestStateProtection = .ephemeral(),
         admissionCheck: AdmissionCheck? = nil
@@ -651,10 +666,21 @@ public actor Server {
 
     /// Creates a server.
     ///
+    /// When `capabilities` is `nil` (the default), capabilities are derived
+    /// automatically from the handlers registered with ``setHandler(for:_:)``
+    /// and merged with SDK extensions such as ``serveTasks(with:)``,
+    /// ``serveSkills(from:listsInResources:)``, and
+    /// ``serveAppResources(_:listsInResources:)``. Pass explicit capabilities
+    /// (for example to advertise `listChanged`, `.resources(subscribe: true)`
+    /// for 2026-07-28 `subscriptions/listen` without handshake subscribe
+    /// handlers, the built-in `logging/setLevel` handler, `experimental` or
+    /// `extensions` settings, or `[]` to disable automatic derivation).
+    ///
     /// - Parameters:
     ///   - info: The server's name, version, and display details.
     ///   - instructions: How to use the server, for the client's model.
-    ///   - capabilities: The features the server provides.
+    ///   - capabilities: The features the server provides, or `nil` to derive
+    ///     them automatically from registered handlers.
     ///   - configuration: Protocol and validation settings.
     ///   - requestStateProtection: How the `requestState` of input-required
     ///     results is protected at 2026-07-28 (SEP-2322). The default uses a
@@ -667,13 +693,15 @@ public actor Server {
     public init(
         info: Implementation,
         instructions: String? = nil,
-        capabilities: Server.Capabilities = [],
+        capabilities: Server.Capabilities? = nil,
         configuration: Configuration = .default,
         requestStateProtection: RequestStateProtection = .ephemeral(),
         admissionCheck: AdmissionCheck? = nil
     ) {
         self.info = info
-        self.capabilities = capabilities
+        self.capabilities = capabilities ?? Capabilities()
+        self.derivesCapabilities = capabilities == nil
+        self.explicitlyDeclaredDirectoryRead = capabilities?.skills?.directoryRead == true
         self.configuration = configuration
         self.instructions = instructions
         self.admissionCheck = admissionCheck
@@ -1178,6 +1206,11 @@ public actor Server {
     /// Sets the handler of `method`'s requests, replacing any handler for it, the SDK's
     /// default included.
     ///
+    /// When the server was created without explicit `capabilities` (`capabilities: nil`),
+    /// registering a handler automatically derives the matching capability (for example
+    /// `tools` for `tools/list` or `tools/call`, and `resources.subscribe` for
+    /// `resources/subscribe`).
+    ///
     /// Handlers for `tools/call`, `prompts/get` and `resources/read` may
     /// return an input-required result (SEP-2322), made with
     /// `inputRequired(_:meta:)`. At 2026-07-28 it goes to the
@@ -1199,6 +1232,22 @@ public actor Server {
         for method: M.Type,
         _ handler: @escaping @Sendable (M.Parameters, HandlerContext) async throws -> M.Result
     ) {
+        installHandler(for: method, handler)
+        defaultHandlerMethods.remove(ExactString(M.name))
+        if derivesCapabilities {
+            deriveCapability(for: M.name)
+        } else if M.name == ReadResourceDirectory.name,
+            explicitlyDeclaredDirectoryRead,
+            capabilities.skills != nil
+        {
+            capabilities.skills = SkillsExtensionSettings(directoryRead: true)
+        }
+    }
+
+    private func installHandler<M: Method>(
+        for method: M.Type,
+        _ handler: @escaping @Sendable (M.Parameters, HandlerContext) async throws -> M.Result
+    ) {
         let roundTrips = MRTR.carriers.contains(M.name)
         methodHandlers[ExactString(M.name)] = RequestHandlerBox {
             [weak self] (request: Request<M>, context: HandlerContext) -> Response<M> in
@@ -1209,7 +1258,12 @@ public actor Server {
                 M.self, request.params, context: context, handler: handler)
             return Response(id: request.id, result: result)
         }
-        defaultHandlerMethods.remove(ExactString(M.name))
+    }
+
+    /// Derives the server capability for an application-registered `method`,
+    /// preserving any flags already set on that capability.
+    private func deriveCapability(for method: String) {
+        ServerCapabilityFeature.derivedFeature(for: method)?.apply(to: &capabilities)
     }
 
     /// Replaced by ``setHandler(for:_:)``.
@@ -1223,13 +1277,14 @@ public actor Server {
     }
 
     /// Registers a default handler unless the application registered one.
+    /// Does not derive capabilities.
     private func registerDefault<M: Method>(
         _ type: M.Type,
         handler: @escaping @Sendable (M.Parameters, HandlerContext) async throws -> M.Result
     ) {
         let name = ExactString(M.name)
         guard methodHandlers[name] == nil || defaultHandlerMethods.contains(name) else { return }
-        setHandler(for: type, handler)
+        installHandler(for: type, handler)
         defaultHandlerMethods.insert(name)
     }
 
@@ -1644,7 +1699,13 @@ public actor Server {
                 key: .skills, lists: listInResources,
                 read: { uri, context in try await catalog.readResource(uri: uri, context: context) },
                 list: { cursor, context in try await catalog.listResources(cursor: cursor, context: context) }))
-        capabilities.skills = SkillsExtensionSettings(directoryRead: catalog.supportsDirectoryRead ? true : nil)
+        let directoryReadKey = ExactString(ReadResourceDirectory.name)
+        let hasAppDirectoryHandler =
+            methodHandlers[directoryReadKey] != nil && !defaultHandlerMethods.contains(directoryReadKey)
+        let preservesAppDirectoryRead =
+            hasAppDirectoryHandler && (derivesCapabilities || explicitlyDeclaredDirectoryRead)
+        let directoryRead = catalog.supportsDirectoryRead || preservesAppDirectoryRead
+        capabilities.skills = SkillsExtensionSettings(directoryRead: directoryRead ? true : nil)
         registerDefault(ListSkills.self) { params, context in
             try await catalog.listSkills(cursor: params.cursor, context: context)
         }
@@ -1663,6 +1724,8 @@ public actor Server {
                 }
                 return result
             }
+        } else if defaultHandlerMethods.remove(directoryReadKey) != nil {
+            methodHandlers.removeValue(forKey: directoryReadKey)
         }
     }
 

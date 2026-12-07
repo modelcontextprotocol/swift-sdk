@@ -200,6 +200,11 @@ and `MCP.Method`-qualified conformances.
 
 Behavior that can break working code ([docs/migration.md](docs/migration.md#behavior-changes)):
 
+- Omitting `capabilities:` (`nil`, the new default) on `Server.init` now derives capabilities
+  automatically from handlers registered via `setHandler(for:_:)` instead of leaving capabilities
+  empty; pass `capabilities: []` to disable handler derivation (SDK extensions such as
+  `serveTasks`, `serveSkills`, and `serveAppResources` still add their own extension capabilities)
+  ([details](docs/migration.md#omitted-server-capabilities-are-derived-from-handlers)).
 - Cancelling a task awaiting `RequestHandle.value` now cancels the underlying request (0.12.1's
   `Task.value` was passive); wrap in `Task { try await handle.value }.value` to wait without
   cancelling ([details](docs/migration.md#requesthandle)).
@@ -295,6 +300,10 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 
 ### Features
 
+- Dynamic server capabilities: `Server.init` defaults `capabilities:` to `nil` and automatically
+  derives capabilities from application handlers registered with `setHandler(for:_:)`, merged with
+  SDK extensions (`serveTasks`, `serveSkills`, `serveAppResources`); pass explicit `capabilities:`
+  (including `[]`) to disable derivation.
 - 2026-07-28: per-request `_meta`, `DiscoverServer` (`server/discover`), `OpenSubscriptionStream`
   (`subscriptions/listen`), `StatelessHTTPServerTransport`, `resultType`, multi round-trip
   requests (`InputRequirement`) with sealed `requestState`, `Mcp-Method`/`Mcp-Name`/`Mcp-Param-*`
