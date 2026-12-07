@@ -1,26 +1,28 @@
 @Tutorial(time: 5) {
     @Intro(title: "Write your first MCP tool") {
-        Define a tool with JSON Schema and behavior hints, register `tools/list` and `tools/call` handlers on an MCP ``Server``, and call it right away in the same process with ``InMemoryTransport``.
+        Define a tool with JSON Schema, strongly typed arguments, and behavior hints, register it on an MCP ``Server`` with `addTool`, and call it right away in the same process with ``InMemoryTransport``.
 
         Once your tool works in memory, move on to <doc:StdioServerAndClient> to serve it to external clients over standard input and output.
     }
 
     @Section(title: "Define the server and advertise a tool") {
         @ContentAndMedia {
-            A ``Server`` holds its name, version, declared capabilities, and one handler per protocol method. Declaring `capabilities: [.tools]` tells clients that the server responds to ``ListTools`` and ``CallTool`` requests.
+            A ``Server`` holds its name, version, and registered tools, prompts, and resources. When you omit `capabilities:`, registering a tool with ``Server/addTool(_:handler:)`` automatically derives the `tools` capability (`listChanged: true`) and wires up ``ListTools`` and ``CallTool``.
 
-            @Image(source: "chapter-first-tool", alt: "An MCP server exposing a greet tool with JSON Schema input and read-only annotations through ListTools and CallTool handlers.")
+            When you need custom pagination, dynamic catalogs, or custom routing, you can still install low-level method handlers directly with ``Server/setHandler(for:_:)``.
+
+            @Image(source: "chapter-first-tool", alt: "An MCP server exposing a greet tool with JSON Schema input and read-only annotations.")
         }
 
         @Steps {
             @Step {
-                Create a ``Server`` declaring `[.tools]` and register a ``ListTools`` handler that returns a ``Tool`` with a JSON Schema `inputSchema` and `annotations: [.readOnly, .idempotent]`.
+                Create a ``Server`` without explicit capabilities and register the `greet` ``Tool`` with ``Server/addTool(_:handler:)``. The server automatically enables `tools`, answers `tools/list`, dispatches `tools/call` by name, and rejects unknown tools with ``MCPError/invalidParams(_:)``.
 
                 @Code(name: "FirstTool.swift", file: "tool-server-01.swift")
             }
 
             @Step {
-                Register a ``CallTool`` handler that validates the tool name, reads the `name` argument, and returns `.text(...)`. Throw an ``MCPError`` for protocol errors such as unknown tool names, or return `.error(...)` for tool failures the model should read and recover from.
+                Add behavioral hint annotations (`annotations: [.readOnly, .idempotent]`) and decode incoming arguments into a strongly typed `Decodable` struct with ``Server/addTool(_:arguments:handler:)``. Decoding failures automatically return a tool error result (`isError: true`) so the model can recover, or you can return `.error(...)` yourself.
 
                 @Code(name: "FirstTool.swift", file: "tool-server-02.swift")
             }

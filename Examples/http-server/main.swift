@@ -84,10 +84,7 @@ func makeSkillCatalog() throws -> InMemorySkillCatalog {
 /// A server with a tool (`echo`), a prompt (`code_review`), and a verified skill
 /// (`swift/code-review`). The same code serves both protocol eras.
 func makeServer(skills: InMemorySkillCatalog) async -> Server {
-    let server = Server(
-        name: serverName,
-        version: serverVersion,
-        capabilities: [.tools, .prompts, .resources])
+    let server = Server(name: serverName, version: serverVersion)
 
     // MARK: Tools
 
@@ -99,15 +96,14 @@ func makeServer(skills: InMemorySkillCatalog) async -> Server {
             "properties": ["text": ["type": "string", "description": "Text to echo back"]],
             "required": ["text"],
         ])
-    await server.setHandler(for: ListTools.self) { _, _ in [echo] }
-    await server.setHandler(for: CallTool.self) { params, _ in
-        guard params.name == echo.name, let text = params.arguments?["text"]?.stringValue else {
+    await server.addTool(echo) { arguments, _ in
+        guard let text = arguments["text"]?.stringValue else {
             throw MCPError.invalidParams("echo needs a string argument \"text\"")
         }
         return .text(text)
     }
 
-    // MARK: Prompts
+    // MARK: Prompts & completions
 
     let codeReviewPrompt = Prompt(
         name: "code_review",
@@ -117,23 +113,25 @@ func makeServer(skills: InMemorySkillCatalog) async -> Server {
             Prompt.Argument(name: "language", description: "Programming language of the change", isRequired: true),
             Prompt.Argument(name: "focus", description: "Review focus such as concurrency, security, or API design"),
         ])
-    await server.setHandler(for: ListPrompts.self) { _, _ in
-        [codeReviewPrompt]
-    }
-    await server.setHandler(for: GetPrompt.self) { params, _ in
-        guard params.name == codeReviewPrompt.name else {
-            throw MCPError.invalidParams("Unknown prompt: \(params.name)")
-        }
-        guard let language = params.arguments?["language"], !language.isEmpty else {
+    await server.addPrompt(codeReviewPrompt) { arguments, _ in
+        guard let language = arguments["language"], !language.isEmpty else {
             throw MCPError.invalidParams("Missing required argument: language")
         }
-        let focus = params.arguments?["focus"] ?? "correctness"
+        let focus = arguments["focus"] ?? "correctness"
         return GetPrompt.Result(
             messages: [
                 .user("Review this \(language) change with a focus on \(focus)."),
                 .assistant("Share the diff and I will review it for \(focus)."),
             ],
             description: "\(language) code review focused on \(focus)")
+    }
+    await server.addCompletion(
+        for: .prompt(named: "code_review"),
+        argument: "language"
+    ) { params, _ in
+        let languages = ["Swift", "Python", "TypeScript", "Go", "Rust"]
+        let matches = languages.filter { $0.lowercased().hasPrefix(params.argument.value.lowercased()) }
+        return Complete.Result(values: matches, total: matches.count, hasMore: false)
     }
 
     // MARK: Skills

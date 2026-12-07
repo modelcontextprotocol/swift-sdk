@@ -1891,8 +1891,9 @@ extension Server.HandlerContext {
     /// - Returns: A ``CallTool/Result`` describing the created task when running
     ///   as a task, or the result returned by `body` when running inline.
     /// - Throws: ``MCPError/internalError(_:)`` when task limits are reached for
-    ///   a required or 2025-11-25 task, any error thrown by the ``TaskStore``
-    ///   while creating the task, or any error thrown by `body` when running inline.
+    ///   a required or 2025-11-25 task or when the ``TaskStore`` fails to persist
+    ///   the new task (``MCPError`` and `CancellationError` from the store are
+    ///   rethrown unchanged), or any error thrown by `body` when running inline.
     public func runAsTask(
         timeToLive: Duration? = nil,
         pollInterval: Duration? = nil,
@@ -1914,15 +1915,28 @@ extension Server.HandlerContext {
                     taskID: nil, handlerContext: inlineContext, manager: nil, bridge: inputBridge,
                     progress: inlineProgress))
         }
-        guard
-            let record = try await runtime.manager.create(
+        let createdRecord: TaskRecord?
+        do {
+            createdRecord = try await runtime.manager.create(
                 context: self,
                 method: method.isEmpty ? CallTool.name : method,
                 protocolVersion: protocolVersion,
                 requestedTTL: runtime.requestedTTL,
                 ttl: timeToLive,
                 pollInterval: pollInterval)
-        else {
+        } catch let error as MCPError {
+            throw error
+        } catch let error as CancellationError {
+            throw error
+        } catch where Task.isCancelled {
+            throw CancellationError()
+        } catch {
+            if let server {
+                await server.logger?.error("Task store failed to create task", metadata: ["error": "\(error)"])
+            }
+            throw MCPError.internalError("Failed to create task")
+        }
+        guard let record = createdRecord else {
             if runtime.support == .required || runtime.generation == .v1 {
                 throw MCPError.internalError("Too many tasks are running; try again later")
             }

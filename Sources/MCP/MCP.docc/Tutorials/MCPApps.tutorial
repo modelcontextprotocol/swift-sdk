@@ -22,7 +22,7 @@
             }
 
             @Step {
-                Attach ``UIToolMetadata`` to both `get_weather` (visible to the model and the view) and `refresh_dashboard` (`visibility: [.app]`, which instructs hosts to hide the tool from the model and expose it only to the view—visibility is a host-enforced boundary, not server-side access control). In ``CallTool``, return both a text fallback and `structuredContent`.
+                Attach ``UIToolMetadata`` to both `get_weather` (visible to the model and the view) and `refresh_dashboard` (`visibility: [.app]`, which instructs hosts to hide the tool from the model and expose it only to the view—visibility is a host-enforced boundary, not server-side access control). Register both tools with ``Server/addTool(_:arguments:handler:)``, decoding `WeatherArguments` and returning both a human-readable text fallback and `Encodable` `structuredContent`. (When a JSON text fallback is sufficient, ``Server/addTool(_:arguments:output:handler:)`` encodes `Encodable` results automatically.)
 
                 @Code(name: "WeatherAppServer.swift", file: "apps-server-02.swift")
             }

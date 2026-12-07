@@ -46,3 +46,19 @@ func reviewMessages(diff: String, screenshot: Data) -> [Prompt.Message] {
     ]
 }
 // endsnippet
+
+// snippet: prompts-high-level
+func registerHighLevelPrompt(on server: Server) async -> Server.PromptRegistration {
+    await server.addPrompt(reviewPrompt) { arguments, _ in
+        // Required arguments declared on `reviewPrompt` are validated automatically.
+        let language = arguments["language"] ?? ""
+        let focus = arguments["focus"] ?? "correctness"
+        return GetPrompt.Result(
+            messages: [
+                .user("Review this \(language) change. Focus on \(focus)."),
+                .assistant("Paste the diff and I will review it."),
+            ],
+            description: "Review of a \(language) change")
+    }
+}
+// endsnippet

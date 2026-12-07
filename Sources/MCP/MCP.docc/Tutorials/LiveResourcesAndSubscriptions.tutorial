@@ -7,7 +7,7 @@
 
     @Section(title: "Serve resources, URI templates, and live updates") {
         @ContentAndMedia {
-            A server declares `capabilities: [.resources(subscribe: true, listChanged: true)]` and registers handlers for ``ListResources``, ``ListResourceTemplates``, and ``ReadResource``.
+            Register concrete resources with ``Server/addResource(_:handler:)`` and RFC 6570 URI templates with ``Server/addResourceTemplate(_:handler:)``. When you omit `capabilities:` on ``Server``, registering resources derives `resources(listChanged: true)` automatically, and installing subscription handlers derives `subscribe: true` as well. For custom routing or pagination, low-level ``Server/setHandler(for:_:)`` handlers remain available.
 
             Sending a ``ResourceUpdatedNotification`` reaches both `2026-07-28` clients listening on `subscriptions/listen` (served automatically by the SDK) and `2025-11-25` handshake clients that called `resources/subscribe`.
 
@@ -16,13 +16,13 @@
 
         @Steps {
             @Step {
-                Create an actor `ConfigStore` holding live configuration documents and register ``ListResources``, ``ListResourceTemplates``, and ``ReadResource`` handlers on a ``Server``, throwing ``MCPError/resourceNotFound(uri:message:)`` for unknown URIs.
+                Create an actor `ConfigStore` holding live configuration documents and register the static `settings` resource with ``Server/addResource(_:handler:)`` and the `config://env/{name}` template with ``Server/addResourceTemplate(_:handler:)`` (reading `variables["name"]`), throwing ``MCPError/resourceNotFound(uri:message:)`` for unknown URIs.
 
                 @Code(name: "LiveConfigServer.swift", file: "resources-server-01.swift")
             }
 
             @Step {
-                Register ``SubscribeToResource`` and ``UnsubscribeFromResource`` handlers for `2025-11-25` handshake clients, and broadcast live document changes to both eras with `server.notify(ResourceUpdatedNotification.message(uri:))`.
+                Register ``SubscribeToResource`` and ``UnsubscribeFromResource`` handlers for `2025-11-25` handshake clients (which automatically derives `resources.subscribe = true` while preserving `listChanged: true`), and broadcast live document changes to both eras with `server.notify(ResourceUpdatedNotification.message(uri:))`.
 
                 @Code(name: "LiveConfigServer.swift", file: "resources-server-02.swift")
             }

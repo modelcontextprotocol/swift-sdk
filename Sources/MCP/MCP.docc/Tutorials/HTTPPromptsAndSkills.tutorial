@@ -14,19 +14,19 @@
 
         @Steps {
             @Step {
-                Create `makeServer(skills:)` declaring `prompts`, `resources`, and `tools` capabilities, and register the `echo` tool handlers for ``ListTools`` and ``CallTool``.
+                Create `makeServer(skills:)` without explicit `capabilities:`—the server derives capabilities automatically as you register features—and add the `echo` tool with ``Server/addTool(_:handler:)``.
 
                 @Code(name: "Server.swift", file: "http-server-01.swift")
             }
 
             @Step {
-                Add a `code_review` ``Prompt`` with a required `language` argument and an optional `focus` argument, then register ``ListPrompts`` and ``GetPrompt`` handlers. Validate required arguments inside the handler and throw ``MCPError/invalidParams(_:)`` when missing.
+                Add a `code_review` ``Prompt`` with a required `language` argument and an optional `focus` argument using ``Server/addPrompt(_:handler:)`` (which automatically validates `isRequired` arguments and throws ``MCPError/invalidParams(_:)`` when missing), and register argument completions for `language` with ``Server/addCompletion(for:argument:handler:)``.
 
                 @Code(name: "Server.swift", file: "http-server-02.swift")
             }
 
             @Step {
-                Package a skill in memory once with ``SkillPackage`` (`SKILL.md` with YAML frontmatter plus a supporting `references/checklist.md` file) inside `makeSkillCatalog()` and wire the shared ``InMemorySkillCatalog`` into `makeServer(skills:)` with ``Server/serveSkills(from:listsInResources:)``. Always call `serveSkills` before `start(transport:)`.
+                Package a skill in memory once with ``SkillPackage`` (`SKILL.md` with YAML frontmatter plus a supporting `references/checklist.md` file) inside `makeSkillCatalog()` and wire the shared ``InMemorySkillCatalog`` into `makeServer(skills:)` with ``Server/serveSkills(from:listsInResources:)`` (for a single server, you can pass `[reviewSkill]` directly to ``Server/serveSkills(_:listsInResources:)``). Always call `serveSkills` before `start(transport:)`. Low-level ``Server/setHandler(for:_:)`` handlers remain available when you need custom pagination or dynamic catalogs.
 
                 @Code(name: "Server.swift", file: "http-server-03.swift")
             }

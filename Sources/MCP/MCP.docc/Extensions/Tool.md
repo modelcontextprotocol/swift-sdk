@@ -19,9 +19,20 @@ A `Tool` describes an executable capability—such as querying a database, calli
 
 ### Register and Handle Tools on a Server
 
-Distinguish between **protocol errors** (throw an ``MCPError`` such as ``MCPError/invalidParams(_:)`` for unknown tool names or malformed requests) and **tool execution errors** (return ``CallTool/Result`` with `isError: true` so the model can see the failure and retry):
+Register individual tools with ``Server/addTool(_:handler:)`` (raw `[String: Value]` arguments), ``Server/addTool(_:arguments:handler:)`` (strongly typed `Decodable` arguments), or ``Server/addTool(_:arguments:output:handler:)`` (typed arguments plus `Encodable` `structuredContent` with an automatic JSON text fallback).
+
+Distinguish between **protocol errors** (throw an ``MCPError`` such as ``MCPError/invalidParams(_:)`` for unknown tool names or malformed requests) and **tool execution errors** (return ``CallTool/Result`` with `isError: true`, or throw a `LocalizedError` from any `addTool` handler—typed `Decodable` and `Generable` `addTool` overloads also convert argument decoding failures into `isError: true` automatically—so the model can see the failure and retry):
 
 ```swift
+struct WeatherArguments: Decodable, Sendable {
+    var city: String
+}
+
+struct WeatherReport: Encodable, Sendable {
+    var city: String
+    var celsius: Int
+}
+
 let weatherTool = Tool(
     name: "get_weather",
     description: "Current weather for a city",
@@ -38,22 +49,16 @@ let weatherTool = Tool(
         "required": ["city", "celsius"],
     ])
 
-await server.setHandler(for: ListTools.self) { _, _ in
-    [weatherTool]
-}
-
-await server.setHandler(for: CallTool.self) { params, _ in
-    guard params.name == weatherTool.name else {
-        throw MCPError.invalidParams("Unknown tool: \(params.name)")
-    }
-    guard let city = params.arguments?["city"]?.stringValue else {
-        return .error("Missing required argument: city")
-    }
-    return .structured(
-        ["city": .string(city), "celsius": 21],
-        content: [.text("\(city): 21 °C, sunny")])
+await server.addTool(
+    weatherTool,
+    arguments: WeatherArguments.self,
+    output: WeatherReport.self
+) { arguments, _ in
+    WeatherReport(city: arguments.city, celsius: 21)
 }
 ```
+
+Use ``Server/addTool(_:arguments:handler:)`` when you want to return custom text alongside `structuredContent` (via `try .structured(report, content: [.text(...)])`) or return `.error(...)` for domain failures. For custom dispatch, pagination, or dynamic tool catalogs, register low-level ``ListTools`` and ``CallTool`` handlers with ``Server/setHandler(for:_:)``.
 
 ### Discover and Call Tools from a Client
 

@@ -300,6 +300,19 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 
 ### Features
 
+- High-level `Server` registration API: `addTool` (raw `[String: Value]`, typed `Decodable`,
+  structured `Decodable`+`Encodable`, and `FoundationModels.Tool` / `Generable` overloads),
+  `addPrompt`, `addResource`, `addResourceTemplate` (with ReDoS-free RFC 6570 `{var}`, `{+var}`,
+  and `{/var}` URI template matching, throwing `MCPError.invalidParams` on malformed or
+  unsupported templates), and `addCompletion` (with `CompletionReference.prompt(named:)` /
+  `.resource(uri:)` factories and automatic 100-item clamping), returning weak-referenced
+  registration handles (`ToolRegistration`, `PromptRegistration`, `ResourceRegistration`,
+  `ResourceTemplateRegistration`, `CompletionRegistration`) alongside `remove*` methods,
+  `registered*` / escape-hatch dispatch helpers, automatic capability enablement, `list_changed`
+  notifications across both protocol eras, `HandlerContext.inputResponses` / `requestState` for
+  multi round-trip requests, `serveSkills(_:listsInResources:)` and incremental
+  `InMemorySkillCatalog.add(_:)` / `remove(uri:)`, and `Tool.init` defaulting `inputSchema` to
+  `["type": "object"]`.
 - Dynamic server capabilities: `Server.init` defaults `capabilities:` to `nil` and automatically
   derives capabilities from application handlers registered with `setHandler(for:_:)`, merged with
   SDK extensions (`serveTasks`, `serveSkills`, `serveAppResources`); pass explicit `capabilities:`

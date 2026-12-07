@@ -24,23 +24,20 @@ import MCP
 let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
 // 1. Expose a tool on an MCP server.
-let server = Server(name: "weather-server", version: "1.0.0", capabilities: [.tools])
-await server.setHandler(for: ListTools.self) { _, _ in
-    [
-        Tool(
-            name: "get_weather",
-            description: "Returns the current weather for a city",
-            inputSchema: [
-                "type": "object",
-                "properties": ["city": ["type": "string"]],
-                "required": ["city"],
-            ],
-            annotations: [.readOnly, .openWorld])
-    ]
-}
-await server.setHandler(for: CallTool.self) { params, _ in
-    guard params.name == "get_weather", let city = params.arguments?["city"]?.stringValue else {
-        throw MCPError.invalidParams("get_weather requires a string argument \"city\"")
+let server = Server(name: "weather-server", version: "1.0.0")
+await server.addTool(
+    Tool(
+        name: "get_weather",
+        description: "Returns the current weather for a city",
+        inputSchema: [
+            "type": "object",
+            "properties": ["city": ["type": "string"]],
+            "required": ["city"],
+        ],
+        annotations: [.readOnly, .openWorld])
+) { arguments, _ in
+    guard let city = arguments["city"]?.stringValue else {
+        return .error("get_weather requires a string argument \"city\"")
     }
     return .text("\(city): 21 °C, sunny")
 }
@@ -338,6 +335,11 @@ that include it).
 - ``Server/HandlerContext``
 - ``Client/HandlerContext``
 - ``Server/AdmissionCheck``
+- ``Server/ToolRegistration``
+- ``Server/PromptRegistration``
+- ``Server/ResourceRegistration``
+- ``Server/ResourceTemplateRegistration``
+- ``Server/CompletionRegistration``
 - ``PrincipalResolver``
 - ``NotificationHandlerRegistration``
 - ``RequestHandle``
