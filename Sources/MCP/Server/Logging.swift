@@ -55,7 +55,32 @@ public enum SetLoggingLevel: Method {
         }
     }
 
-    public typealias Result = Empty
+    /// The result of `logging/setLevel`.
+    public struct Result: Hashable, Codable, Sendable {
+        /// Optional metadata about this result.
+        public var meta: Metadata?
+
+        /// Creates a `logging/setLevel` result.
+        ///
+        /// - Parameter meta: See ``meta``.
+        public init(meta: Metadata? = nil) {
+            self.meta = meta
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case meta = "_meta"
+        }
+    }
+
+    /// Creates a `logging/setLevel` response.
+    ///
+    /// - Parameters:
+    ///   - id: The ID of the request being answered.
+    ///   - meta: Optional result metadata.
+    /// - Returns: A success response carrying ``Result``.
+    public static func response(id: ID, meta: Metadata? = nil) -> Response<Self> {
+        Response(id: id, result: Result(meta: meta))
+    }
 }
 
 // MARK: - Log Message Notification

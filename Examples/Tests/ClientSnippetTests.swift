@@ -99,13 +99,10 @@ private func makeDemoServer(
                                 messages: [.user(.text("Summarize this"))], maxTokens: 100))
                     ]))
             }
-            return CallTool.Result(content: completion.content.blocks.compactMap {
-                if case .text(let string) = $0 { return .text(string) }
-                return nil
-            })
+            return CallTool.Result(content: completion.content.blocks.compactMap(\.textValue).map { .text($0) })
         case "where":
             guard let roots = responses["roots"]?.roots else {
-                return .inputRequired(.requests(["roots": .listRoots]))
+                return .inputRequired(.requests(["roots": .listRoots()]))
             }
             return CallTool.Result(content: roots.map { .text($0.uri) })
         case "open-docs":
@@ -162,9 +159,9 @@ private func makeDemoServer(
         return Complete.Result(values: languages.filter { $0.hasPrefix(params.argument.value) })
     }
     // Methods that exist only before 2026-07-28.
-    await server.setHandler(for: SetLoggingLevel.self) { _, _ in Empty() }
-    await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
-    await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
+    await server.setHandler(for: SetLoggingLevel.self) { _, _ in .init() }
+    await server.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
+    await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in .init() }
     return server
 }
 
@@ -519,7 +516,7 @@ struct ClientSnippetTests {
         let server = await makeDemoServer()
         let (client, extensions) = try await connectWithCapabilities(transport: try await start(server))
         #expect(extensions?["com.example/audit"] != nil)
-        #expect(client.capabilities.extensions?["com.example/audit"] == ["level": "full"])
+        #expect(await client.capabilities.extensions?["com.example/audit"] == ["level": "full"])
         await client.disconnect()
         await server.stop()
     }
@@ -614,7 +611,7 @@ struct ClientAppSnippetTests {
             // The host declares the extension in both eras.
             ListTools.Result(context.clientUISettings == UIExtensionSettings() ? tools : [])
         }
-        let capabilities = makeAppHost().capabilities
+        let capabilities = await makeAppHost().capabilities
         let client = Client(
             name: "host", version: "1.0", capabilities: capabilities, configuration: Client.Configuration(protocolMode: mode))
         try await client.connect(transport: try await start(server))

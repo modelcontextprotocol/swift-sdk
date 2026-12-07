@@ -1261,7 +1261,7 @@ public actor Server {
         return record.snapshot(detailed: generation == .v2)
     }
 
-    private func serveUpdateTask(_ params: UpdateTask.Parameters, context: HandlerContext) async throws -> Empty {
+    private func serveUpdateTask(_ params: UpdateTask.Parameters, context: HandlerContext) async throws -> UpdateTask.Result {
         let (manager, context, generation) = try taskRequest(UpdateTask.name, context: context)
         guard generation == .v2 else {
             throw MCPError.methodNotFound("\(UpdateTask.name) is not available at this protocol version")
@@ -1270,7 +1270,7 @@ public actor Server {
             throw Self.unknownTask(params.taskID)
         }
         try await manager.submit(params.taskID, params.inputResponses)
-        return Empty()
+        return UpdateTask.Result()
     }
 
     private func serveCancelTask(
@@ -1769,8 +1769,13 @@ public actor Server {
             return .elicitation(try await ask(CreateElicitation.request(params, meta: meta), context: context))
         case .sampling(let params):
             return .sampling(try await ask(CreateSamplingMessage.request(params, meta: meta), context: context))
-        case .listRoots:
-            return .roots(try await ask(ListRoots.request(meta: meta), context: context))
+        case .listRoots(let requestMeta):
+            var combined = requestMeta
+            if let relatedTask {
+                if combined == nil { combined = Metadata() }
+                combined?.relatedTaskID = relatedTask
+            }
+            return .roots(try await ask(ListRoots.request(meta: combined), context: context))
         case .unknown(let method, let params):
             return .unknown(
                 try await ask(
@@ -3775,14 +3780,14 @@ public actor Server {
         }
 
         // Ping
-        registerDefault(Ping.self) { _, _ in return Empty() }
+        registerDefault(Ping.self) { _, _ in return Ping.Result() }
 
         // Log level (handshake connections; 2026-07-28 sets it per request)
         if capabilities.logging != nil {
             registerDefault(SetLoggingLevel.self) { [weak self] params, context in
                 guard let self else { throw MCPError.internalError("Server is gone") }
                 try await self.setClientLogLevel(params.level, context: context)
-                return Empty()
+                return SetLoggingLevel.Result()
             }
         }
 

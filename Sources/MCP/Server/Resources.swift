@@ -728,7 +728,32 @@ public enum SubscribeToResource: Method {
         }
     }
 
-    public typealias Result = Empty
+    /// The result of `resources/subscribe`.
+    public struct Result: Hashable, Codable, Sendable {
+        /// Optional metadata about this result.
+        public var meta: Metadata?
+
+        /// Creates a `resources/subscribe` result.
+        ///
+        /// - Parameter meta: See ``meta``.
+        public init(meta: Metadata? = nil) {
+            self.meta = meta
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case meta = "_meta"
+        }
+    }
+
+    /// Creates a `resources/subscribe` response.
+    ///
+    /// - Parameters:
+    ///   - id: The ID of the request being answered.
+    ///   - meta: Optional result metadata.
+    /// - Returns: A success response carrying ``Result``.
+    public static func response(id: ID, meta: Metadata? = nil) -> Response<Self> {
+        Response(id: id, result: Result(meta: meta))
+    }
 }
 
 /// Renamed to ``SubscribeToResource``.
@@ -763,7 +788,32 @@ public enum UnsubscribeFromResource: Method {
         }
     }
 
-    public typealias Result = Empty
+    /// The result of `resources/unsubscribe`.
+    public struct Result: Hashable, Codable, Sendable {
+        /// Optional metadata about this result.
+        public var meta: Metadata?
+
+        /// Creates a `resources/unsubscribe` result.
+        ///
+        /// - Parameter meta: See ``meta``.
+        public init(meta: Metadata? = nil) {
+            self.meta = meta
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case meta = "_meta"
+        }
+    }
+
+    /// Creates a `resources/unsubscribe` response.
+    ///
+    /// - Parameters:
+    ///   - id: The ID of the request being answered.
+    ///   - meta: Optional result metadata.
+    /// - Returns: A success response carrying ``Result``.
+    public static func response(id: ID, meta: Metadata? = nil) -> Response<Self> {
+        Response(id: id, result: Result(meta: meta))
+    }
 }
 
 /// Renamed to ``UnsubscribeFromResource``.
@@ -790,10 +840,15 @@ public enum ResourceUpdatedNotification: Notification {
 
     /// Creates a `notifications/resources/updated` notification message for `uri`.
     ///
-    /// - Parameter uri: The URI of the resource that changed.
+    /// - Parameters:
+    ///   - uri: The URI of the resource that changed.
+    ///   - meta: Optional notification-level metadata, sent as `params._meta`.
     /// - Returns: A notification message ready to pass to ``Server/notify(_:)``.
-    public static func message(uri: String) -> Message<ResourceUpdatedNotification> {
-        message(Parameters(uri: uri))
+    public static func message(
+        uri: String,
+        meta: Metadata? = nil
+    ) -> Message<ResourceUpdatedNotification> {
+        message(Parameters(uri: uri), meta: meta)
     }
 }
 

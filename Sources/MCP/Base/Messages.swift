@@ -615,19 +615,25 @@ typealias AnyMessage = Message<AnyNotification>
 extension Notification where Parameters == Empty {
     /// Creates a message with empty parameters.
     ///
+    /// - Parameter meta: Optional notification-level metadata, sent as `params._meta`.
     /// - Returns: A notification message with ``Empty`` parameters.
-    public static func message() -> Message<Self> {
-        Message(Empty())
+    public static func message(meta: Metadata? = nil) -> Message<Self> {
+        Message(Empty(), meta: meta)
     }
 }
 
 extension Notification {
     /// Creates a message with the given parameters.
     ///
-    /// - Parameter parameters: The notification parameters.
+    /// - Parameters:
+    ///   - parameters: The notification parameters.
+    ///   - meta: Optional notification-level metadata, sent as `params._meta`.
     /// - Returns: A notification message carrying `parameters`.
-    public static func message(_ parameters: Parameters) -> Message<Self> {
-        Message(parameters)
+    public static func message(
+        _ parameters: Parameters,
+        meta: Metadata? = nil
+    ) -> Message<Self> {
+        Message(parameters, meta: meta)
     }
 }
 

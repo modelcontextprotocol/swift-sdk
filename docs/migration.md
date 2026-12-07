@@ -21,11 +21,11 @@ each change that breaks source code.
 |---|---|---|
 | Renamed API | 0.12.1 names follow the Swift API Design Guidelines; unavailable tombstones provide a fix-it or message | Apply compiler fix-its or see [Renamed API](#renamed-api) |
 | Name collisions & `Notification` | `Method`, `Notification`, `HTTPRequest`, `HTTPResponse`, `Tool`, `Prompt` and `Empty` keep their names; `Notification` drops `Hashable, Codable` and SDK notifications are caseless enums | Qualify `MCP.Method`, `MCP.Notification`, etc. where another module declares the name |
-| `meta` | Swift `_meta` properties and initializer labels are renamed to `meta` (wire key `_meta` unchanged) | Apply fix-its on properties; rename `_meta:` initializer arguments to `meta:` |
+| `meta` | Swift `_meta` properties and initializer labels are renamed to `meta` (wire key `_meta` unchanged); `Ping`, `UpdateTask`, `SubscribeToResource`, `UnsubscribeFromResource`, and `SetLoggingLevel` define `Result` structs with `meta` instead of `Empty`; `InputRequest.listRoots(meta:)` carries optional `meta` | Apply fix-its on properties; rename `_meta:` arguments to `meta:`; return `.init()` instead of `Empty()` in acknowledgement handlers; construct `.listRoots()` |
 | Handler registration & context | `setHandler(for:_:)` replaces `withMethodHandler`; handlers receive an explicit `Server.HandlerContext` or `Client.HandlerContext`; `Server.currentHandlerContext` is removed | Update handler registrations to take `(params, context)` and call `context.notify(...)` / `context.reportProgress(...)` |
 | Notification handlers | `addNotificationHandler(for:_:)` replaces `onNotification` and returns `NotificationHandlerRegistration`; `Client` drops `async` | Update registrations and call `await registration.remove()` to unsubscribe |
 | `RequestHandle` | Renamed from `RequestContext`; `requestID` → `id`; adds `progress` and `cancel(reason:)`; awaiting `value` cancels the request if the waiter is cancelled | Update type names; wrap in `Task { try await handle.value }.value` to wait without cancelling |
-| Content blocks, roles & annotations | Consolidated `ContentBlock`, `Role` and top-level `Annotations`; `.text(_:)` and `.resource(_:)` unlabeled; `image`/`audio` take `Data`; `Tool.Annotations` drops `ExpressibleByNilLiteral` | Pass `Data` to `.image`/`.audio`, drop labeled `.text(text:)`/`.resource(resource:)` patterns, pass `[]` instead of `annotations: nil` |
+| Content blocks, roles & annotations | Consolidated `ContentBlock`, `Role` and top-level `Annotations`; `.text(_:)` and `.resource(_:)` unlabeled; `image`/`audio` take `Data`; `Sampling.Message.Content.ContentBlock` `.text`/`.image`/`.audio` carry `annotations` and `meta` (plus `textValue`); `Tool.Annotations` drops `ExpressibleByNilLiteral` | Pass `Data` to `.image`/`.audio`, drop labeled `.text(text:)`/`.resource(resource:)` patterns, bind `(_, _)` or use `.textValue` on sampling blocks, pass `[]` instead of `annotations: nil` |
 | `Implementation`, `Client` & `Server` | `Client.Info`/`Server.Info` unified into `Implementation` (`websiteURL`); display metadata (`title`, `description`, `websiteURL`, `icons`) moves to `init(info:)` (`init(name:version:...)` stays as a shorthand); `Client` gains `connectionInfo`, `isConnected`, `waitUntilDisconnected()` | Pass `Implementation(...)` to `Client(info:)`/`Server(info:)` when setting display metadata; read `info.name`/`info.version` |
 | `MCPError.code` | `MCPError.code` and `.serverError(code:)` are `MCPError.Code` (`Comparable`, integer-literal) instead of `Int` | Use `.rawValue` where `Int` is needed and `MCPError.Code(rawValue:)` for dynamic integers |
 | `MCPError` cases | Frozen case set gains `resourceNotFound`, `headerMismatch`, `missingRequiredClientCapabilities`, `unsupportedProtocolVersion`, `notConnected`, `alreadyConnected`, `requestFinished`; `serverError` carries `data` | Update exhaustive `switch` statements and `serverError` patterns |
@@ -214,6 +214,14 @@ unchanged.
   an unavailable overload with `_meta:` would collide with or make calls
   ambiguous alongside `meta:`. Rename `_meta:` arguments to `meta:` in
   initializer calls.
+- `Ping`, `UpdateTask`, `SubscribeToResource`, `UnsubscribeFromResource`, and
+  `SetLoggingLevel` now declare dedicated `Result` structs carrying
+  `public var meta: Metadata?` instead of aliasing `Empty` (each also provides
+  `response(id:meta:)`). Handlers that returned `Empty()` for those methods
+  return `.init()` (or `<Method>.Result()`) instead.
+- `InputRequest.listRoots(meta: Metadata? = nil)` carries optional request
+  metadata (`params._meta`); construct it with `.listRoots()` or
+  `.listRoots(meta:)`.
 
 ### Handler registration and context
 
@@ -245,7 +253,8 @@ task-local:
   the handler returns, and `CancellationError` after the request is cancelled.
 - `Client.HandlerContext` carries `origin` (frozen `Origin`: `.request(ID)`,
   `.inputRequest(key:requestID:)`, `.taskInput(key:taskID:)`), `requestID`,
-  `protocolVersion`, and `meta`.
+  `method`, `protocolVersion`, `profile`, `serverCapabilities`, `serverInfo`,
+  and `meta`.
 
 Before:
 
@@ -394,6 +403,14 @@ The separate content, role, and annotation types are unified:
   still encodes as standard padded base64 (RFC 4648 §4) and decodes leniently
   with respect to ASCII whitespace and omitted trailing `=` padding; URL-safe
   or invalid base64 throws `DecodingError.dataCorrupted`.
+- `Sampling.Message.Content.ContentBlock`'s `.text(_:annotations:meta:)`,
+  `.image(_:mimeType:annotations:meta:)`, and
+  `.audio(_:mimeType:annotations:meta:)` cases (and the matching
+  `Sampling.Message.Content` factories) now carry optional `annotations` and
+  `meta` matching `ContentBlock` (plus `textValue: String?`), preserving block
+  annotations and `_meta` across decode and encode. Pattern matches against
+  those cases take `(_, _)` wildcards for `annotations` and `meta` (for example,
+  `case .text(let s, _, _)`).
 - `.resourceLink(Resource)` replaces the 6-argument
   `resourceLink(uri:name:title:description:mimeType:annotations:)` case
   (unavailable tombstone).
@@ -401,10 +418,9 @@ The separate content, role, and annotation types are unified:
   pass `[]` instead of `annotations: nil`.
 
 > Warning: Positional patterns such as `case .image(let d, let mimeType, _, _)`
-> or `case .image(let d, let mimeType)` still compile, but `d` now binds `Data`
-> instead of a base64 `String`. Labeled patterns such as
-> `case .image(data: let s, ...)` fail to compile and should be updated to bind
-> `Data`.
+> still compile, but `d` now binds `Data` instead of a base64 `String`. Labeled
+> patterns such as `case .image(data: let s, ...)` fail to compile and should be
+> updated to bind `Data`.
 
 Before:
 
@@ -458,8 +474,9 @@ aliases have fix-it tombstones), with `websiteUrl` renamed to `websiteURL`
   `websiteURL`, and `icons`, whose flat initializer parameters carry unavailable
   tombstones). Shorthand `Client(name:version:...)` and
   `Server(name:version:...)` initializers remain available for the common case.
-- `Client.info`, `capabilities`, and `configuration` are `nonisolated let`.
-  `Server.capabilities` and `configuration` are `private(set)`.
+- `Client.info` and `configuration` are `nonisolated let`; `Client.capabilities`,
+  `Server.capabilities`, and `Server.configuration` are actor-isolated
+  `private(set)` (read them with `await` from outside the actor).
 - `name`, `title`, and `version` directly on `Client` and `Server` carry
   unavailable tombstones pointing to `info.name`, `info.title`, and
   `info.version`.

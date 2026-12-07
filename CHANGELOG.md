@@ -22,7 +22,10 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   `MCP.Method`, `MCP.Notification`, etc. where another module declares the same name
   ([details](docs/migration.md#name-collisions)).
 - Swift `_meta` properties (with fix-it tombstones) and `_meta:` initializer labels (without
-  tombstones) are renamed to `meta`; the JSON wire key remains `"_meta"`
+  tombstones) are renamed to `meta`; the JSON wire key remains `"_meta"`. `Ping`, `UpdateTask`,
+  `SubscribeToResource`, `UnsubscribeFromResource`, and `SetLoggingLevel` define dedicated
+  `Result` structs carrying `meta: Metadata?` (instead of aliasing `Empty`), and
+  `InputRequest.listRoots(meta:)` carries optional request metadata
   ([details](docs/migration.md#meta)).
 - Handler registration and context: `Server.setHandler(for:_:)` and `Client.setHandler(for:_:)`
   replace `withMethodHandler` and pass `(Parameters, HandlerContext)`;
@@ -42,17 +45,18 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   `.text(_:annotations:meta:)` and `.resource(_:annotations:meta:)` drop their first labels
   (labeled patterns fail to compile), deprecated 0.12 short forms are unavailable, binary `image`
   and `audio` cases take unlabeled `Data` instead of base64 `String` (old `data: String` factories
-  are unavailable; pattern matches bind `Data`), `.resourceLink(Resource)` replaces the
-  six-argument case, and `Tool.Annotations` drops `ExpressibleByNilLiteral`
-  ([details](docs/migration.md#content-blocks-roles-and-annotations)).
+  are unavailable; pattern matches bind `Data`), `Sampling.Message.Content.ContentBlock` `.text`,
+  `.image`, and `.audio` carry `annotations` and `meta` matching `ContentBlock` (plus `textValue`),
+  `.resourceLink(Resource)` replaces the six-argument case, and `Tool.Annotations` drops
+  `ExpressibleByNilLiteral` ([details](docs/migration.md#content-blocks-roles-and-annotations)).
 - `Client.Info` and `Server.Info` are unified into `Implementation` (`websiteUrl` → `websiteURL`).
   `Client.init(info:capabilities:configuration:)` and `Server.init(info:...)` accept
   `Implementation` for display metadata (`title`, `description`, `websiteURL`, `icons`, whose flat
   initializer parameters are unavailable); `Client.init(name:version:...)` and
   `Server.init(name:version:...)` remain available as shorthands; `name`/`title`/`version` directly
-  on `Client` and `Server` are unavailable; `Client`'s `info`, `capabilities`, and `configuration`
-  are `nonisolated let`; and `Server`'s `capabilities` and `configuration` are `private(set)`
-  ([details](docs/migration.md#implementation)).
+  on `Client` and `Server` are unavailable; `Client`'s `info` and `configuration` are
+  `nonisolated let`; and `Client`'s `capabilities` and `Server`'s `capabilities` and
+  `configuration` are actor-isolated `private(set)` ([details](docs/migration.md#implementation)).
 - `MCPError.code` and `MCPError.serverError(code:)` are now `MCPError.Code` (`Comparable`,
   integer-literal) instead of `Int` ([details](docs/migration.md#mcperrorcode)).
 - `MCPError` has seven new cases since 0.12.1 (`resourceNotFound`, `headerMismatch`,
@@ -302,9 +306,11 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 - `RequestHandle.progress` (`AsyncSequence` of progress updates) and `RequestHandle.cancel(reason:)`;
   `NotificationHandlerRegistration.remove()`.
 - `Client.connectionInfo`, `Client.isConnected`, `Client.waitUntilDisconnected()`,
-  `Client.HandlerContext` (with `Origin`), `Client.discoverServer(meta:)`,
-  `Client.submitToolCall(name:arguments:meta:)` (returning frozen `Client.ToolCallSubmission`),
-  and `Client.perform(_:)`.
+  `Client.HandlerContext` (with `Origin`, `method`, `serverCapabilities`, `serverInfo`, and
+  `profile`), `Client.discoverServer(meta:)`, `Client.submitToolCall(name:arguments:meta:)`
+  (returning frozen `Client.ToolCallSubmission`), and `Client.perform(_:)`.
+- `Notification.message` factories accept optional `meta:`, and `CancelTask.Result` preserves
+  `_meta` on 2026-07-28 acknowledgements.
 - Local lifecycle `MCPError` cases (`notConnected`, `alreadyConnected`, `requestFinished`) and
   `MCPError.Code: Comparable`.
 - `HTTPServerTransport` protocol, `HTTPResponse` struct with frozen `Body`, `Tool.HeaderParameter`

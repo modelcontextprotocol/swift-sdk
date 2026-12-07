@@ -453,10 +453,7 @@ let client = Client(
 await client.withSamplingHandler { params in
     // Show the request to the user here, and let them edit or reject it.
     let prompt = params.messages.flatMap { message in
-        message.content.blocks.compactMap { block -> String? in
-            if case .text(let text) = block { return text }
-            return nil
-        }
+        message.content.blocks.compactMap(\.textValue)
     }.joined(separator: "\n")
     let completion = try await generate(
         prompt, system: params.systemPrompt, maxTokens: params.maxTokens)
@@ -519,7 +516,7 @@ await client.setElicitationHandler { params, _ in
 try await client.connect(transport: transport)
 ```
 
-The result's `action` is `.accept`, `.decline` or `.cancel`, with static result factories `.accept`, `.accept(_:)`, `.decline`, and `.cancel`. Only a form `.accept` carries `content`. The handler registered with `setElicitationHandler(_:)` (or `setHandler(for:_:)`) receives a `Client.HandlerContext` as its second parameter, with the request's `origin` (`.request`, `.inputRequest` or `.taskInput`), `requestID`, `protocolVersion` and `meta`. The two eras differ as for [Roots](#roots).
+The result's `action` is `.accept`, `.decline` or `.cancel`, with static result factories `.accept`, `.accept(_:)`, `.decline`, and `.cancel`. Only a form `.accept` carries `content`. The handler registered with `setElicitationHandler(_:)` (or `setHandler(for:_:)`) receives a `Client.HandlerContext` as its second parameter, with the request's `origin` (`.request`, `.inputRequest` or `.taskInput`), `requestID`, `method`, `protocolVersion`, `profile`, `serverCapabilities`, `serverInfo`, and `meta`. The two eras differ as for [Roots](#roots).
 
 ### URL elicitation required
 
@@ -1026,7 +1023,7 @@ JSON-RPC batching is part of MCP 2025-03-26 only; 2025-06-18 removed it. Use it 
 | `experimental` | Non-standard features, as JSON values |
 | `extensions` | Protocol extensions keyed by identifier, with extension-defined settings (SEP-2133) |
 
-Declare a capability for each handler you register; nothing is inferred. `capabilities` and `configuration` are `nonisolated` constants set in the initializer.
+Declare a capability for each handler you register; nothing is inferred. `info` and `configuration` are `nonisolated` constants set in the initializer; `capabilities` is actor-isolated `private(set)` (read with `await` from outside `Client`).
 
 ```swift
 let client = Client(

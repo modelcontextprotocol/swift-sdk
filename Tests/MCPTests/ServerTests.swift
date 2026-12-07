@@ -444,7 +444,7 @@ struct ServerDefaultHandlerTests {
         let pinged = AsyncStream<Void>.makeStream()
         await server.setHandler(for: Ping.self) { _, _ in
             pinged.continuation.yield()
-            return Empty()
+            return .init()
         }
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)

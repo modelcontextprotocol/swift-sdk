@@ -76,8 +76,8 @@ func makeResourcesServer(store: ConfigStore) async -> Server {
     // Handshake (2025-11-25) subscription handlers; at 2026-07-28 the SDK serves
     // `subscriptions/listen` automatically. Handshake servers can track per-session
     // URIs here when filtering update notifications per client.
-    await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
-    await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
+    await server.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
+    await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in .init() }
 
     return server
 }

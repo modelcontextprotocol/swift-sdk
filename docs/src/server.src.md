@@ -272,7 +272,7 @@ The pieces:
 | Type | Values |
 | --- | --- |
 | `InputRequirement` | `.requests([String: InputRequest], requestState: String? = nil)`, `.requestState(String)` |
-| `InputRequest` | `.elicitation(_:)` (also `.elicitation(message:requestedSchema:)` for a form and `.elicitation(message:url:elicitationID:)` for a URL), `.sampling(_:)`, `.listRoots` |
+| `InputRequest` | `.elicitation(_:)` (also `.elicitation(message:requestedSchema:meta:)` for a form and `.elicitation(message:url:elicitationID:meta:)` for a URL), `.sampling(_:)`, `.listRoots(meta:)` |
 | `InputResponse` | Read with `.elicitation`, `.sampling` or `.roots` |
 | `requestState` | A string the handler writes and reads as plaintext. The SDK seals it on the way out. |
 | `resultType` | `.inputRequired` on such results, `.complete` otherwise |
@@ -554,7 +554,7 @@ Handshake clients accept requests from the server. Inside a handler, call them o
 
 %include Examples/Snippets/Server/MultiRoundTrip.swift server-roots
 
-`notifications/roots/list_changed` exists only in the handshake era. At 2026-07-28 return a `.listRoots` input request instead, as in [Several requests in one round](#several-requests-in-one-round): the client sends its roots with the retry.
+`notifications/roots/list_changed` exists only in the handshake era. At 2026-07-28 return a `.listRoots()` input request instead, as in [Several requests in one round](#several-requests-in-one-round): the client sends its roots with the retry.
 
 ## Cacheable results
 

@@ -37,10 +37,7 @@ private let askGreeting = InputRequest.sampling(
     .init(messages: [.user(.text("Generate a greeting"))], maxTokens: 50))
 
 private func sampledText(_ response: InputResponse?) -> String? {
-    response?.sampling?.content.blocks.compactMap { block -> String? in
-        if case .text(let text) = block { return text }
-        return nil
-    }.joined(separator: " ")
+    response?.sampling?.content.blocks.compactMap(\.textValue).joined(separator: " ")
 }
 
 /// Handles the SEP-2322 tools; `nil` for any other tool.
@@ -61,7 +58,7 @@ func callInputRequiredTool(_ params: CallTool.Parameters, context: Server.Handle
 
     case "test_input_required_result_list_roots":
         guard let roots = responses["client_roots"]?.roots else {
-            return .inputRequired(.requests(["client_roots": .listRoots]))
+            return .inputRequired(.requests(["client_roots": .listRoots()]))
         }
         return text("Roots: \(roots.map(\.uri).joined(separator: ", "))")
 
@@ -76,7 +73,7 @@ func callInputRequiredTool(_ params: CallTool.Parameters, context: Server.Handle
         var missing: [String: InputRequest] = [:]
         if responses["user_name"]?.elicitation == nil { missing["user_name"] = askName }
         if responses["greeting"]?.sampling == nil { missing["greeting"] = askGreeting }
-        if responses["client_roots"]?.roots == nil { missing["client_roots"] = .listRoots }
+        if responses["client_roots"]?.roots == nil { missing["client_roots"] = .listRoots() }
         guard missing.isEmpty else { return .inputRequired(.requests(missing, requestState: "multiple-pending")) }
         let name = responses["user_name"]?.elicitation?.content?["name"]?.stringValue ?? "?"
         return text("\(sampledText(responses["greeting"]) ?? "Hello"), \(name)!")
@@ -110,7 +107,7 @@ func callInputRequiredTool(_ params: CallTool.Parameters, context: Server.Handle
         var requests: [String: InputRequest] = [:]
         if declared.elicitation != nil { requests["user_name"] = askName }
         if declared.sampling != nil { requests["capital_question"] = askCapital }
-        if declared.roots != nil { requests["client_roots"] = .listRoots }
+        if declared.roots != nil { requests["client_roots"] = .listRoots() }
         guard !requests.isEmpty else { return text("The client declared no input capabilities") }
         return .inputRequired(.requests(requests))
 

@@ -599,8 +599,8 @@ struct SubscriptionTests {
     @Test("subscribedResourceURIs lists handshake subscriptions until unsubscribe or disconnect")
     func testHandshakeSubscribedResourceURIs() async throws {
         let server = makeListenServer()
-        await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
-        await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
+        await server.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
+        await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in .init() }
         let client = try await connect(server, mode: .handshake)
         defer { Task { await server.stop() } }
 
@@ -618,8 +618,8 @@ struct SubscriptionTests {
     @Test("Handshake subscriptions keep canonically equivalent URIs distinct")
     func testHandshakeSubscriptionsMatchExactScalars() async throws {
         let server = makeListenServer()
-        await server.setHandler(for: SubscribeToResource.self) { _, _ in Empty() }
-        await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in Empty() }
+        await server.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
+        await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in .init() }
         let client = try await connect(server, mode: .handshake)
         defer { Task { await client.disconnect(); await server.stop() } }
 
@@ -651,7 +651,7 @@ struct SubscriptionTests {
         let server = makeListenServer()
         await server.setHandler(for: SubscribeToResource.self) { params, _ in
             guard params.uri == "test://a" else { throw MCPError.invalidParams("No resource at \(params.uri)") }
-            return Empty()
+            return .init()
         }
         await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in
             throw MCPError.internalError("Unsubscribe failed")
@@ -1006,6 +1006,60 @@ struct SubscriptionTests {
         let subscription = try await client.listen(for: .init(resourceSubscriptions: ["public://a", "private://b"]))
         #expect(subscription.notifications.resourceSubscriptions == ["public://a"])
         await #expect(throws: MCPError.self) { try await client.subscribeToResource(uri: "private://c") }
+        await subscription.cancel()
+    }
+
+    @Test("subscriptions/listen preserves custom notification _meta and stamps the stream subscriptionId")
+    func testListenPreservesNotificationMeta() async throws {
+        let server = makeListenServer()
+        let client = try await connect(server)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        actor MetaInbox {
+            var toolMetas: [Metadata] = []
+            var resourceMetas: [Metadata] = []
+            func recordTool(_ meta: Metadata?) {
+                if let meta { toolMetas.append(meta) }
+            }
+            func recordResource(_ meta: Metadata?) {
+                if let meta { resourceMetas.append(meta) }
+            }
+            func toolMeta(for id: ID) -> Metadata? {
+                toolMetas.first { $0.subscriptionID == id }
+            }
+            func resourceMeta(for id: ID) -> Metadata? {
+                resourceMetas.first { $0.subscriptionID == id }
+            }
+            func hasBoth(for id: ID) -> Bool {
+                toolMeta(for: id) != nil && resourceMeta(for: id) != nil
+            }
+        }
+        let inbox = MetaInbox()
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { message in
+            await inbox.recordTool(message.meta)
+        }
+        await client.addNotificationHandler(for: ResourceUpdatedNotification.self) { message in
+            await inbox.recordResource(message.meta)
+        }
+
+        let subscription = try await client.listen(
+            for: .init(toolsListChanged: true, resourceSubscriptions: ["test://meta"]))
+        let customMeta: Metadata = [
+            "vendor.example/trace": .object(["id": .string("n-1")]),
+            MetaKey.subscriptionID: .string("spoofed"),
+        ]
+        try await server.notify(ToolListChangedNotification.message(meta: customMeta))
+        try await server.notify(ResourceUpdatedNotification.message(uri: "test://meta", meta: customMeta))
+
+        #expect(await eventually { await inbox.hasBoth(for: subscription.id) })
+        let toolMeta = try #require(await inbox.toolMeta(for: subscription.id))
+        let resourceMeta = try #require(await inbox.resourceMeta(for: subscription.id))
+        #expect(toolMeta["vendor.example/trace"] == .object(["id": .string("n-1")]))
+        #expect(toolMeta.subscriptionID == subscription.id)
+        #expect(resourceMeta["vendor.example/trace"] == .object(["id": .string("n-1")]))
+        #expect(resourceMeta.subscriptionID == subscription.id)
+        #expect(await inbox.toolMetas.allSatisfy { $0.subscriptionID != .string("spoofed") })
+        #expect(await inbox.resourceMetas.allSatisfy { $0.subscriptionID != .string("spoofed") })
         await subscription.cancel()
     }
 

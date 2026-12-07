@@ -256,39 +256,40 @@ extension Metadata {
 
 /// A change delivered on `subscriptions/listen` streams.
 enum SubscriptionEvent: Hashable, Sendable {
-    case toolsListChanged
-    case promptsListChanged
-    case resourcesListChanged
-    case resourceUpdated(uri: String)
+    case toolsListChanged(meta: Metadata? = nil)
+    case promptsListChanged(meta: Metadata? = nil)
+    case resourcesListChanged(meta: Metadata? = nil)
+    case resourceUpdated(uri: String, meta: Metadata? = nil)
     /// A task changed; `snapshot` is the task as `tasks/get` returns it.
     case task(id: String, snapshot: Value)
 
     /// The event a notification announces, if it belongs on listen streams.
     /// Only a resource-updated notification's parameters are read.
     init?<N: Notification>(_ notification: Message<N>) {
+        let meta = notification.meta
         switch notification.method {
-        case ToolListChangedNotification.name: self = .toolsListChanged
-        case PromptListChangedNotification.name: self = .promptsListChanged
-        case ResourceListChangedNotification.name: self = .resourcesListChanged
+        case ToolListChangedNotification.name: self = .toolsListChanged(meta: meta)
+        case PromptListChangedNotification.name: self = .promptsListChanged(meta: meta)
+        case ResourceListChangedNotification.name: self = .resourcesListChanged(meta: meta)
         case ResourceUpdatedNotification.name:
             let uri =
                 (notification.params as? ResourceUpdatedNotification.Parameters)?.uri
                 ?? (try? Value(encoding: notification.params))?.objectValue?["uri"]?.stringValue
             guard let uri else { return nil }
-            self = .resourceUpdated(uri: uri)
+            self = .resourceUpdated(uri: uri, meta: meta)
         default: return nil
         }
     }
 
     /// The event a notification announces, if it belongs on listen streams.
-    init?(method: String, params: Value?) {
+    init?(method: String, params: Value?, meta: Metadata? = nil) {
         switch method {
-        case ToolListChangedNotification.name: self = .toolsListChanged
-        case PromptListChangedNotification.name: self = .promptsListChanged
-        case ResourceListChangedNotification.name: self = .resourcesListChanged
+        case ToolListChangedNotification.name: self = .toolsListChanged(meta: meta)
+        case PromptListChangedNotification.name: self = .promptsListChanged(meta: meta)
+        case ResourceListChangedNotification.name: self = .resourcesListChanged(meta: meta)
         case ResourceUpdatedNotification.name:
             guard let uri = params?.objectValue?["uri"]?.stringValue else { return nil }
-            self = .resourceUpdated(uri: uri)
+            self = .resourceUpdated(uri: uri, meta: meta)
         default: return nil
         }
     }
@@ -300,7 +301,7 @@ enum SubscriptionEvent: Hashable, Sendable {
         case .toolsListChanged: return filter.toolsListChanged
         case .promptsListChanged: return filter.promptsListChanged
         case .resourcesListChanged: return filter.resourcesListChanged
-        case .resourceUpdated(let uri): return filter.resourceSubscriptions?.contains { $0.isExactly(uri) } == true
+        case .resourceUpdated(let uri, _): return filter.resourceSubscriptions?.contains { $0.isExactly(uri) } == true
         case .task(let id, _): return filter.taskIDs?.contains { $0.isExactly(id) } == true
         }
     }
@@ -311,7 +312,7 @@ enum SubscriptionEvent: Hashable, Sendable {
         _ filter: SubscriptionFilter, resources: Set<ExactString>, tasks: Set<ExactString> = []
     ) -> Bool {
         switch self {
-        case .resourceUpdated(let uri): return resources.contains(ExactString(uri))
+        case .resourceUpdated(let uri, _): return resources.contains(ExactString(uri))
         case .task(let id, _): return tasks.contains(ExactString(id))
         default: return matches(filter)
         }
@@ -319,19 +320,26 @@ enum SubscriptionEvent: Hashable, Sendable {
 
     /// The notification for this event on the stream `subscriptionID`.
     func message(subscriptionID: ID) -> Message<AnyNotification> {
-        var meta = Metadata()
-        meta.subscriptionID = subscriptionID
+        func mergedMeta(_ carried: Metadata?) -> Metadata {
+            var result = carried ?? Metadata()
+            // Always stamp the stream's own subscription ID last so callers cannot override it.
+            result.subscriptionID = subscriptionID
+            return result
+        }
         switch self {
-        case .toolsListChanged:
-            return Message(method: ToolListChangedNotification.name, params: [:], meta: meta)
-        case .promptsListChanged:
-            return Message(method: PromptListChangedNotification.name, params: [:], meta: meta)
-        case .resourcesListChanged:
-            return Message(method: ResourceListChangedNotification.name, params: [:], meta: meta)
-        case .resourceUpdated(let uri):
-            return Message(method: ResourceUpdatedNotification.name, params: ["uri": .string(uri)], meta: meta)
+        case .toolsListChanged(let carried):
+            return Message(method: ToolListChangedNotification.name, params: [:], meta: mergedMeta(carried))
+        case .promptsListChanged(let carried):
+            return Message(method: PromptListChangedNotification.name, params: [:], meta: mergedMeta(carried))
+        case .resourcesListChanged(let carried):
+            return Message(method: ResourceListChangedNotification.name, params: [:], meta: mergedMeta(carried))
+        case .resourceUpdated(let uri, let carried):
+            return Message(
+                method: ResourceUpdatedNotification.name,
+                params: ["uri": .string(uri)],
+                meta: mergedMeta(carried))
         case .task(_, let snapshot):
-            return Message(method: TaskUpdatedNotification.name, params: snapshot, meta: meta)
+            return Message(method: TaskUpdatedNotification.name, params: snapshot, meta: mergedMeta(nil))
         }
     }
 }

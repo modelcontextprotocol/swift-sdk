@@ -352,8 +352,9 @@ public enum GetTask: Method {
 
 /// Answers the input requests of a task: `tasks/update` (2026-07-28).
 ///
-/// The result is an empty acknowledgement; the task's new state is read with
-/// ``GetTask``. Responses under keys the task does not wait for are ignored.
+/// The result is an acknowledgement carrying only optional `_meta`; the task's
+/// new state is read with ``GetTask``. Responses under keys the task does not
+/// wait for are ignored.
 public enum UpdateTask: Method {
     public static let name = "tasks/update"
 
@@ -386,14 +387,41 @@ public enum UpdateTask: Method {
             inputResponses = try MRTR.decodeInputResponses(container, forKey: .inputResponses) ?? [:]
         }
     }
+
+    /// The result of `tasks/update`.
+    public struct Result: Hashable, Codable, Sendable {
+        /// Optional metadata about this result.
+        public var meta: Metadata?
+
+        /// Creates a `tasks/update` result.
+        ///
+        /// - Parameter meta: See ``meta``.
+        public init(meta: Metadata? = nil) {
+            self.meta = meta
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case meta = "_meta"
+        }
+    }
+
+    /// Creates a `tasks/update` acknowledgement response.
+    ///
+    /// - Parameters:
+    ///   - id: The ID of the request being answered.
+    ///   - meta: Optional result metadata.
+    /// - Returns: A success response carrying ``Result``.
+    public static func response(id: ID, meta: Metadata? = nil) -> Response<Self> {
+        Response(id: id, result: Result(meta: meta))
+    }
 }
 
 /// Asks the server to cancel a task: `tasks/cancel`.
 ///
 /// At 2025-11-25 the result is the cancelled task, and a task that already
 /// finished cannot be cancelled (-32602). At 2026-07-28 the result is an
-/// empty acknowledgement, for a finished task too; the new state is read
-/// with ``GetTask``.
+/// acknowledgement carrying only optional `_meta`, for a finished task too;
+/// the new state is read with ``GetTask``.
 public enum CancelTask: Method {
     public static let name = "tasks/cancel"
 
@@ -416,31 +444,90 @@ public enum CancelTask: Method {
 
     /// The result of `tasks/cancel`.
     public struct Result: Hashable, Codable, Sendable {
+        /// Single source of truth so a task-backed result can never hold stale
+        /// acknowledgement metadata.
+        private enum Storage: Hashable, Sendable {
+            case task(TaskSnapshot)
+            case acknowledgement(Metadata?)
+        }
+
+        private var storage: Storage
+
         /// The cancelled task (2025-11-25); `nil` for the acknowledgement of
         /// 2026-07-28.
-        public var task: TaskSnapshot?
+        public var task: TaskSnapshot? {
+            get {
+                if case .task(let snapshot) = storage { return snapshot }
+                return nil
+            }
+            set {
+                if let snapshot = newValue {
+                    storage = .task(snapshot)
+                } else if case .task = storage {
+                    storage = .acknowledgement(nil)
+                }
+            }
+        }
+
+        /// Optional metadata (`_meta`).
+        ///
+        /// When ``task`` is non-`nil`, reads and writes ``TaskSnapshot/meta``.
+        public var meta: Metadata? {
+            get {
+                switch storage {
+                case .task(let snapshot): return snapshot.meta
+                case .acknowledgement(let meta): return meta
+                }
+            }
+            set {
+                switch storage {
+                case .task(var snapshot):
+                    snapshot.meta = newValue
+                    storage = .task(snapshot)
+                case .acknowledgement:
+                    storage = .acknowledgement(newValue)
+                }
+            }
+        }
 
         /// Creates the result of a `tasks/cancel` request.
         ///
-        /// - Parameter task: See ``task``.
-        public init(task: TaskSnapshot? = nil) {
-            self.task = task
+        /// - Parameters:
+        ///   - task: See ``task``.
+        ///   - meta: See ``meta``. When `task` is non-`nil` and `meta` is non-`nil`,
+        ///     `meta` sets ``TaskSnapshot/meta`` on the stored task.
+        public init(task: TaskSnapshot? = nil, meta: Metadata? = nil) {
+            if var task {
+                if let meta {
+                    task.meta = meta
+                }
+                self.storage = .task(task)
+            } else {
+                self.storage = .acknowledgement(meta)
+            }
         }
 
         private enum CodingKeys: String, CodingKey {
             case taskID = "taskId"
+            case meta = "_meta"
         }
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            task = container.contains(.taskID) ? try TaskSnapshot(from: decoder) : nil
+            if container.contains(.taskID) {
+                storage = .task(try TaskSnapshot(from: decoder))
+            } else {
+                storage = .acknowledgement(try container.decodeIfPresent(Metadata.self, forKey: .meta))
+            }
         }
 
         public func encode(to encoder: Encoder) throws {
-            if let task {
-                try task.encode(to: encoder)
-            } else {
-                _ = encoder.container(keyedBy: CodingKeys.self)
+            switch storage {
+            case .task(let snapshot):
+                try snapshot.encode(to: encoder)
+            case .acknowledgement(let meta):
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encodeIfPresent(meta, forKey: .meta)
             }
         }
     }

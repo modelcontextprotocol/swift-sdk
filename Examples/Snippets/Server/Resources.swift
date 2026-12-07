@@ -48,11 +48,11 @@ func registerSubscriptions(on server: Server, watched: WatchedResources) async {
     // clients use subscriptions/listen, which the SDK serves.
     await server.setHandler(for: SubscribeToResource.self) { params, _ in
         await watched.add(params.uri)
-        return Empty()
+        return .init()
     }
     await server.setHandler(for: UnsubscribeFromResource.self) { params, _ in
         await watched.remove(params.uri)
-        return Empty()
+        return .init()
     }
 }
 // endsnippet

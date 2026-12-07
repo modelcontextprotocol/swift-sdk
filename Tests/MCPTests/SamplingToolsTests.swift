@@ -116,7 +116,7 @@ private func makeServer(configuration: Server.Configuration = .default) async ->
 }
 
 private func textOf(_ block: Sampling.Message.Content.ContentBlock) -> String? {
-    if case .text(let text) = block { return text }
+    if case .text(let text, _, _) = block { return text }
     return nil
 }
 

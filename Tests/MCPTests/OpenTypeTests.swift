@@ -573,7 +573,7 @@ struct CapabilityPresetAndDescriptorTests {
     }
 
     @Test("Client.Capabilities array literal and nested presets match explicit initializers on the wire")
-    func clientCapabilitiesEquivalenceAndMerging() throws {
+    func clientCapabilitiesEquivalenceAndMerging() async throws {
         var expected = Client.Capabilities(
             sampling: .init(tools: .init(), context: .init()),
             elicitation: .init(form: .init(), url: .init()),
@@ -680,7 +680,7 @@ struct CapabilityPresetAndDescriptorTests {
                 tasks: .enabled(augmentation: .whenSupported)
             )
         )
-        #expect(client.capabilities == [.elicitation, .ui])
+        #expect(await client.capabilities == [.elicitation, .ui])
         #expect(client.configuration.multiRoundTrip == .init(isEnabled: false))
         #expect(client.configuration.tasks == .init(augmentation: .whenSupported))
         #expect(Client.Configuration.handshake == .init(protocolMode: .handshake))
@@ -856,7 +856,7 @@ struct CapabilityPresetAndDescriptorTests {
 
         let minimalClient = Client(name: "hello-client", version: "1.0.0")
         #expect(minimalClient.info == Implementation(name: "hello-client", version: "1.0.0"))
-        #expect(minimalClient.capabilities == [])
+        #expect(await minimalClient.capabilities == [])
         #expect(minimalClient.configuration == .default)
 
         let configuredClient = Client(
@@ -866,7 +866,7 @@ struct CapabilityPresetAndDescriptorTests {
             configuration: .handshake
         )
         #expect(configuredClient.info == Implementation(name: "host", version: "2.0.0"))
-        #expect(configuredClient.capabilities == [.elicitation, .ui])
+        #expect(await configuredClient.capabilities == [.elicitation, .ui])
         #expect(configuredClient.configuration == .handshake)
     }
 

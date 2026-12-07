@@ -3008,7 +3008,7 @@ struct ServerHandlerContextTests {
         // Override the Ping handler so we can observe the handler context during dispatch.
         await server.setHandler(for: Ping.self) { _, context in
             await captured.set(context.httpRequest)
-            return Empty()
+            return .init()
         }
 
         try await transport.queue(request: Ping.request(.init()))

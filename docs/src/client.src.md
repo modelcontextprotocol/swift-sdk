@@ -266,7 +266,7 @@ Declare elicitation modes using array-literal capability descriptors: `[.elicita
 
 %include Examples/Snippets/Client/Features.swift elicitation
 
-The result's `action` is `.accept`, `.decline` or `.cancel`, with static result factories `.accept`, `.accept(_:)`, `.decline`, and `.cancel`. Only a form `.accept` carries `content`. The handler registered with `setElicitationHandler(_:)` (or `setHandler(for:_:)`) receives a `Client.HandlerContext` as its second parameter, with the request's `origin` (`.request`, `.inputRequest` or `.taskInput`), `requestID`, `protocolVersion` and `meta`. The two eras differ as for [Roots](#roots).
+The result's `action` is `.accept`, `.decline` or `.cancel`, with static result factories `.accept`, `.accept(_:)`, `.decline`, and `.cancel`. Only a form `.accept` carries `content`. The handler registered with `setElicitationHandler(_:)` (or `setHandler(for:_:)`) receives a `Client.HandlerContext` as its second parameter, with the request's `origin` (`.request`, `.inputRequest` or `.taskInput`), `requestID`, `method`, `protocolVersion`, `profile`, `serverCapabilities`, `serverInfo`, and `meta`. The two eras differ as for [Roots](#roots).
 
 ### URL elicitation required
 
@@ -525,7 +525,7 @@ JSON-RPC batching is part of MCP 2025-03-26 only; 2025-06-18 removed it. Use it 
 | `experimental` | Non-standard features, as JSON values |
 | `extensions` | Protocol extensions keyed by identifier, with extension-defined settings (SEP-2133) |
 
-Declare a capability for each handler you register; nothing is inferred. `capabilities` and `configuration` are `nonisolated` constants set in the initializer.
+Declare a capability for each handler you register; nothing is inferred. `info` and `configuration` are `nonisolated` constants set in the initializer; `capabilities` is actor-isolated `private(set)` (read with `await` from outside `Client`).
 
 %include Examples/Snippets/Client/Notifications.swift capabilities
 

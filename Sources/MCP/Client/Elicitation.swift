@@ -484,9 +484,14 @@ public enum ElicitationCompleteNotification: Notification {
 
     /// Creates a `notifications/elicitation/complete` notification message.
     ///
-    /// - Parameter elicitationID: The identifier of the completed elicitation.
+    /// - Parameters:
+    ///   - elicitationID: The identifier of the completed elicitation.
+    ///   - meta: Optional notification-level metadata, sent as `params._meta`.
     /// - Returns: A notification message ready to pass to ``Server/notify(_:)``.
-    public static func message(elicitationID: String) -> Message<ElicitationCompleteNotification> {
-        message(Parameters(elicitationID: elicitationID))
+    public static func message(
+        elicitationID: String,
+        meta: Metadata? = nil
+    ) -> Message<ElicitationCompleteNotification> {
+        message(Parameters(elicitationID: elicitationID), meta: meta)
     }
 }

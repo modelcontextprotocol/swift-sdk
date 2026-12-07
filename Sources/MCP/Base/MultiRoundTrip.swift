@@ -26,10 +26,12 @@ public enum InputRequest: Hashable, Sendable {
     case sampling(CreateSamplingMessage.Parameters)
     /// `roots/list`: ask for the client's roots.
     ///
+    /// - Parameter meta: Optional request metadata, encoded as `params._meta`.
+    ///
     /// > Important: Roots is deprecated by the specification (SEP-2577) and can be removed in the
     ///   first revision released on or after 2027-07-28. It works on every revision that has it. To
     ///   migrate, pass directories or files in tool arguments, resource URIs or server configuration.
-    case listRoots
+    case listRoots(meta: Metadata? = nil)
     /// A request the SDK does not know, from a later revision: its method and
     /// `params`. The client fulfills it with the handler registered for the
     /// method, if any.
@@ -50,11 +52,14 @@ public enum InputRequest: Hashable, Sendable {
     /// - Parameters:
     ///   - message: The prompt shown to the user.
     ///   - requestedSchema: The schema describing the requested form fields.
+    ///   - meta: Optional request metadata.
     /// - Returns: An ``elicitation(_:)`` input request configured for form mode.
     public static func elicitation(
-        message: String, requestedSchema: Elicitation.RequestedSchema = .init()
+        message: String,
+        requestedSchema: Elicitation.RequestedSchema = .init(),
+        meta: Metadata? = nil
     ) -> InputRequest {
-        .elicitation(.form(.init(message: message, requestedSchema: requestedSchema)))
+        .elicitation(.form(.init(message: message, requestedSchema: requestedSchema, meta: meta)))
     }
 
     /// Creates a URL-mode elicitation input request.
@@ -63,11 +68,15 @@ public enum InputRequest: Hashable, Sendable {
     ///   - message: The prompt explaining why the user should visit `url`.
     ///   - url: The external URL for the user to visit.
     ///   - elicitationID: The unique identifier for this elicitation.
+    ///   - meta: Optional request metadata.
     /// - Returns: An ``elicitation(_:)`` input request configured for URL mode.
     public static func elicitation(
-        message: String, url: String, elicitationID: String
+        message: String,
+        url: String,
+        elicitationID: String,
+        meta: Metadata? = nil
     ) -> InputRequest {
-        .elicitation(.url(.init(message: message, url: url, elicitationID: elicitationID)))
+        .elicitation(.url(.init(message: message, url: url, elicitationID: elicitationID, meta: meta)))
     }
 
     /// The capability the client must declare to receive this request.
@@ -119,7 +128,11 @@ public enum InputRequest: Hashable, Sendable {
         switch self {
         case .elicitation(let params): return try Value(encoding: params)
         case .sampling(let params): return try Value(encoding: params)
-        case .listRoots: return [:]
+        case .listRoots(let meta):
+            if let meta {
+                return ["_meta": .object(meta.fields)]
+            }
+            return [:]
         case .unknown(_, let params): return params
         }
     }
@@ -128,6 +141,14 @@ public enum InputRequest: Hashable, Sendable {
 extension InputRequest: Codable {
     private enum CodingKeys: String, CodingKey {
         case method, params
+    }
+
+    private struct MetaOnlyParams: Codable {
+        let meta: Metadata?
+
+        private enum CodingKeys: String, CodingKey {
+            case meta = "_meta"
+        }
     }
 
     public init(from decoder: Decoder) throws {
@@ -139,7 +160,8 @@ extension InputRequest: Codable {
         case CreateSamplingMessage.name:
             self = .sampling(try container.decode(CreateSamplingMessage.Parameters.self, forKey: .params))
         case ListRoots.name:
-            self = .listRoots
+            let meta = try container.decodeIfPresent(MetaOnlyParams.self, forKey: .params)?.meta
+            self = .listRoots(meta: meta)
         default:
             let params = try container.decodeIfPresent(Value.self, forKey: .params)
             self = .unknown(method: method, params: params ?? [:])
@@ -152,7 +174,12 @@ extension InputRequest: Codable {
         switch self {
         case .elicitation(let params): try container.encode(params, forKey: .params)
         case .sampling(let params): try container.encode(params, forKey: .params)
-        case .listRoots: try container.encode(Empty(), forKey: .params)
+        case .listRoots(let meta):
+            if let meta {
+                try container.encode(MetaOnlyParams(meta: meta), forKey: .params)
+            } else {
+                try container.encode(Empty(), forKey: .params)
+            }
         case .unknown(_, let params): try container.encode(params, forKey: .params)
         }
     }
