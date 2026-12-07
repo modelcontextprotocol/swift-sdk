@@ -2020,8 +2020,11 @@ public actor Server {
     /// `subscriptions/listen` streams and, on an initialized handshake
     /// connection, sent on the connection. To send a notification on a
     /// request's stream from inside a handler, call ``HandlerContext/notify(_:)``.
-    /// Every caller's matching stream receives them; use ``notify(_:where:)``
-    /// to reach only some callers.
+    /// Every caller's matching stream receives them, including any custom `_meta`
+    /// carried by the notification (client-request envelope keys are stripped and
+    /// `io.modelcontextprotocol/subscriptionId` is stamped per stream); avoid
+    /// attaching caller-private metadata here, or use ``notify(_:where:)`` to
+    /// reach only some callers.
     ///
     /// - Parameter notification: The notification message to send.
     /// - Throws: ``MCPError/notConnected`` when the server is not started, or

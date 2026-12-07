@@ -698,6 +698,33 @@ struct MetaFieldsTests {
         #expect(decodedWrapped == wrapped)
         #expect(decodedWrapped.meta == nested)
 
+        // Passing explicit meta alongside a task that already has meta overwrites task.meta.
+        let overwritten = CancelTask.Result(task: v1SnapshotWithMeta, meta: updated)
+        #expect(overwritten.meta == updated)
+        #expect(overwritten.task?.meta == updated)
+
+        // Annotated 2026-07-28 wire payloads (as emitted by StatelessRequests.annotate) decode cleanly.
+        let annotatedJSON = Data(
+            #"{"resultType":"complete","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"s","version":"1"},"vendor.example/k":"v"}}"#
+                .utf8)
+        let decodedAnnotatedCancel = try JSONDecoder().decode(CancelTask.Result.self, from: annotatedJSON)
+        #expect(decodedAnnotatedCancel.task == nil)
+        #expect(decodedAnnotatedCancel.meta?["vendor.example/k"] == .string("v"))
+        #expect(decodedAnnotatedCancel.meta?.serverInfo == Implementation(name: "s", version: "1"))
+
+        let decodedAnnotatedUpdate = try JSONDecoder().decode(UpdateTask.Result.self, from: annotatedJSON)
+        #expect(decodedAnnotatedUpdate.meta?["vendor.example/k"] == .string("v"))
+        #expect(decodedAnnotatedUpdate.meta?.serverInfo == Implementation(name: "s", version: "1"))
+
+        // Malformed _meta throws DecodingError on both acknowledgement result types.
+        let badMetaJSON = Data(#"{"_meta":"bad"}"#.utf8)
+        #expect(throws: DecodingError.self) {
+            _ = try JSONDecoder().decode(CancelTask.Result.self, from: badMetaJSON)
+        }
+        #expect(throws: DecodingError.self) {
+            _ = try JSONDecoder().decode(UpdateTask.Result.self, from: badMetaJSON)
+        }
+
         // Mutating task?.meta reflects in result.meta and vice versa.
         wrapped.task?.meta = updated
         #expect(wrapped.meta == updated)

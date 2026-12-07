@@ -1693,37 +1693,81 @@ struct HandlerContextTests {
         #expect(context.meta?["vendor.example/hb"] == .string("42"))
     }
 
-    @Test("Client.handleIncomingRequest drops unknown-method replies when cancelled before starting")
+    @Test("Client.handleIncomingRequest drops replies and skips registered handlers when cancelled before starting")
     func clientHandleIncomingRequestCancelledBeforeStartSendsNoReply() async throws {
         let client = Client(info: .init(name: "cancel-client", version: "1.0.0"))
+        let handlerInvoked = Flag()
+        await client.setHandler(for: Ping.self) { _, _ in
+            await handlerInvoked.set()
+            return .init()
+        }
         let transport = MockTransport()
         try await transport.connect()
 
-        let request = Request<AnyMethod>(
-            id: .string("pre-cancelled"),
-            method: "vendor.example/unregistered",
-            params: .object([:])
-        )
         let peer = Client.PeerSnapshot(
             protocolVersion: Version.latestHandshake,
             serverCapabilities: nil,
             serverInfo: nil
         )
-        let (entered, signalEntered) = AsyncStream<Void>.makeStream()
-        let (proceed, signalProceed) = AsyncStream<Void>.makeStream()
-        let task = Task {
-            signalEntered.yield()
-            signalEntered.finish()
-            for await _ in proceed { break }
-            await client.handleIncomingRequest(request, peer: peer, on: transport)
+        for request in [
+            Request<AnyMethod>(id: .string("pre-cancelled-unknown"), method: "vendor.example/unregistered", params: .object([:])),
+            Request<AnyMethod>(id: .string("pre-cancelled-ping"), method: Ping.name, params: .object([:])),
+        ] {
+            let (entered, signalEntered) = AsyncStream<Void>.makeStream()
+            let (proceed, signalProceed) = AsyncStream<Void>.makeStream()
+            let task = Task {
+                signalEntered.yield()
+                signalEntered.finish()
+                for await _ in proceed { break }
+                await client.handleIncomingRequest(request, peer: peer, on: transport)
+            }
+            for await _ in entered { break }
+            task.cancel()
+            signalProceed.yield()
+            signalProceed.finish()
+            await task.value
         }
-        for await _ in entered { break }
-        task.cancel()
-        signalProceed.yield()
-        signalProceed.finish()
-        await task.value
 
+        #expect(await !handlerInvoked.isSet)
         #expect(await transport.sentMessages.isEmpty)
+    }
+
+    @Test("Client.handleIncomingRequest delivers captured PeerSnapshot values even after disconnect clears live peer state")
+    func clientPeerSnapshotSurvivesDisconnect() async throws {
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let firstInfo = Implementation(name: "server-one", version: "1.0.0")
+        let firstCaps: Server.Capabilities = [.tools, .extension("vendor.example/one", settings: ["v": 1])]
+        let server = Server(info: firstInfo, capabilities: firstCaps)
+        try await server.start(transport: serverTransport)
+        defer { Task { await server.stop() } }
+
+        let client = Client(info: .init(name: "snap-client", version: "1.0.0"), configuration: .handshake)
+        let captured = CapturedValue<Client.HandlerContext>()
+        await client.setHandler(for: Ping.self) { _, context in
+            await captured.set(context)
+            return .init()
+        }
+        _ = try await client.connect(transport: clientTransport)
+
+        let snapshot = Client.PeerSnapshot(
+            protocolVersion: Version.latestHandshake,
+            serverCapabilities: firstCaps,
+            serverInfo: firstInfo
+        )
+        // Disconnect clears live negotiatedProtocolVersion / serverCapabilities / serverInfo on Client.
+        await client.disconnect()
+
+        let replayTransport = MockTransport()
+        try await replayTransport.connect()
+        let request = Request<AnyMethod>(id: .string("snap-1"), method: Ping.name, params: .object([:]))
+        await client.handleIncomingRequest(request, peer: snapshot, on: replayTransport)
+
+        let context = await captured.get()
+        #expect(context.method == Ping.name)
+        #expect(context.protocolVersion == Version.latestHandshake)
+        #expect(context.profile == Version.profile(for: Version.latestHandshake))
+        #expect(context.serverCapabilities == firstCaps)
+        #expect(context.serverInfo == firstInfo)
     }
 
     @Test("Client.HandlerContext public initializer supports both legacy and extended arguments")

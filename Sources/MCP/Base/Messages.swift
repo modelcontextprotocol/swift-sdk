@@ -520,6 +520,12 @@ public struct Message<N: Notification>: Hashable, Codable, Sendable {
 
     /// Creates a notification message.
     ///
+    /// On 2026-07-28 `subscriptions/listen` streams, subscription notifications
+    /// forward custom `meta` to every matching subscriber (stripping client-request
+    /// envelope keys and overwriting `io.modelcontextprotocol/subscriptionId` per
+    /// stream). Avoid attaching caller-private metadata to broadcast notifications,
+    /// or use ``Server/notify(_:where:)`` for scoped delivery.
+    ///
     /// - Parameters:
     ///   - params: See ``params``.
     ///   - meta: See ``meta``.
