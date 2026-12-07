@@ -574,18 +574,63 @@ public actor TaskManager {
     /// Last persisted `statusMessage` per active task so back-to-back failed
     /// `setStatusMessage` calls revert to persisted state rather than an earlier failed value.
     private var lastPersistedStatusMessage: [ExactString: String?] = [:]
-    /// Tasks with an in-flight `cancel(id:)` persistence, ref-counted so new
-    /// work is deferred while cancellation is pending.
-    private var cancelling: [ExactString: Int] = [:]
-    /// Work submitted via `start(_:_:context:)` while a `cancel(id:)` persist was
-    /// in flight; spawned if all in-flight cancellations fail without terminating the task.
+    /// Wire keys of exchanges already withdrawn or failed locally, so retries of later
+    /// non-terminal writes prune them from the store if an earlier removal failed to persist.
+    private var removedInputKeys: [ExactString: Set<String>] = [:]
+    /// Tasks with an in-flight terminal persistence (`cancel`, `complete`, `fail`, or
+    /// work completion), ref-counted so `start` defers new work until all settle.
+    private var terminating: [ExactString: Int] = [:]
+    /// Work submitted via `start(_:_:context:)` while a terminal persist was in flight;
+    /// spawned if all in-flight terminal persists fail without terminating the task.
     private var deferredWork:
         [ExactString: (body: @Sendable (TaskContext) async throws -> CallTool.Result, context: TaskContext)] = [:]
     private var creations = 0
 
-    /// Whether a `cancel(id:)` persist is currently in flight for `id`.
-    func isCancelling(_ id: String) -> Bool {
-        cancelling[ExactString(id)] != nil
+    /// The number of terminal persistences currently in flight for `id`.
+    func inFlightTerminalCount(_ id: String) -> Int {
+        terminating[ExactString(id)] ?? 0
+    }
+
+    /// Whether background work is currently running for `id`.
+    func hasActiveWork(_ id: String) -> Bool {
+        work[ExactString(id)] != nil
+    }
+
+    /// Whether work submitted via `start` is currently deferred for `id`.
+    func hasDeferredWork(_ id: String) -> Bool {
+        deferredWork[ExactString(id)] != nil
+    }
+
+    /// The number of dead wire keys queued for store pruning for `id`.
+    func removedInputKeyCount(_ id: String) -> Int {
+        removedInputKeys[ExactString(id)]?.count ?? 0
+    }
+
+    private func clearPersistedRemovedInputKeys(_ pruned: Set<String>, for key: ExactString) {
+        guard !pruned.isEmpty, var remaining = removedInputKeys[key] else { return }
+        remaining.subtract(pruned)
+        removedInputKeys[key] = remaining.isEmpty ? nil : remaining
+    }
+
+    private func beginTermination(key: ExactString) {
+        terminating[key, default: 0] += 1
+    }
+
+    private func endTermination(key: ExactString, id: String) {
+        if let remaining = terminating[key], remaining > 1 {
+            terminating[key] = remaining - 1
+        } else {
+            terminating[key] = nil
+            if let pending = deferredWork.removeValue(forKey: key) {
+                start(id, pending.body, context: pending.context)
+            }
+        }
+    }
+
+    private static func pruneInputKeys(_ dead: Set<String>, from record: inout TaskRecord) {
+        guard !dead.isEmpty else { return }
+        for deadKey in dead { record.inputRequests[deadKey] = nil }
+        if record.inputRequests.isEmpty { record.status = .working }
     }
 
     private func recordMutation(for key: ExactString) -> UInt64 {
@@ -629,17 +674,19 @@ public actor TaskManager {
         _ outcome: PersistOutcome,
         key: ExactString,
         id: String,
-        mutation: UInt64
+        mutation: UInt64,
+        prunedInputKeys: Set<String> = []
     ) {
         switch outcome {
         case .updated(let finalRecord):
+            clearPersistedRemovedInputKeys(prunedInputKeys, for: key)
             applyPersistedUpdate(finalRecord, key: key, mutation: mutation)
         case .terminal(let terminalRecord):
             adoptTerminal(terminalRecord)
         case .missing:
             adoptMissing(id)
         case .conflict(let latest):
-            applyPersistedUpdate(reconciledWithExchanges(latest, key: key), key: key, mutation: mutation)
+            applyPersistedUpdate(latest, key: key, mutation: mutation)
         case .failed:
             settleFailedMutation(key: key, id: id, mutation: mutation)
         }
@@ -647,13 +694,14 @@ public actor TaskManager {
 
     private func applyPersistedUpdate(_ finalRecord: TaskRecord, key: ExactString, mutation: UInt64) {
         guard let current = active[key], !current.status.isTerminal else { return }
-        lastPersistedStatusMessage[key] = finalRecord.statusMessage
+        let reconciled = reconciledWithExchanges(finalRecord, key: key)
+        lastPersistedStatusMessage[key] = reconciled.statusMessage
         if mutations[key] == mutation {
-            active[key] = finalRecord
-            changed(finalRecord)
+            active[key] = reconciled
+            changed(reconciled)
         } else {
             pendingObserverNotification.insert(key)
-            wakeWaiters(finalRecord.id)
+            wakeWaiters(reconciled.id)
         }
     }
 
@@ -719,17 +767,8 @@ public actor TaskManager {
         var record = expected
         Self.applyCancel(to: &record)
         record.lastUpdatedAt = Date()
-        cancelling[key, default: 0] += 1
-        defer {
-            if let remaining = cancelling[key], remaining > 1 {
-                cancelling[key] = remaining - 1
-            } else {
-                cancelling[key] = nil
-                if let pending = deferredWork.removeValue(forKey: key) {
-                    start(expected.id, pending.body, context: pending.context)
-                }
-            }
-        }
+        beginTermination(key: key)
+        defer { endTermination(key: key, id: expected.id) }
         return try await persist(
             record,
             ifUnchangedFrom: expected,
@@ -859,7 +898,7 @@ public actor TaskManager {
         guard let record = active[key], !record.status.isTerminal, work[key] == nil, deferredWork[key] == nil else {
             return
         }
-        if cancelling[key] != nil {
+        if terminating[key] != nil {
             deferredWork[key] = (body: body, context: context)
             return
         }
@@ -925,6 +964,8 @@ public actor TaskManager {
         var record = expected
         Self.applyOutcome(outcome, to: &record)
         record.lastUpdatedAt = Date()
+        beginTermination(key: key)
+        defer { endTermination(key: key, id: expected.id) }
         try await persist(
             record,
             ifUnchangedFrom: expected,
@@ -987,6 +1028,7 @@ public actor TaskManager {
         lastPersistedStatusMessage[key] = nil
         exchanges[key] = nil
         usedInputKeys[key] = nil
+        removedInputKeys[key] = nil
         delivering[key] = nil
         wakeWaiters(id)
     }
@@ -1198,7 +1240,9 @@ public actor TaskManager {
         active[key] = record
         let mutation = recordMutation(for: key)
         let requestsToAdd = addedRequests
+        let dead = removedInputKeys[key] ?? []
         try await persist(record, ifUnchangedFrom: expected, reapply: {
+            Self.pruneInputKeys(dead, from: &$0)
             for (wire, req) in requestsToAdd { $0.inputRequests[wire] = req }
             $0.status = .inputRequired
         }) { manager, outcome in
@@ -1207,14 +1251,8 @@ public actor TaskManager {
                 guard let current = manager.active[key], !current.status.isTerminal else {
                     throw CancellationError()
                 }
-                manager.lastPersistedStatusMessage[key] = finalRecord.statusMessage
-                if manager.mutations[key] == mutation {
-                    manager.active[key] = finalRecord
-                    manager.changed(finalRecord)
-                } else {
-                    manager.pendingObserverNotification.insert(key)
-                    manager.wakeWaiters(finalRecord.id)
-                }
+                manager.clearPersistedRemovedInputKeys(dead, for: key)
+                manager.applyPersistedUpdate(finalRecord, key: key, mutation: mutation)
             case .terminal(let terminalRecord):
                 manager.adoptTerminal(terminalRecord)
                 throw CancellationError()
@@ -1226,6 +1264,7 @@ public actor TaskManager {
                 manager.delivering[key]?.subtract(requestsToAdd.keys)
                 slot.resolve(.failure(CancellationError()))
                 if let current = manager.active[key], !current.status.isTerminal {
+                    manager.removedInputKeys[key, default: []].formUnion(requestsToAdd.keys)
                     manager.lastPersistedStatusMessage[key] = latest.statusMessage
                     if manager.mutations[key] == mutation {
                         let reconciled = manager.reconciledWithExchanges(latest, key: key)
@@ -1245,6 +1284,7 @@ public actor TaskManager {
                 manager.delivering[key]?.subtract(requestsToAdd.keys)
                 slot.resolve(.failure(CancellationError()))
                 if let current = manager.active[key], !current.status.isTerminal {
+                    manager.removedInputKeys[key, default: []].formUnion(requestsToAdd.keys)
                     var cleaned = current
                     for wire in requestsToAdd.keys { cleaned.inputRequests[wire] = nil }
                     manager.active[key] = manager.reconciledWithExchanges(cleaned, key: key)
@@ -1273,13 +1313,16 @@ public actor TaskManager {
         let withdrawn = exchange.pending
         for requestKey in withdrawn { record.inputRequests[requestKey] = nil }
         delivering[key]?.subtract(withdrawn)
+        removedInputKeys[key, default: []].formUnion(withdrawn)
+        let dead = removedInputKeys[key] ?? []
         if record.inputRequests.isEmpty { record.status = .working }
         record.lastUpdatedAt = Date()
         active[key] = record
         let mutation = recordMutation(for: key)
-        await persistNonTerminal(record, ifUnchangedFrom: expected, key: key, id: id, mutation: mutation) {
-            for requestKey in withdrawn { $0.inputRequests[requestKey] = nil }
-            if $0.inputRequests.isEmpty { $0.status = .working }
+        await persistNonTerminal(
+            record, ifUnchangedFrom: expected, key: key, id: id, mutation: mutation, prunedInputKeys: dead
+        ) {
+            Self.pruneInputKeys(dead, from: &$0)
         }
     }
 
@@ -1318,14 +1361,16 @@ public actor TaskManager {
             exchange.slot.resolve(.failure(error))
         }
         delivering[key]?.subtract(removedKeys)
+        removedInputKeys[key, default: []].formUnion(removedKeys)
+        let dead = removedInputKeys[key] ?? []
         if record.inputRequests.isEmpty { record.status = .working }
         record.lastUpdatedAt = Date()
         active[key] = record
         let mutation = recordMutation(for: key)
-        let keysToRemove = removedKeys
-        await persistNonTerminal(record, ifUnchangedFrom: expected, key: key, id: id, mutation: mutation) {
-            for requestKey in keysToRemove { $0.inputRequests[requestKey] = nil }
-            if $0.inputRequests.isEmpty { $0.status = .working }
+        await persistNonTerminal(
+            record, ifUnchangedFrom: expected, key: key, id: id, mutation: mutation, prunedInputKeys: dead
+        ) {
+            Self.pruneInputKeys(dead, from: &$0)
         }
     }
 
@@ -1360,7 +1405,9 @@ public actor TaskManager {
         active[key] = record
         let mutation = recordMutation(for: key)
         let acceptedResponses = accepted
+        let dead = removedInputKeys[key] ?? []
         try await persist(record, ifUnchangedFrom: expected, reapply: {
+            Self.pruneInputKeys(dead, from: &$0)
             for responseKey in acceptedKeys { $0.inputRequests[responseKey] = nil }
             if $0.inputRequests.isEmpty { $0.status = .working }
         }) { manager, outcome in
@@ -1384,14 +1431,8 @@ public actor TaskManager {
                         manager.exchanges[key]?[token] = exchange
                     }
                 }
-                manager.lastPersistedStatusMessage[key] = finalRecord.statusMessage
-                if manager.mutations[key] == mutation {
-                    manager.active[key] = finalRecord
-                    manager.changed(finalRecord)
-                } else {
-                    manager.pendingObserverNotification.insert(key)
-                    manager.wakeWaiters(finalRecord.id)
-                }
+                manager.clearPersistedRemovedInputKeys(dead, for: key)
+                manager.applyPersistedUpdate(finalRecord, key: key, mutation: mutation)
                 for (slot, responses) in resumed { slot.resolve(.success(responses)) }
             case .terminal(let terminalRecord):
                 manager.adoptTerminal(terminalRecord)
@@ -1465,8 +1506,12 @@ public actor TaskManager {
         record.lastUpdatedAt = Date()
         active[key] = record
         let mutation = recordMutation(for: key)
-        await persistNonTerminal(record, ifUnchangedFrom: expected, key: key, id: id, mutation: mutation) {
+        let dead = removedInputKeys[key] ?? []
+        await persistNonTerminal(
+            record, ifUnchangedFrom: expected, key: key, id: id, mutation: mutation, prunedInputKeys: dead
+        ) {
             $0.statusMessage = message
+            Self.pruneInputKeys(dead, from: &$0)
         }
     }
 
@@ -1516,10 +1561,12 @@ public actor TaskManager {
         key: ExactString,
         id: String,
         mutation: UInt64,
+        prunedInputKeys: Set<String> = [],
         reapply: @escaping @Sendable (inout TaskRecord) -> Void
     ) async {
         try? await persist(updated, ifUnchangedFrom: expected, reapply: reapply) { manager, outcome in
-            manager.settleNonTerminalUpdate(outcome, key: key, id: id, mutation: mutation)
+            manager.settleNonTerminalUpdate(
+                outcome, key: key, id: id, mutation: mutation, prunedInputKeys: prunedInputKeys)
         }
     }
 
@@ -1611,19 +1658,7 @@ public actor TaskManager {
     /// Ends the work of tasks whose lifetime ended.
     private func expire(_ ids: [String]) async {
         for id in ids {
-            let key = ExactString(id)
-            lifetimes.removeValue(forKey: key)?.finish()
-            deferredWork[key] = nil
-            work.removeValue(forKey: key)?.task.cancel()
-            let pending = exchanges.removeValue(forKey: key) ?? [:]
-            for exchange in pending.values { exchange.slot.resolve(.failure(CancellationError())) }
-            active[key] = nil
-            mutations[key] = nil
-            pendingObserverNotification.remove(key)
-            lastPersistedStatusMessage[key] = nil
-            usedInputKeys[key] = nil
-            delivering[key] = nil
-            wakeWaiters(id)
+            adoptMissing(id)
         }
     }
 

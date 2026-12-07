@@ -174,7 +174,7 @@ public struct AcceptHeaderValidator: HTTPRequestValidator {
                         .invalidRequest(
                             "Not Acceptable: Client must accept both application/json and text/event-stream"
                         ),
-                        sessionID: context.sessionID
+                        sessionID: nil
                     )
                 }
             case .requiresJSON:
@@ -184,7 +184,7 @@ public struct AcceptHeaderValidator: HTTPRequestValidator {
                         .invalidRequest(
                             "Not Acceptable: Client must accept application/json"
                         ),
-                        sessionID: context.sessionID
+                        sessionID: nil
                     )
                 }
             }
@@ -195,7 +195,7 @@ public struct AcceptHeaderValidator: HTTPRequestValidator {
                     .invalidRequest(
                         "Not Acceptable: Client must accept text/event-stream"
                     ),
-                    sessionID: context.sessionID
+                    sessionID: nil
                 )
             }
         default:
@@ -233,7 +233,7 @@ public struct ContentTypeValidator: HTTPRequestValidator {
                 .invalidRequest(
                     "Unsupported Media Type: Content-Type must be application/json"
                 ),
-                sessionID: context.sessionID
+                sessionID: nil
             )
         }
 
@@ -287,7 +287,7 @@ public struct ProtocolVersionValidator: HTTPRequestValidator {
                 return .error(
                     statusCode: 400,
                     .headerMismatch("\(HTTPHeaderName.protocolVersion) appears more than once"),
-                    sessionID: context.sessionID
+                    sessionID: nil
                 )
             }
         }
@@ -298,7 +298,7 @@ public struct ProtocolVersionValidator: HTTPRequestValidator {
                 .unsupportedProtocolVersion(
                     supported: context.supportedProtocolVersions.sorted(by: >),
                     requested: version),
-                sessionID: context.sessionID
+                sessionID: nil
             )
         }
 
@@ -344,15 +344,15 @@ public struct SessionValidator: HTTPRequestValidator {
             return .error(
                 statusCode: 400,
                 .invalidRequest("Bad Request: Missing \(HTTPHeaderName.sessionID) header"),
-                sessionID: expectedSessionID
+                sessionID: nil
             )
         }
 
-        guard requestSessionID == expectedSessionID else {
+        guard requestSessionID.isExactly(expectedSessionID) else {
             return .error(
                 statusCode: 404,
                 .invalidRequest("Not Found: Invalid or expired session ID"),
-                sessionID: expectedSessionID
+                sessionID: nil
             )
         }
 
@@ -447,7 +447,7 @@ public struct OriginValidator: HTTPRequestValidator {
                 return .error(
                     statusCode: 421,
                     .invalidRequest("Misdirected Request: Host header not allowed"),
-                    sessionID: context.sessionID
+                    sessionID: nil
                 )
             }
         }
@@ -461,7 +461,7 @@ public struct OriginValidator: HTTPRequestValidator {
                 return .error(
                     statusCode: 403,
                     .invalidRequest("Forbidden: Origin not allowed"),
-                    sessionID: context.sessionID
+                    sessionID: nil
                 )
             }
         }
@@ -762,13 +762,11 @@ public struct BearerTokenValidator: HTTPRequestValidator {
             return unauthorizedResponse(
                 challengeScope: challengeScopeProvider?(request, context),
                 error: nil,
-                errorDescription: nil,
-                sessionID: context.sessionID
+                errorDescription: nil
             )
         case .malformed(let message):
             return invalidRequestResponse(
-                message: message, challengeScope: challengeScopeProvider?(request, context),
-                sessionID: context.sessionID)
+                message: message, challengeScope: challengeScopeProvider?(request, context))
         }
 
         switch await tokenVerifier(parsedToken, request, context).outcome {
@@ -778,8 +776,7 @@ public struct BearerTokenValidator: HTTPRequestValidator {
                 return unauthorizedResponse(
                     challengeScope: challengeScopeProvider?(request, context),
                     error: "invalid_token",
-                    errorDescription: "Token has expired",
-                    sessionID: context.sessionID
+                    errorDescription: "Token has expired"
                 )
             }
             // Audience check — skipped for opaque tokens (audience == nil)
@@ -793,8 +790,7 @@ public struct BearerTokenValidator: HTTPRequestValidator {
                     return unauthorizedResponse(
                         challengeScope: challengeScopeProvider?(request, context),
                         error: "invalid_token",
-                        errorDescription: "Token audience mismatch",
-                        sessionID: context.sessionID
+                        errorDescription: "Token audience mismatch"
                     )
                 }
             }
@@ -804,28 +800,26 @@ public struct BearerTokenValidator: HTTPRequestValidator {
             return unauthorizedResponse(
                 challengeScope: challengeScopeProvider?(request, context),
                 error: "invalid_token",
-                errorDescription: errorDescription,
-                sessionID: context.sessionID
+                errorDescription: errorDescription
             )
 
         case .insufficientScope(let requiredScopes, let errorDescription):
             return forbiddenInsufficientScopeResponse(
                 requiredScopes: requiredScopes,
-                errorDescription: errorDescription,
-                sessionID: context.sessionID
+                errorDescription: errorDescription
             )
 
         case .malformedRequest(let errorDescription):
             return invalidRequestResponse(
                 message: errorDescription ?? "Malformed authorization request",
-                challengeScope: challengeScopeProvider?(request, context), sessionID: context.sessionID)
+                challengeScope: challengeScopeProvider?(request, context))
         }
     }
 
     /// 400 with a Bearer challenge carrying `error="invalid_request"`
     /// (RFC 6750 §3.1), so the client still learns `resource_metadata`.
     private func invalidRequestResponse(
-        message: String, challengeScope: Set<String>?, sessionID: String?
+        message: String, challengeScope: Set<String>?
     ) -> HTTPResponse {
         let challenge = makeBearerChallenge(
             resourceMetadataURL: resourceMetadataURL,
@@ -836,7 +830,6 @@ public struct BearerTokenValidator: HTTPRequestValidator {
         return .error(
             statusCode: 400,
             .invalidRequest("Bad Request: \(message)"),
-            sessionID: sessionID,
             extraHeaders: [HTTPHeaderName.wwwAuthenticate: challenge]
         )
     }
@@ -844,8 +837,7 @@ public struct BearerTokenValidator: HTTPRequestValidator {
     private func unauthorizedResponse(
         challengeScope: Set<String>?,
         error: String?,
-        errorDescription: String?,
-        sessionID: String?
+        errorDescription: String?
     ) -> HTTPResponse {
         let challenge = makeBearerChallenge(
             resourceMetadataURL: resourceMetadataURL,
@@ -856,15 +848,13 @@ public struct BearerTokenValidator: HTTPRequestValidator {
         return .error(
             statusCode: 401,
             .invalidRequest("Unauthorized"),
-            sessionID: sessionID,
             extraHeaders: [HTTPHeaderName.wwwAuthenticate: challenge]
         )
     }
 
     private func forbiddenInsufficientScopeResponse(
         requiredScopes: Set<String>,
-        errorDescription: String?,
-        sessionID: String?
+        errorDescription: String?
     ) -> HTTPResponse {
         let challenge = makeBearerChallenge(
             resourceMetadataURL: resourceMetadataURL,
@@ -875,7 +865,6 @@ public struct BearerTokenValidator: HTTPRequestValidator {
         return .error(
             statusCode: 403,
             .invalidRequest("Forbidden: Insufficient scope"),
-            sessionID: sessionID,
             extraHeaders: [HTTPHeaderName.wwwAuthenticate: challenge]
         )
     }

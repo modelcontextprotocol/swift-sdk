@@ -409,7 +409,11 @@ public enum GetPrompt: Method {
         }
 
         /// What the server asks the client for before the prompt can be returned (SEP-2322).
-        public var inputRequirement: InputRequirement?
+        public var inputRequirement: InputRequirement? {
+            didSet {
+                if inputRequirement != nil { declaredResultType = nil }
+            }
+        }
 
         private var declaredResultType: ResultType?
 
@@ -453,7 +457,6 @@ public enum GetPrompt: Method {
         ) -> Result {
             var result = Result(messages: [], meta: meta)
             result.inputRequirement = requirement
-            result.declaredResultType = .inputRequired
             return result
         }
 
@@ -485,19 +488,20 @@ public enum GetPrompt: Method {
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            declaredResultType = MRTR.declared(
-                try container.decodeIfPresent(ResultType.self, forKey: .resultType))
+            let rawResultType = try container.decodeIfPresent(ResultType.self, forKey: .resultType)
             meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
-            if declaredResultType == .inputRequired {
+            if rawResultType == .inputRequired {
                 inputRequirement = try MRTR.decodeInputRequirement(
                     from: container,
                     requestsKey: .inputRequests,
                     stateKey: .requestState,
                     resultTypeKey: .resultType)
+                declaredResultType = nil
                 description = nil
                 messages = []
                 return
             }
+            declaredResultType = MRTR.declared(rawResultType)
             description = try container.decodeIfPresent(String.self, forKey: .description)
             messages = try container.decode([Prompt.Message].self, forKey: .messages)
         }

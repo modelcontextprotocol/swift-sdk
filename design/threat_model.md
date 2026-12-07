@@ -35,7 +35,12 @@ and side channels other than the `requestState` principal tag (compared in const
 
 ## Server side
 
-**Request validation.** The transport's validators run on every HTTP request before decoding.
+**Request validation.** For POST, the transports classify the body to identify `initialize`
+before running validators; the stateless transport also extracts the request ID for errors.
+Validator rejections take precedence over parse errors. For unsupported HTTP methods, validator
+responses with status 2xx, 304, 400 with an authentication challenge, 401, 403, 405, 421 or
+503 take precedence over a transport-generated 405. Validator responses never carry
+`Mcp-Session-Id`; transport-owned errors echo it only when the request carried the same ID.
 A request whose session is created, or dropped by a refused `initialize`, while its validators
 suspend is validated again, and none reaches a terminated session.
 `OriginValidator.localhost()`, the default, refuses a `Host` that is not a loopback host (421) and an
@@ -55,6 +60,11 @@ per-connection state ([stateless.md](stateless.md)).
 `mcp-http-<uuid>` and restores it on the way out, so a client cannot address another's response,
 cancellation or listen stream. `setSubscriptionAuthorizer` narrows or refuses a listen filter, and
 `notify(_:where:)` targets callers ([subscriptions.md](subscriptions.md)).
+`StatefulHTTPServerTransport(sessionPrincipal:)` binds a session to the principal of its
+`initialize`. A request from another principal, including a stream resumption with
+`Last-Event-ID`, and any second `initialize` on a bound session get the 404 of an unknown session.
+A bound session's ID is echoed only to a request that passed that check, also once the session has
+ended. A refused `initialize` closes the dropped session's streams and forgets its stored events. Without it, a session ID is a bearer credential.
 
 **`requestState`.** Sealed with AES-GCM under a random nonce; the key id and version prefix are
 authenticated. It is bound to the method, the name or URI, a hash of the arguments, the audience
