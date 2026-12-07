@@ -265,7 +265,8 @@ public actor HTTPClientTransport: Transport {
     ///     ``OAuthAuthorizationError/invalidResourceURI`` for a fragment) before it
     ///     calls the authorizer. It asks again for each redirect to the same origin,
     ///     during the request: unlike the first call, that time counts against
-    ///     ``Client/Configuration/discoveryTimeout``.
+    ///     ``Client/Configuration/discoveryTimeout``, ``Client/Configuration/connectTimeout``,
+    ///     ``Client/Configuration/requestTimeout``, and `RequestHandle.value(timeout:)`.
     ///   - logger: Optional logger instance for transport events
     public init(
         endpoint: URL,
@@ -320,13 +321,17 @@ public actor HTTPClientTransport: Transport {
     ///     calls the authorizer. It checks the URL of each request again after the
     ///     `requestModifier`, before it asks the authorizer for headers. It asks again
     ///     for each redirect to the same origin, during the request: unlike the first
-    ///     call, that time counts against ``Client/Configuration/discoveryTimeout``.
+    ///     call, that time counts against ``Client/Configuration/discoveryTimeout``,
+    ///     ``Client/Configuration/connectTimeout``, ``Client/Configuration/requestTimeout``,
+    ///     and `RequestHandle.value(timeout:)`.
     ///   - requestModifier: Changes each request before it is sent, for example to add a
     ///     header. It runs after the transport's headers and before the authorizer's,
     ///     which it can't replace; the transport sets `Mcp-Session-Id` after it. An error
     ///     fails the request with ``MCPError/transportError(_:)``. Like the authorizer's
     ///     time, its time doesn't count against ``Client/Configuration/discoveryTimeout``,
-    ///     so it can wait for the user, for example to unlock a Keychain item. A redirect
+    ///     ``Client/Configuration/connectTimeout``, ``Client/Configuration/requestTimeout``,
+    ///     or `RequestHandle.value(timeout:)`, so it can wait for the user, for example to
+    ///     unlock a Keychain item. A redirect
     ///     keeps the headers it adds, except `DPoP`, and `Authorization`,
     ///     `Proxy-Authorization`, `Cookie` and `Mcp-Session-Id` once it has gone to
     ///     another origin. With an authorizer, a redirect to the same origin has the
@@ -821,28 +826,58 @@ public actor HTTPClientTransport: Transport {
         authorizations.values.reduce(0) { $0 + $1.waiters.count }
     }
 
+    private func beginAuthorization(for id: ID) -> ContinuousClock.Instant? {
+        guard authorizer != nil || requestModifier != nil else { return nil }
+        authorizations[id, default: Authorization()].active += 1
+        return now()
+    }
+
+    private func endAuthorization(for id: ID, started: ContinuousClock.Instant) {
+        let ended = max(started, now())
+        if var state = authorizations[id] {
+            state.active -= 1
+            state.lastEnded = ended
+            state.intervals.append(AuthorizationInterval(start: started, end: ended))
+            if state.active == 0 {
+                state.resumeWaiters()
+            }
+            authorizations[id] = state
+        }
+    }
+
     /// Runs an authorizer or `requestModifier` call for the POST of `message`,
     /// recording its end timestamp and `[start, end]` interval for
     /// ``authorizationEnd(of:)`` and ``authorizationDuration(of:since:)``.
     private func authorizing<T: Sendable>(_ message: OutgoingMessage, _ body: () async throws -> T) async rethrows -> T {
-        guard authorizer != nil || requestModifier != nil, let id = message.requestID else {
+        guard let id = message.requestID, let started = beginAuthorization(for: id) else {
             return try await body()
         }
-        authorizations[id, default: Authorization()].active += 1
-        let started = now()
         defer {
-            let ended = max(started, now())
-            if var state = authorizations[id] {
-                state.active -= 1
-                state.lastEnded = ended
-                state.intervals.append(AuthorizationInterval(start: started, end: ended))
-                if state.active == 0 {
-                    state.resumeWaiters()
-                }
-                authorizations[id] = state
-            }
+            endAuthorization(for: id, started: started)
         }
         return try await body()
+    }
+
+    /// Runs an authorizer or `requestModifier` call during a POST SSE resumption
+    /// GET without holding a strong reference to the transport across the await.
+    private static func authorizingEventStream<T: Sendable>(
+        _ reference: WeakReference,
+        requestID: ID?,
+        _ body: () async throws -> T
+    ) async rethrows -> T {
+        guard let requestID,
+            let started = await reference.transport?.beginAuthorization(for: requestID)
+        else {
+            return try await body()
+        }
+        do {
+            let result = try await body()
+            await reference.transport?.endAuthorization(for: requestID, started: started)
+            return result
+        } catch {
+            await reference.transport?.endAuthorization(for: requestID, started: started)
+            throw error
+        }
     }
 
     /// The error of a send while the transport is not connected:
@@ -1619,13 +1654,18 @@ public actor HTTPClientTransport: Transport {
     /// while it waits for the authorizer or the response headers, and
     /// returns `nil` when the transport was released.
     private static func openEventStream(
-        _ reference: WeakReference, lastEventID: String?, protocolVersion: String?
+        _ reference: WeakReference,
+        lastEventID: String?,
+        protocolVersion: String?,
+        requestID: ID? = nil
     ) async throws -> EventStreamReply? {
         guard let inputs = await reference.transport?.eventStreamInputs else { return nil }
         if let authorizer = inputs.authorizer {
             try Self.requireAuthorizableEndpoint(inputs.endpoint)
             do {
-                try await authorizer.prepare(for: inputs.endpoint, session: inputs.session)
+                try await Self.authorizingEventStream(reference, requestID: requestID) {
+                    try await authorizer.prepare(for: inputs.endpoint, session: inputs.session)
+                }
             } catch {
                 throw Self.authorizerError(error)
             }
@@ -1639,7 +1679,12 @@ public actor HTTPClientTransport: Transport {
             else { return nil }
             if let requestModifier = inputs.requestModifier {
                 do {
-                    try await requestModifier(&request)
+                    let unmodified = request
+                    request = try await Self.authorizingEventStream(reference, requestID: requestID) {
+                        var copy = unmodified
+                        try await requestModifier(&copy)
+                        return copy
+                    }
                 } catch {
                     throw Self.authorizerError(error)
                 }
@@ -1648,11 +1693,13 @@ public actor HTTPClientTransport: Transport {
                 // The token goes where the request goes: the modifier may
                 // have pointed it at another URL.
                 let url = request.url ?? inputs.endpoint
+                let method = request.httpMethod ?? "GET"
                 try Self.requireAuthorizableEndpoint(url)
                 do {
-                    for (name, value) in try await authorizer.authorizationHeaders(
-                        for: url, method: request.httpMethod ?? "GET")
-                    {
+                    let headers = try await Self.authorizingEventStream(reference, requestID: requestID) {
+                        try await authorizer.authorizationHeaders(for: url, method: method)
+                    }
+                    for (name, value) in headers {
                         request.setValue(value, forHTTPHeaderField: name)
                     }
                 } catch {
@@ -1700,7 +1747,9 @@ public actor HTTPClientTransport: Transport {
                     ?? request.value(forHTTPHeaderField: HTTPHeaderName.authorization))
             let handled: HTTPChallengeResult
             do {
-                handled = try await authorizer.handleChallenge(challenge, session: inputs.session)
+                handled = try await Self.authorizingEventStream(reference, requestID: requestID) {
+                    try await authorizer.handleChallenge(challenge, session: inputs.session)
+                }
             } catch {
                 throw Self.authorizerError(error)
             }
@@ -1760,7 +1809,11 @@ public actor HTTPClientTransport: Transport {
                 // Never `nil`: this call holds the transport.
                 guard
                     let opened = try await Self.openEventStream(
-                        WeakReference(self), lastEventID: resumeFrom, protocolVersion: version)
+                        WeakReference(self),
+                        lastEventID: resumeFrom,
+                        protocolVersion: version,
+                        requestID: id
+                    )
                 else { return }
                 reply = opened
             } catch where !Task.isCancelled && !(error is MCPError) && !(error is CancellationError) {

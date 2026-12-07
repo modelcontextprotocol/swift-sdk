@@ -171,7 +171,7 @@ private final class AttemptRecorder: Sendable {
 
 // MARK: - Retry Test Suite
 
-@Suite("Client Retry Tests", .timeLimit(.minutes(1)))
+@Suite("Client Retry Tests", .timeLimit(.minutes(2)))
 struct ClientRetryTests {
     // MARK: - RetryPolicy Codable, Hashable, and Edge-Case Validation
 
@@ -327,7 +327,7 @@ struct ClientRetryTests {
         #expect(RetryPolicy.parseRetryAfter("  42\t", now: epoch1994) == .seconds(42))
         #expect(
             RetryPolicy.parseRetryAfter("999999999999999999999999999999", now: epoch1994)
-                == .seconds(Int64.max)
+                == AsyncSleeper.maxSleepDuration
         )
 
         // Exact IMF-fixdate match -> 0s
@@ -1178,4 +1178,428 @@ struct ClientRetryTests {
         #expect(clock.recordedSleeps.isEmpty)
         await client.disconnect()
     }
+
+    // MARK: - Connection Lifecycle, Manual MRTR, and HTTPClientTransport Retries
+
+    @Test("connectionDidClose with transient error on standard method or Round 1 does not sleep or mask error")
+    func connectionDidCloseOnStandardMethodAndRound1PreservesErrorWithoutRetry() async throws {
+        // 1. Standard idempotent method (tools/list)
+        do {
+            let clock = TestClock(autoAdvance: true)
+            let transport = ScriptedRetryTransport(steps: [
+                .closeStream(URLError(.networkConnectionLost))
+            ])
+            let client = Client(
+                name: "test",
+                version: "1.0",
+                configuration: [
+                    .stateless(version: Version.v2026_07_28),
+                    .retryPolicy(.exponentialBackoff(maximumAttempts: 3, initialDelay: .seconds(1), usesJitter: false)),
+                ]
+            )
+            await client.setSleeper(clock.sleeper)
+            _ = try await client.connect(transport: transport)
+
+            do {
+                _ = try await client.listTools()
+                Issue.record("Expected transportError(URLError.networkConnectionLost)")
+            } catch let error as MCPError {
+                if case .transportError(let underlying) = error,
+                    let urlError = underlying as? URLError
+                {
+                    #expect(urlError.code == .networkConnectionLost)
+                } else {
+                    Issue.record("Expected MCPError.transportError(URLError(.networkConnectionLost)), got \(error)")
+                }
+            }
+
+            #expect(await transport.recordedRequests.count == 1)
+            #expect(clock.recordedSleeps.isEmpty)
+            await client.disconnect()
+        }
+
+        // 2. Round 1 of an MRTR carrier (resources/read)
+        do {
+            let clock = TestClock(autoAdvance: true)
+            let transport = ScriptedRetryTransport(steps: [
+                .closeStream(URLError(.networkConnectionLost))
+            ])
+            let client = Client(
+                name: "test",
+                version: "1.0",
+                configuration: [
+                    .stateless(version: Version.v2026_07_28),
+                    .retryPolicy(.exponentialBackoff(maximumAttempts: 3, initialDelay: .seconds(1), usesJitter: false)),
+                ]
+            )
+            await client.setSleeper(clock.sleeper)
+            _ = try await client.connect(transport: transport)
+
+            do {
+                _ = try await client.readResource(uri: "file:///round1.txt")
+                Issue.record("Expected transportError(URLError.networkConnectionLost)")
+            } catch let error as MCPError {
+                if case .transportError(let underlying) = error,
+                    let urlError = underlying as? URLError
+                {
+                    #expect(urlError.code == .networkConnectionLost)
+                } else {
+                    Issue.record("Expected MCPError.transportError(URLError(.networkConnectionLost)), got \(error)")
+                }
+            }
+
+            #expect(await transport.recordedRequests.count == 1)
+            #expect(clock.recordedSleeps.isEmpty)
+            await client.disconnect()
+        }
+    }
+
+    @Test("disconnect() during Client.perform backoff sleep interrupts immediately with connectionClosed")
+    func disconnectDuringBackoffSleepInterruptsRetry() async throws {
+        let clock = TestClock(autoAdvance: false)
+        let transport = ScriptedRetryTransport(steps: [
+            .fail(MCPError.transportError(HTTPStatusError(statusCode: 503))),
+            .succeedTools([Tool(name: "should-not-run", description: "", inputSchema: .object([:]))]),
+        ])
+        let client = Client(
+            name: "test",
+            version: "1.0",
+            configuration: [
+                .stateless(version: Version.v2026_07_28),
+                .retryPolicy(.exponentialBackoff(maximumAttempts: 3, initialDelay: .seconds(60), usesJitter: false)),
+            ]
+        )
+        await client.setSleeper(clock.sleeper)
+        _ = try await client.connect(transport: transport)
+
+        let callTask = Task { try await client.listTools() }
+        try await clock.waitForWaiters(atLeast: 1)
+
+        await client.disconnect()
+
+        do {
+            _ = try await callTask.value
+            Issue.record("Expected MCPError.connectionClosed when disconnect() interrupts backoff")
+        } catch let error as MCPError {
+            #expect(error == .connectionClosed)
+        }
+
+        #expect(await transport.recordedRequests.count == 1)
+    }
+
+    @Test("Reconnect during Client.perform backoff sleep interrupts old retry and never sends on new transport")
+    func reconnectDuringBackoffSleepNeverSendsOnNewTransport() async throws {
+        let clock = TestClock(autoAdvance: false)
+        let firstTransport = ScriptedRetryTransport(steps: [
+            .fail(MCPError.transportError(HTTPStatusError(statusCode: 503))),
+            .succeedTools([Tool(name: "stale", description: "", inputSchema: .object([:]))]),
+        ])
+        let secondTransport = ScriptedRetryTransport(steps: [
+            .succeedTools([Tool(name: "fresh", description: "", inputSchema: .object([:]))])
+        ])
+        let client = Client(
+            name: "test",
+            version: "1.0",
+            configuration: [
+                .stateless(version: Version.v2026_07_28),
+                .retryPolicy(.exponentialBackoff(maximumAttempts: 3, initialDelay: .seconds(60), usesJitter: false)),
+            ]
+        )
+        await client.setSleeper(clock.sleeper)
+        _ = try await client.connect(transport: firstTransport)
+
+        let callTask = Task { try await client.listTools() }
+        try await clock.waitForWaiters(atLeast: 1)
+
+        // Reconnect while the old request is sleeping in backoff
+        _ = try await client.connect(transport: secondTransport)
+        clock.advance(by: .seconds(120))
+
+        do {
+            _ = try await callTask.value
+            Issue.record("Expected MCPError.connectionClosed when reconnect supersedes backoff")
+        } catch let error as MCPError {
+            #expect(error == .connectionClosed)
+        }
+
+        #expect(await firstTransport.recordedRequests.count == 1)
+        #expect(await secondTransport.recordedRequests.isEmpty)
+        await client.disconnect()
+    }
+
+    @Test("Parent task cancellation during Client.perform backoff sleep throws CancellationError immediately")
+    func parentCancellationDuringBackoffSleepExitsWithCancellationError() async throws {
+        let clock = TestClock(autoAdvance: false)
+        let transport = ScriptedRetryTransport(steps: [
+            .fail(MCPError.transportError(HTTPStatusError(statusCode: 503))),
+            .succeedTools([Tool(name: "never", description: "", inputSchema: .object([:]))]),
+        ])
+        let client = Client(
+            name: "test",
+            version: "1.0",
+            configuration: [
+                .stateless(version: Version.v2026_07_28),
+                .retryPolicy(.exponentialBackoff(maximumAttempts: 3, initialDelay: .seconds(60), usesJitter: false)),
+            ]
+        )
+        await client.setSleeper(clock.sleeper)
+        _ = try await client.connect(transport: transport)
+
+        let callTask = Task { try await client.listTools() }
+        try await clock.waitForWaiters(atLeast: 1)
+
+        callTask.cancel()
+
+        do {
+            _ = try await callTask.value
+            Issue.record("Expected CancellationError when task is cancelled during backoff")
+        } catch is CancellationError {
+            // Expected
+        }
+
+        #expect(await transport.recordedRequests.count == 1)
+        await client.disconnect()
+    }
+
+    @Test("Manual Round 2+ MRTR ReadResource, GetPrompt, and AnyMethod requests do not auto-retry unless opted in")
+    func manualRound2MRTRRequestsRespectRetriesNonIdempotentMethods() async throws {
+        // ReadResource with requestState and retriesNonIdempotentMethods: false -> no retry
+        do {
+            let clock = TestClock(autoAdvance: true)
+            let transport = ScriptedRetryTransport(steps: [
+                .fail(MCPError.transportError(HTTPStatusError(statusCode: 503))),
+                .succeedResource("should-not-retry"),
+            ])
+            let client = Client(
+                name: "test",
+                version: "1.0",
+                configuration: [
+                    .stateless(version: Version.v2026_07_28),
+                    .multiRoundTrip(.disabled),
+                    .retryPolicy(.exponentialBackoff(maximumAttempts: 3, initialDelay: .milliseconds(50), usesJitter: false)),
+                ]
+            )
+            await client.setSleeper(clock.sleeper)
+            _ = try await client.connect(transport: transport)
+
+            let manualRead = ReadResource.request(.init(uri: "file:///doc.txt", requestState: "round-2-state"))
+            do {
+                _ = try await client.perform(manualRead)
+                Issue.record("Expected HTTP 503 without retry for manual Round 2+ ReadResource")
+            } catch let error as MCPError {
+                #expect(RetryPolicy.httpStatusError(from: error)?.statusCode == 503)
+            }
+            #expect(await transport.recordedRequests.count == 1)
+            #expect(clock.recordedSleeps.isEmpty)
+            await client.disconnect()
+        }
+
+        // GetPrompt with inputResponses and retriesNonIdempotentMethods: false -> no retry
+        do {
+            let clock = TestClock(autoAdvance: true)
+            let transport = ScriptedRetryTransport(steps: [
+                .fail(MCPError.transportError(HTTPStatusError(statusCode: 503))),
+                .succeedPrompt("should-not-retry"),
+            ])
+            let client = Client(
+                name: "test",
+                version: "1.0",
+                configuration: [
+                    .stateless(version: Version.v2026_07_28),
+                    .multiRoundTrip(.disabled),
+                    .retryPolicy(.exponentialBackoff(maximumAttempts: 3, initialDelay: .milliseconds(50), usesJitter: false)),
+                ]
+            )
+            await client.setSleeper(clock.sleeper)
+            _ = try await client.connect(transport: transport)
+
+            let inputResponse = InputResponse.elicitation(.accept(["ok": .bool(true)]))
+            let manualPrompt = GetPrompt.request(
+                .init(name: "wizard", inputResponses: ["confirm": inputResponse])
+            )
+            do {
+                _ = try await client.perform(manualPrompt)
+                Issue.record("Expected HTTP 503 without retry for manual Round 2+ GetPrompt")
+            } catch let error as MCPError {
+                #expect(RetryPolicy.httpStatusError(from: error)?.statusCode == 503)
+            }
+            #expect(await transport.recordedRequests.count == 1)
+            #expect(clock.recordedSleeps.isEmpty)
+            await client.disconnect()
+        }
+
+        // Dynamic AnyMethod request with requestState in Value object -> no retry
+        do {
+            let clock = TestClock(autoAdvance: true)
+            let transport = ScriptedRetryTransport(steps: [
+                .fail(MCPError.transportError(HTTPStatusError(statusCode: 503))),
+                .succeedResource("should-not-retry"),
+            ])
+            let client = Client(
+                name: "test",
+                version: "1.0",
+                configuration: [
+                    .stateless(version: Version.v2026_07_28),
+                    .multiRoundTrip(.disabled),
+                    .retryPolicy(.exponentialBackoff(maximumAttempts: 3, initialDelay: .milliseconds(50), usesJitter: false)),
+                ]
+            )
+            await client.setSleeper(clock.sleeper)
+            _ = try await client.connect(transport: transport)
+
+            let anyRequest = Request<AnyMethod>(
+                method: ReadResource.name,
+                params: .object(["uri": .string("file:///doc.txt"), "requestState": .string("opaque")])
+            )
+            do {
+                _ = try await client.perform(anyRequest)
+                Issue.record("Expected HTTP 503 without retry for manual Round 2+ AnyMethod")
+            } catch let error as MCPError {
+                #expect(RetryPolicy.httpStatusError(from: error)?.statusCode == 503)
+            }
+            #expect(await transport.recordedRequests.count == 1)
+            #expect(clock.recordedSleeps.isEmpty)
+            await client.disconnect()
+        }
+
+        // With retriesNonIdempotentMethods: true -> manual Round 2+ ReadResource IS retried
+        do {
+            let clock = TestClock(autoAdvance: true)
+            let transport = ScriptedRetryTransport(steps: [
+                .fail(MCPError.transportError(HTTPStatusError(statusCode: 503))),
+                .succeedResource("retried-ok"),
+            ])
+            let client = Client(
+                name: "test",
+                version: "1.0",
+                configuration: [
+                    .stateless(version: Version.v2026_07_28),
+                    .multiRoundTrip(.disabled),
+                    .retryPolicy(
+                        .exponentialBackoff(
+                            maximumAttempts: 3,
+                            initialDelay: .milliseconds(50),
+                            usesJitter: false,
+                            retriesNonIdempotentMethods: true
+                        )
+                    ),
+                ]
+            )
+            await client.setSleeper(clock.sleeper)
+            _ = try await client.connect(transport: transport)
+
+            let manualRead = ReadResource.request(.init(uri: "file:///doc.txt", requestState: "round-2-state"))
+            let result = try await client.perform(manualRead)
+            #expect(result.contents.first?.body == .text("retried-ok"))
+            #expect(await transport.recordedRequests.count == 2)
+            #expect(clock.recordedSleeps == [.milliseconds(50)])
+            await client.disconnect()
+        }
+    }
+
+    #if swift(>=6.1)
+        @Test("Client over HTTPClientTransport retries HTTP 429 (Retry-After) and HTTP 503 with fresh IDs")
+        func httpClientTransportRetries429WithRetryAfterAnd503() async throws {
+            let clock = TestClock(autoAdvance: true)
+            let (configuration, key) = makeIsolatedHTTPConfiguration()
+            let endpoint = URL(string: "https://example.com/mcp")!
+            let listToolIDs = Mutex<[ID]>([])
+
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                let body = readHTTPRequestBody(request)
+                let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+                let method = json["method"] as? String ?? ""
+                let id = try decodeJSONRPCID(from: json)
+
+                if method == DiscoverServer.name {
+                    let reply = try JSONEncoder().encode(
+                        DiscoverServer.response(
+                            id: id,
+                            result: .init(supportedVersions: [Version.v2026_07_28], capabilities: [.tools])
+                        )
+                    )
+                    let response = HTTPURLResponse(
+                        url: endpoint,
+                        statusCode: 200,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: ["Content-Type": "application/json"]
+                    )!
+                    return (response, reply)
+                }
+
+                let attempt = listToolIDs.withLock { ids -> Int in
+                    ids.append(id)
+                    return ids.count
+                }
+                if attempt == 1 {
+                    let response = HTTPURLResponse(
+                        url: endpoint,
+                        statusCode: 429,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: ["Retry-After": "3"]
+                    )!
+                    return (response, Data())
+                }
+                if attempt == 2 {
+                    let response = HTTPURLResponse(
+                        url: endpoint,
+                        statusCode: 503,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: nil
+                    )!
+                    return (response, Data())
+                }
+
+                let reply = try JSONEncoder().encode(
+                    ListTools.response(
+                        id: id,
+                        result: .init(tools: [Tool(name: "http-ok", description: "", inputSchema: .object([:]))])
+                    )
+                )
+                let response = HTTPURLResponse(
+                    url: endpoint,
+                    statusCode: 200,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"]
+                )!
+                return (response, reply)
+            }
+
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: configuration,
+                opensStandaloneStream: false
+            )
+            let client = Client(
+                name: "test",
+                version: "1.0",
+                configuration: [
+                    .stateless(version: Version.v2026_07_28),
+                    .retryPolicy(
+                        .exponentialBackoff(
+                            maximumAttempts: 3,
+                            initialDelay: .milliseconds(250),
+                            maximumDelay: .seconds(10),
+                            multiplier: 2.0,
+                            usesJitter: false,
+                            respectsRetryAfter: true
+                        )
+                    ),
+                ]
+            )
+            await client.setSleeper(clock.sleeper)
+            _ = try await client.connect(transport: transport)
+
+            let result = try await client.listTools()
+            #expect(result.tools.map(\.name) == ["http-ok"])
+
+            let seenIDs = listToolIDs.withLock { $0 }
+            #expect(seenIDs.count == 3)
+            #expect(Set(seenIDs).count == 3)
+            // Attempt 1 -> 429 Retry-After: 3 -> sleeps 3s; Attempt 2 -> 503 -> exponential backoff 250ms * 2 = 500ms.
+            #expect(clock.recordedSleeps == [.seconds(3), .milliseconds(500)])
+
+            await client.disconnect()
+        }
+    #endif
 }

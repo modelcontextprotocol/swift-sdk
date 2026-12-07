@@ -35,13 +35,31 @@ internal struct AsyncSleeper: Sendable {
     let wallClock: @Sendable () -> Date
     let randomUnit: @Sendable () -> Double
 
+    /// Safe upper bound for sleep durations and `ContinuousClock.Instant` arithmetic
+    /// (~31.7 million years), well below `Int64.max` seconds so adding to non-zero
+    /// monotonic uptime cannot overflow and trap with `SIGTRAP`.
+    static let maxSleepSeconds: Int64 = 1_000_000_000_000_000
+    static let maxSleepDuration: Duration = .seconds(maxSleepSeconds)
+
+    /// Advances `instant` by `duration`, clamping `duration` to
+    /// `[.zero, maxSleepDuration]` so extreme sentinel values (such as
+    /// `.seconds(.max)`) cannot overflow `ContinuousClock.Instant` arithmetic.
+    static func advance(
+        _ instant: ContinuousClock.Instant,
+        by duration: Duration
+    ) -> ContinuousClock.Instant {
+        instant + min(max(duration, .zero), maxSleepDuration)
+    }
+
     static let live = AsyncSleeper(
         now: { ContinuousClock.now },
         sleepUntil: { deadline in
-            try await Task.sleep(until: deadline, clock: .continuous)
+            let capped = min(deadline, ContinuousClock.now + maxSleepDuration)
+            try await Task.sleep(until: capped, clock: .continuous)
         },
         sleepFor: { duration in
-            try await Task.sleep(for: duration)
+            let capped = min(max(duration, .zero), maxSleepDuration)
+            try await Task.sleep(for: capped)
         },
         wallClock: { Date() },
         randomUnit: { Double.random(in: 0.0...1.0) }
@@ -126,9 +144,9 @@ extension Client {
         inactivity: Duration,
         maximumTotal: Duration?
     ) -> (deadline: ContinuousClock.Instant, reportedTimeout: Duration) {
-        let inactivityDeadline = inactivityAnchor + inactivity
+        let inactivityDeadline = AsyncSleeper.advance(inactivityAnchor, by: inactivity)
         if let maximumTotal {
-            let hardDeadline = hardAnchor + maximumTotal
+            let hardDeadline = AsyncSleeper.advance(hardAnchor, by: maximumTotal)
             if hardDeadline < inactivityDeadline {
                 return (hardDeadline, maximumTotal)
             }
@@ -195,7 +213,7 @@ extension Client {
         let requestID = handle.id
 
         let timer = Task { [weak self] in
-            var deadline = sleeper.now() + effectiveTimeout
+            var deadline = AsyncSleeper.advance(sleeper.now(), by: effectiveTimeout)
 
             while true {
                 do {
@@ -213,7 +231,7 @@ extension Client {
                     let ended = await connection.authorizationEnd(of: requestID)
                 {
                     guard !Task.isCancelled else { return }
-                    let restartedDeadline = ended + effectiveTimeout
+                    let restartedDeadline = AsyncSleeper.advance(ended, by: effectiveTimeout)
                     if restartedDeadline > sleeper.now() {
                         deadline = restartedDeadline
                         continue
@@ -298,99 +316,140 @@ extension Client {
                 guard !Task.isCancelled, let self else { return }
                 guard await self.isRequestActive(id: requestID) else { return }
 
-                // Exclude time spent running local client input handlers
-                // (such as user elicitation or local sampling during MRTR).
-                let hardLocalInput = await self.localInputDuration(for: requestID, since: initialAnchor)
-                guard !Task.isCancelled else { return }
-                if hardLocalInput > observedHardLocalInput {
-                    observedHardLocalInput = hardLocalInput
-                }
-
-                // Exclude time the transport spends authorizing the request
-                // (for example, an interactive OAuth sign-in), measured at or
-                // after `initialAnchor` for the overall cap and at or after
-                // `lastProgress` for the post-progress inactivity window.
-                var hardAuth: Duration = .zero
-                let connection = await self.currentConnection()
-                if let connection {
-                    let dispatches = await self.requestDispatches(for: requestID, defaultDispatchedAt: initialAnchor)
-                    hardAuth = await Self.authorizationDuration(
-                        for: dispatches,
-                        since: initialAnchor,
-                        on: connection,
-                        observed: &observedHardAuth
-                    )
+                var computed: (deadline: ContinuousClock.Instant, reportedTimeout: Duration)
+                while true {
                     guard !Task.isCancelled else { return }
-                }
+                    guard await self.isRequestActive(id: requestID) else { return }
 
-                var hardAnchor = initialAnchor + hardAuth + observedHardLocalInput
-                var inactivityAnchor = hardAnchor
-
-                if resetsOnProgress,
-                    let lastProgress = await self.lastProgress(for: requestID),
-                    lastProgress > initialAnchor
-                {
-                    if observedProgressFloor != lastProgress {
-                        observedProgressFloor = lastProgress
-                        observedProgressAuth.removeAll(keepingCapacity: true)
-                        observedProgressLocalInput = .zero
-                    }
-                    let localInputSinceProgress = await self.localInputDuration(for: requestID, since: lastProgress)
+                    // Exclude time spent running local client input handlers
+                    // (such as user elicitation or local sampling during MRTR).
+                    let hardLocalInput = await self.localInputDuration(for: requestID, since: initialAnchor)
                     guard !Task.isCancelled else { return }
-                    if localInputSinceProgress > observedProgressLocalInput {
-                        observedProgressLocalInput = localInputSinceProgress
+                    if hardLocalInput > observedHardLocalInput {
+                        observedHardLocalInput = hardLocalInput
                     }
 
-                    var authSinceProgress: Duration = .zero
+                    // Exclude time the transport spends authorizing the request
+                    // (for example, an interactive OAuth sign-in), measured at or
+                    // after `initialAnchor` for the overall cap and at or after
+                    // `lastProgress` for the post-progress inactivity window.
+                    var hardAuth: Duration = .zero
+                    let connection = await self.currentConnection()
                     if let connection {
                         let dispatches = await self.requestDispatches(for: requestID, defaultDispatchedAt: initialAnchor)
-                        authSinceProgress = await Self.authorizationDuration(
+                        hardAuth = await Self.authorizationDuration(
                             for: dispatches,
-                            since: lastProgress,
+                            since: initialAnchor,
                             on: connection,
-                            observed: &observedProgressAuth
+                            observed: &observedHardAuth
                         )
                         guard !Task.isCancelled else { return }
                     }
 
-                    // If local input or authorization ran while awaiting post-progress
-                    // checks above, refresh the hard-cap anchor so it cannot lag behind
-                    // the inactivity anchor when clamping against `maximumTotalDuration`.
-                    if effectiveMaxTotal != nil {
-                        let refreshedHardLocalInput = await self.localInputDuration(
-                            for: requestID, since: initialAnchor
-                        )
+                    var hardAnchor = AsyncSleeper.advance(initialAnchor, by: hardAuth + observedHardLocalInput)
+                    var inactivityAnchor = hardAnchor
+                    var needsRecompute = false
+
+                    if resetsOnProgress,
+                        let lastProgress = await self.lastProgress(for: requestID),
+                        lastProgress > initialAnchor
+                    {
+                        if observedProgressFloor != lastProgress {
+                            observedProgressFloor = lastProgress
+                            observedProgressAuth.removeAll(keepingCapacity: true)
+                            observedProgressLocalInput = .zero
+                        }
+                        let localInputSinceProgress = await self.localInputDuration(for: requestID, since: lastProgress)
                         guard !Task.isCancelled else { return }
-                        if refreshedHardLocalInput > observedHardLocalInput {
-                            observedHardLocalInput = refreshedHardLocalInput
+                        if localInputSinceProgress > observedProgressLocalInput {
+                            observedProgressLocalInput = localInputSinceProgress
                         }
 
+                        var authSinceProgress: Duration = .zero
                         if let connection {
-                            let refreshedDispatches = await self.requestDispatches(
+                            let dispatches = await self.requestDispatches(
                                 for: requestID, defaultDispatchedAt: initialAnchor
                             )
-                            hardAuth = await Self.authorizationDuration(
-                                for: refreshedDispatches,
-                                since: initialAnchor,
+                            authSinceProgress = await Self.authorizationDuration(
+                                for: dispatches,
+                                since: lastProgress,
                                 on: connection,
-                                observed: &observedHardAuth
+                                observed: &observedProgressAuth
                             )
                             guard !Task.isCancelled else { return }
                         }
-                        hardAnchor = initialAnchor + hardAuth + observedHardLocalInput
+
+                        // If local input or authorization ran while awaiting post-progress
+                        // checks above, refresh the hard-cap anchor so it cannot lag behind
+                        // the inactivity anchor when clamping against `maximumTotalDuration`.
+                        if effectiveMaxTotal != nil {
+                            let prevHardLocalInput = observedHardLocalInput
+                            let prevHardAuth = hardAuth
+
+                            let refreshedHardLocalInput = await self.localInputDuration(
+                                for: requestID, since: initialAnchor
+                            )
+                            guard !Task.isCancelled else { return }
+                            if refreshedHardLocalInput > observedHardLocalInput {
+                                observedHardLocalInput = refreshedHardLocalInput
+                            }
+
+                            if let connection {
+                                let refreshedDispatches = await self.requestDispatches(
+                                    for: requestID, defaultDispatchedAt: initialAnchor
+                                )
+                                hardAuth = await Self.authorizationDuration(
+                                    for: refreshedDispatches,
+                                    since: initialAnchor,
+                                    on: connection,
+                                    observed: &observedHardAuth
+                                )
+                                guard !Task.isCancelled else { return }
+                            }
+                            hardAnchor = AsyncSleeper.advance(initialAnchor, by: hardAuth + observedHardLocalInput)
+
+                            // If new local input or OAuth ran during the hard-cap refresh
+                            // awaits above, recompute post-progress figures before clamping
+                            // so `max(hardAnchor, lastProgress + ...)` cannot drop the
+                            // post-progress offset.
+                            if observedHardLocalInput > prevHardLocalInput || hardAuth > prevHardAuth {
+                                needsRecompute = true
+                            }
+                        }
+
+                        inactivityAnchor = max(
+                            hardAnchor,
+                            AsyncSleeper.advance(lastProgress, by: authSinceProgress + observedProgressLocalInput)
+                        )
                     }
 
-                    inactivityAnchor = max(hardAnchor, lastProgress + authSinceProgress + observedProgressLocalInput)
-                }
-                guard !Task.isCancelled else { return }
-                guard await self.isRequestActive(id: requestID) else { return }
+                    // Re-check whether a progress notification arrived while suspended
+                    // in any of the awaits above before deciding to expire.
+                    if !needsRecompute, resetsOnProgress {
+                        if let latestProgress = await self.lastProgress(for: requestID),
+                            latestProgress > initialAnchor,
+                            latestProgress != observedProgressFloor
+                        {
+                            needsRecompute = true
+                        }
+                    }
 
-                let computed = Self.clampedDeadline(
-                    hardAnchor: hardAnchor,
-                    inactivityAnchor: inactivityAnchor,
-                    inactivity: effectiveDuration,
-                    maximumTotal: effectiveMaxTotal
-                )
+                    if needsRecompute {
+                        continue
+                    }
+
+                    guard !Task.isCancelled else { return }
+                    guard await self.isRequestActive(id: requestID) else { return }
+
+                    computed = Self.clampedDeadline(
+                        hardAnchor: hardAnchor,
+                        inactivityAnchor: inactivityAnchor,
+                        inactivity: effectiveDuration,
+                        maximumTotal: effectiveMaxTotal
+                    )
+                    break
+                }
+
                 reportedTimeout = computed.reportedTimeout
 
                 if computed.deadline > sleeper.now() {
@@ -450,7 +509,7 @@ extension Client {
         let timerTask = Task { [weak self] in
             let initialAnchor = sleeper.now()
             var observedAuth: [ID: Duration] = [:]
-            var deadline = initialAnchor + effectiveTimeout
+            var deadline = AsyncSleeper.advance(initialAnchor, by: effectiveTimeout)
 
             while true {
                 do {
@@ -468,9 +527,9 @@ extension Client {
                     observed: &observedAuth
                 )
                 guard !Task.isCancelled else { return }
-                let anchor = initialAnchor + totalAuthDuration
+                let anchor = AsyncSleeper.advance(initialAnchor, by: totalAuthDuration)
 
-                let nextDeadline = anchor + effectiveTimeout
+                let nextDeadline = AsyncSleeper.advance(anchor, by: effectiveTimeout)
                 if nextDeadline > sleeper.now() {
                     deadline = nextDeadline
                     continue
@@ -480,6 +539,10 @@ extension Client {
             }
 
             if slot.resolve(.failure(RequestTimeoutError(method: "connect", timeout: effectiveTimeout))) {
+                transport.logger.debug(
+                    "Client connect timed out",
+                    metadata: ["timeout": "\(effectiveTimeout)"]
+                )
                 workTask.cancel()
             }
         }

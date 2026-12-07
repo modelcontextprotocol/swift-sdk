@@ -31,11 +31,12 @@ extension Client {
     }
 
     /// Testable overload of ``withRetry(policy:shouldRetry:operation:)`` accepting
-    /// an injected ``AsyncSleeper``.
+    /// an injected ``AsyncSleeper`` and optional retry observer.
     static func withRetry<Result: Sendable>(
         policy: RetryPolicy,
         sleeper: AsyncSleeper,
         shouldRetry: (@Sendable (any Error, Int) -> Bool)? = nil,
+        onRetry: (@Sendable (Int, Duration, any Error) -> Void)? = nil,
         operation: @escaping @Sendable () async throws -> Result
     ) async throws -> Result {
         let maxAttempts = max(policy.maximumAttempts, 1)
@@ -62,6 +63,7 @@ extension Client {
                     now: sleeper.wallClock(),
                     randomUnit: sleeper.randomUnit
                 )
+                onRetry?(attempt, delay, error)
                 if delay > .zero {
                     try await sleeper.sleepFor(delay)
                 } else {

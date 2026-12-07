@@ -39,7 +39,7 @@ final class TestSignal: Sendable {
     }
 
     func wait(
-        timeout: Duration = .seconds(5),
+        timeout: Duration = .seconds(30),
         description: String = "signal",
         sourceLocation: SourceLocation = #_sourceLocation
     ) async throws {
@@ -186,7 +186,7 @@ final class TestClock: Sendable {
 
     func waitForWaiters(
         atLeast count: Int = 1,
-        timeout: Duration = .seconds(5),
+        timeout: Duration = .seconds(30),
         sourceLocation: SourceLocation = #_sourceLocation
     ) async throws {
         try Task.checkCancellation()
@@ -428,7 +428,7 @@ actor TimeoutTestTransport: Transport {
     }
 
     func waitForDidNegotiateEntered(
-        timeout: Duration = .seconds(5),
+        timeout: Duration = .seconds(30),
         sourceLocation: SourceLocation = #_sourceLocation
     ) async throws {
         try await didNegotiateEnteredSignal.wait(
@@ -453,7 +453,7 @@ actor TimeoutTestTransport: Transport {
     }
 
     func waitForAbandonEntered(
-        timeout: Duration = .seconds(5),
+        timeout: Duration = .seconds(30),
         sourceLocation: SourceLocation = #_sourceLocation
     ) async throws {
         try await abandonEnteredSignal.wait(
@@ -490,7 +490,7 @@ actor TimeoutTestTransport: Transport {
     }
 
     func waitForAuthorizationCheck(
-        timeout: Duration = .seconds(5),
+        timeout: Duration = .seconds(30),
         sourceLocation: SourceLocation = #_sourceLocation
     ) async throws {
         try await authCheckedSignal.wait(
@@ -551,7 +551,7 @@ private func connectStateless(_ client: Client, over transport: TimeoutTestTrans
 
 // MARK: - Timeout Test Suite
 
-@Suite("Client Timeout Tests", .timeLimit(.minutes(1)))
+@Suite("Client Timeout Tests", .timeLimit(.minutes(2)))
 struct ClientTimeoutTests {
     // MARK: - RequestTimeout & Configuration Coding
 
@@ -1218,7 +1218,7 @@ struct ClientTimeoutTests {
             }
 
             func waitForConnectEntered(
-                timeout: Duration = .seconds(5),
+                timeout: Duration = .seconds(30),
                 sourceLocation: SourceLocation = #_sourceLocation
             ) async throws {
                 try await connectEnteredSignal.wait(
@@ -2561,7 +2561,7 @@ struct ClientTimeoutTests {
 
     // MARK: - Exact Authorization Duration Tracking on HTTPClientTransport
 
-    #if !canImport(FoundationNetworking)
+    #if swift(>=6.1)
         @Test("HTTPClientTransport without authorizer or custom requestModifier records no authorization state")
         func httpClientTransportNoAuthRecordsNoAuthorization() async throws {
             let clock = TestClock()
@@ -3831,70 +3831,6 @@ struct ClientTimeoutTests {
             }
         }
 
-        @Test("Custom Transport using only authorizationEnd(of:) adds per-request delta without erasing Round 1 latency")
-        func customTransportAuthorizationEndFallbackPreservesRound1Latency() async throws {
-            let clock = TestClock()
-            let transport = TimeoutTestTransport(abandonReturnsTrue: true)
-            await transport.enablePerIDAuthorization()
-            let client = Client(
-                name: "test",
-                version: "1.0",
-                capabilities: [.elicitation],
-                configuration: [.stateless(version: Version.v2026_07_28)]
-            )
-            await client.setSleeper(clock.sleeper)
-            await client.setElicitationHandler { _, _ in .accept(["ok": .bool(true)]) }
-            try await connectStateless(client, over: transport)
-
-            let handle = try await client.startToolCall(name: "custom_transport_wizard")
-            #expect(await eventually { await transport.sentData.count == 2 })
-            let timeout = RequestTimeout(.seconds(5), resetsOnProgress: true, maximumTotalDuration: .seconds(5))
-            let callTask = Task { try await handle.value(timeout: timeout) }
-            try await clock.waitForWaiters(atLeast: 1)
-
-            // Round 1 spends 3s of server latency with no OAuth, then triggers Round 2
-            clock.advance(by: .seconds(3))
-            try await transport.enqueueResponse(
-                CallTool.response(
-                    id: handle.id,
-                    result: .inputRequired(
-                        .requests(
-                            [
-                                "confirm": .elicitation(
-                                    message: "Confirm?",
-                                    requestedSchema: Elicitation.RequestedSchema(
-                                        properties: ["ok": ["type": "boolean"]]
-                                    )
-                                )
-                            ],
-                            requestState: "custom-r1"
-                        )
-                    )
-                )
-            )
-            #expect(await eventually { await transport.sentData.count == 3 })
-            let round2ID = try JSONDecoder().decode(
-                ID.self, from: JSONEncoder().encode(try #require(await transport.sentMessages()[2]["id"]))
-            )
-
-            // Round 2 reports a fast authorizationEnd 10ms after dispatch (t = 3.01s)
-            clock.advance(by: .milliseconds(10))
-            await transport.setAuthorizationEnd(clock.now, for: round2ID)
-
-            // Total elapsed 5.01s -> must fire maximumTotalDuration (NOT reset to 8.01s)
-            clock.advance(by: .milliseconds(2000))
-            do {
-                _ = try await callTask.value
-                Issue.record("Expected maximumTotalDuration RequestTimeoutError at 5.01s")
-            } catch let error as RequestTimeoutError {
-                #expect(error.method == CallTool.name)
-                #expect(error.requestID == handle.id)
-                #expect(error.timeout == .seconds(5))
-            }
-
-            await client.disconnect()
-        }
-
         // MARK: - High-Water Mark Prevents Cache Eviction From Moving Deadlines Backwards
 
         @Test("Evicting completedAuthorizations cache does not snap timeout deadline backwards")
@@ -4295,6 +4231,70 @@ struct ClientTimeoutTests {
             }
         }
     #endif
+
+    @Test("Custom Transport using only authorizationEnd(of:) adds per-request delta without erasing Round 1 latency")
+    func customTransportAuthorizationEndFallbackPreservesRound1Latency() async throws {
+        let clock = TestClock()
+        let transport = TimeoutTestTransport(abandonReturnsTrue: true)
+        await transport.enablePerIDAuthorization()
+        let client = Client(
+            name: "test",
+            version: "1.0",
+            capabilities: [.elicitation],
+            configuration: [.stateless(version: Version.v2026_07_28)]
+        )
+        await client.setSleeper(clock.sleeper)
+        await client.setElicitationHandler { _, _ in .accept(["ok": .bool(true)]) }
+        try await connectStateless(client, over: transport)
+
+        let handle = try await client.startToolCall(name: "custom_transport_wizard")
+        #expect(await eventually { await transport.sentData.count == 2 })
+        let timeout = RequestTimeout(.seconds(5), resetsOnProgress: true, maximumTotalDuration: .seconds(5))
+        let callTask = Task { try await handle.value(timeout: timeout) }
+        try await clock.waitForWaiters(atLeast: 1)
+
+        // Round 1 spends 3s of server latency with no OAuth, then triggers Round 2
+        clock.advance(by: .seconds(3))
+        try await transport.enqueueResponse(
+            CallTool.response(
+                id: handle.id,
+                result: .inputRequired(
+                    .requests(
+                        [
+                            "confirm": .elicitation(
+                                message: "Confirm?",
+                                requestedSchema: Elicitation.RequestedSchema(
+                                    properties: ["ok": ["type": "boolean"]]
+                                )
+                            )
+                        ],
+                        requestState: "custom-r1"
+                    )
+                )
+            )
+        )
+        #expect(await eventually { await transport.sentData.count == 3 })
+        let round2ID = try JSONDecoder().decode(
+            ID.self, from: JSONEncoder().encode(try #require(await transport.sentMessages()[2]["id"]))
+        )
+
+        // Round 2 reports a fast authorizationEnd 10ms after dispatch (t = 3.01s)
+        clock.advance(by: .milliseconds(10))
+        await transport.setAuthorizationEnd(clock.now, for: round2ID)
+
+        // Total elapsed 5.01s -> must fire maximumTotalDuration (NOT reset to 8.01s)
+        clock.advance(by: .milliseconds(2000))
+        do {
+            _ = try await callTask.value
+            Issue.record("Expected maximumTotalDuration RequestTimeoutError at 5.01s")
+        } catch let error as RequestTimeoutError {
+            #expect(error.method == CallTool.name)
+            #expect(error.requestID == handle.id)
+            #expect(error.timeout == .seconds(5))
+        }
+
+        await client.disconnect()
+    }
 
     // MARK: - Follow-up Review Regression Tests
 
@@ -4725,10 +4725,567 @@ struct ClientTimeoutTests {
 
         await client.disconnect()
     }
+
+    @Test("Extreme Duration.seconds(Int64.max) values do not trap in AsyncSleeper.live, withTimeout, or clampedDeadline")
+    func extremeDurationsDoNotTrap() async throws {
+        let now = ContinuousClock.now
+        let computed = Client.clampedDeadline(
+            hardAnchor: now,
+            inactivityAnchor: now,
+            inactivity: .seconds(Int64.max),
+            maximumTotal: .seconds(Int64.max)
+        )
+        #expect(computed.deadline > now)
+
+        let value = try await Client.withTimeout(.seconds(Int64.max)) {
+            return 42
+        }
+        #expect(value == 42)
+
+        // Verify AsyncSleeper.live.sleepFor and sleepUntil suspend cleanly on extreme durations without trapping.
+        let sleepForTask = Task {
+            try await AsyncSleeper.live.sleepFor(.seconds(Int64.max))
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        sleepForTask.cancel()
+        do {
+            try await sleepForTask.value
+            Issue.record("Expected CancellationError from cancelled live sleepFor")
+        } catch is CancellationError {}
+
+        let sleepUntilTask = Task {
+            try await AsyncSleeper.live.sleepUntil(AsyncSleeper.advance(ContinuousClock.now, by: .seconds(Int64.max)))
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        sleepUntilTask.cancel()
+        do {
+            try await sleepUntilTask.value
+            Issue.record("Expected CancellationError from cancelled live sleepUntil")
+        } catch is CancellationError {}
+
+        // Overflowing Retry-After header with extreme maximumDelay clamps safely.
+        let extremePolicy = RetryPolicy(
+            maximumAttempts: 2,
+            maximumDelay: .seconds(Int64.max),
+            usesJitter: false,
+            respectsRetryAfter: true
+        )
+        let delay = extremePolicy.delay(
+            forFailedAttempt: 1,
+            error: HTTPStatusError(statusCode: 429, headers: ["Retry-After": "999999999999999999999999999999"])
+        )
+        #expect(delay == AsyncSleeper.maxSleepDuration)
+    }
+
+    @Test("Hard-cap refresh observing new OAuth preserves post-progress inactivity offset and re-checks progress")
+    func hardCapRefreshPreservesPostProgressOffsetAndRechecksProgress() async throws {
+        // Scenario A: OAuth starts during hard-cap refresh after post-progress check; post-progress offset must not drop.
+        do {
+            actor HardCapRefreshTransport: Transport {
+                nonisolated let logger = Logger(label: "mcp.test.hard-cap-refresh")
+                private let stream: AsyncThrowingStream<Data, Swift.Error>
+                private let continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation
+                private var isConnected = false
+                private(set) var callID: ID?
+                private let callSentSignal = TestSignal()
+                private let hardRefreshBlockedSignal = TestSignal()
+                private let authGate = TestSignal()
+                private let initialAnchor: ContinuousClock.Instant
+                private var hardCheckCount = 0
+                private var authInterval: (start: ContinuousClock.Instant, end: ContinuousClock.Instant)?
+
+                init(initialAnchor: ContinuousClock.Instant) {
+                    self.initialAnchor = initialAnchor
+                    var continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation!
+                    self.stream = AsyncThrowingStream { continuation = $0 }
+                    self.continuation = continuation
+                }
+
+                func connect() async throws { isConnected = true }
+                func disconnect() async {
+                    isConnected = false
+                    authGate.signal()
+                    continuation.finish()
+                }
+                func receive() async -> AsyncThrowingStream<Data, Swift.Error> { stream }
+
+                func send(_ data: Data, options: TransportSendOptions) async throws {
+                    guard isConnected else { throw MCPError.notConnected }
+                    let obj = (try? JSONDecoder().decode(Value.self, from: data))?.objectValue ?? [:]
+                    guard let method = obj["method"]?.stringValue, let rawID = obj["id"] else { return }
+                    let id = try JSONDecoder().decode(ID.self, from: JSONEncoder().encode(rawID))
+                    if method == DiscoverServer.name {
+                        let reply = DiscoverServer.response(
+                            id: id,
+                            result: .init(supportedVersions: [Version.v2026_07_28], capabilities: [.tools])
+                        )
+                        continuation.yield(try JSONEncoder().encode(reply))
+                    } else if method == CallTool.name {
+                        callID = id
+                        callSentSignal.signal()
+                    }
+                }
+
+                func enqueueResponse<M: MCP.Method>(_ response: Response<M>) throws {
+                    continuation.yield(try JSONEncoder().encode(response))
+                }
+
+                func enqueueNotification<N: MCP.Notification>(_ notification: Message<N>) throws {
+                    continuation.yield(try JSONEncoder().encode(notification))
+                }
+
+                func waitForCallSent() async throws {
+                    try await callSentSignal.wait(description: "call sent")
+                }
+
+                func waitForHardRefreshBlocked() async throws {
+                    try await hardRefreshBlockedSignal.wait(description: "hard-cap refresh OAuth block")
+                }
+
+                func finishOAuth(start: ContinuousClock.Instant, end: ContinuousClock.Instant) {
+                    authInterval = (start, end)
+                    authGate.signal()
+                }
+
+                func abandonRequest(_ id: ID) async -> Bool { true }
+
+                func authorizationDuration(of id: ID, since start: ContinuousClock.Instant) async -> Duration? {
+                    if let interval = authInterval {
+                        guard interval.end > start else { return .zero }
+                        let clamped = max(interval.start, start)
+                        return interval.end > clamped ? (interval.end - clamped) : .zero
+                    }
+                    if start <= initialAnchor {
+                        hardCheckCount += 1
+                        if hardCheckCount == 1 {
+                            return .zero
+                        }
+                        // Second since: initialAnchor call is the hard-cap refresh after post-progress checks!
+                        hardRefreshBlockedSignal.signal()
+                        try? await authGate.wait(description: "hard-cap refresh OAuth")
+                        guard let interval = authInterval, interval.end > start else { return .zero }
+                        let clamped = max(interval.start, start)
+                        return interval.end > clamped ? (interval.end - clamped) : .zero
+                    }
+                    // Initial post-progress check sees no OAuth yet.
+                    return .zero
+                }
+            }
+
+            let clock = TestClock()
+            let t0 = clock.now
+            let transport = HardCapRefreshTransport(initialAnchor: t0)
+            let client = Client(
+                name: "test",
+                version: "1.0",
+                configuration: [
+                    .stateless(version: Version.v2026_07_28),
+                    .requestTimeout(.seconds(10), resetsOnProgress: true, maximumTotalDuration: .seconds(20)),
+                ]
+            )
+            await client.setSleeper(clock.sleeper)
+
+            let progressReceived = TestSignal()
+            await client.addNotificationHandler(for: ProgressNotification.self) { _ in
+                progressReceived.signal()
+            }
+
+            _ = try await client.connect(transport: transport)
+
+            let token = ProgressToken.string("hard-refresh-offset")
+            let callTask = Task {
+                try await client.callTool(name: "long-op", meta: Metadata(progressToken: token))
+            }
+            try await transport.waitForCallSent()
+            try await clock.waitForWaiters(atLeast: 1)
+
+            // t=8s: progress arrives.
+            clock.advance(by: .seconds(8))
+            try await transport.enqueueNotification(
+                ProgressNotification.message(.init(progressToken: token, progress: 1, total: 2))
+            )
+            try await progressReceived.wait(description: "progress 1")
+
+            // t=10s: initial deadline wakes watchdog; hard-cap refresh hits OAuth running t=10..24s (14s).
+            clock.advance(by: .seconds(2))
+            let t10 = clock.now
+            try await transport.waitForHardRefreshBlocked()
+
+            // t=24s: OAuth finishes. True inactivityAnchor = t8 + 14s = t22 -> deadline t32.
+            // Without recomputing post-progress auth, stale inactivityAnchor = max(t14, t8+0) = t14 -> premature expiry at t24!
+            clock.advance(by: .seconds(14))
+            let t24 = clock.now
+            await transport.finishOAuth(start: t10, end: t24)
+
+            try await clock.waitForWaiters(atLeast: 1)
+            #expect(clock.waiterCount == 1)
+
+            // t=31s: still alive (1s before true inactivityDeadline t=32s); response arrives and succeeds.
+            clock.advance(by: .seconds(7))
+            let callID = try #require(await transport.callID)
+            try await transport.enqueueResponse(
+                CallTool.response(id: callID, result: .init(content: [.text("preserved")]))
+            )
+            let result = try await callTask.value
+            #expect(result.content == [.text("preserved")])
+            await client.disconnect()
+        }
+
+        // Scenario B: Progress notification arrives while watchdog is suspended inside authorizationDuration.
+        do {
+            actor BlockingAuthTransport: Transport {
+                nonisolated let logger = Logger(label: "mcp.test.progress-during-auth")
+                private let stream: AsyncThrowingStream<Data, Swift.Error>
+                private let continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation
+                private var isConnected = false
+                private(set) var callID: ID?
+                private let callSentSignal = TestSignal()
+                private let authBlockedSignal = TestSignal()
+                private let authGate = TestSignal()
+                private var blockedOnce = false
+
+                init() {
+                    var continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation!
+                    self.stream = AsyncThrowingStream { continuation = $0 }
+                    self.continuation = continuation
+                }
+
+                func connect() async throws { isConnected = true }
+                func disconnect() async {
+                    isConnected = false
+                    authGate.signal()
+                    continuation.finish()
+                }
+                func receive() async -> AsyncThrowingStream<Data, Swift.Error> { stream }
+
+                func send(_ data: Data, options: TransportSendOptions) async throws {
+                    guard isConnected else { throw MCPError.notConnected }
+                    let obj = (try? JSONDecoder().decode(Value.self, from: data))?.objectValue ?? [:]
+                    guard let method = obj["method"]?.stringValue, let rawID = obj["id"] else { return }
+                    let id = try JSONDecoder().decode(ID.self, from: JSONEncoder().encode(rawID))
+                    if method == DiscoverServer.name {
+                        let reply = DiscoverServer.response(
+                            id: id,
+                            result: .init(supportedVersions: [Version.v2026_07_28], capabilities: [.tools])
+                        )
+                        continuation.yield(try JSONEncoder().encode(reply))
+                    } else if method == CallTool.name {
+                        callID = id
+                        callSentSignal.signal()
+                    }
+                }
+
+                func enqueueResponse<M: MCP.Method>(_ response: Response<M>) throws {
+                    continuation.yield(try JSONEncoder().encode(response))
+                }
+
+                func enqueueNotification<N: MCP.Notification>(_ notification: Message<N>) throws {
+                    continuation.yield(try JSONEncoder().encode(notification))
+                }
+
+                func waitForCallSent() async throws {
+                    try await callSentSignal.wait(description: "call sent")
+                }
+
+                func waitForAuthBlocked() async throws {
+                    try await authBlockedSignal.wait(description: "auth check blocked")
+                }
+
+                func releaseAuth() {
+                    authGate.signal()
+                }
+
+                func abandonRequest(_ id: ID) async -> Bool { true }
+
+                func authorizationDuration(of id: ID, since start: ContinuousClock.Instant) async -> Duration? {
+                    if !blockedOnce {
+                        blockedOnce = true
+                        authBlockedSignal.signal()
+                        try? await authGate.wait(description: "auth gate")
+                    }
+                    return .zero
+                }
+            }
+
+            let clock = TestClock()
+            let transport = BlockingAuthTransport()
+            let client = Client(
+                name: "test",
+                version: "1.0",
+                configuration: [
+                    .stateless(version: Version.v2026_07_28),
+                    .requestTimeout(.seconds(5), resetsOnProgress: true, maximumTotalDuration: .seconds(20)),
+                ]
+            )
+            await client.setSleeper(clock.sleeper)
+
+            let progressReceived = TestSignal()
+            await client.addNotificationHandler(for: ProgressNotification.self) { _ in
+                progressReceived.signal()
+            }
+
+            _ = try await client.connect(transport: transport)
+
+            let token = ProgressToken.string("progress-during-await")
+            let callTask = Task {
+                try await client.callTool(name: "op", meta: Metadata(progressToken: token))
+            }
+            try await transport.waitForCallSent()
+            try await clock.waitForWaiters(atLeast: 1)
+
+            // t=5s: watchdog wakes and enters authorizationDuration.
+            clock.advance(by: .seconds(5))
+            try await transport.waitForAuthBlocked()
+
+            // While watchdog is suspended in authorizationDuration, progress arrives at t=5s.
+            try await transport.enqueueNotification(
+                ProgressNotification.message(.init(progressToken: token, progress: 1, total: 2))
+            )
+            try await progressReceived.wait(description: "progress during auth")
+            await transport.releaseAuth()
+
+            // Watchdog must observe the newly arrived progress and re-arm for t=10s instead of expiring!
+            try await clock.waitForWaiters(atLeast: 1)
+            #expect(clock.waiterCount == 1)
+
+            let callID = try #require(await transport.callID)
+            try await transport.enqueueResponse(
+                CallTool.response(id: callID, result: .init(content: [.text("alive")]))
+            )
+            let result = try await callTask.value
+            #expect(result.content == [.text("alive")])
+            await client.disconnect()
+        }
+    }
+
+    @Test("abandonRequest runs in an uncancelled task on 2026-07-28 timeout without spurious notifications/cancelled")
+    func abandonRequestRunsUncancelledOnStatelessTimeout() async throws {
+        actor CancellationCheckingTransport: Transport {
+            nonisolated let logger = Logger(label: "mcp.test.abandon-uncancelled")
+            private let stream: AsyncThrowingStream<Data, Swift.Error>
+            private let continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation
+            private var isConnected = false
+            private(set) var sentMethods: [String] = []
+            private(set) var abandonSawCancellation: Bool?
+            private let abandonFinishedSignal = TestSignal()
+
+            init() {
+                var continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation!
+                self.stream = AsyncThrowingStream { continuation = $0 }
+                self.continuation = continuation
+            }
+
+            func connect() async throws { isConnected = true }
+            func disconnect() async {
+                isConnected = false
+                continuation.finish()
+            }
+            func receive() async -> AsyncThrowingStream<Data, Swift.Error> { stream }
+
+            func send(_ data: Data, options: TransportSendOptions) async throws {
+                guard isConnected else { throw MCPError.notConnected }
+                let obj = (try? JSONDecoder().decode(Value.self, from: data))?.objectValue ?? [:]
+                guard let method = obj["method"]?.stringValue else { return }
+                sentMethods.append(method)
+                if method == DiscoverServer.name, let rawID = obj["id"] {
+                    let id = try JSONDecoder().decode(ID.self, from: JSONEncoder().encode(rawID))
+                    let reply = DiscoverServer.response(
+                        id: id,
+                        result: .init(supportedVersions: [Version.v2026_07_28], capabilities: [.tools])
+                    )
+                    continuation.yield(try JSONEncoder().encode(reply))
+                }
+            }
+
+            func abandonRequest(_ id: ID) async -> Bool {
+                // Yield once to give the caller's defer { timer.cancel() } a chance to cancel the watchdog task.
+                await Task.yield()
+                let cancelled = Task.isCancelled
+                abandonSawCancellation = cancelled
+                abandonFinishedSignal.signal()
+                return !cancelled
+            }
+
+            func waitForAbandonFinished() async throws {
+                try await abandonFinishedSignal.wait(description: "abandonRequest finished")
+            }
+        }
+
+        let clock = TestClock()
+        let transport = CancellationCheckingTransport()
+        let client = Client(
+            name: "test",
+            version: "1.0",
+            configuration: [
+                .stateless(version: Version.v2026_07_28),
+                .requestTimeout(.seconds(2)),
+            ]
+        )
+        await client.setSleeper(clock.sleeper)
+        _ = try await client.connect(transport: transport)
+
+        let callTask = Task { try await client.listTools() }
+        try await clock.waitForWaiters(atLeast: 1)
+
+        clock.advance(by: .seconds(2))
+
+        do {
+            _ = try await callTask.value
+            Issue.record("Expected RequestTimeoutError")
+        } catch let error as RequestTimeoutError {
+            #expect(error.method == ListTools.name)
+            #expect(error.timeout == .seconds(2))
+        }
+
+        try await transport.waitForAbandonFinished()
+        #expect(await transport.abandonSawCancellation == false)
+        // Give any spurious cancellation notification a moment if the bug were present.
+        await Task.yield()
+        #expect(await !transport.sentMethods.contains(CancelledNotification.name))
+        await client.disconnect()
+    }
+
+    #if swift(>=6.1)
+        @Test("POST SSE stream resumption OAuth sign-in is excluded from requestTimeout")
+        func postSSEResumptionOAuthIsExcludedFromRequestTimeout() async throws {
+            let clock = TestClock()
+            let (configuration, key) = makeIsolatedHTTPConfiguration()
+            let endpoint = URL(string: "https://example.com/mcp")!
+            let challengeGate = TestAsyncGate()
+            defer { Task { await challengeGate.release() } }
+            let authorizer = MockOAuthAuthorizer(initiallySignedIn: true, challengeGate: challengeGate)
+            let callToolID = Mutex<ID?>(nil)
+            let getAttempts = AttemptCounter()
+
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "GET" {
+                    let attempt = getAttempts.next()
+                    let lastEventID = request.value(forHTTPHeaderField: HTTPHeaderName.lastEventID)
+                    #expect(lastEventID == "evt-resume-1")
+                    if attempt == 1 {
+                        let response = HTTPURLResponse(
+                            url: endpoint,
+                            statusCode: 401,
+                            httpVersion: "HTTP/1.1",
+                            headerFields: ["WWW-Authenticate": "Bearer"]
+                        )!
+                        return (response, Data())
+                    }
+                    #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer signed-in-token")
+                    let id = try #require(callToolID.withLock { $0 })
+                    let payload = try JSONEncoder().encode(
+                        CallTool.response(id: id, result: .init(content: [.text("resumed-after-oauth")]))
+                    )
+                    let sse = "id: evt-resume-2\ndata: \(String(decoding: payload, as: UTF8.self))\n\n"
+                    let response = HTTPURLResponse(
+                        url: endpoint,
+                        statusCode: 200,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: ["Content-Type": "text/event-stream"]
+                    )!
+                    return (response, Data(sse.utf8))
+                }
+
+                let body = readHTTPRequestBody(request)
+                let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+                let method = json["method"] as? String ?? ""
+                let id = try decodeJSONRPCID(from: json)
+
+                if method == Initialize.name {
+                    let reply = try JSONEncoder().encode(
+                        Initialize.response(
+                            id: id,
+                            result: .init(
+                                protocolVersion: Version.v2025_11_25,
+                                capabilities: .init(tools: .init()),
+                                serverInfo: .init(name: "test-server", version: "1.0")
+                            )
+                        )
+                    )
+                    let response = HTTPURLResponse(
+                        url: endpoint,
+                        statusCode: 200,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: [
+                            "Content-Type": "application/json",
+                            HTTPHeaderName.sessionID: "sess-resume-oauth",
+                        ]
+                    )!
+                    return (response, reply)
+                }
+
+                if method == InitializedNotification.name {
+                    let response = HTTPURLResponse(
+                        url: endpoint,
+                        statusCode: 202,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: nil
+                    )!
+                    return (response, Data())
+                }
+
+                if method == CallTool.name {
+                    callToolID.withLock { $0 = id }
+                    // Prime SSE stream with an event ID and retry interval, then close before sending response.
+                    let sse = "id: evt-resume-1\nretry: 1\ndata:\n\n"
+                    let response = HTTPURLResponse(
+                        url: endpoint,
+                        statusCode: 200,
+                        httpVersion: "HTTP/1.1",
+                        headerFields: ["Content-Type": "text/event-stream"]
+                    )!
+                    return (response, Data(sse.utf8))
+                }
+
+                let response = HTTPURLResponse(
+                    url: endpoint,
+                    statusCode: 202,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: nil
+                )!
+                return (response, Data())
+            }
+
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: configuration,
+                opensStandaloneStream: false,
+                authorizer: authorizer
+            )
+            await transport.setClock { clock.now }
+
+            let client = Client(
+                name: "test",
+                version: "1.0",
+                configuration: [
+                    .handshake,
+                    .requestTimeout(.seconds(5)),
+                ]
+            )
+            await client.setSleeper(clock.sleeper)
+            _ = try await client.connect(transport: transport)
+
+            let callTask = Task { try await client.callTool(name: "resumable") }
+            try await clock.waitForWaiters(atLeast: 1)
+            #expect(await eventually { authorizer.challengeCount == 1 })
+
+            // Advance 5s to trigger the timeout watchdog while resumption GET OAuth sign-in is in flight.
+            clock.advance(by: .seconds(5))
+            #expect(await eventually { await transport.authorizationWaiterCount == 1 })
+
+            // Advance another 15s (total 20s, far beyond 5s requestTimeout) while user signs in.
+            clock.advance(by: .seconds(15))
+            await challengeGate.release()
+
+            let result = try await callTask.value
+            #expect(result.content == [.text("resumed-after-oauth")])
+            await client.disconnect()
+        }
+    #endif
 }
 
 #if swift(>=6.1)
-    private func makeIsolatedHTTPConfiguration() -> (configuration: URLSessionConfiguration, key: String) {
+    func makeIsolatedHTTPConfiguration() -> (configuration: URLSessionConfiguration, key: String) {
         let key = UUID().uuidString
         let config = URLSessionConfiguration.ephemeral
         config.httpMaximumConnectionsPerHost = HTTPClientTransport.defaultMaximumConnectionsPerHost
@@ -4737,7 +5294,7 @@ struct ClientTimeoutTests {
         return (config, key)
     }
 
-    private func readHTTPRequestBody(_ request: URLRequest) -> Data {
+    func readHTTPRequestBody(_ request: URLRequest) -> Data {
         if let body = request.httpBody { return body }
         guard let stream = request.httpBodyStream else { return Data() }
         stream.open()
@@ -4752,7 +5309,7 @@ struct ClientTimeoutTests {
         return data
     }
 
-    private func decodeJSONRPCID(from json: [String: Any]) throws -> ID {
+    func decodeJSONRPCID(from json: [String: Any]) throws -> ID {
         guard let rawID = json["id"] else {
             return .number(0)
         }

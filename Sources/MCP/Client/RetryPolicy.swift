@@ -458,9 +458,13 @@ extension RetryPolicy {
             for byte in bytes {
                 let digit = Int64(byte - 0x30)
                 let (multiplied, mulOverflow) = total.multipliedReportingOverflow(by: 10)
-                if mulOverflow { return .seconds(Int64.max) }
+                if mulOverflow || multiplied > AsyncSleeper.maxSleepSeconds {
+                    return AsyncSleeper.maxSleepDuration
+                }
                 let (added, addOverflow) = multiplied.addingReportingOverflow(digit)
-                if addOverflow { return .seconds(Int64.max) }
+                if addOverflow || added > AsyncSleeper.maxSleepSeconds {
+                    return AsyncSleeper.maxSleepDuration
+                }
                 total = added
             }
             return .seconds(total)
@@ -479,8 +483,8 @@ extension RetryPolicy {
         if delta <= 0 {
             return .zero
         }
-        if delta >= 1e15 {
-            return .seconds(Int64.max)
+        if delta >= Double(AsyncSleeper.maxSleepSeconds) {
+            return AsyncSleeper.maxSleepDuration
         }
         return .seconds(delta)
     }

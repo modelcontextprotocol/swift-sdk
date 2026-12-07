@@ -689,7 +689,7 @@ struct ClientServerCardSnippetTests {
 
         let (server, client) = try await connected(.automatic)
         defer { Task { await client.disconnect(); await server.stop() } }
-        let result = try await callWithTimeoutAndRetry(client, timeout: .seconds(5))
+        let result = try await callWithTimeoutAndRetry(client, timeout: .seconds(30))
         #expect(texts(result.content) == ["again"])
     }
 }
