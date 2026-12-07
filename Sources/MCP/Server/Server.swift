@@ -1754,32 +1754,63 @@ public actor Server {
         }
     }
 
+    private static func stampingRelatedTask(_ relatedTask: String?, onto meta: Metadata?) -> Metadata? {
+        guard let relatedTask else { return meta }
+        var combined = meta ?? Metadata()
+        combined.relatedTaskID = relatedTask
+        return combined
+    }
+
+    private static func stampingRelatedTask(_ relatedTask: String?, onto raw: Value) -> (Value, Metadata?) {
+        guard let relatedTask else { return (raw, nil) }
+        var object: [String: Value]
+        switch raw {
+        case .object(let fields): object = fields
+        case .null: object = [:]
+        default:
+            var meta = Metadata()
+            meta.relatedTaskID = relatedTask
+            return (raw, meta)
+        }
+        var meta = (object["_meta"]?.objectValue).map { Metadata(fields: $0) } ?? Metadata()
+        meta.relatedTaskID = relatedTask
+        object["_meta"] = .object(meta.fields)
+        return (.object(object), nil)
+    }
+
     private func fulfill(
         _ request: InputRequest,
         relatedTask: String?,
         context: HandlerContext?
     ) async throws -> InputResponse {
-        var meta: Metadata?
-        if let relatedTask {
-            meta = Metadata()
-            meta?.relatedTaskID = relatedTask
-        }
         switch request {
-        case .elicitation(let params):
-            return .elicitation(try await ask(CreateElicitation.request(params, meta: meta), context: context))
-        case .sampling(let params):
-            return .sampling(try await ask(CreateSamplingMessage.request(params, meta: meta), context: context))
-        case .listRoots(let requestMeta):
-            var combined = requestMeta
-            if let relatedTask {
-                if combined == nil { combined = Metadata() }
-                combined?.relatedTaskID = relatedTask
+        case .elicitation(var params):
+            var fallbackMeta: Metadata?
+            switch params {
+            case .form(var form):
+                form.meta = Self.stampingRelatedTask(relatedTask, onto: form.meta)
+                params = .form(form)
+            case .url(var url):
+                url.meta = Self.stampingRelatedTask(relatedTask, onto: url.meta)
+                params = .url(url)
+            case .unknown(let mode, let raw):
+                let (stamped, fallback) = Self.stampingRelatedTask(relatedTask, onto: raw)
+                params = .unknown(mode: mode, stamped)
+                fallbackMeta = fallback
             }
+            return .elicitation(
+                try await ask(CreateElicitation.request(params, meta: fallbackMeta), context: context))
+        case .sampling(var params):
+            params.meta = Self.stampingRelatedTask(relatedTask, onto: params.meta)
+            return .sampling(try await ask(CreateSamplingMessage.request(params), context: context))
+        case .listRoots(let requestMeta):
+            let combined = Self.stampingRelatedTask(relatedTask, onto: requestMeta)
             return .roots(try await ask(ListRoots.request(meta: combined), context: context))
         case .unknown(let method, let params):
+            let (stamped, fallback) = Self.stampingRelatedTask(relatedTask, onto: params)
             return .unknown(
                 try await ask(
-                    Request<UnknownInputRequest>(method: method, params: params, meta: meta),
+                    Request<UnknownInputRequest>(method: method, params: stamped, meta: fallback),
                     context: context))
         }
     }

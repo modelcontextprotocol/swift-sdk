@@ -181,13 +181,13 @@ struct MultiRoundTripWireTests {
         }
     }
 
-    @Test("2025-11-25 task input request for listRoots merges custom _meta with the real related-task ID")
-    func testListRootsTaskInputMergesRelatedTaskOnHandshake() async throws {
+    @Test("2025-11-25 task input requests merge custom _meta with the real related-task ID across all InputRequest cases")
+    func testTaskInputRequestsMergeRelatedTaskAcrossAllCasesOnHandshake() async throws {
         let customMeta: Metadata = [
-            "vendor.example/trace": .object(["step": .string("task-roots")]),
+            "vendor.example/trace": .object(["step": .string("task-input")]),
             MetaKey.relatedTask: .object(["taskId": .string("spoofed-task-id")]),
         ]
-        let server = Server(info: .init(name: "roots-task", version: "1.0"), capabilities: [.tools])
+        let server = Server(info: .init(name: "task-meta", version: "1.0"), capabilities: [.tools])
         let manager = TaskManager(configuration: .init(pollInterval: .milliseconds(10)))
         await server.serveTasks(with: manager)
         await server.setHandler(for: ListTools.self) { _, _ in
@@ -197,37 +197,75 @@ struct MultiRoundTripWireTests {
         await server.setHandler(for: CallTool.self) { _, context in
             try await context.runAsTask { task in
                 await serverTaskID.record(task.taskID)
-                let replies = try await task.requestInput(["r": .listRoots(meta: customMeta)])
-                return .init(content: [.text(replies["r"]?.roots?.first?.uri ?? "none")])
+                let replies = try await task.requestInput([
+                    "r": .listRoots(meta: customMeta),
+                    "e": .elicitation(message: "Confirm?", meta: customMeta),
+                    "s": .sampling(.init(messages: [.user("Hi")], maxTokens: 8, meta: customMeta)),
+                    "u": .unknown(
+                        method: Approve.name,
+                        params: [
+                            "taskId": "payload",
+                            "src": "s",
+                            "_meta": .object(customMeta.fields),
+                        ]
+                    ),
+                ])
+                let rootURI = replies["r"]?.roots?.first?.uri ?? "none"
+                let action = replies["e"]?.elicitation?.action.rawValue ?? "none"
+                let model = replies["s"]?.sampling?.model ?? "none"
+                let approved: Bool
+                if case .unknown(let value)? = replies["u"] {
+                    approved = value.objectValue?["ok"]?.boolValue ?? false
+                } else {
+                    approved = false
+                }
+                return .init(content: [.text("\(rootURI)|\(action)|\(model)|\(approved)")])
             }
         }
 
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let receivedMeta = Recorder<Metadata?>()
+        let rootsMeta = Recorder<Metadata?>()
+        let elicitationMeta = Recorder<Metadata?>()
+        let samplingMeta = Recorder<Metadata?>()
+        let unknownMeta = Recorder<Metadata?>()
         let client = Client(
             info: .init(name: "probe", version: "1.0"),
-            capabilities: [.roots],
+            capabilities: [.roots, .elicitation, .sampling],
             configuration: .init(
                 protocolMode: .handshake,
                 tasks: .init(minimumPollInterval: .milliseconds(5))
             )
         )
         await client.setHandler(for: ListRoots.self) { _, context in
-            await receivedMeta.record(context.meta)
+            await rootsMeta.record(context.meta)
             return .init(roots: [Root(uri: "file:///task-root")])
+        }
+        await client.setElicitationHandler { _, context in
+            await elicitationMeta.record(context.meta)
+            return .accept([:])
+        }
+        await client.setHandler(for: CreateSamplingMessage.self) { _, context in
+            await samplingMeta.record(context.meta)
+            return .init(model: "m1", role: .assistant, content: .text("ok"))
+        }
+        await client.setHandler(for: Approve.self) { _, context in
+            await unknownMeta.record(context.meta)
+            return ["ok": true]
         }
         try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect(); await server.stop() } }
         _ = try await client.listTools()
 
         let result = try await client.callTool(name: "check-task")
-        #expect(text(result) == "file:///task-root")
+        #expect(text(result) == "file:///task-root|accept|m1|true")
         let actualTaskID = try #require(await serverTaskID.values.first ?? nil)
-        let meta = try #require(await receivedMeta.values.first ?? nil)
-        #expect(meta["vendor.example/trace"] == .object(["step": .string("task-roots")]))
-        #expect(meta.relatedTaskID == actualTaskID)
-        #expect(meta.relatedTaskID != "spoofed-task-id")
+        for recorder in [rootsMeta, elicitationMeta, samplingMeta, unknownMeta] {
+            let meta = try #require(await recorder.values.first ?? nil)
+            #expect(meta["vendor.example/trace"] == .object(["step": .string("task-input")]))
+            #expect(meta.relatedTaskID == actualTaskID)
+            #expect(meta.relatedTaskID != "spoofed-task-id")
+        }
     }
 
     @Test("Input responses decode by shape")
