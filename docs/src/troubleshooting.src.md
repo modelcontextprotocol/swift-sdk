@@ -196,7 +196,7 @@ Server transports:
 | 400 | stateful | No session yet (`Session not initialized`), a missing `Mcp-Session-Id` (also after the session ended), a second `initialize` on the session, an unknown `Last-Event-ID`, a stateless request (-32022). |
 | 403 | both | An `Origin` header that the `OriginValidator` does not allow. |
 | 404 | stateless | At 2026-07-28, -32601; any request after the transport stopped. |
-| 404 | stateful | An unknown or expired `Mcp-Session-Id`, including any ID sent after the session ended. |
+| 404 | stateful | An unknown or expired `Mcp-Session-Id`, including any ID sent after the session ended; with `sessionPrincipal:`, a request whose principal did not create the session (after token rotation, or a principal lookup that returned `nil`). |
 | 405 | stateless | An unsupported method after validation. The transport sets `Allow: POST`; a responder's 405 keeps its own `Allow` header. Validator 2xx, 304, Bearer challenge 400, 401, 403, 421 and 503 responses take precedence. |
 | 405 | stateful | An unsupported method after validation. The transport sets `Allow: GET, POST, DELETE`; a responder's 405 keeps its own `Allow` header. Validator 2xx, 304, Bearer challenge 400, 401, 403, 421 and 503 responses take precedence. |
 | 406 | both | An `Accept` header without `application/json` (stateless), or without both `application/json` and `text/event-stream` (stateful POST). |
