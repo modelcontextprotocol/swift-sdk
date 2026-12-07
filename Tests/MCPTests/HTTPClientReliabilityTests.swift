@@ -76,10 +76,15 @@ struct HTTPClientRetryBoundsTests {
     }
 }
 
-/// Collects log messages at `minimumLevel` (default: warning) and above.
+/// Collects log messages and metadata at `minimumLevel` (default: warning) and above.
 final class CapturingLogHandler: LogHandler, @unchecked Sendable {
+    struct Entry: Sendable {
+        let message: String
+        let metadata: Logger.Metadata
+    }
+
     private let lock = NSLock()
-    private var captured: [String] = []
+    private var captured: [Entry] = []
     private let minimumLevel: Logger.Level
     var metadata: Logger.Metadata = [:]
     var logLevel: Logger.Level = .trace
@@ -88,7 +93,8 @@ final class CapturingLogHandler: LogHandler, @unchecked Sendable {
         self.minimumLevel = minimumLevel
     }
 
-    var messages: [String] { lock.withLock { captured } }
+    var entries: [Entry] { lock.withLock { captured } }
+    var messages: [String] { lock.withLock { captured.map(\.message) } }
 
     subscript(metadataKey key: String) -> Logger.Metadata.Value? {
         get { metadata[key] }
@@ -100,7 +106,10 @@ final class CapturingLogHandler: LogHandler, @unchecked Sendable {
         source: String, file: String, function: String, line: UInt
     ) {
         guard level >= minimumLevel else { return }
-        lock.withLock { captured.append(message.description) }
+        lock.withLock {
+            let merged = self.metadata.merging(metadata ?? [:]) { _, new in new }
+            captured.append(Entry(message: message.description, metadata: merged))
+        }
     }
 }
 
