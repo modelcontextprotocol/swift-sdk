@@ -36,6 +36,7 @@ actor MockTransport: Transport {
     var shouldFailSend = false
     private(set) var disconnectCount = 0
     private var shouldPauseSend = false
+    private var keepSendPausedOnDisconnect = false
     private var sendGate: CheckedContinuation<Void, any Swift.Error>?
     var isSendPaused: Bool { sendGate != nil }
 
@@ -54,7 +55,7 @@ actor MockTransport: Transport {
     public func disconnect() async {
         disconnectCount += 1
         isConnected = false
-        if let gate = sendGate {
+        if !keepSendPausedOnDisconnect, let gate = sendGate {
             sendGate = nil
             gate.resume(throwing: MCPError.connectionClosed)
         }
@@ -90,6 +91,22 @@ actor MockTransport: Transport {
 
     func setPauseSend(_ shouldPause: Bool) {
         shouldPauseSend = shouldPause
+    }
+
+    func setKeepSendPausedOnDisconnect(_ keep: Bool) {
+        keepSendPausedOnDisconnect = keep
+    }
+
+    func resumeSend(throwing error: (any Swift.Error)? = nil) {
+        shouldPauseSend = false
+        if let gate = sendGate {
+            sendGate = nil
+            if let error {
+                gate.resume(throwing: error)
+            } else {
+                gate.resume()
+            }
+        }
     }
 
     func queue(data: Data) {

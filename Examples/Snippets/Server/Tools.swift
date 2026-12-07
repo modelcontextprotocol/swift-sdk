@@ -119,3 +119,25 @@ func headerFields(of tools: [Tool]) throws -> [String: [String]] {
     return fields
 }
 // endsnippet
+
+// snippet: tools-high-level
+struct WeatherQueryArguments: Decodable, Sendable {
+    let city: String
+    let units: String?
+}
+
+func registerHighLevelTools(on server: Server) async -> Server.ToolRegistration {
+    await server.addTool(weatherTool, arguments: WeatherQueryArguments.self) { args, _ in
+        let units = args.units ?? "metric"
+        return .text("18 degrees (\(units)), clear, in \(args.city)")
+    }
+
+    return await server.addTool(
+        forecastTool,
+        arguments: WeatherQueryArguments.self,
+        output: Forecast.self
+    ) { args, _ in
+        Forecast(city: args.city, celsius: 18, conditions: "clear")
+    }
+}
+// endsnippet

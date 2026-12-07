@@ -401,7 +401,8 @@ public struct SkillPackage: Sendable {
 ///
 /// Every directory of the skills' namespace is a directory resource: each
 /// skill's root and subdirectories, and the prefixes of skill paths, such
-/// as `skill://acme` for `acme/billing/refunds`. After ``replaceSkills(with:)``
+/// as `skill://acme` for `acme/billing/refunds`. After ``add(_:)``,
+/// ``remove(uri:)``, or ``replaceSkills(with:)``
 /// changes the catalog, send a `ResourceListChangedNotification`, and declare
 /// `[.resources(listChanged: true)]` when you create the server:
 /// ``Server/serveSkills(from:listsInResources:)`` declares `resources` without it.
@@ -441,6 +442,43 @@ public actor InMemorySkillCatalog: SkillCatalog {
     public func replaceSkills(with skills: [SkillPackage]) {
         self.skills = Self.deduplicated(skills)
         (bySkillURI, directories) = Self.index(self.skills)
+    }
+
+    /// Adds `skill` to the catalog, replacing any existing package with the
+    /// same skill URI in place.
+    ///
+    /// Listing order is preserved when replacing an existing skill; new skills
+    /// are appended to ``skills``. When mutating the catalog after
+    /// ``Server/start(transport:)``, send a ``ResourceListChangedNotification``
+    /// and declare `[.resources(listChanged: true)]` when you create the
+    /// server.
+    ///
+    /// - Parameter skill: The skill package to add or replace.
+    public func add(_ skill: SkillPackage) {
+        if let index = skills.firstIndex(where: { $0.skill.uri == skill.skill.uri }) {
+            skills[index] = skill
+        } else {
+            skills.append(skill)
+        }
+        (bySkillURI, directories) = Self.index(skills)
+    }
+
+    /// Removes the skill package whose manifest URI equals `uri`.
+    ///
+    /// When mutating the catalog after ``Server/start(transport:)``, send a
+    /// ``ResourceListChangedNotification`` and declare
+    /// `[.resources(listChanged: true)]` when you create the server.
+    ///
+    /// - Parameter uri: The `SKILL.md` URI of the skill package to remove.
+    /// - Returns: `true` if a skill was removed; `false` otherwise.
+    @discardableResult
+    public func remove(uri: String) -> Bool {
+        guard let index = skills.firstIndex(where: { $0.skill.uri == uri }) else {
+            return false
+        }
+        skills.remove(at: index)
+        (bySkillURI, directories) = Self.index(skills)
+        return true
     }
 
     /// The last package of each skill URI, in the order of the last ones.
@@ -572,5 +610,18 @@ extension Server {
     public func serveSkills(from catalog: some SkillCatalog, listsInResources: Bool = true) {
         precondition(!isRunning, "Call serveSkills(from:listsInResources:) before start(transport:)")
         installSkills(catalog, listInResources: listsInResources)
+    }
+
+    /// Serves `skills` from an in-memory catalog (SEP-2640). Call it before `start(transport:)`.
+    ///
+    /// Wraps `skills` in an ``InMemorySkillCatalog`` and forwards to
+    /// ``serveSkills(from:listsInResources:)``.
+    ///
+    /// - Parameters:
+    ///   - skills: The skill packages to serve, in listing order.
+    ///   - listsInResources: Whether `resources/list` includes the skills'
+    ///     `SKILL.md` resources alongside application resources. Defaults to `true`.
+    public func serveSkills(_ skills: [SkillPackage], listsInResources: Bool = true) {
+        serveSkills(from: InMemorySkillCatalog(skills), listsInResources: listsInResources)
     }
 }

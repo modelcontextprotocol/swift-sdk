@@ -37,45 +37,41 @@ actor ConfigStore {
 
 // MARK: - Server
 
-func makeResourcesServer(store: ConfigStore) async -> Server {
-    let server = Server(
-        name: "live-config-server",
-        version: "1.0.0",
-        capabilities: [.resources(subscribe: true, listChanged: true)])
+func makeResourcesServer(store: ConfigStore) async throws -> Server {
+    let server = Server(name: "live-config-server", version: "1.0.0")
 
-    await server.setHandler(for: ListResources.self) { _, _ in
-        [
-            Resource(
-                name: "settings",
-                uri: "config://app/settings.json",
-                title: "Application Settings",
-                description: "Live JSON settings for the application.",
-                mimeType: "application/json")
-        ]
-    }
-
-    await server.setHandler(for: ListResourceTemplates.self) { _, _ in
-        [
-            Resource.Template(
-                uriTemplate: "config://env/{name}",
-                name: "environment-config",
-                description: "Environment variables for a named deployment (staging or production).",
-                mimeType: "text/plain")
-        ]
-    }
-
-    await server.setHandler(for: ReadResource.self) { params, _ in
-        guard let text = await store.read(params.uri) else {
+    let settingsURI = "config://app/settings.json"
+    await server.addResource(
+        Resource(
+            name: "settings",
+            uri: settingsURI,
+            title: "Application Settings",
+            description: "Live JSON settings for the application.",
+            mimeType: "application/json")
+    ) { _ in
+        guard let text = await store.read(settingsURI) else {
             // Standard -32602 error carrying `data.uri` (SEP-2164).
-            throw MCPError.resourceNotFound(uri: params.uri)
+            throw MCPError.resourceNotFound(uri: settingsURI)
         }
-        let mimeType = params.uri.hasSuffix(".json") ? "application/json" : "text/plain"
-        return [.text(text, uri: params.uri, mimeType: mimeType)]
+        return [.text(text, uri: settingsURI, mimeType: "application/json")]
     }
 
-    // Handshake (2025-11-25) subscription handlers; at 2026-07-28 the SDK serves
-    // `subscriptions/listen` automatically. Handshake servers can track per-session
-    // URIs here when filtering update notifications per client.
+    try await server.addResourceTemplate(
+        Resource.Template(
+            uriTemplate: "config://env/{name}",
+            name: "environment-config",
+            description: "Environment variables for a named deployment (staging or production).",
+            mimeType: "text/plain")
+    ) { uri, variables, _ in
+        guard let name = variables["name"], let text = await store.read("config://env/\(name)") else {
+            throw MCPError.resourceNotFound(uri: uri)
+        }
+        return [.text(text, uri: uri, mimeType: "text/plain")]
+    }
+
+    // Handshake (2025-11-25) subscription handlers; registering them derives
+    // `resources.subscribe = true` while preserving `listChanged: true`. At
+    // 2026-07-28 the SDK serves `subscriptions/listen` automatically.
     await server.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
     await server.setHandler(for: UnsubscribeFromResource.self) { _, _ in .init() }
 
@@ -94,7 +90,7 @@ actor UpdateInbox {
 
 func runWalkthrough() async throws {
     let store = ConfigStore()
-    let server = await makeResourcesServer(store: store)
+    let server = try await makeResourcesServer(store: store)
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
 
@@ -166,7 +162,7 @@ if CommandLine.arguments.contains("--mcp") {
         exit(1)
     #else
         let store = ConfigStore()
-        let server = await makeResourcesServer(store: store)
+        let server = try await makeResourcesServer(store: store)
         try await server.start(transport: StdioTransport())
         try await server.waitUntilFinished()
     #endif

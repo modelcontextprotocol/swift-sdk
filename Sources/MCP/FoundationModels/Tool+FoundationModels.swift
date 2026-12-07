@@ -319,17 +319,12 @@ import Foundation
         ///   thrown while executing the tool.
         public func call(_ parameters: CallTool.Parameters) async throws -> CallTool.Result {
             let arguments = try parameters.arguments(as: Arguments.self)
-            do {
-                return try CallTool.Result(try await call(arguments: arguments))
-            } catch let error as MCPError {
-                throw error
-            } catch let error as CancellationError {
-                throw error
-            } catch where Task.isCancelled {
-                throw CancellationError()
-            } catch {
-                let message = (error as? LocalizedError)?.errorDescription ?? "The tool failed."
-                return CallTool.Result(content: [.text(message)], isError: true)
+            return try await call(decodedArguments: arguments)
+        }
+
+        func call(decodedArguments arguments: Arguments) async throws -> CallTool.Result {
+            try await Server.executeToolHandler {
+                try CallTool.Result(try await call(arguments: arguments))
             }
         }
     }

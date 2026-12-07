@@ -53,7 +53,7 @@ each change that breaks source code.
 | `HTTPClientAuthorizer` | `: Sendable`; `authorizationHeaders(for:method:) async throws`; `prepare(for:session:)`; `handleChallenge(_:session:)`; `didReceiveResponse(headers:for:)` is `async` and gets the answering URL; `maximumAuthorizationAttempts`; `validateEndpointSecurity(for:)` removed | Update custom authorizers; rename `prepareAuthorization(for:session:)` to `prepare(for:session:)` |
 | `OAuthTokenStorage` | Replaces `TokenStorage` and `InMemoryTokenStorage` (`InMemoryOAuthTokenStorage`); resource-keyed `async throws` | Update custom token stores; set `endpointOverrides.resource` for persistence |
 | `HTTPClientTransport` `requestModifier` | `(URLRequest) -> URLRequest` became `@Sendable (inout URLRequest) async throws -> Void` | Mutate the request in place and drop `return` |
-| `Transport` protocol | `nonisolated logger`; `send(_:options:)`; `async receive()`; six defaulted hooks; `TransportWrapper`; `HTTPContextProviding` removed | Update custom transports; wrap transports with `TransportWrapper` |
+| `Transport` protocol | `nonisolated logger`; `send(_:options:)`; `async receive()`; seven defaulted hooks; `TransportWrapper`; `HTTPContextProviding` removed | Update custom transports; wrap transports with `TransportWrapper` |
 | Async HTTP request validation | `HTTPRequestValidationPipeline` and `validationPipeline:` removed; `validate` and `BearerTokenValidator.TokenVerifier` are `async` | Pass `validators:` (defaulting to `defaultValidators`) and mark custom validators `async` |
 | `NetworkTransport` | `Heartbeat`, `HeartbeatConfiguration`, `BufferConfiguration` and old 5-arg `init` removed; `ReconnectionConfiguration` uses `.enabled`/`isEnabled`/`maximumAttempts`/`backoffDelay(forAttempt:)`; reconnection off by default | Use `init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:)`; opt in with `.enabled` if needed |
 | `MCPError.isResourceTemporarilyUnavailable(_:)` | Removed; transports handle `EAGAIN` internally | Remove calls |
@@ -475,6 +475,10 @@ aliases have fix-it tombstones), with `websiteUrl` renamed to `websiteURL`
 - `Client.info` and `configuration` are `nonisolated let`; `Client.capabilities`,
   `Server.capabilities`, and `Server.configuration` are actor-isolated
   `private(set)` (read them with `await` from outside the actor).
+- `Server.init`'s `capabilities:` parameter now defaults to `nil`, deriving
+  capabilities automatically from handlers registered via `setHandler(for:_:)`.
+  Pass explicit `capabilities:` (including `capabilities: []`) to disable
+  derivation. See [Omitted server capabilities are derived from handlers](#omitted-server-capabilities-are-derived-from-handlers).
 - `name`, `title`, and `version` directly on `Client` and `Server` carry
   unavailable tombstones pointing to `info.name`, `info.title`, and
   `info.version`.
@@ -1367,7 +1371,7 @@ let transport = HTTPClientTransport(
 ### `Transport` protocol
 
 `Transport` is frozen for 1.0 with `TransportSendOptions`, `TransportWrapper`,
-and six defaulted protocol hooks replacing concrete transport downcasts in
+and seven defaulted protocol hooks replacing concrete transport downcasts in
 `Client` and `Server`:
 
 - `Transport.logger` is now `nonisolated`.
@@ -1377,11 +1381,12 @@ and six defaulted protocol hooks replacing concrete transport downcasts in
   call sites passing only `Data` still compile.
 - `receive()` is now `async` (existing `await transport.receive()` calls still
   compile).
-- Six hooks with default implementations handle optional transport features:
+- Seven hooks with default implementations handle optional transport features:
   `didNegotiate(protocolVersion:)`, `abandonRequest(_:)`,
-  `authorizationEnd(of:)`, `prepare(servingProtocolVersions:)`,
-  `isSessionless`, and `httpRequest(for:)`. Wrap another transport with
-  `TransportWrapper` to forward every hook automatically.
+  `authorizationEnd(of:)`, `authorizationDuration(of:since:)`,
+  `prepare(servingProtocolVersions:)`, `isSessionless`, and
+  `httpRequest(for:)`. Wrap another transport with `TransportWrapper` to
+  forward every hook automatically.
 - `HTTPContextProviding` is removed: implement `Transport.httpRequest(for:)`
   directly. `httpRequestContext(for:)` is renamed to `httpRequest(for:)` on
   `StatefulHTTPServerTransport` and `StatelessHTTPServerTransport`.
@@ -1609,6 +1614,33 @@ Nothing else changes with the minimums: the SDK uses no API that is new in
 these releases.
 
 ## Behavior changes
+
+### Omitted server capabilities are derived from handlers
+
+Omitting `capabilities:` on `Server.init` (`capabilities: nil`) now derives
+server capabilities automatically from every application handler registered
+with `setHandler(for:_:)` (and merges SDK extensions such as `serveTasks`,
+`serveSkills`, and `serveAppResources`), instead of leaving capabilities empty.
+A server that registers no application handlers still advertises `{}`. Pass
+explicit `capabilities: []` to disable automatic derivation from
+`setHandler(for:_:)` (SDK extension installers such as `serveTasks`,
+`serveSkills`, and `serveAppResources` still declare their own extension
+capabilities).
+
+For a server that omits `capabilities:` and registers `ListTools` and
+`CallTool`, the wire `capabilities` object changes from empty to derived:
+
+Before (0.12.1):
+
+```json
+{}
+```
+
+After (1.0.0):
+
+```json
+{"tools":{}}
+```
 
 ### Saved configurations
 

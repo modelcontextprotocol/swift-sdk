@@ -224,6 +224,73 @@ struct StatelessServerTests {
         expectWire(legacy[0], matches: try wireJSON(#"{"id":13,"result":{"prompts":[]}}"#))
     }
 
+    @Test("Omitting capabilities derives them for server/discover and isDeclared")
+    func testDerivedCapabilitiesWire() async throws {
+        let server = Server(name: "derived-wire", version: "1.0.0")
+        await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
+        await server.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
+        let wire = WireExchange(server: server)
+        try await wire.start()
+        defer { Task { await wire.stop() } }
+
+        let discover = try await wire.send(
+            #"{"jsonrpc":"2.0","id":101,"method":"server/discover","params":\#(statelessParams())}"#)
+        expectWire(
+            discover[0],
+            matches: try wireJSON(
+                #"{"id":101,"result":{"capabilities":{"resources":{"subscribe":true},"tools":{}}}}"#))
+        let caps = try #require(discover[0].objectValue?["result"]?.objectValue?["capabilities"])
+        expectWireLacks(caps, "prompts", "completions", "logging", "tasks", "extensions")
+
+        let tools = try await wire.send(
+            #"{"jsonrpc":"2.0","id":102,"method":"tools/list","params":\#(statelessParams())}"#)
+        expectWire(tools[0], matches: try wireJSON(#"{"id":102,"result":{"tools":[]}}"#))
+
+        // Unregistered feature is still -32601.
+        let prompts = try await wire.send(
+            #"{"jsonrpc":"2.0","id":103,"method":"prompts/list","params":\#(statelessParams())}"#)
+        expectWire(prompts[0], matches: try wireJSON(#"{"id":103,"error":{"code":-32601}}"#))
+    }
+
+    @Test("Explicit capabilities: [] advertises {} and rejects handlers with -32601 at 2026-07-28")
+    func testExplicitEmptyCapabilitiesWire() async throws {
+        let server = Server(name: "empty-wire", version: "1.0.0", capabilities: [])
+        await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
+        let wire = WireExchange(server: server)
+        try await wire.start()
+        defer { Task { await wire.stop() } }
+
+        let discover = try await wire.send(
+            #"{"jsonrpc":"2.0","id":104,"method":"server/discover","params":\#(statelessParams())}"#)
+        let caps = try #require(discover[0].objectValue?["result"]?.objectValue?["capabilities"])
+        #expect(caps == .object([:]))
+
+        let tools = try await wire.send(
+            #"{"jsonrpc":"2.0","id":105,"method":"tools/list","params":\#(statelessParams())}"#)
+        expectWire(tools[0], matches: try wireJSON(#"{"id":105,"error":{"code":-32601}}"#))
+    }
+
+    @Test("Omitting capabilities derives them on the 2025-11-25 initialize wire response")
+    func testDerivedCapabilitiesInitializeWire() async throws {
+        let server = Server(name: "derived-init-wire", version: "1.0.0")
+        await server.setHandler(for: ListTools.self) { _, _ in .init(tools: []) }
+        await server.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
+        let wire = WireExchange(server: server)
+        try await wire.start()
+        defer { Task { await wire.stop() } }
+
+        let initReply = try await wire.send(
+            #"{"jsonrpc":"2.0","id":106,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"wire-client","version":"1.0"}}}"#
+        )
+        expectWire(
+            initReply[0],
+            matches: try wireJSON(
+                #"{"id":106,"result":{"protocolVersion":"2025-11-25","capabilities":{"resources":{"subscribe":true},"tools":{}}}}"#
+            ))
+        let caps = try #require(initReply[0].objectValue?["result"]?.objectValue?["capabilities"])
+        expectWireLacks(caps, "prompts", "completions", "logging", "tasks", "extensions")
+    }
+
     @Test("A handshake version in _meta is served as a handshake request")
     func testHandshakeVersionInMeta() async throws {
         let wire = WireExchange(server: await makeServer())
@@ -983,6 +1050,40 @@ struct StatelessHTTPTests {
         #expect(response.statusCode == 406)
         expectWire(try bodyJSON(response), matches: try wireJSON(#"{"id":"L2","error":{"code":-32600}}"#))
         #expect(await server.openSubscriptionCount == 0)
+    }
+
+    @Test("subscriptions/listen honors resource URIs when resources.subscribe is derived from handlers")
+    func testListenHonorsDerivedResourceSubscribe() async throws {
+        let server = Server(name: "listen-derived", version: "1.0")
+        await server.setHandler(for: SubscribeToResource.self) { _, _ in .init() }
+        let transport = try await start(server)
+        defer { Task { await server.stop() } }
+
+        let response = await transport.handleRequest(
+            statelessRequest(
+                #"{"jsonrpc":"2.0","id":"L-res","method":"subscriptions/listen","params":\#(statelessParams(#""notifications":{"resourceSubscriptions":["file:///r.txt"],"toolsListChanged":true}"#))}"#
+            ))
+        guard case .stream(let stream) = response.body else {
+            Issue.record("Expected an SSE stream, got \(response.statusCode)")
+            return
+        }
+
+        var acknowledged: Value?
+        for try await chunk in stream {
+            let text = String(decoding: chunk, as: UTF8.self)
+            if let line = text.split(separator: "\n").first(where: { $0.hasPrefix("data:") }) {
+                acknowledged = try JSONDecoder().decode(Value.self, from: Data(line.dropFirst(5).utf8))
+                break
+            }
+        }
+        let ack = try #require(acknowledged)
+        expectWire(
+            ack,
+            matches: try wireJSON(
+                #"{"method":"notifications/subscriptions/acknowledged","params":{"notifications":{"resourceSubscriptions":["file:///r.txt"]},"_meta":{"io.modelcontextprotocol/subscriptionId":"L-res"}}}"#
+            ))
+        let notifications = try #require(ack.objectValue?["params"]?.objectValue?["notifications"])
+        expectWireLacks(notifications, "toolsListChanged")
     }
 
     @Test("Open SSE streams carry keep-alive comments")

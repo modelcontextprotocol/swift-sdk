@@ -2,10 +2,7 @@ import Foundation
 import MCP
 
 func makeReportServer(tasks: TaskManager) async -> Server {
-    let server = Server(
-        name: "report-tasks-server",
-        version: "1.0.0",
-        capabilities: [.tools])
+    let server = Server(name: "report-tasks-server", version: "1.0.0")
 
     await server.serveTasks(with: tasks)
 
@@ -20,8 +17,9 @@ func makeReportServer(tasks: TaskManager) async -> Server {
         ],
         execution: .taskOptional)
 
-    await server.setHandler(for: ListTools.self) { _, _ in
-        [generateReport]
+    await server.addTool(generateReport) { arguments, _ in
+        let quarter = arguments["quarter"]?.stringValue ?? "Q4"
+        return .text("\(quarter) report ready.")
     }
 
     return server

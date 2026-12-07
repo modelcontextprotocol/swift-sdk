@@ -80,13 +80,14 @@ public struct TaskHandle: Sendable {
     /// requests with the client's registered handlers. When a handler
     /// throws, the task is cancelled and the error rethrown; cancelling the
     /// calling Swift task also cancels the task on the server. A
-    /// ``MCPError/connectionClosed`` or ``MCPError/transportError(_:)`` is
-    /// rethrown without cancelling the task, so ``Client/taskHandle(id:)`` can
-    /// drive it again.
+    /// ``MCPError/connectionClosed``, ``MCPError/transportError(_:)``, or
+    /// ``RequestTimeoutError`` is rethrown without cancelling the task, so
+    /// ``Client/taskHandle(id:)`` can drive it again.
     ///
     /// - Returns: The result of the tool call, which may report a tool error
     ///   (`isError`).
     /// - Throws: The ``MCPError`` the task failed with,
+    ///   ``RequestTimeoutError`` when a task request times out,
     ///   ``TaskCancelledError`` when it was cancelled, or
     ///   ``ResultDecodingError`` when the result does not decode.
     public func result() async throws -> CallTool.Result {
@@ -153,7 +154,7 @@ extension Client {
     ///   not connected; or any transport, cancellation, or server error.
     public func getTask(id: String) async throws -> TaskSnapshot {
         try validateTasks(GetTask.name)
-        return try await send(GetTask.request(.init(taskID: id))).value
+        return try await perform(GetTask.request(.init(taskID: id)))
     }
 
     /// Answers some or all of a task's input requests (`tasks/update`,
@@ -167,14 +168,16 @@ extension Client {
     ///   not connected; or any transport, cancellation, or server error.
     public func updateTask(id: String, inputResponses: [String: InputResponse]) async throws {
         try validateTasks(UpdateTask.name)
-        _ = try await send(UpdateTask.request(.init(taskID: id, inputResponses: inputResponses))).value
+        _ = try await perform(UpdateTask.request(.init(taskID: id, inputResponses: inputResponses)))
     }
 
     /// Waits for a task to finish and returns the result of its tool call
     /// (`tasks/result`, 2025-11-25).
     ///
     /// The server sends the task's input requests while it waits; the client's
-    /// handlers answer them.
+    /// handlers answer them. Because `tasks/result` blocks until the remote
+    /// task completes, ``Configuration/requestTimeout`` is not applied to this
+    /// call.
     ///
     /// - Parameter id: The task's identifier.
     /// - Returns: The result of the task's tool call.
@@ -202,7 +205,7 @@ extension Client {
     ///   not connected; or any transport, cancellation, or server error.
     public func listTasks(cursor: String? = nil) async throws -> ListTasks.Result {
         try validateTasks(ListTasks.name)
-        return try await send(ListTasks.request(cursor.map { .init(cursor: $0) } ?? .init())).value
+        return try await perform(ListTasks.request(cursor.map { .init(cursor: $0) } ?? .init()))
     }
 
     /// Asks the server to cancel a task (`tasks/cancel`).
@@ -217,7 +220,7 @@ extension Client {
     @discardableResult
     public func cancelTask(id: String) async throws -> TaskSnapshot? {
         try validateTasks(CancelTask.name)
-        return try await send(CancelTask.request(.init(taskID: id))).value.task
+        return try await perform(CancelTask.request(.init(taskID: id))).task
     }
 
     /// In strict mode, throws -32601 when the server did not declare tasks.
@@ -322,9 +325,10 @@ extension Client {
     }
 
     /// Tells the server, best effort, that the client gives up on a task. A
-    /// failed connection leaves the task running, for ``taskHandle(id:)`` to
-    /// drive again.
+    /// failed connection or timed-out request leaves the task running, for
+    /// ``taskHandle(id:)`` to drive again.
     private func abandon(_ id: String, after error: any Error) {
+        if error is RequestTimeoutError { return }
         switch error as? MCPError {
         case .connectionClosed?, .transportError?: return
         default: Task { try? await self.cancelTask(id: id) }

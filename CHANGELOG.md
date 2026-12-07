@@ -158,7 +158,7 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   instead of `(URLRequest) -> URLRequest`
   ([details](docs/migration.md#httpclienttransport-requestmodifier)).
 - `Transport`: `logger` is `nonisolated`; `send(_:options:)` with `TransportSendOptions` replaces
-  `send(_:)` as the requirement; `receive()` is `async`; six defaulted protocol hooks replace
+  `send(_:)` as the requirement; `receive()` is `async`; seven defaulted protocol hooks replace
   concrete transport downcasts; `HTTPContextProviding` is removed (`httpRequestContext(for:)` is
   renamed `httpRequest(for:)`); `HTTPClientTransport.updateNegotiatedProtocolVersion(_:)` is
   renamed `didNegotiate(protocolVersion:)`
@@ -203,6 +203,11 @@ and `MCP.Method`-qualified conformances.
 
 Behavior that can break working code ([docs/migration.md](docs/migration.md#behavior-changes)):
 
+- Omitting `capabilities:` (`nil`, the new default) on `Server.init` now derives capabilities
+  automatically from handlers registered via `setHandler(for:_:)` instead of leaving capabilities
+  empty; pass `capabilities: []` to disable handler derivation (SDK extensions such as
+  `serveTasks`, `serveSkills`, and `serveAppResources` still add their own extension capabilities)
+  ([details](docs/migration.md#omitted-server-capabilities-are-derived-from-handlers)).
 - Cancelling a task awaiting `RequestHandle.value` now cancels the underlying request (0.12.1's
   `Task.value` was passive); wrap in `Task { try await handle.value }.value` to wait without
   cancelling ([details](docs/migration.md#requesthandle)).
@@ -298,6 +303,23 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 
 ### Features
 
+- High-level `Server` registration API: `addTool` (raw `[String: Value]`, typed `Decodable`,
+  structured `Decodable`+`Encodable`, and `FoundationModels.Tool` / `Generable` overloads),
+  `addPrompt`, `addResource`, `addResourceTemplate` (with ReDoS-free RFC 6570 `{var}`, `{+var}`,
+  and `{/var}` URI template matching, throwing `MCPError.invalidParams` on malformed or
+  unsupported templates), and `addCompletion` (with `CompletionReference.prompt(named:)` /
+  `.resource(uri:)` factories and automatic 100-item clamping), returning weak-referenced
+  registration handles (`ToolRegistration`, `PromptRegistration`, `ResourceRegistration`,
+  `ResourceTemplateRegistration`, `CompletionRegistration`) alongside `remove*` methods,
+  `registered*` / escape-hatch dispatch helpers, automatic capability enablement, `list_changed`
+  notifications across both protocol eras, `HandlerContext.inputResponses` / `requestState` for
+  multi round-trip requests, `serveSkills(_:listsInResources:)` and incremental
+  `InMemorySkillCatalog.add(_:)` / `remove(uri:)`, and `Tool.init` defaulting `inputSchema` to
+  `["type": "object"]`.
+- Dynamic server capabilities: `Server.init` defaults `capabilities:` to `nil` and automatically
+  derives capabilities from application handlers registered with `setHandler(for:_:)`, merged with
+  SDK extensions (`serveTasks`, `serveSkills`, `serveAppResources`); pass explicit `capabilities:`
+  (including `[]`) to disable derivation.
 - 2026-07-28: per-request `_meta`, `DiscoverServer` (`server/discover`), `OpenSubscriptionStream`
   (`subscriptions/listen` — preserves custom notification `_meta` across every matching subscriber
   while stamping `io.modelcontextprotocol/subscriptionId` per stream; avoid attaching
@@ -314,6 +336,12 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   (returning frozen `Client.ToolCallSubmission`), and `Client.perform(_:)`.
 - `Notification.message` factories accept optional `meta:`, and `UpdateTask.Result` and
   `CancelTask.Result` preserve `_meta` on 2026-07-28 acknowledgements.
+- Client timeouts and retries: `RequestTimeout` (with `resetsOnProgress` and
+  `maximumTotalDuration`), `RequestTimeoutError`, `RetryPolicy` (with exponential backoff,
+  jitter, RFC 9110 `Retry-After` handling, transient error classification, and protocol
+  idempotency gating), `Client.Configuration` options (`connectTimeout`, `requestTimeout`,
+  `retryPolicy`), `RequestHandle.value(timeout:)`, `Client.withTimeout(_:operation:)`, and
+  `Client.withRetry(policy:shouldRetry:operation:)`.
 - Local lifecycle `MCPError` cases (`notConnected`, `alreadyConnected`, `requestFinished`) and
   `MCPError.Code: Comparable`.
 - `HTTPServerTransport` protocol, `HTTPResponse` struct with frozen `Body`, `Tool.HeaderParameter`
@@ -381,6 +409,9 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   `Tool.ui` and `Resource.ui` read and write `_meta.ui`, and `Client.readAppResource` reads a view
   with its effective metadata and Content Security Policy. No View-Host bridge.
 - A built-in `logging/setLevel` handler that filters `Server.log`.
+- `Server.setSubscriptionPrincipal(_:)` and `Server.Configuration.maximumSubscriptionStreamsPerPrincipal`
+  (default 100) cap the `subscriptions/listen` streams one principal may hold, so one caller of a
+  shared server cannot take every stream.
 - `HTTPRequest.init(method:headerFields:body:path:)` takes the header field lines as received and
   `HTTPRequest.values(forHeader:)` returns each line's value, so the HTTP server transports refuse
   a repeated `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` or `Mcp-Param-*` header at
@@ -391,7 +422,7 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   `HTTPAuthorizationChallenge` (carrying status, headers, endpoint, operation key, the
   `Authorization` header the request sent, and parsed `bearerChallenge`/`dpopChallenge`) and
   returns an `HTTPChallengeResult` (`.retry`, `.retryWithDPoPNonce`, or `.unhandled`).
-- `TransportSendOptions` (`relatedRequestID`, `headers`), `Transport.send(_:options:)`, six
+- `TransportSendOptions` (`relatedRequestID`, `headers`), `Transport.send(_:options:)`, seven
   defaulted transport protocol hooks, and `TransportWrapper`, through which the client hands
   `Mcp-Param-*` headers and per-request routing to any transport and wrapping transports forward
   every hook automatically.

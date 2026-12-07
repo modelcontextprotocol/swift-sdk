@@ -2,6 +2,25 @@ import MCP
 
 // Snippets for docs/server.md: completion and logging.
 
+// snippet: completion-high-level
+func registerHighLevelCompletions(on server: Server) async {
+    let languages = ["go", "python", "rust", "swift", "typescript"]
+    let files = ["README.md", "Package.swift", "Sources/App/main.swift"]
+
+    await server.addCompletion(for: .prompt(named: "code_review"), argument: "language") { params, _ in
+        let prefix = params.argument.value.lowercased()
+        let matches = languages.filter { $0.lowercased().hasPrefix(prefix) }
+        return Complete.Result(values: matches)
+    }
+
+    await server.addCompletion(for: .resource(uri: "file:///project/{path}"), argument: "path") { params, _ in
+        let prefix = params.argument.value.lowercased()
+        let matches = files.filter { $0.lowercased().hasPrefix(prefix) }
+        return Complete.Result(values: matches)
+    }
+}
+// endsnippet
+
 // snippet: completion
 func registerCompletions(on server: Server) async {
     let languages = ["go", "python", "rust", "swift", "typescript"]

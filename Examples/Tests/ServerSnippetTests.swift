@@ -85,6 +85,36 @@ struct ServerSnippetTests {
         #expect(text(forecast.content)?.contains("\"celsius\"") == true)
     }
 
+    @Test("High-level tools, prompts, and resources snippets", arguments: eras)
+    func highLevelRegistration(mode: Client.ProtocolMode) async throws {
+        let server = Server(name: "high-level", version: "1.0")
+        let forecastReg = await registerHighLevelTools(on: server)
+        let promptReg = await registerHighLevelPrompt(on: server)
+        try await registerHighLevelResources(on: server)
+
+        let client = try await connect(server, mode: mode)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        let weather = try await client.callTool(name: "get_weather", arguments: ["city": "Cork"])
+        #expect(text(weather.content) == "18 degrees (metric), clear, in Cork")
+        let forecast = try await client.callTool(name: "get_forecast", arguments: ["city": "Lyon"])
+        #expect(forecast.structuredContent?.objectValue?["city"] == "Lyon")
+        #expect(text(forecast.content)?.contains("\"celsius\"") == true)
+
+        let prompt = try await client.getPrompt(name: "code_review", arguments: ["language": "Swift"])
+        #expect(prompt.messages.first == .user(.text("Review this Swift change. Focus on correctness.")))
+
+        let readme = try await client.readResource(uri: "file:///project/README.md")
+        #expect(readme.contents.first?.body == .text("# Project\n"))
+        let nested = try await client.readResource(uri: "file:///project/src/App.swift")
+        #expect(nested.contents.first?.body == .text("Contents of src/App.swift"))
+
+        await forecastReg.remove()
+        await promptReg.remove()
+        #expect(try await client.listTools().tools.map(\.name) == ["get_weather"])
+        #expect(try await client.listPrompts().prompts.isEmpty)
+    }
+
     @Test("Tools: content blocks and header annotations")
     func toolContentAndHeaders() async throws {
         let result = chartResult(png: Data([1, 2, 3]))
@@ -417,6 +447,20 @@ struct ServerSnippetTests {
             resourceURI: "file:///project/{path}", argumentName: "path", argumentValue: "p")
         #expect(files.completion.values == ["Package.swift"])
         #expect(await client.connectionInfo?.capabilities.extensions?[auditExtension] == ["retentionDays": 30])
+    }
+
+    @Test("High-level completion snippet", arguments: eras)
+    func highLevelCompletion(mode: Client.ProtocolMode) async throws {
+        let server = Server(name: "completions", version: "1.0")
+        await registerHighLevelCompletions(on: server)
+        let client = try await connect(server, mode: mode)
+        defer { Task { await client.disconnect(); await server.stop() } }
+        let languages = try await client.complete(
+            promptName: "code_review", argumentName: "language", argumentValue: "s")
+        #expect(languages.completion.values == ["swift"])
+        let files = try await client.complete(
+            resourceURI: "file:///project/{path}", argumentName: "path", argumentValue: "p")
+        #expect(files.completion.values == ["Package.swift"])
     }
 
     @Test("Logging honors the level of each era", arguments: eras)

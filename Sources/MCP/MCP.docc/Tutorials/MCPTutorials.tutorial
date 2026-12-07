@@ -6,7 +6,7 @@
     @Chapter(name: "Getting Started") {
         Write your first MCP tool and test it in memory, then serve it over standard input and output and spawn it from a companion Swift client app.
 
-        @Image(source: "chapter-first-tool", alt: "An MCP server exposing a greet tool with JSON Schema input and read-only annotations through ListTools and CallTool handlers.")
+        @Image(source: "chapter-first-tool", alt: "An MCP server exposing a greet tool with JSON Schema input and read-only annotations.")
 
         @TutorialReference(tutorial: "doc:WriteYourFirstTool")
         @TutorialReference(tutorial: "doc:StdioServerAndClient")

@@ -291,6 +291,61 @@ struct InMemorySkillCatalogTests {
         #expect(try await catalog.readDirectory(uri: "skill://pdf/SKILL.md", cursor: nil, context: dirContext) == nil)
         #expect(try await catalog.readDirectory(uri: "skill://pdf/", cursor: nil, context: dirContext) == nil)
     }
+
+    @Test("Incremental add appends, replaces in place preserving order, and updates directories")
+    func incrementalAdd() async throws {
+        let catalog = InMemorySkillCatalog([
+            try package("alpha", ["old.md": data("v1")]),
+            try package("beta"),
+        ])
+
+        // Appends a new skill at the end
+        await catalog.add(try package("acme/billing/gamma", ["refs/guide.md": data("g")]))
+        #expect(await catalog.skills.map(\.skill.name) == ["alpha", "beta", "gamma"])
+        #expect(try await catalog.readDirectory(uri: "skill://acme", cursor: nil, context: dirContext)?.resources.map(\.name) == ["billing"])
+        #expect(
+            try await catalog.readDirectory(uri: "skill://acme/billing/gamma/refs", cursor: nil, context: dirContext)?
+                .resources.map(\.name) == ["guide.md"]
+        )
+
+        // Replaces same URI in place preserving listing order and refreshing files/directories
+        await catalog.add(try package("alpha", ["new.md": data("v2")]))
+        #expect(await catalog.skills.map(\.skill.name) == ["alpha", "beta", "gamma"])
+        #expect(await catalog.readResource(uri: "skill://alpha/old.md", context: readContext) == nil)
+        let newFile = try #require(await catalog.readResource(uri: "skill://alpha/new.md", context: readContext))
+        #expect(newFile.contents.first?.body == .text("v2"))
+        let alphaDir = try #require(try await catalog.readDirectory(uri: "skill://alpha", cursor: nil, context: dirContext))
+        #expect(alphaDir.resources.map(\.name) == ["SKILL.md", "new.md"])
+    }
+
+    @Test("Incremental remove returns whether removed and prunes orphaned directories")
+    func incrementalRemove() async throws {
+        let catalog = InMemorySkillCatalog([
+            try package("acme/billing/refunds", ["examples/email.md": data("e")]),
+            try package("acme/support/triage"),
+        ])
+
+        // Removing a missing URI returns false and leaves catalog untouched
+        #expect(await catalog.remove(uri: "skill://nope/SKILL.md") == false)
+        #expect(await catalog.skills.count == 2)
+
+        // Removing one skill under shared prefix removes its own directories but keeps shared prefix
+        #expect(await catalog.remove(uri: "skill://acme/billing/refunds/SKILL.md") == true)
+        #expect(await catalog.skills.map(\.skill.name) == ["triage"])
+        #expect(await catalog.skill(uri: "skill://acme/billing/refunds/SKILL.md", context: getContext) == nil)
+        #expect(await catalog.readResource(uri: "skill://acme/billing/refunds/examples/email.md", context: readContext) == nil)
+        #expect(try await catalog.readDirectory(uri: "skill://acme/billing/refunds", cursor: nil, context: dirContext) == nil)
+        #expect(try await catalog.readDirectory(uri: "skill://acme/billing", cursor: nil, context: dirContext) == nil)
+        let shared = try #require(try await catalog.readDirectory(uri: "skill://acme", cursor: nil, context: dirContext))
+        #expect(shared.resources.map(\.uri) == ["skill://acme/support"])
+
+        // Removing the last skill under the prefix prunes the prefix too
+        #expect(await catalog.remove(uri: "skill://acme/support/triage/SKILL.md") == true)
+        #expect(await catalog.skills.isEmpty)
+        #expect(try await catalog.readDirectory(uri: "skill://acme", cursor: nil, context: dirContext) == nil)
+        // Second removal returns false
+        #expect(await catalog.remove(uri: "skill://acme/support/triage/SKILL.md") == false)
+    }
 }
 
 @Suite("Serving skills")
@@ -504,6 +559,72 @@ struct SkillServerTests {
         let result = try #require(listed.first?.objectValue?["result"]?.objectValue)
         #expect(result["skills"]?.arrayValue?.count == 2)
         #expect(result["resultType"] == nil)
+    }
+
+    @Test("serveSkills([SkillPackage]) serves list, get, read, and directory read")
+    func serveSkillsArrayOverload() async throws {
+        let server = Server(name: "skills-array", version: "1.0.0")
+        await server.serveSkills([
+            try package("pdf", ["references/FORMS.md": data("forms")]),
+            try package("acme/refunds"),
+        ])
+        let wire = WireExchange(server: server)
+        try await wire.start()
+        defer { Task { await wire.stop() } }
+
+        let listed = try await result(wire, ListSkills.name)
+        let skillURIs = listed.objectValue?["skills"]?.arrayValue?.compactMap { $0.objectValue?["uri"]?.stringValue }
+        #expect(skillURIs == ["skill://pdf/SKILL.md", "skill://acme/refunds/SKILL.md"])
+
+        let got = try await result(wire, GetSkill.name, ["uri": "skill://acme/refunds/SKILL.md"])
+        #expect(got.objectValue?["skill"]?.objectValue?["uri"] == "skill://acme/refunds/SKILL.md")
+
+        let forms = try await result(wire, ReadResource.name, ["uri": "skill://pdf/references/FORMS.md"])
+        expectWire(
+            forms,
+            matches: [
+                "contents": [["uri": "skill://pdf/references/FORMS.md", "mimeType": "text/markdown", "text": "forms"]]
+            ])
+
+        let root = try await result(wire, ReadResourceDirectory.name, ["uri": "skill://pdf"])
+        expectWire(
+            root,
+            matches: [
+                "resources": [
+                    ["uri": "skill://pdf/SKILL.md", "name": "SKILL.md", "mimeType": "text/markdown"],
+                    ["uri": "skill://pdf/references", "name": "references", "mimeType": "inode/directory"],
+                ]
+            ])
+
+        let listedResources = try await result(wire, ListResources.name)
+        let resourceURIs = listedResources.objectValue?["resources"]?.arrayValue?.compactMap {
+            $0.objectValue?["uri"]?.stringValue
+        }
+        #expect(resourceURIs == ["skill://pdf/SKILL.md", "skill://acme/refunds/SKILL.md"])
+    }
+
+    @Test("serveSkills([SkillPackage], listsInResources: false) serves skills/list without resources/list")
+    func serveSkillsArrayUnlistedInResources() async throws {
+        let server = Server(name: "skills-array-unlisted", version: "1.0.0")
+        await server.serveSkills(
+            [try package("pdf"), try package("acme/refunds")],
+            listsInResources: false
+        )
+        let wire = WireExchange(server: server)
+        try await wire.start()
+        defer { Task { await wire.stop() } }
+
+        let listedSkills = try await result(wire, ListSkills.name)
+        let skillURIs = listedSkills.objectValue?["skills"]?.arrayValue?.compactMap {
+            $0.objectValue?["uri"]?.stringValue
+        }
+        #expect(skillURIs == ["skill://pdf/SKILL.md", "skill://acme/refunds/SKILL.md"])
+
+        let listedResources = try await result(wire, ListResources.name)
+        let resourceURIs = listedResources.objectValue?["resources"]?.arrayValue?.compactMap {
+            $0.objectValue?["uri"]?.stringValue
+        }
+        #expect(resourceURIs == [])
     }
 }
 

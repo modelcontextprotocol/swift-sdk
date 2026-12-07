@@ -1014,6 +1014,7 @@ struct CapabilityPresetAndDescriptorTests {
             .cacheHints([ListPrompts.name: promptsHint, ListTools.name: updatedToolsHint]),
             .defaultCacheHint(promptsHint),
             .maximumSubscriptionStreams(50),
+            .maximumSubscriptionStreamsPerPrincipal(20),
             .maximumResourceSubscriptions(16),
         ]
         let expectedServerConfig = Server.Configuration(
@@ -1022,6 +1023,7 @@ struct CapabilityPresetAndDescriptorTests {
             cacheHints: [ListTools.name: updatedToolsHint, ListPrompts.name: promptsHint],
             defaultCacheHint: promptsHint,
             maximumSubscriptionStreams: 50,
+            maximumSubscriptionStreamsPerPrincipal: 20,
             maximumResourceSubscriptions: 16
         )
         #expect(serverConfig == expectedServerConfig)

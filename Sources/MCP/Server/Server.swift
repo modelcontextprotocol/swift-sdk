@@ -51,6 +51,12 @@ public actor Server {
         /// streams are refused with -32600.
         public var maximumSubscriptionStreams: Int
 
+        /// The most `subscriptions/listen` streams one principal may have open
+        /// at once; further streams of that principal are refused with -32600.
+        /// Applies only when ``Server/setSubscriptionPrincipal(_:)`` sets a
+        /// resolver; callers without a principal share a single allowance.
+        public var maximumSubscriptionStreamsPerPrincipal: Int
+
         /// The most resource URIs, and separately the most task IDs, that one
         /// `subscriptions/listen` stream may name. A stream that names more
         /// of either is refused with -32602.
@@ -63,6 +69,7 @@ public actor Server {
             self.cacheHints = [:]
             self.defaultCacheHint = .uncached
             self.maximumSubscriptionStreams = 1000
+            self.maximumSubscriptionStreamsPerPrincipal = 100
             self.maximumResourceSubscriptions = 256
         }
 
@@ -74,6 +81,7 @@ public actor Server {
         ///   - cacheHints: See ``cacheHints``.
         ///   - defaultCacheHint: See ``defaultCacheHint``.
         ///   - maximumSubscriptionStreams: See ``maximumSubscriptionStreams``.
+        ///   - maximumSubscriptionStreamsPerPrincipal: See ``maximumSubscriptionStreamsPerPrincipal``.
         ///   - maximumResourceSubscriptions: See ``maximumResourceSubscriptions``.
         public init(
             isStrict: Bool = false,
@@ -81,6 +89,7 @@ public actor Server {
             cacheHints: [String: CacheHint] = [:],
             defaultCacheHint: CacheHint = .uncached,
             maximumSubscriptionStreams: Int = 1000,
+            maximumSubscriptionStreamsPerPrincipal: Int = 100,
             maximumResourceSubscriptions: Int = 256
         ) {
             self.isStrict = isStrict
@@ -88,6 +97,7 @@ public actor Server {
             self.cacheHints = cacheHints
             self.defaultCacheHint = defaultCacheHint
             self.maximumSubscriptionStreams = maximumSubscriptionStreams
+            self.maximumSubscriptionStreamsPerPrincipal = maximumSubscriptionStreamsPerPrincipal
             self.maximumResourceSubscriptions = maximumResourceSubscriptions
         }
 
@@ -95,6 +105,7 @@ public actor Server {
             case isStrict = "strict"
             case protocolVersions, cacheHints, defaultCacheHint
             case maximumSubscriptionStreams = "maxSubscriptionStreams"
+            case maximumSubscriptionStreamsPerPrincipal = "maxSubscriptionStreamsPerPrincipal"
             case maximumResourceSubscriptions = "maxResourceSubscriptions"
         }
 
@@ -112,6 +123,9 @@ public actor Server {
             maximumSubscriptionStreams =
                 try container.decodeIfPresent(Int.self, forKey: .maximumSubscriptionStreams)
                 ?? defaults.maximumSubscriptionStreams
+            maximumSubscriptionStreamsPerPrincipal =
+                try container.decodeIfPresent(Int.self, forKey: .maximumSubscriptionStreamsPerPrincipal)
+                ?? defaults.maximumSubscriptionStreamsPerPrincipal
             maximumResourceSubscriptions =
                 try container.decodeIfPresent(Int.self, forKey: .maximumResourceSubscriptions)
                 ?? defaults.maximumResourceSubscriptions
@@ -407,7 +421,7 @@ public actor Server {
     /// The server connection
     private var connection: (any Transport)?
     /// The server logger
-    private var logger: Logger? { connection?.logger }
+    var logger: Logger? { connection?.logger }
 
     private let encoder: JSONEncoder = {
         let e = JSONEncoder()
@@ -435,7 +449,11 @@ public actor Server {
     /// For example, this information MAY be added to the system prompt.
     public nonisolated let instructions: String?
     /// The server capabilities
-    public private(set) var capabilities: Capabilities
+    public internal(set) var capabilities: Capabilities
+    /// Whether capabilities are derived automatically from registered handlers.
+    let derivesCapabilities: Bool
+    /// Whether the caller explicitly declared `skills.directoryRead == true` in `Server.init`.
+    private let explicitlyDeclaredDirectoryRead: Bool
     /// The server configuration
     public private(set) var configuration: Configuration
 
@@ -445,6 +463,16 @@ public actor Server {
     /// The methods whose handler is the SDK's default, which `start` may
     /// replace; a handler registered with `setHandler(for:_:)` is never replaced.
     private var defaultHandlerMethods: Set<ExactString> = []
+    /// High-level tool registry backing `addTool` / `removeTool`.
+    var toolRegistry = ToolRegistry()
+    /// High-level prompt registry backing `addPrompt` / `removePrompt`.
+    var promptRegistry = PromptRegistry()
+    /// High-level resource and template registry backing `addResource` / `addResourceTemplate`.
+    var resourceRegistry = ResourceRegistry()
+    /// High-level completion registry backing `addCompletion` / `removeCompletion`.
+    var completionRegistry = CompletionRegistry()
+    /// Warnings generated during registration before a transport logger is attached.
+    private var pendingRegistryWarnings: [String] = []
     /// The level of the last `logging/setLevel` on this connection; `nil`
     /// before one, when every message is sent.
     private var clientLogLevel: LogLevel?
@@ -479,9 +507,22 @@ public actor Server {
     /// set by ``serveAppResources(_:listsInResources:)`` and
     /// ``serveSkills(from:listsInResources:)``.
     private var builtInResourceSources: [BuiltInResourceSource] = []
-    /// This server's observer of `taskManager`'s changes.
-    private var taskObserver: Int?
-    private var observingTasks = false
+    /// State of this server's observer of `taskManager`'s changes.
+    private enum TaskObserverState {
+        case idle
+        case registering(attempt: Int, generation: Int, manager: TaskManager, task: Task<Void, Never>)
+        case registered(generation: Int, manager: TaskManager, token: Int)
+    }
+    private var taskObserverState: TaskObserverState = .idle
+    private var nextTaskObserverAttempt = 0
+    var taskObserver: Int? {
+        if case .registered(_, _, let token) = taskObserverState { return token }
+        return nil
+    }
+    /// Concurrent callers awaiting an in-flight `observeTasks(_:)` registration (for tests).
+    private(set) var taskObserverWaiters = 0
+    /// Suspends observer registration in lifecycle tests.
+    private var beforeAddingTaskObserver: (@Sendable () async -> Void)?
     /// The 2025-11-25 tasks this server created, by the status last sent in
     /// `notifications/tasks/status`, with when each task expires.
     private var notifiedTasks: [String: (status: TaskStatus, expiresAt: Date?)] = [:]
@@ -517,6 +558,14 @@ public actor Server {
 
     /// Whether the server is initialized
     private var isInitialized = false
+    /// Server capabilities negotiated in `initialize` for the active stateful handshake session.
+    private var negotiatedCapabilities: Capabilities?
+    /// Pending handshake `list_changed` notifications awaiting serialized FIFO delivery.
+    private var pendingHandshakeListChanged: [(method: String, data: Data)] = []
+    /// The active drain task sending `pendingHandshakeListChanged`.
+    private var handshakeListChangedDrainTask: Task<Void, Never>?
+    /// Monotonic identifier for `handshakeListChangedDrainTask` to avoid stale cleanup.
+    private var handshakeListChangedDrainID: UInt64 = 0
     /// The client information
     private var clientInfo: Implementation?
     /// The client capabilities
@@ -525,6 +574,10 @@ public actor Server {
     private var protocolVersion: String?
     /// Open `subscriptions/listen` streams.
     private var listeners: [Int: Listener] = [:]
+    /// Admitted `subscriptions/listen` requests still completing async setup before entering `listeners`.
+    private var inFlightListenCount = 0
+    /// Combined open and reserved in-flight `subscriptions/listen` counts per principal.
+    private var listenerCountsByPrincipal: [SubscriptionPrincipal: Int] = [:]
     private var nextListenerToken = 0
     /// The tasks handling `subscriptions/listen` requests, by request id, so
     /// that ``stop()`` can wait for the results of the streams it ends.
@@ -575,12 +628,27 @@ public actor Server {
 
     /// Creates a server with its name and version.
     ///
-    /// Prefer passing array literals for `capabilities` and `configuration`:
+    /// When `capabilities` is `nil` (the default), capabilities are derived
+    /// automatically from the handlers registered with ``setHandler(for:_:)``,
+    /// high-level registrations (`addTool`, ``addPrompt(_:handler:)``,
+    /// ``addResource(_:handler:)``, ``addResourceTemplate(_:handler:)``,
+    /// ``addCompletion(for:argument:handler:)``),
+    /// and SDK extensions such as ``serveTasks(with:)``,
+    /// ``serveSkills(from:listsInResources:)``, and
+    /// ``serveAppResources(_:listsInResources:)``. High-level registrations for
+    /// tools, prompts, and resources automatically enable `listChanged: true`.
+    ///
+    /// Pass explicit capabilities (for example to advertise `listChanged` with
+    /// low-level ``setHandler(for:_:)``, `.resources(subscribe: true)` for
+    /// 2026-07-28 `subscriptions/listen` without handshake subscribe handlers,
+    /// the built-in `logging/setLevel` handler, `experimental` or `extensions`
+    /// settings, or `[]` to disable derivation) as an array literal or
+    /// ``Capabilities`` value:
     /// ```swift
     /// let server = Server(
     ///     name: "my-server",
     ///     version: "1.0.0",
-    ///     capabilities: [.tools, .resources(subscribe: true)],
+    ///     capabilities: [.tools(listChanged: true), .resources(subscribe: true)],
     ///     configuration: [.strict]
     /// )
     /// ```
@@ -593,7 +661,8 @@ public actor Server {
     ///   - name: The server's implementation name.
     ///   - version: The server's implementation version.
     ///   - instructions: How to use the server, for the client's model.
-    ///   - capabilities: The features the server provides.
+    ///   - capabilities: The features the server provides, or `nil` to derive
+    ///     them automatically from registered handlers.
     ///   - configuration: Protocol and validation settings.
     ///   - requestStateProtection: How the `requestState` of input-required
     ///     results is protected at 2026-07-28 (SEP-2322).
@@ -603,7 +672,7 @@ public actor Server {
         name: String,
         version: String,
         instructions: String? = nil,
-        capabilities: Server.Capabilities = [],
+        capabilities: Server.Capabilities? = nil,
         configuration: Configuration = .default,
         requestStateProtection: RequestStateProtection = .ephemeral(),
         admissionCheck: AdmissionCheck? = nil
@@ -620,10 +689,26 @@ public actor Server {
 
     /// Creates a server.
     ///
+    /// When `capabilities` is `nil` (the default), capabilities are derived
+    /// automatically from the handlers registered with ``setHandler(for:_:)``,
+    /// high-level registrations (`addTool`, ``addPrompt(_:handler:)``,
+    /// ``addResource(_:handler:)``, ``addResourceTemplate(_:handler:)``,
+    /// ``addCompletion(for:argument:handler:)``),
+    /// and SDK extensions such as ``serveTasks(with:)``,
+    /// ``serveSkills(from:listsInResources:)``, and
+    /// ``serveAppResources(_:listsInResources:)``. High-level registrations for
+    /// tools, prompts, and resources automatically enable `listChanged: true`.
+    /// Pass explicit capabilities (for example to advertise `listChanged` with
+    /// low-level ``setHandler(for:_:)``, `.resources(subscribe: true)`
+    /// for 2026-07-28 `subscriptions/listen` without handshake subscribe
+    /// handlers, the built-in `logging/setLevel` handler, `experimental` or
+    /// `extensions` settings, or `[]` to disable automatic derivation).
+    ///
     /// - Parameters:
     ///   - info: The server's name, version, and display details.
     ///   - instructions: How to use the server, for the client's model.
-    ///   - capabilities: The features the server provides.
+    ///   - capabilities: The features the server provides, or `nil` to derive
+    ///     them automatically from registered handlers.
     ///   - configuration: Protocol and validation settings.
     ///   - requestStateProtection: How the `requestState` of input-required
     ///     results is protected at 2026-07-28 (SEP-2322). The default uses a
@@ -636,13 +721,15 @@ public actor Server {
     public init(
         info: Implementation,
         instructions: String? = nil,
-        capabilities: Server.Capabilities = [],
+        capabilities: Server.Capabilities? = nil,
         configuration: Configuration = .default,
         requestStateProtection: RequestStateProtection = .ephemeral(),
         admissionCheck: AdmissionCheck? = nil
     ) {
         self.info = info
-        self.capabilities = capabilities
+        self.capabilities = capabilities ?? Capabilities()
+        self.derivesCapabilities = capabilities == nil
+        self.explicitlyDeclaredDirectoryRead = capabilities?.skills?.directoryRead == true
         self.configuration = configuration
         self.instructions = instructions
         self.admissionCheck = admissionCheck
@@ -740,12 +827,24 @@ public actor Server {
         let generation = connectionGeneration
         func stopped() -> Bool { isStopping || connectionGeneration != generation || run != loopRun }
         isInitialized = false
+        negotiatedCapabilities = nil
+        pendingHandshakeListChanged.removeAll()
+        handshakeListChangedDrainTask?.cancel()
+        handshakeListChangedDrainTask = nil
         clientInfo = nil
         clientCapabilities = nil
         protocolVersion = nil
         servedStatelessRequest = false
         clientLogLevel = nil
+        notifiedTasks = [:]
         self.connection = transport
+        if !pendingRegistryWarnings.isEmpty {
+            let warnings = pendingRegistryWarnings
+            pendingRegistryWarnings = []
+            for warning in warnings {
+                logger?.warning("\(warning)")
+            }
+        }
         registerDefaultHandlers()
         if !registeredCancellationHandler {
             registeredCancellationHandler = true
@@ -930,6 +1029,9 @@ public actor Server {
     /// or a failed start already settled it.
     private func loopDidEnd(run: Int, error: (any Swift.Error)?) {
         guard run == loopRun, loopOutcome == nil else { return }
+        pendingHandshakeListChanged.removeAll()
+        handshakeListChangedDrainTask?.cancel()
+        handshakeListChangedDrainTask = nil
         let outcome: Result<Void, any Swift.Error> = error.map { .failure($0) } ?? .success(())
         loopOutcome = outcome
         let waiters = loopWaiters
@@ -1009,9 +1111,9 @@ public actor Server {
         let ending = listeners.values.compactMap { listenRequests[$0.context.requestID] }
         for handling in ending { await handling.value }
 
-        if let manager = taskManager, let token = taskObserver {
-            taskObserver = nil
-            observingTasks = false
+        let previousObserver = taskObserverState
+        taskObserverState = .idle
+        if case .registered(_, let manager, let token) = previousObserver {
             await manager.removeObserver(token)
         }
         notifiedTasks = [:]
@@ -1025,6 +1127,8 @@ public actor Server {
         // connection are not answered from here on, and those whose handler
         // task is not registered yet do not start one.
         connectionGeneration += 1
+        inFlightListenCount = 0
+        listenerCountsByPrincipal = [:]
         let handlerTasks = pendingRequestTasks
         pendingRequestTasks = [:]
         let handlerLifetimes = pendingRequestLifetimes
@@ -1051,7 +1155,11 @@ public actor Server {
 
         // The handshake belongs to the connection: after a restart the next
         // client sends its own `initialize`.
+        pendingHandshakeListChanged.removeAll()
+        handshakeListChangedDrainTask?.cancel()
+        handshakeListChangedDrainTask = nil
         isInitialized = false
+        negotiatedCapabilities = nil
         clientInfo = nil
         clientCapabilities = nil
         protocolVersion = nil
@@ -1144,6 +1252,11 @@ public actor Server {
     /// Sets the handler of `method`'s requests, replacing any handler for it, the SDK's
     /// default included.
     ///
+    /// When the server was created without explicit `capabilities` (`capabilities: nil`),
+    /// registering a handler automatically derives the matching capability (for example
+    /// `tools` for `tools/list` or `tools/call`, and `resources.subscribe` for
+    /// `resources/subscribe`).
+    ///
     /// Handlers for `tools/call`, `prompts/get` and `resources/read` may
     /// return an input-required result (SEP-2322), made with
     /// `inputRequired(_:meta:)`. At 2026-07-28 it goes to the
@@ -1165,6 +1278,23 @@ public actor Server {
         for method: M.Type,
         _ handler: @escaping @Sendable (M.Parameters, HandlerContext) async throws -> M.Result
     ) {
+        warnIfOverridingRegistry(for: M.name)
+        installHandler(for: method, handler)
+        defaultHandlerMethods.remove(ExactString(M.name))
+        if derivesCapabilities {
+            deriveCapability(for: M.name)
+        } else if M.name == ReadResourceDirectory.name,
+            explicitlyDeclaredDirectoryRead,
+            capabilities.skills != nil
+        {
+            capabilities.skills = SkillsExtensionSettings(directoryRead: true)
+        }
+    }
+
+    private func installHandler<M: Method>(
+        for method: M.Type,
+        _ handler: @escaping @Sendable (M.Parameters, HandlerContext) async throws -> M.Result
+    ) {
         let roundTrips = MRTR.carriers.contains(M.name)
         methodHandlers[ExactString(M.name)] = RequestHandlerBox {
             [weak self] (request: Request<M>, context: HandlerContext) -> Response<M> in
@@ -1175,7 +1305,12 @@ public actor Server {
                 M.self, request.params, context: context, handler: handler)
             return Response(id: request.id, result: result)
         }
-        defaultHandlerMethods.remove(ExactString(M.name))
+    }
+
+    /// Derives the server capability for an application-registered `method`,
+    /// preserving any flags already set on that capability.
+    private func deriveCapability(for method: String) {
+        ServerCapabilityFeature.derivedFeature(for: method)?.apply(to: &capabilities)
     }
 
     /// Replaced by ``setHandler(for:_:)``.
@@ -1189,14 +1324,175 @@ public actor Server {
     }
 
     /// Registers a default handler unless the application registered one.
-    private func registerDefault<M: Method>(
+    /// Does not derive capabilities.
+    func registerDefault<M: Method>(
         _ type: M.Type,
         handler: @escaping @Sendable (M.Parameters, HandlerContext) async throws -> M.Result
     ) {
         let name = ExactString(M.name)
         guard methodHandlers[name] == nil || defaultHandlerMethods.contains(name) else { return }
-        setHandler(for: type, handler)
+        installHandler(for: type, handler)
         defaultHandlerMethods.insert(name)
+    }
+
+    /// Whether an application handler (registered via `setHandler(for:_:)`) is
+    /// installed for `method`.
+    func hasApplicationHandler<M: Method>(for method: M.Type) -> Bool {
+        let key = ExactString(M.name)
+        return methodHandlers[key] != nil && !defaultHandlerMethods.contains(key)
+    }
+
+    /// Logs a warning about registry configuration, deferring until `start(transport:)`
+    /// if no transport logger is attached yet.
+    func logRegistryWarning(_ message: String) {
+        if let logger {
+            logger.warning("\(message)")
+        } else if pendingRegistryWarnings.count < 32, !pendingRegistryWarnings.contains(message) {
+            pendingRegistryWarnings.append(message)
+        }
+    }
+
+    /// Emits a list-changed notification when the server is running and declares
+    /// the matching `listChanged` capability flag.
+    ///
+    /// Open 2026-07-28 `subscriptions/listen` streams receive the event
+    /// synchronously on the server actor (avoiding races with
+    /// ``closeSubscriptions()`` or ``stop()``); initialized handshake connections
+    /// receive it in FIFO order through a single tracked per-connection drain task
+    /// gated by `negotiatedCapabilities`, `isRunning`, and `connectionGeneration`.
+    /// Duplicate pending notifications with the same `method` are coalesced while
+    /// preserving FIFO order across distinct methods; a mutation arriving while
+    /// a send is already in flight still queues a follow-up notification.
+    func emitListChanged<N: Notification>(_ notification: Message<N>) {
+        guard isRunning, !isStopping, connection != nil else { return }
+        guard let event = SubscriptionEvent(notification) else { return }
+
+        if !listeners.isEmpty, isListChangedDeclared(for: event, in: capabilities) {
+            publish(event, to: nil)
+        }
+        guard isInitialized,
+            let negotiatedCapabilities,
+            isListChangedDeclared(for: event, in: negotiatedCapabilities)
+        else { return }
+
+        guard !pendingHandshakeListChanged.contains(where: { $0.method == notification.method }) else {
+            return
+        }
+
+        let data: Data
+        do {
+            data = try encoder.encode(notification)
+        } catch {
+            logger?.debug(
+                "List-changed notification not encoded",
+                metadata: ["method": "\(notification.method)", "error": "\(error)"])
+            return
+        }
+
+        pendingHandshakeListChanged.append((method: notification.method, data: data))
+        guard handshakeListChangedDrainTask == nil else { return }
+
+        let generation = connectionGeneration
+        handshakeListChangedDrainID &+= 1
+        let drainID = handshakeListChangedDrainID
+        handshakeListChangedDrainTask = Task { [weak self] in
+            await self?.drainHandshakeListChanged(generation: generation, drainID: drainID)
+        }
+    }
+
+    /// Waits for any active handshake `list_changed` drain task to finish.
+    func flushHandshakeListChanged() async {
+        while let drainTask = handshakeListChangedDrainTask {
+            await drainTask.value
+        }
+    }
+
+    private func isListChangedDeclared(
+        for event: SubscriptionEvent,
+        in declaredCapabilities: Capabilities
+    ) -> Bool {
+        switch event {
+        case .toolsListChanged: return declaredCapabilities.tools?.listChanged == true
+        case .promptsListChanged: return declaredCapabilities.prompts?.listChanged == true
+        case .resourcesListChanged: return declaredCapabilities.resources?.listChanged == true
+        case .resourceUpdated, .task: return false
+        }
+    }
+
+    private func drainHandshakeListChanged(generation: Int, drainID: UInt64) async {
+        defer {
+            if handshakeListChangedDrainID == drainID {
+                handshakeListChangedDrainTask = nil
+            }
+        }
+        while !Task.isCancelled,
+            isRunning,
+            !isStopping,
+            isInitialized,
+            generation == connectionGeneration,
+            let connection,
+            !pendingHandshakeListChanged.isEmpty
+        {
+            let next = pendingHandshakeListChanged.removeFirst()
+            do {
+                try await connection.send(next.data, options: TransportSendOptions(relatedRequestID: nil))
+            } catch {
+                logger?.debug(
+                    "List-changed notification not sent",
+                    metadata: ["method": "\(next.method)", "error": "\(error)"])
+            }
+        }
+        if handshakeListChangedDrainID == drainID,
+            generation == connectionGeneration,
+            !isRunning || isStopping || !isInitialized
+        {
+            pendingHandshakeListChanged.removeAll()
+        }
+    }
+
+    /// Warns when `setHandler(for:_:)` overrides methods backed by a non-empty
+    /// high-level registry.
+    private func warnIfOverridingRegistry(for method: String) {
+        switch method {
+        case ListTools.name, CallTool.name:
+            if !toolRegistry.isEmpty {
+                logRegistryWarning(
+                    "setHandler(for: \(method)) overrides high-level tools registered with addTool; read registeredTools or delegate to callRegisteredTool(_:context:) inside your handler."
+                )
+            }
+        case ListPrompts.name, GetPrompt.name:
+            if !promptRegistry.isEmpty {
+                logRegistryWarning(
+                    "setHandler(for: \(method)) overrides high-level prompts registered with addPrompt; read registeredPrompts or delegate to getRegisteredPrompt(_:context:) inside your handler."
+                )
+            }
+        case ListResources.name:
+            if resourceRegistry.hasResources {
+                logRegistryWarning(
+                    "setHandler(for: \(method)) overrides high-level resources registered with addResource; read registeredResources inside your handler."
+                )
+            }
+        case ListResourceTemplates.name:
+            if resourceRegistry.hasTemplates {
+                logRegistryWarning(
+                    "setHandler(for: \(method)) overrides high-level resource templates registered with addResourceTemplate; read registeredResourceTemplates inside your handler."
+                )
+            }
+        case ReadResource.name:
+            if resourceRegistry.hasResources || resourceRegistry.hasTemplates {
+                logRegistryWarning(
+                    "setHandler(for: \(method)) overrides high-level resources registered with addResource/addResourceTemplate; delegate to readRegisteredResource(_:context:) inside your handler."
+                )
+            }
+        case Complete.name:
+            if !completionRegistry.isEmpty {
+                logRegistryWarning(
+                    "setHandler(for: \(method)) overrides high-level completions registered with addCompletion; delegate to completeRegisteredArgument(_:context:) inside your handler."
+                )
+            }
+        default:
+            break
+        }
     }
 
     // MARK: - Tasks (SEP-1686, SEP-2663)
@@ -1403,7 +1699,7 @@ public actor Server {
     ///   requires it.
     private func taskRuntime(
         for request: Request<AnyMethod>, context: HandlerContext, manager: TaskManager,
-        listing: inout ToolListing?
+        connectionGeneration: Int, listing: inout ToolListing?
     ) async throws -> TaskRuntime? {
         guard let generation = context.profile?.taskGeneration else { return nil }
         let params = request.params.objectValue
@@ -1434,30 +1730,94 @@ public actor Server {
             var runtime = TaskRuntime(
                 manager: manager, generation: .v1, accepted: augmented, requestedTTL: requested, support: support)
             if manager.configuration.sendsStatusNotifications {
-                runtime.created = { [weak self] record in await self?.trackTask(record) }
+                runtime.created = { [weak self, weak manager] record in
+                    guard let self, let manager else { return }
+                    await self.trackTask(record, generation: connectionGeneration, manager: manager)
+                }
             }
             return runtime
         }
     }
 
     /// Starts observing the task manager's changes, once.
-    private func observeTasks(_ manager: TaskManager) async {
-        guard !observingTasks else { return }
-        observingTasks = true
-        taskObserver = await manager.addObserver { [weak self] record in
-            await self?.taskChanged(record)
+    func observeTasks(_ manager: TaskManager) async {
+        guard !isStopping, connection != nil, taskManager === manager else { return }
+        let generation = connectionGeneration
+        while true {
+            switch taskObserverState {
+            case .registered(let registeredGeneration, let registeredManager, _)
+                where registeredGeneration == generation && registeredManager === manager:
+                return
+            case .registering(_, let activeGeneration, let activeManager, let task)
+                where activeGeneration == generation && activeManager === manager:
+                taskObserverWaiters += 1
+                defer { taskObserverWaiters -= 1 }
+                await task.value
+                return
+            case .registered(_, let previousManager, let previousToken):
+                taskObserverState = .idle
+                await previousManager.removeObserver(previousToken)
+                guard !isStopping, connection != nil, generation == connectionGeneration, taskManager === manager else {
+                    return
+                }
+            case .idle, .registering:
+                nextTaskObserverAttempt += 1
+                let attempt = nextTaskObserverAttempt
+                let registration = Task { [weak self] in
+                    guard let self else { return }
+                    await self.registerTaskObserver(manager, generation: generation, attempt: attempt)
+                }
+                taskObserverState = .registering(
+                    attempt: attempt, generation: generation, manager: manager, task: registration)
+                await registration.value
+                return
+            }
         }
     }
 
+    private func registerTaskObserver(_ manager: TaskManager, generation: Int, attempt: Int) async {
+        func isCurrentAttempt() -> Bool {
+            guard !isStopping, connection != nil, generation == connectionGeneration, taskManager === manager,
+                case .registering(let currentAttempt, _, _, _) = taskObserverState, currentAttempt == attempt
+            else { return false }
+            return true
+        }
+        func clearIfCurrent() {
+            if case .registering(let currentAttempt, _, _, _) = taskObserverState, currentAttempt == attempt {
+                taskObserverState = .idle
+            }
+        }
+        if let beforeAddingTaskObserver { await beforeAddingTaskObserver() }
+        guard isCurrentAttempt() else {
+            clearIfCurrent()
+            return
+        }
+        let token = await manager.addObserver { [weak self, weak manager] record in
+            guard let self, let manager else { return }
+            await self.taskChanged(record, generation: generation, manager: manager)
+        }
+        guard isCurrentAttempt() else {
+            clearIfCurrent()
+            await manager.removeObserver(token)
+            return
+        }
+        taskObserverState = .registered(generation: generation, manager: manager, token: token)
+    }
+
     /// Records a 2025-11-25 task this server created, for status notifications.
-    private func trackTask(_ record: TaskRecord) async {
-        guard let manager = taskManager else { return }
+    private func trackTask(_ record: TaskRecord, generation: Int, manager: TaskManager) async {
+        guard !Task.isCancelled, !isStopping, connection != nil,
+            generation == connectionGeneration, taskManager === manager
+        else { return }
         // A task that expired before it finished sends no last change:
         // forget it here.
         let now = Date()
         notifiedTasks = notifiedTasks.filter { $0.value.expiresAt.map { $0 > now } ?? true }
         notifiedTasks[record.id] = (record.snapshot(detailed: false).status, record.expiresAt)
         await observeTasks(manager)
+        if Task.isCancelled, generation == connectionGeneration {
+            notifiedTasks[record.id] = nil
+        }
     }
 
     /// The number of 2025-11-25 tasks tracked for status notifications.
@@ -1468,7 +1828,8 @@ public actor Server {
     /// Sends a task's change: `notifications/tasks/status` on the connection
     /// for a 2025-11-25 task this server created, `notifications/tasks` on
     /// the listen streams that name a 2026-07-28 task.
-    private func taskChanged(_ record: TaskRecord) async {
+    private func taskChanged(_ record: TaskRecord, generation: Int, manager: TaskManager) async {
+        guard !isStopping, generation == connectionGeneration, taskManager === manager else { return }
         switch record.generation {
         case .v1:
             guard let last = notifiedTasks[record.id]?.status else { return }
@@ -1494,7 +1855,6 @@ public actor Server {
         for id in ids where try await manager.lookup(id, context: context, generation: .v2) != nil {
             visible.append(id)
         }
-        await observeTasks(manager)
         return visible.isEmpty ? nil : visible
     }
 
@@ -1546,7 +1906,13 @@ public actor Server {
                 key: .skills, lists: listInResources,
                 read: { uri, context in try await catalog.readResource(uri: uri, context: context) },
                 list: { cursor, context in try await catalog.listResources(cursor: cursor, context: context) }))
-        capabilities.skills = SkillsExtensionSettings(directoryRead: catalog.supportsDirectoryRead ? true : nil)
+        let directoryReadKey = ExactString(ReadResourceDirectory.name)
+        let hasAppDirectoryHandler =
+            methodHandlers[directoryReadKey] != nil && !defaultHandlerMethods.contains(directoryReadKey)
+        let preservesAppDirectoryRead =
+            hasAppDirectoryHandler && (derivesCapabilities || explicitlyDeclaredDirectoryRead)
+        let directoryRead = catalog.supportsDirectoryRead || preservesAppDirectoryRead
+        capabilities.skills = SkillsExtensionSettings(directoryRead: directoryRead ? true : nil)
         registerDefault(ListSkills.self) { params, context in
             try await catalog.listSkills(cursor: params.cursor, context: context)
         }
@@ -1565,6 +1931,8 @@ public actor Server {
                 }
                 return result
             }
+        } else if defaultHandlerMethods.remove(directoryReadKey) != nil {
+            methodHandlers.removeValue(forKey: directoryReadKey)
         }
     }
 
@@ -1585,11 +1953,16 @@ public actor Server {
     private func installResourceSource(_ source: BuiltInResourceSource) {
         builtInResourceSources = builtInResourceSources.installing(source)
         if capabilities.resources == nil { capabilities.resources = .init() }
-        // Built-in resources are read before these; they answer for the rest.
-        registerDefault(ReadResource.self) { params, _ in
-            throw MCPError.resourceNotFound(uri: params.uri)
+        // Built-in resources are read before these; install fallbacks only when
+        // neither an application handler nor the resource registry installed one.
+        if methodHandlers[ExactString(ReadResource.name)] == nil {
+            registerDefault(ReadResource.self) { params, _ in
+                throw MCPError.resourceNotFound(uri: params.uri)
+            }
         }
-        registerDefault(ListResources.self) { _, _ in ListResources.Result(resources: []) }
+        if methodHandlers[ExactString(ListResources.name)] == nil {
+            registerDefault(ListResources.self) { _, _ in ListResources.Result(resources: []) }
+        }
     }
 
     // MARK: - Multi round-trip requests (SEP-2322)
@@ -1657,7 +2030,10 @@ public actor Server {
         var stateOnlyDelay = MRTR.stateOnlyInitialDelay
         while true {
             try Task.checkCancellation()
-            let result = try await handler(params as! M.Parameters, context)
+            var roundContext = context
+            roundContext.inputResponses = params.inputResponses
+            roundContext.requestState = params.requestState
+            let result = try await handler(params as! M.Parameters, roundContext)
             guard var asking = result as? any InputRequiringResult else { return result }
             if asking.isInputRequired, asking.hasContent {
                 await logger?.error("Handler returned both content and input requests", metadata: ["method": "\(M.name)"])
@@ -1894,6 +2270,11 @@ public actor Server {
     /// Installs a test hook that runs just before `send(_:)` registers a request.
     func setBeforeRegisteringOutgoingRequest(_ hook: (@Sendable () async -> Void)?) {
         beforeRegisteringOutgoingRequest = hook
+    }
+
+    /// Installs a test hook before the task observer is registered.
+    func setBeforeAddingTaskObserver(_ hook: (@Sendable () async -> Void)?) {
+        beforeAddingTaskObserver = hook
     }
 
     /// Whether `error` is local or the transport's, not the client's answer.
@@ -2306,6 +2687,15 @@ public actor Server {
 
     // MARK: - Subscriptions (2026-07-28)
 
+    private enum SubscriptionPrincipal: Hashable {
+        case anonymous
+        case named(ExactString)
+
+        init(_ principal: String?) {
+            self = principal.map { .named(ExactString($0)) } ?? .anonymous
+        }
+    }
+
     private struct Listener {
         let filter: SubscriptionFilter
         /// `filter.resourceSubscriptions`, for lookups by the same code points.
@@ -2344,9 +2734,30 @@ public actor Server {
         subscriptionAuthorizer = authorize
     }
 
+    /// Identifies the caller of each `subscriptions/listen` stream.
+    private var subscriptionPrincipal: PrincipalResolver?
+
+    /// Sets how the server identifies the caller of a `subscriptions/listen`
+    /// stream, so that ``Configuration/maximumSubscriptionStreamsPerPrincipal``
+    /// limits each caller's open streams.
+    ///
+    /// Without it, only ``Configuration/maximumSubscriptionStreams`` applies,
+    /// and one caller can hold every stream the server allows. Behind a
+    /// shared transport, such as ``StatelessHTTPServerTransport``, that
+    /// refuses every other caller's streams. Return the authenticated
+    /// principal, such as the token subject; callers it returns `nil` for
+    /// share one allowance. Set it before the server starts: streams opened
+    /// earlier are not counted for a principal.
+    ///
+    /// - Parameter principal: Identifies the caller of a request, or `nil` to
+    ///   count only the server-wide limit.
+    public func setSubscriptionPrincipal(_ principal: PrincipalResolver?) {
+        subscriptionPrincipal = principal
+    }
+
     /// The most events buffered for a listen stream; older ones are dropped.
     /// Events are level triggers ("refetch"), so dropping duplicates is safe.
-    private static let listenerBufferSize = 256
+    static let listenerBufferSize = 256
 
     private func publish(_ event: SubscriptionEvent, to recipients: ((HandlerContext) -> Bool)?) {
         for listener in listeners.values
@@ -2424,12 +2835,28 @@ public actor Server {
         guard let connection else {
             throw MCPError.notConnected
         }
-        func checkCapacity() throws {
-            guard listeners.count < configuration.maximumSubscriptionStreams else {
-                throw MCPError.invalidRequest("Too many open \(OpenSubscriptionStream.name) streams")
+        let generation = connectionGeneration
+        let principalResolver = subscriptionPrincipal
+        var principal: SubscriptionPrincipal?
+        func checkActive() throws {
+            try Task.checkCancellation()
+            guard !isStopping, generation == connectionGeneration,
+                let current = self.connection, current === connection
+            else {
+                throw MCPError.connectionClosed
             }
         }
-        try checkCapacity()
+        func checkCapacity() throws {
+            try checkActive()
+            guard listeners.count + inFlightListenCount < configuration.maximumSubscriptionStreams else {
+                throw MCPError.invalidRequest("Too many open \(OpenSubscriptionStream.name) streams")
+            }
+            guard let principal else { return }
+            let open = listenerCountsByPrincipal[principal, default: 0]
+            guard open < configuration.maximumSubscriptionStreamsPerPrincipal else {
+                throw MCPError.invalidRequest("Too many open \(OpenSubscriptionStream.name) streams for this caller")
+            }
+        }
         var requested = try checked(params.notifications)
         if requested.taskIDs?.isEmpty == false {
             guard context.clientCapabilities?.declaresTasksExtension == true else {
@@ -2438,18 +2865,42 @@ public actor Server {
                     message: "Task notifications need the \(ExtensionID.tasks) extension")
             }
         }
+        try checkCapacity()
+        if let principalResolver {
+            guard configuration.maximumSubscriptionStreamsPerPrincipal > 0 else {
+                throw MCPError.invalidRequest("Too many open \(OpenSubscriptionStream.name) streams for this caller")
+            }
+            principal = SubscriptionPrincipal(await principalResolver.principal(for: context))
+            try checkCapacity()
+        }
+        // Reserve global and per-principal slots before awaiting authorization,
+        // task lookups, or task observer registration so bursts cannot fan out
+        // past the configured limits while admission is suspended.
+        var hasInFlightReservation = true
+        inFlightListenCount += 1
+        if let principal {
+            listenerCountsByPrincipal[principal, default: 0] += 1
+        }
+        defer {
+            if generation == connectionGeneration {
+                if hasInFlightReservation { inFlightListenCount -= 1 }
+                if let principal {
+                    let remaining = (listenerCountsByPrincipal[principal] ?? 1) - 1
+                    listenerCountsByPrincipal[principal] = remaining > 0 ? remaining : nil
+                }
+            }
+        }
         if let authorize = subscriptionAuthorizer {
             requested = try checked(try await authorize(requested, context))
-            try checkCapacity()
+            try checkActive()
         }
         if let ids = requested.taskIDs, !ids.isEmpty {
             requested.taskIDs = try await visibleTasks(ids, context: context)
-            try checkCapacity()
-        }
-        // The server may have stopped, or be stopping, while the authorizer
-        // or the task lookup ran.
-        guard !isStopping, let current = self.connection, current === connection else {
-            throw MCPError.connectionClosed
+            try checkActive()
+            if requested.taskIDs != nil, let manager = taskManager {
+                await observeTasks(manager)
+                try checkActive()
+            }
         }
         let filter = honored(requested)
         var meta = Metadata()
@@ -2461,6 +2912,8 @@ public actor Server {
         nextListenerToken += 1
         // Register before the acknowledgement so no event is lost; the
         // acknowledgement is still first because only this task writes.
+        hasInFlightReservation = false
+        inFlightListenCount -= 1
         listeners[token] = Listener(
             filter: filter, resources: Set((filter.resourceSubscriptions ?? []).map { ExactString($0) }),
             tasks: Set((filter.taskIDs ?? []).map { ExactString($0) }),
@@ -3315,8 +3768,8 @@ public actor Server {
         let resourceSources =
             request.method == ReadResource.name || request.method == ListResources.name ? builtInResourceSources : []
         let applicationList =
-            defaultHandlerMethods.contains(ExactString(ListResources.name))
-            ? nil : methodHandlers[ExactString(ListResources.name)]
+            (!defaultHandlerMethods.contains(ExactString(ListResources.name)) || resourceRegistry.hasResources)
+            ? methodHandlers[ExactString(ListResources.name)] : nil
         let handlerContext = dispatchContext
         // Checked in the handler task, after the admission check, so it can be
         // cancelled and an unauthorized client cannot trigger it.
@@ -3389,7 +3842,8 @@ public actor Server {
                 if let manager = taskManager {
                     do {
                         context.taskRuntime = try await self.taskRuntime(
-                            for: request, context: handlerContext, manager: manager, listing: &listing)
+                            for: request, context: handlerContext, manager: manager,
+                            connectionGeneration: generation, listing: &listing)
                     } catch let error as MCPError {
                         return annotate(AnyMethod.response(id: request.id, error: error))
                     }
@@ -3408,13 +3862,19 @@ public actor Server {
                 }
                 if request.method == Initialize.name, !handlerContext.isStateless,
                     case .success(let value) = response.result,
-                    let params = initializeParams
+                    let params = initializeParams,
+                    !self.isInitialized
                 {
                     let negotiated =
                         value.objectValue?["protocolVersion"]?.stringValue ?? params.protocolVersion
+                    let negotiatedCaps: Capabilities? = value.objectValue?["capabilities"].flatMap { capValue in
+                        guard let data = try? self.encoder.encode(capValue) else { return nil }
+                        return try? self.decoder.decode(Capabilities.self, from: data)
+                    }
                     self.completeCustomInitialize(
                         params: params,
                         protocolVersion: negotiated,
+                        capabilities: negotiatedCaps,
                         generation: generation,
                         context: context
                     )
@@ -3481,6 +3941,9 @@ public actor Server {
                 let taskID = value.objectValue?["taskId"]?.stringValue
                     ?? value.objectValue?["task"]?.objectValue?["taskId"]?.stringValue
             {
+                if generation == connectionGeneration {
+                    notifiedTasks[taskID] = nil
+                }
                 _ = try? await manager.cancel(id: taskID)
                 return nil
             }
@@ -3881,16 +4344,19 @@ public actor Server {
         let negotiatedProtocolVersion =
             handshakeVersions.contains(clientRequestedVersion) ? clientRequestedVersion : newest
 
+        let advertised = advertisedCapabilities(for: negotiatedProtocolVersion)
+
         if !isSessionless {
             clientInfo = params.clientInfo
             clientCapabilities = params.capabilities
             protocolVersion = negotiatedProtocolVersion
+            negotiatedCapabilities = advertised
             isInitialized = true
         }
 
         return Initialize.Result(
             protocolVersion: negotiatedProtocolVersion,
-            capabilities: advertisedCapabilities(for: negotiatedProtocolVersion),
+            capabilities: advertised,
             serverInfo: info,
             instructions: instructions
         )
@@ -3900,6 +4366,7 @@ public actor Server {
     private func completeCustomInitialize(
         params: Initialize.Parameters,
         protocolVersion: String,
+        capabilities: Capabilities?,
         generation: Int,
         context: HandlerContext
     ) {
@@ -3910,6 +4377,7 @@ public actor Server {
         clientInfo = params.clientInfo
         clientCapabilities = params.capabilities
         self.protocolVersion = protocolVersion
+        negotiatedCapabilities = capabilities ?? Capabilities()
         isInitialized = true
     }
 

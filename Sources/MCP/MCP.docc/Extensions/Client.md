@@ -59,6 +59,36 @@ await client.setElicitationHandler { params, _ in
 
 Handlers registered on `Client` serve both protocol eras transparently: `elicitation/create` server requests at `2025-11-25` and `input_required` multi round-trip or task prompts at `2026-07-28`.
 
+### Configure Timeouts and Retries
+
+Timeouts and automatic retries are opt-in on ``Configuration`` (``Configuration/connectTimeout``, ``Configuration/requestTimeout``, and ``Configuration/retryPolicy``). Pass ``Configuration/Option/connectTimeout(_:)``, ``Configuration/Option/requestTimeout(_:resetsOnProgress:maximumTotalDuration:)`` (backed by ``RequestTimeout``), and ``Configuration/Option/retryPolicy(_:)`` (backed by ``RetryPolicy``) in the configuration array literal:
+
+```swift
+let client = Client(
+    name: "my-client",
+    version: "1.0.0",
+    configuration: [
+        .connectTimeout(.seconds(10)),
+        .requestTimeout(.seconds(30), resetsOnProgress: true, maximumTotalDuration: .seconds(120)),
+        .retryPolicy(.exponentialBackoff(maximumAttempts: 3)),
+    ])
+```
+
+Timed-out connections and requests throw ``RequestTimeoutError`` (excluding time ``HTTPClientTransport`` spends authorizing a request). By default, automatic retries only retry idempotent read and discovery methods; non-idempotent methods such as `tools/call` are not retried automatically while ``RetryPolicy/retriesNonIdempotentMethods`` is `false`.
+
+For per-request control, await a ``RequestHandle`` from ``send(_:)`` with a timeout, or wrap one-off operations—such as an idempotent tool call—in ``withTimeout(_:operation:)`` and ``withRetry(policy:shouldRetry:operation:)``:
+
+```swift
+let handle = try await client.send(ListTools.request())
+let tools = try await handle.value(timeout: .seconds(15)).tools
+
+let result = try await Client.withRetry(policy: .exponentialBackoff(maximumAttempts: 3)) {
+    try await Client.withTimeout(.seconds(10)) {
+        try await client.callTool(name: "lookup", arguments: ["id": "42"])
+    }
+}
+```
+
 ### Discover Prompts, Resources, Skills, and Views
 
 Once connected, use `Client`'s typed helpers for every MCP feature:
@@ -69,6 +99,7 @@ Once connected, use `Client`'s typed helpers for every MCP feature:
 - **Skills**: ``listSkills(cursor:)``, ``loadSkill(_:options:)``, ``getSkill(uri:)``
 - **MCP Apps**: ``readAppResource(uri:listing:)``
 - **Long-running tasks**: ``submitToolCall(name:arguments:meta:)``, ``taskHandle(for:)``, ``taskHandle(id:)``
+- **Timeouts & retries**: ``RequestTimeout``, ``RetryPolicy``, ``RequestTimeoutError``, ``withTimeout(_:operation:)``, ``withRetry(policy:shouldRetry:operation:)``
 - **Discovery & raw requests**: ``discoverServer(meta:)``, ``perform(_:)``, ``send(_:)``
 
 For complete end-to-end walkthroughs, see <doc:StdioServerAndClient>, <doc:HTTPPromptsAndSkills>, <doc:MCPApps>, <doc:LongRunningTasks>, and <doc:LiveResourcesAndSubscriptions>.

@@ -19,6 +19,8 @@ private actor RecordingInner: Transport {
 
     /// What `authorizationEnd(of:)` returns.
     static let authorizationEnded = ContinuousClock.now
+    /// What `authorizationDuration(of:since:)` returns.
+    static let authorizationElapsed: Duration = .seconds(3)
     /// What `httpRequest(for:)` returns.
     static let request = HTTPRequest(method: "POST", headers: ["X-Inner": "1"], path: "/inner")
 
@@ -60,6 +62,11 @@ private actor RecordingInner: Transport {
     func authorizationEnd(of id: ID) async -> ContinuousClock.Instant? {
         calls.append("authorizationEnd(\(id))")
         return Self.authorizationEnded
+    }
+
+    func authorizationDuration(of id: ID, since start: ContinuousClock.Instant) async -> Duration? {
+        calls.append("authorizationDuration(\(id))")
+        return Self.authorizationElapsed
     }
 
     func prepare(servingProtocolVersions versions: [String]) async {
@@ -137,6 +144,7 @@ private actor MinimalTransport: Transport {
 private struct HookResults {
     let abandoned: Bool
     let authorizationEnd: ContinuousClock.Instant?
+    let authorizationDuration: Duration?
     let request: HTTPRequest?
 }
 
@@ -147,7 +155,7 @@ private let options = TransportSendOptions(relatedRequestID: .string("r1"), head
 /// ``RecordingInner`` records them.
 private let expectedCalls = [
     "connect", "receive", "send", "didNegotiate(2025-11-25)", "abandonRequest(7)", "authorizationEnd(7)",
-    "prepare(2026-07-28,2025-11-25)", "httpRequest(7)", "disconnect",
+    "authorizationDuration(7)", "prepare(2026-07-28,2025-11-25)", "httpRequest(7)", "disconnect",
 ]
 
 /// Calls every requirement and hook through `any Transport`, as `Client` and `Server` do.
@@ -158,10 +166,12 @@ private func exercise(existential transport: any Transport) async throws -> Hook
     await transport.didNegotiate(protocolVersion: "2025-11-25")
     let abandoned = await transport.abandonRequest(.number(7))
     let ended = await transport.authorizationEnd(of: .number(7))
+    let duration = await transport.authorizationDuration(of: .number(7), since: .now)
     await transport.prepare(servingProtocolVersions: ["2026-07-28", "2025-11-25"])
     let request = await transport.httpRequest(for: .number(7))
     await transport.disconnect()
-    return HookResults(abandoned: abandoned, authorizationEnd: ended, request: request)
+    return HookResults(
+        abandoned: abandoned, authorizationEnd: ended, authorizationDuration: duration, request: request)
 }
 
 /// Calls every requirement and hook through a generic `T: Transport`.
@@ -172,16 +182,19 @@ private func exercise<T: Transport>(generic transport: T) async throws -> HookRe
     await transport.didNegotiate(protocolVersion: "2025-11-25")
     let abandoned = await transport.abandonRequest(.number(7))
     let ended = await transport.authorizationEnd(of: .number(7))
+    let duration = await transport.authorizationDuration(of: .number(7), since: .now)
     await transport.prepare(servingProtocolVersions: ["2026-07-28", "2025-11-25"])
     let request = await transport.httpRequest(for: .number(7))
     await transport.disconnect()
-    return HookResults(abandoned: abandoned, authorizationEnd: ended, request: request)
+    return HookResults(
+        abandoned: abandoned, authorizationEnd: ended, authorizationDuration: duration, request: request)
 }
 
 /// Checks that the results are what ``RecordingInner`` returns.
 private func expectInnerResults(_ results: HookResults, sourceLocation: SourceLocation = #_sourceLocation) {
     #expect(results.abandoned, sourceLocation: sourceLocation)
     #expect(results.authorizationEnd == RecordingInner.authorizationEnded, sourceLocation: sourceLocation)
+    #expect(results.authorizationDuration == RecordingInner.authorizationElapsed, sourceLocation: sourceLocation)
     #expect(results.request?.path == RecordingInner.request.path, sourceLocation: sourceLocation)
     #expect(results.request?.value(forHeader: "X-Inner") == "1", sourceLocation: sourceLocation)
 }
@@ -244,6 +257,7 @@ struct TransportWrapperForwardingTests {
         await transport.didNegotiate(protocolVersion: "2025-11-25")
         #expect(await transport.abandonRequest(.number(1)) == false)
         #expect(await transport.authorizationEnd(of: .number(1)) == nil)
+        #expect(await transport.authorizationDuration(of: .number(1), since: .now) == nil)
         await transport.prepare(servingProtocolVersions: Version.stateless + Version.handshake)
         #expect(await transport.httpRequest(for: .number(1)) == nil)
         #expect(transport.isSessionless == false)

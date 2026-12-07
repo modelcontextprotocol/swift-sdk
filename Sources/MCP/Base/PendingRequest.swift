@@ -52,6 +52,12 @@ final class ResponseSlot<T: Sendable>: Sendable {
         return accepted
     }
 
+    /// Whether a caller is currently suspended inside ``value()`` waiting for
+    /// this slot to resolve.
+    var isWaiting: Bool {
+        state.withLock { $0.waiter != nil }
+    }
+
     /// Waits for the outcome. Call at most once.
     func value() async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
@@ -73,22 +79,34 @@ final class ResponseSlot<T: Sendable>: Sendable {
 /// A type-erased pending request.
 struct AnyPendingRequest: Sendable {
     private let _resume: @Sendable (Result<Any, Swift.Error>) -> Bool
+    private let _isWaiting: @Sendable () -> Bool
 
     init<T: Sendable & Decodable>(_ request: PendingRequest<T>) {
         let continuation = request.continuation
-        self.init(T.self) {
-            continuation.resume(with: $0)
-            return true
-        }
+        self.init(
+            T.self,
+            deliver: {
+                continuation.resume(with: $0)
+                return true
+            },
+            isWaiting: { true }
+        )
     }
 
     init<T: Sendable & Decodable>(_ slot: ResponseSlot<T>) {
-        self.init(T.self) { slot.resolve($0) }
+        self.init(
+            T.self,
+            deliver: { slot.resolve($0) },
+            isWaiting: { slot.isWaiting }
+        )
     }
 
     private init<T: Sendable & Decodable>(
-        _ type: T.Type, deliver: @escaping @Sendable (Result<T, Swift.Error>) -> Bool
+        _ type: T.Type,
+        deliver: @escaping @Sendable (Result<T, Swift.Error>) -> Bool,
+        isWaiting: @escaping @Sendable () -> Bool
     ) {
+        _isWaiting = isWaiting
         _resume = { result in
             switch result {
             case .success(let value):
@@ -107,6 +125,11 @@ struct AnyPendingRequest: Sendable {
                 return deliver(.failure(error))
             }
         }
+    }
+
+    /// Whether the request's response task is currently suspended waiting for its outcome.
+    var isWaiting: Bool {
+        _isWaiting()
     }
 
     /// Delivers a result.

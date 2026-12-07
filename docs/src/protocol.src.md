@@ -346,7 +346,8 @@ The client and server also call hooks on every transport. Each has a default imp
 |---|---|---|
 | `didNegotiate(protocolVersion:)` | client, after `initialize` and `server/discover` | the version header; dropping the session at 2026-07-28 |
 | `abandonRequest(_:)` | client, when a 2026-07-28 request is cancelled or `server/discover` times out | closing the request's exchange; return `true` when that tells the server, so the client sends no `notifications/cancelled` |
-| `authorizationEnd(of:)` | client, while `server/discover` waits | not counting a sign-in against `discoveryTimeout` |
+| `authorizationEnd(of:)` | client, while `discoveryTimeout` waits, and as a fallback when `authorizationDuration(of:since:)` returns `nil` | restarting the full `discoveryTimeout` window when authorization ends, and excluding sign-in time from `connectTimeout`, `requestTimeout`, and `RequestHandle.value(timeout:)` as a fallback |
+| `authorizationDuration(of:since:)` | client, while `connectTimeout`, `requestTimeout`, or `RequestHandle.value(timeout:)` waits | excluding exact authorization durations (such as interactive sign-ins) from timeouts; preferred over `authorizationEnd(of:)` |
 | `prepare(servingProtocolVersions:)` | server, in `start(transport:)` before `connect()` | the versions -32022 lists |
 | `isSessionless` | server | serving each handshake request on its own, without `initialize` |
 | `httpRequest(for:)` | server, before each handler | `HandlerContext.httpRequest` |
@@ -404,7 +405,7 @@ By default any caller may listen to any list change and resource URI. To restric
 
 %include Examples/Snippets/Protocol/Streams.swift listen-authorizer
 
-`Server.Configuration.maximumSubscriptionStreams` (1000) caps the open streams and `maximumResourceSubscriptions` (256) the URIs, and the task ids, of one stream; duplicates are dropped before the acknowledgement.
+`Server.Configuration.maximumSubscriptionStreams` (1000) caps the open streams and `maximumResourceSubscriptions` (256) the URIs, and the task ids, of one stream; duplicates are dropped before the acknowledgement. Behind a transport that many callers share, such as `StatelessHTTPServerTransport`, one caller could hold every stream: call `setSubscriptionPrincipal(_:)` with a `PrincipalResolver` that returns the authenticated principal, and `maximumSubscriptionStreamsPerPrincipal` (100) caps each principal's open streams. Callers it returns `nil` for share one allowance. A limit of 1 can reject a replacement stream until the previous stream closes; allow at least 2 if clients overlap streams while reconnecting.
 
 ### Listening from the client
 
@@ -440,6 +441,7 @@ Errors:
 | -32600 from `subscribeToResource` | The server did not honor the URI (no `resources.subscribe`). |
 | -32603 "ended before it was acknowledged" | The server answered the listen request without an acknowledgement. |
 | -32600 "Too many open subscriptions/listen streams" | The server has `maximumSubscriptionStreams` streams open. |
+| -32600 "Too many open subscriptions/listen streams for this caller" | The caller's principal has `maximumSubscriptionStreamsPerPrincipal` streams open (only with `setSubscriptionPrincipal(_:)`). |
 | -32602 from the server | The filter names more than `maximumResourceSubscriptions` URIs, or a URI longer than 4096 bytes. |
 | HTTP 406 | A listen POST whose `Accept` lacks `text/event-stream`. |
 

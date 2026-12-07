@@ -9,14 +9,14 @@
         @ContentAndMedia {
             ``Server/serveTasks(with:)`` wires up task lifecycle methods on a single ``Server`` across both protocol eras (`tasks/get` and `tasks/cancel` in both eras; `tasks/result` and `tasks/list` at `2025-11-25`; and `tasks/update`, with outcomes inlined in `tasks/get`, at `2026-07-28`).
 
-            Inside a ``CallTool`` handler, `context.runAsTask` runs your work asynchronously when the client supports tasks and falls back to inline execution when appropriate.
+            Inside an ``Server/addTool(_:handler:)`` (or low-level ``CallTool``) handler, `context.runAsTask` runs your work asynchronously when the client supports tasks and falls back to inline execution when appropriate.
 
             @Image(source: "chapter-tasks", alt: "A client tracking a long-running MCP server task through progress updates, mid-task elicitation, and final completion.")
         }
 
         @Steps {
             @Step {
-                Install a ``TaskManager`` with ``Server/serveTasks(with:)`` before calling `start(transport:)`, and declare a `generate_report` tool with `execution: .taskOptional`.
+                Create a ``Server`` without explicit capabilities, install a ``TaskManager`` with ``Server/serveTasks(with:)`` before calling `start(transport:)`, and register `generate_report` with `execution: .taskOptional` via ``Server/addTool(_:handler:)``.
 
                 @Code(name: "ReportServer.swift", file: "tasks-server-01.swift")
             }

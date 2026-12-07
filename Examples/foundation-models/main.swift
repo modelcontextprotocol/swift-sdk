@@ -3,7 +3,7 @@
 //
 //   1. runs locally inside an on-device FoundationModels `LanguageModelSession`
 //      to perform checklist actions, and
-//   2. exports over an MCP `Server` (`MCP.Tool(_:)` + `tool.call(_:)`) so any
+//   2. exports over an MCP `Server` (`server.addTool(_:annotations:)`) so any
 //      MCP client — such as OpenCode, Claude Desktop, or `MCP.Client` — can
 //      discover and call the exact same tools against the same JSON store.
 //
@@ -234,42 +234,17 @@ import MCP
         /// Builds an MCP `Server` that exports the exact same tools to external clients
         /// such as OpenCode, Claude Desktop, or `MCP.Client`.
         func makeMCPServer() async throws -> Server {
-            let definitions = [
-                try MCP.Tool(
-                    addTask,
-                    annotations: [.title("Add Task"), .readOnly(false), .nonDestructive, .idempotent(false), .closedWorld]),
-                try MCP.Tool(
-                    completeTask,
-                    annotations: [.title("Complete Task"), .readOnly(false), .nonDestructive, .idempotent, .closedWorld]),
-                try MCP.Tool(
-                    listTasks,
-                    annotations: [.title("List Tasks"), .readOnly, .closedWorld]),
-            ]
+            let server = Server(name: "checklist-foundation-models", version: "1.0.0")
 
-            let server = Server(
-                name: "checklist-foundation-models",
-                version: "1.0.0",
-                capabilities: [.tools])
-
-            await server.setHandler(for: ListTools.self) { _, _ in
-                ListTools.Result(definitions)
-            }
-
-            let addTask = self.addTask
-            let completeTask = self.completeTask
-            let listTasks = self.listTasks
-            await server.setHandler(for: CallTool.self) { params, _ in
-                switch params.name {
-                case addTask.name:
-                    return try await addTask.call(params)
-                case completeTask.name:
-                    return try await completeTask.call(params)
-                case listTasks.name:
-                    return try await listTasks.call(params)
-                default:
-                    throw MCPError.invalidParams("Unknown tool: \(params.name)")
-                }
-            }
+            try await server.addTool(
+                addTask,
+                annotations: [.title("Add Task"), .readOnly(false), .nonDestructive, .idempotent(false), .closedWorld])
+            try await server.addTool(
+                completeTask,
+                annotations: [.title("Complete Task"), .readOnly(false), .nonDestructive, .idempotent, .closedWorld])
+            try await server.addTool(
+                listTasks,
+                annotations: [.title("List Tasks"), .readOnly, .closedWorld])
 
             return server
         }

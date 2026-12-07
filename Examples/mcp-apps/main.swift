@@ -37,7 +37,11 @@ let dashboardHTML = """
     </html>
     """
 
-struct WeatherReading: Sendable {
+struct WeatherArguments: Decodable, Sendable {
+    var city: String?
+}
+
+struct WeatherReading: Codable, Sendable {
     var city: String
     var condition: String
     var celsius: Int
@@ -55,10 +59,7 @@ func currentWeather(for city: String) -> WeatherReading {
 }
 
 func makeWeatherAppServer() async throws -> Server {
-    let server = Server(
-        name: "weather-app-server",
-        version: "1.0.0",
-        capabilities: [.tools])
+    let server = Server(name: "weather-app-server", version: "1.0.0")
 
     // 1. Register the HTML view at a `ui://` URI with its CSP metadata.
     let dashboard = try UIResource(
@@ -92,27 +93,16 @@ func makeWeatherAppServer() async throws -> Server {
         ])
     refreshDashboard.ui = UIToolMetadata(resourceURI: dashboard.uri, visibility: [.app])
 
-    let tools = [getWeather, refreshDashboard]
-    let toolNames = Set(tools.map(\.name))
-
-    await server.setHandler(for: ListTools.self) { _, _ in
-        ListTools.Result(tools)
-    }
-    await server.setHandler(for: CallTool.self) { params, _ in
-        guard toolNames.contains(params.name) else {
-            throw MCPError.invalidParams("Unknown tool: \(params.name)")
-        }
-        let city = params.arguments?["city"]?.stringValue ?? "Cupertino"
-        let reading = currentWeather(for: city)
+    let weatherHandler: @Sendable (WeatherArguments, Server.HandlerContext) throws -> CallTool.Result = {
+        arguments, _ in
+        let reading = currentWeather(for: arguments.city ?? "Cupertino")
         // Text fallback is for hosts without views; structuredContent feeds the view.
-        return .structured(
-            [
-                "city": .string(reading.city),
-                "condition": .string(reading.condition),
-                "celsius": .int(reading.celsius),
-            ],
+        return try .structured(
+            reading,
             content: [.text("\(reading.city): \(reading.condition), \(reading.celsius) °C")])
     }
+    await server.addTool(getWeather, arguments: WeatherArguments.self, handler: weatherHandler)
+    await server.addTool(refreshDashboard, arguments: WeatherArguments.self, handler: weatherHandler)
 
     return server
 }

@@ -10,13 +10,13 @@ A reusable, user-invocable prompt template exposed by an MCP server.
 
 A `Prompt` defines a reusable prompt template that a ``Server`` advertises via ``ListPrompts`` and renders on demand via ``GetPrompt``. Unlike tools (which models invoke), prompts are typically selected by users or host applications to inject structured messages, instructions, and embedded resources into a conversation.
 
-Declare `capabilities: [.prompts]` (or `[.prompts(listChanged: true)]` if prompts change at runtime) when creating the ``Server``.
+Register prompts on a ``Server`` with ``Server/addPrompt(_:handler:)``—which automatically enables `prompts(listChanged: true)` when `capabilities:` is omitted—and pair them with argument completions via ``Server/addCompletion(for:argument:handler:)``.
 
 > Note: A file that imports both `MCP` and `FoundationModels` sees two types named `Prompt`; write `MCP.Prompt` and `FoundationModels.Prompt`. See <doc:MCP#Name-Collisions>.
 
 ### Register Prompts on a Server
 
-The SDK does not automatically enforce `isRequired` on ``Prompt/Argument``; validate required arguments inside your ``GetPrompt`` handler and throw ``MCPError/invalidParams(_:)`` when an argument is missing:
+``Server/addPrompt(_:handler:)`` automatically validates required arguments (`isRequired == true`) before calling your handler, throwing ``MCPError/invalidParams(_:)`` when any required argument is missing:
 
 ```swift
 let reviewPrompt = Prompt(
@@ -28,18 +28,9 @@ let reviewPrompt = Prompt(
         Prompt.Argument(name: "focus", description: "Area to focus on, such as concurrency or security"),
     ])
 
-await server.setHandler(for: ListPrompts.self) { _, _ in
-    [reviewPrompt]
-}
-
-await server.setHandler(for: GetPrompt.self) { params, _ in
-    guard params.name == reviewPrompt.name else {
-        throw MCPError.invalidParams("Unknown prompt: \(params.name)")
-    }
-    guard let language = params.arguments?["language"], !language.isEmpty else {
-        throw MCPError.invalidParams("Missing required argument: language")
-    }
-    let focus = params.arguments?["focus"] ?? "correctness"
+await server.addPrompt(reviewPrompt) { arguments, _ in
+    let language = arguments["language"] ?? "Swift"
+    let focus = arguments["focus"] ?? "correctness"
     return GetPrompt.Result(
         messages: [
             .user("Review this \(language) change with a focus on \(focus)."),
@@ -47,7 +38,18 @@ await server.setHandler(for: GetPrompt.self) { params, _ in
         ],
         description: "\(language) code review focused on \(focus)")
 }
+
+await server.addCompletion(
+    for: .prompt(named: "code_review"),
+    argument: "language"
+) { params, _ in
+    let languages = ["Swift", "Python", "TypeScript", "Go", "Rust"]
+    let matches = languages.filter { $0.lowercased().hasPrefix(params.argument.value.lowercased()) }
+    return Complete.Result(values: matches, total: matches.count, hasMore: false)
+}
 ```
+
+When you install low-level ``ListPrompts`` and ``GetPrompt`` handlers directly with ``Server/setHandler(for:_:)`` (for example, for custom pagination or dynamic catalogs), `isRequired` is not enforced automatically—validate required arguments inside your `GetPrompt` handler and throw ``MCPError/invalidParams(_:)`` when missing.
 
 ### List and Render Prompts from a Client
 

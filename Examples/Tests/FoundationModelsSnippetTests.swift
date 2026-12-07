@@ -73,5 +73,24 @@ import Testing
             await client.disconnect()
             await server.stop()
         }
+
+        @Test("High-level Foundation Models addTool overloads work end to end", arguments: eras)
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func highLevelFoundationModelsTools(mode: Client.ProtocolMode) async throws {
+            let server = Server(name: "weather-hl", version: "1.0")
+            try await registerHighLevelFoundationModelsTools(on: server)
+            let client = try await connect(server, mode: mode)
+            defer { Task { await client.disconnect(); await server.stop() } }
+
+            let listed = try await client.listTools().tools
+            #expect(listed.map(\.name) == ["get_uv_index", "get_daily_forecast"])
+            #expect(listed[1].outputSchema?.objectValue?["required"] == ["city", "highs"])
+
+            let uv = try await client.callTool(name: "get_uv_index", arguments: ["city": "Zürich"])
+            #expect(uv.content.first?.textValue == "The UV index in Zürich is 5.")
+
+            let forecast = try await client.callTool(name: "get_daily_forecast", arguments: ["city": "Paris", "days": 2])
+            #expect(forecast.structuredContent == ["city": "Paris", "highs": [19, 20]])
+        }
     }
 #endif

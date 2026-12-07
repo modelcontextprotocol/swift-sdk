@@ -11,7 +11,7 @@ actor UpdateInbox {
 
 func runWalkthrough() async throws {
     let store = ConfigStore()
-    let server = await makeResourcesServer(store: store)
+    let server = try await makeResourcesServer(store: store)
     let (clientTransport, serverTransport) = InMemoryTransport.makePair()
     try await server.start(transport: serverTransport)
 
