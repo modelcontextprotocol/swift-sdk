@@ -155,7 +155,7 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   instead of `(URLRequest) -> URLRequest`
   ([details](docs/migration.md#httpclienttransport-requestmodifier)).
 - `Transport`: `logger` is `nonisolated`; `send(_:options:)` with `TransportSendOptions` replaces
-  `send(_:)` as the requirement; `receive()` is `async`; six defaulted protocol hooks replace
+  `send(_:)` as the requirement; `receive()` is `async`; seven defaulted protocol hooks replace
   concrete transport downcasts; `HTTPContextProviding` is removed (`httpRequestContext(for:)` is
   renamed `httpRequest(for:)`); `HTTPClientTransport.updateNegotiatedProtocolVersion(_:)` is
   renamed `didNegotiate(protocolVersion:)`
@@ -327,6 +327,12 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   `Client.HandlerContext` (with `Origin`), `Client.discoverServer(meta:)`,
   `Client.submitToolCall(name:arguments:meta:)` (returning frozen `Client.ToolCallSubmission`),
   and `Client.perform(_:)`.
+- Client timeouts and retries: `RequestTimeout` (with `resetsOnProgress` and
+  `maximumTotalDuration`), `RequestTimeoutError`, `RetryPolicy` (with exponential backoff,
+  jitter, RFC 9110 `Retry-After` handling, transient error classification, and protocol
+  idempotency gating), `Client.Configuration` options (`connectTimeout`, `requestTimeout`,
+  `retryPolicy`), `RequestHandle.value(timeout:)`, `Client.withTimeout(_:operation:)`, and
+  `Client.withRetry(policy:shouldRetry:operation:)`.
 - Local lifecycle `MCPError` cases (`notConnected`, `alreadyConnected`, `requestFinished`) and
   `MCPError.Code: Comparable`.
 - `HTTPServerTransport` protocol, `HTTPResponse` struct with frozen `Body`, `Tool.HeaderParameter`
@@ -407,7 +413,7 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   `HTTPAuthorizationChallenge` (carrying status, headers, endpoint, operation key, the
   `Authorization` header the request sent, and parsed `bearerChallenge`/`dpopChallenge`) and
   returns an `HTTPChallengeResult` (`.retry`, `.retryWithDPoPNonce`, or `.unhandled`).
-- `TransportSendOptions` (`relatedRequestID`, `headers`), `Transport.send(_:options:)`, six
+- `TransportSendOptions` (`relatedRequestID`, `headers`), `Transport.send(_:options:)`, seven
   defaulted transport protocol hooks, and `TransportWrapper`, through which the client hands
   `Mcp-Param-*` headers and per-request routing to any transport and wrapping transports forward
   every hook automatically.

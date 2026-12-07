@@ -343,3 +343,6 @@ that include it).
 - ``PrincipalResolver``
 - ``NotificationHandlerRegistration``
 - ``RequestHandle``
+- ``RequestTimeout``
+- ``RequestTimeoutError``
+- ``RetryPolicy``

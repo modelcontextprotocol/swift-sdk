@@ -28,9 +28,9 @@ import struct Foundation.Data
 /// ## Hooks
 ///
 /// ``didNegotiate(protocolVersion:)``, ``abandonRequest(_:)``, ``authorizationEnd(of:)``,
-/// ``prepare(servingProtocolVersions:)``, ``isSessionless`` and ``httpRequest(for:)`` have
-/// default implementations that do nothing. ``Client`` and ``Server`` call them on every
-/// transport; implement the ones that apply to yours.
+/// ``authorizationDuration(of:since:)``, ``prepare(servingProtocolVersions:)``,
+/// ``isSessionless`` and ``httpRequest(for:)`` have default implementations that do nothing.
+/// ``Client`` and ``Server`` call them on every transport; implement the ones that apply to yours.
 ///
 /// Implement a hook with the requirement's exact signature, `async` included. A synchronous
 /// method also satisfies the requirement, but a call to it on the concrete type with `await`
@@ -108,12 +108,34 @@ public protocol Transport: Actor {
     /// waiting while it runs.
     ///
     /// ``Client`` doesn't count that time, for example an interactive sign-in, against
-    /// ``Client/Configuration/discoveryTimeout``. The default implementation returns `nil`.
+    /// ``Client/Configuration/discoveryTimeout``, ``Client/Configuration/connectTimeout``,
+    /// ``Client/Configuration/requestTimeout``, or `RequestHandle.value(timeout:)`.
+    /// The default implementation returns `nil`.
     ///
     /// - Parameter id: The JSON-RPC ID of a request the client sent.
     /// - Returns: The end of the last authorization step for the request, or `nil` when
     ///   there was none.
     func authorizationEnd(of id: ID) async -> ContinuousClock.Instant?
+
+    /// Waits for any authorization in progress for request `id` to finish and
+    /// returns the total elapsed duration spent authorizing `id` at or after
+    /// `start`, or `nil` when the transport does not track authorization durations.
+    ///
+    /// ``Client`` prefers this hook over ``authorizationEnd(of:)`` when computing
+    /// ``Client/Configuration/connectTimeout``, ``Client/Configuration/requestTimeout``,
+    /// and `RequestHandle.value(timeout:)` deadlines so authorization time is excluded
+    /// accurately across multi-step connections, multi-round-trip exchanges, and
+    /// progress resets. (``Client/Configuration/discoveryTimeout`` uses
+    /// ``authorizationEnd(of:)`` so the full discovery window restarts when
+    /// authorization ends.) The default implementation returns `nil`.
+    ///
+    /// - Parameters:
+    ///   - id: The JSON-RPC ID of a request the client sent.
+    ///   - start: Only authorization time at or after this instant is counted.
+    /// - Returns: The total duration spent authorizing `id` at or after `start`,
+    ///   `.zero` when none ran, or `nil` when the transport does not track
+    ///   authorization durations.
+    func authorizationDuration(of id: ID, since start: ContinuousClock.Instant) async -> Duration?
 
     /// Tells the transport which protocol versions its server serves, newest first.
     ///
@@ -167,6 +189,14 @@ extension Transport {
     /// - Parameter id: The JSON-RPC ID of the request, ignored by this default implementation.
     /// - Returns: Always `nil`.
     public func authorizationEnd(of id: ID) async -> ContinuousClock.Instant? { nil }
+
+    /// Returns `nil`.
+    ///
+    /// - Parameters:
+    ///   - id: The JSON-RPC ID of the request, ignored by this default implementation.
+    ///   - start: The lower bound instant, ignored by this default implementation.
+    /// - Returns: Always `nil`.
+    public func authorizationDuration(of id: ID, since start: ContinuousClock.Instant) async -> Duration? { nil }
 
     /// Does nothing.
     ///

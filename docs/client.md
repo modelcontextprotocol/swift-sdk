@@ -18,6 +18,7 @@ This guide covers the `Client` actor: connecting at either protocol era, calling
 1. [Notifications and subscriptions](#notifications-and-subscriptions)
 1. [Logging](#logging)
 1. [Cancellation and progress](#cancellation-and-progress)
+1. [Timeouts and retries](#timeouts-and-retries)
 1. [Batching](#batching)
 1. [Capabilities and extensions](#capabilities-and-extensions)
 1. [Errors](#errors)
@@ -44,6 +45,9 @@ if result.capabilities.tools != nil {
 | `protocolMode` | `.automatic` | How `connect` opens the connection. See [Protocol modes](#protocol-modes). |
 | `logLevel` | `nil` | The lowest log level requested in the `_meta` of each 2026-07-28 request. See [Logging](#logging). |
 | `discoveryTimeout` | 10 seconds | How long `.automatic` waits for the answer to `server/discover` before it sends `initialize`. `nil` waits indefinitely. Time `HTTPClientTransport` spends authorizing the request, such as a user signing in, does not count. |
+| `connectTimeout` | `nil` | Maximum time `connect(transport:)` waits to connect and negotiate before disconnecting and throwing `RequestTimeoutError`. Excludes transport authorization time. See [Timeouts and retries](#timeouts-and-retries). |
+| `requestTimeout` | `nil` | Default per-request `RequestTimeout` applied by `perform(_:)` and typed convenience methods. See [Timeouts and retries](#timeouts-and-retries). |
+| `retryPolicy` | `.none` | Automatic `RetryPolicy` applied by `perform(_:)` and typed convenience methods (idempotent methods only by default). See [Timeouts and retries](#timeouts-and-retries). |
 | `multiRoundTrip` | `.enabled` (10 rounds) | How input-required results are answered. See [Multi round-trip requests](#multi-round-trip-requests). |
 
 `Client.Configuration.default`, `.strict`, and `.handshake` are presets for common configurations.
@@ -64,7 +68,7 @@ if result.capabilities.tools != nil {
 - `HTTPClientTransport` reports HTTP 400, 404 or 405 without a JSON-RPC error for the request: how a server that serves only the handshake refuses a request without a session;
 - no answer arrives within `discoveryTimeout`. A late answer is ignored. The timeout starts again when the request's authorization ends.
 
-On -32022, `.automatic` first retries once with the first stateless version in the server's `data.supported` list (servers list versions newest first). `.stateless(version: version)` never retries: it connects at `version` or throws. Other transport errors are rethrown, so the caller can retry: authorization failures, 401 and 403 after the authorization attempts, 408, 429, 5xx, `transportError` and errors that are not `MCPError`, such as a `URLError`. Other requests and `connect` as a whole have no timeout.
+On -32022, `.automatic` first retries once with the first stateless version in the server's `data.supported` list (servers list versions newest first). `.stateless(version: version)` never retries: it connects at `version` or throws. Other transport errors are rethrown, so the caller can retry: authorization failures, 401 and 403 after the authorization attempts, 408, 429, 5xx, `transportError` and errors that are not `MCPError`, such as a `URLError`. By default other requests and `connect` as a whole have no timeout; set `connectTimeout` and `requestTimeout` to enable them (see [Timeouts and retries](#timeouts-and-retries)).
 
 ```swift
 let client = Client(
@@ -990,6 +994,39 @@ let content = try await client.callTool(
 
 `ProgressToken` is a string or an integer; `ProgressToken.random` makes a UUID string. Each notification carries `progress`, an optional `total` and an optional `message`. The handler receives the notifications of every request, so compare the token. Progress works the same at both eras; at 2026-07-28 over HTTP the notifications arrive on the request's response stream.
 
+## Timeouts and retries
+
+Timeouts and retries are opt-in: `Client.Configuration.connectTimeout` and `requestTimeout` default to `nil`, and `retryPolicy` defaults to `.none`.
+
+```swift
+let client = Client(
+    name: "my-client",
+    version: "1.0.0",
+    configuration: [
+        .connectTimeout(.seconds(10)),
+        .requestTimeout(.seconds(30), resetsOnProgress: true, maximumTotalDuration: .seconds(120)),
+        .retryPolicy(.exponentialBackoff(maximumAttempts: 3)),
+    ]
+)
+```
+
+- **`connectTimeout`**: bounds `connect(transport:)` (transport connect plus `server/discover` / `initialize`). When exceeded, `connect` disconnects the transport cleanly and throws `RequestTimeoutError(method: "connect", timeout:)`. Time `HTTPClientTransport` spends authorizing a request (such as an interactive OAuth sign-in) is excluded via `Transport.authorizationDuration(of:since:)` (with `Transport.authorizationEnd(of:)` as a fallback for custom transports).
+- **`requestTimeout`**: applied per attempt by `perform(_:)` and typed convenience methods (`listTools`, `callTool`, `readResource`, etc.), except blocking `tasks/result` waits in `waitForTaskResult(id:)`, `subscriptions/listen` waits in `listen(for:)`, and stateless `2026-07-28` `subscribeToResource(uri:)` waits. Time `HTTPClientTransport` spends authorizing a request and time spent running local client input handlers during multi-round-trip exchanges (user elicitation, local sampling, or roots) do not count against `requestTimeout` (while cancelling the calling task still cancels immediately and throws `CancellationError`). When a request times out, the client sends `notifications/cancelled` at handshake revisions (or closes the request's HTTP response stream at 2026-07-28, falling back to `notifications/cancelled` if the transport cannot abandon the request) and throws `RequestTimeoutError`. Setting `resetsOnProgress: true` resets the inactivity deadline whenever `notifications/progress` arrives for the request without consuming `RequestHandle.progress`, bounded by `maximumTotalDuration` if set; prefer `RequestTimeout.resettingOnProgress(_:maximumTotalDuration:)` (which caps total wait time at 300 seconds by default), because leaving `maximumTotalDuration` as `nil` allows a server emitting periodic progress notifications to keep a request open indefinitely. Progress resets only take effect when the request includes a `progressToken` in `_meta` (requests without one, such as `listTools()`, do not receive progress notifications).
+- **`retryPolicy`**: retries transient failures (`RequestTimeoutError`, HTTP `408`/`429`/`502`/`503`/`504`, transient `URLError` and POSIX `EAGAIN`/`EINTR`/`ETIMEDOUT`) with exponential backoff, optional full jitter, and RFC 9110 `Retry-After` handling (delay-seconds and RFC 9110 `HTTP-date`, capped by `maximumDelay`). Each retry uses a fresh JSON-RPC request ID. By default only idempotent methods (`ping`, `server/discover`, `tools/list`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`, `prompts/get`, `completion/complete`, `skills/list`, `skills/get`, `resources/directory/read`, `tasks/get`, `tasks/list`) are auto-retried; for `resources/read` and `prompts/get`, requests that already carry `inputResponses` or `requestState` and multi-round-trip exchanges that have entered an input-required round (Round 2+) are not auto-retried unless `retriesNonIdempotentMethods: true` (normal Round 1 failures remain auto-retried). Set `retriesNonIdempotentMethods: true` or use `Client.withRetry` to retry side-effecting methods such as `tools/call`.
+- **Per-call helpers**: await a `RequestHandle` with `handle.value(timeout:)` (accepting either `RequestTimeout` or `Duration`), or wrap arbitrary async work with `Client.withTimeout(_:operation:)` and `Client.withRetry(policy:shouldRetry:operation:)`. Cancelling the calling task always throws `CancellationError`, never `RequestTimeoutError`, and `CancellationError` is never retried.
+
+```swift
+let handle = try await client.startToolCall(
+    name: "echo", arguments: ["text": "hello"], meta: Metadata(progressToken: .random))
+let first = try await handle.value(timeout: RequestTimeout.resettingOnProgress(timeout))
+
+// Non-idempotent methods like tools/call are not auto-retried by default;
+// wrap explicitly when your tool is safe to retry.
+let second = try await Client.withRetry(policy: .exponentialBackoff(maximumAttempts: 3)) {
+    try await client.callTool(name: "echo", arguments: ["text": "again"])
+}
+```
+
 ## Batching
 
 `withBatch(isolation:body:)` sends several requests as one JSON-RPC array and returns the value of its closure. `Batch.add(_:)` returns a `RequestHandle` for each result; the batch is sent when the closure returns. The closure runs on the caller's actor, so it can also assign to local variables. Await each handle's `value` after `withBatch` returns: nothing is sent while the closure runs.
@@ -1055,7 +1092,7 @@ The server's capabilities and extensions are in `connectionInfo?.capabilities` a
 
 ## Errors
 
-Requests throw `MCPError` for protocol errors, `CancellationError` for cancelled requests, and other errors from the transport or from decoding. `MCPError.code` and `MCPError.data` are the JSON-RPC `code` and `data` members.
+Requests throw `MCPError` for protocol errors, `CancellationError` for cancelled requests, `RequestTimeoutError` when a configured or per-call timeout expires, and other errors from the transport or from decoding. `MCPError.code` and `MCPError.data` are the JSON-RPC `code` and `data` members.
 
 If a peer result does not decode as the expected type, catch `ResultDecodingError`. This is a local decoding error, separate from `MCPError`. It applies to client requests, server-to-client requests, `Client.waitForTaskResult(id:)`, and `TaskHandle.result()`. Its `expectedTypeName`, `rawResult` and `underlyingError` show what failed; its printed description leaves out the raw result. `TaskSnapshot.callToolResult` keeps its optional behavior and returns `nil` for a malformed result. For a direct method request, define a `Method` whose `Result` is `Value` to accept the raw result instead.
 

@@ -51,7 +51,7 @@ each change that breaks source code.
 | `HTTPClientAuthorizer` | `: Sendable`; `authorizationHeaders(for:method:) async throws`; `prepare(for:session:)`; `handleChallenge(_:session:)`; `didReceiveResponse(headers:for:)` is `async` and gets the answering URL; `maximumAuthorizationAttempts`; `validateEndpointSecurity(for:)` removed | Update custom authorizers; rename `prepareAuthorization(for:session:)` to `prepare(for:session:)` |
 | `OAuthTokenStorage` | Replaces `TokenStorage` and `InMemoryTokenStorage` (`InMemoryOAuthTokenStorage`); resource-keyed `async throws` | Update custom token stores; set `endpointOverrides.resource` for persistence |
 | `HTTPClientTransport` `requestModifier` | `(URLRequest) -> URLRequest` became `@Sendable (inout URLRequest) async throws -> Void` | Mutate the request in place and drop `return` |
-| `Transport` protocol | `nonisolated logger`; `send(_:options:)`; `async receive()`; six defaulted hooks; `TransportWrapper`; `HTTPContextProviding` removed | Update custom transports; wrap transports with `TransportWrapper` |
+| `Transport` protocol | `nonisolated logger`; `send(_:options:)`; `async receive()`; seven defaulted hooks; `TransportWrapper`; `HTTPContextProviding` removed | Update custom transports; wrap transports with `TransportWrapper` |
 | Async HTTP request validation | `HTTPRequestValidationPipeline` and `validationPipeline:` removed; `validate` and `BearerTokenValidator.TokenVerifier` are `async` | Pass `validators:` (defaulting to `defaultValidators`) and mark custom validators `async` |
 | `NetworkTransport` | `Heartbeat`, `HeartbeatConfiguration`, `BufferConfiguration` and old 5-arg `init` removed; `ReconnectionConfiguration` uses `.enabled`/`isEnabled`/`maximumAttempts`/`backoffDelay(forAttempt:)`; reconnection off by default | Use `init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:)`; opt in with `.enabled` if needed |
 | `MCPError.isResourceTemporarilyUnavailable(_:)` | Removed; transports handle `EAGAIN` internally | Remove calls |
@@ -1083,7 +1083,7 @@ let transport = HTTPClientTransport(
 ### `Transport` protocol
 
 `Transport` is frozen for 1.0 with `TransportSendOptions`, `TransportWrapper`,
-and six defaulted protocol hooks replacing concrete transport downcasts in
+and seven defaulted protocol hooks replacing concrete transport downcasts in
 `Client` and `Server`:
 
 - `Transport.logger` is now `nonisolated`.
@@ -1093,11 +1093,12 @@ and six defaulted protocol hooks replacing concrete transport downcasts in
   call sites passing only `Data` still compile.
 - `receive()` is now `async` (existing `await transport.receive()` calls still
   compile).
-- Six hooks with default implementations handle optional transport features:
+- Seven hooks with default implementations handle optional transport features:
   `didNegotiate(protocolVersion:)`, `abandonRequest(_:)`,
-  `authorizationEnd(of:)`, `prepare(servingProtocolVersions:)`,
-  `isSessionless`, and `httpRequest(for:)`. Wrap another transport with
-  `TransportWrapper` to forward every hook automatically.
+  `authorizationEnd(of:)`, `authorizationDuration(of:since:)`,
+  `prepare(servingProtocolVersions:)`, `isSessionless`, and
+  `httpRequest(for:)`. Wrap another transport with `TransportWrapper` to
+  forward every hook automatically.
 - `HTTPContextProviding` is removed: implement `Transport.httpRequest(for:)`
   directly. `httpRequestContext(for:)` is renamed to `httpRequest(for:)` on
   `StatefulHTTPServerTransport` and `StatelessHTTPServerTransport`.

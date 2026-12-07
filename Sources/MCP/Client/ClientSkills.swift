@@ -327,7 +327,7 @@ extension Client {
     ///   transport, cancellation, or server error.
     public func listSkills(cursor: String? = nil) async throws -> ListSkills.Result {
         _ = try requireSkills(ListSkills.name)
-        return try await send(ListSkills.request(.init(cursor: cursor))).value
+        return try await perform(ListSkills.request(.init(cursor: cursor)))
     }
 
     /// Gets the entry of the skill whose `SKILL.md` is at `uri` (`skills/get`),
@@ -342,7 +342,7 @@ extension Client {
     ///   any transport, cancellation, or server error.
     public func getSkill(uri: String) async throws -> Skill {
         _ = try requireSkills(GetSkill.name)
-        return try await send(GetSkill.request(.init(uri: uri))).value.skill
+        return try await perform(GetSkill.request(.init(uri: uri))).skill
     }
 
     /// Lists the direct children of a directory resource
@@ -363,7 +363,7 @@ extension Client {
         guard try requireSkills(ReadResourceDirectory.name).directoryRead == true else {
             throw MCPError.methodNotFound("\(ReadResourceDirectory.name): the server does not declare directoryRead")
         }
-        return try await send(ReadResourceDirectory.request(.init(uri: uri, cursor: cursor))).value
+        return try await perform(ReadResourceDirectory.request(.init(uri: uri, cursor: cursor)))
     }
 
     /// Gets the entry of the skill at `uri` and loads the skill under it.
