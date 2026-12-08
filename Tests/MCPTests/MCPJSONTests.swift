@@ -1,0 +1,438 @@
+import Foundation
+import Testing
+
+@testable import MCP
+
+@Suite("MCPJSON Conformance & Differential Tests")
+struct MCPJSONTests {
+    // MARK: - MCPJSON Helpers
+
+    @Test("makeEncoder and makeSortedEncoder omit slash escaping and preserve deterministic key order")
+    func encoderConfiguration() throws {
+        struct Sample: Encodable {
+            let z: String
+            let a: [String: String]
+        }
+        let sample = Sample(
+            z: "https://example.com/a/b",
+            a: ["io.modelcontextprotocol/protocolVersion": "2026-07-28", "b64": "a/b+c=="])
+
+        let plain = String(decoding: try MCPJSON.makeEncoder().encode(sample), as: UTF8.self)
+        #expect(!plain.contains(#"\/"#))
+        #expect(plain.contains("https://example.com/a/b"))
+        #expect(plain.contains("io.modelcontextprotocol/protocolVersion"))
+
+        let sorted = String(decoding: try MCPJSON.makeSortedEncoder().encode(sample), as: UTF8.self)
+        #expect(
+            sorted
+                == #"{"a":{"b64":"a/b+c==","io.modelcontextprotocol/protocolVersion":"2026-07-28"},"z":"https://example.com/a/b"}"#
+        )
+    }
+
+    @Test("firstNonWhitespaceByte skips only RFC 8259 whitespace and handles slices")
+    func firstNonWhitespaceByteEdges() {
+        #expect(MCPJSON.firstNonWhitespaceByte(in: Data()) == nil)
+        #expect(MCPJSON.firstNonWhitespaceByte(in: Data(" \t\n\r ".utf8)) == nil)
+        #expect(MCPJSON.firstNonWhitespaceByte(in: Data(" \t\r\n{\"a\":1}".utf8)) == 0x7B)
+        #expect(MCPJSON.firstNonWhitespaceByte(in: Data("\n  [1,2]".utf8)) == 0x5B)
+
+        // Form feed (0x0C) and vertical tab (0x0B) are NOT RFC 8259 whitespace.
+        #expect(MCPJSON.firstNonWhitespaceByte(in: Data([0x20, 0x0C, 0x7B])) == 0x0C)
+        #expect(MCPJSON.firstNonWhitespaceByte(in: Data([0x09, 0x0B, 0x7B])) == 0x0B)
+
+        // Non-zero startIndex slice.
+        let backing = Data("XXXX \t{\"ok\":true}".utf8)
+        let slice = backing[4...]
+        #expect(slice.startIndex == 4)
+        #expect(MCPJSON.firstNonWhitespaceByte(in: slice) == 0x7B)
+    }
+
+    @Test(
+        "encodeID round-trips through JSONDecoder without escaping slashes",
+        arguments: [
+            ID.number(0),
+            ID.number(-1),
+            ID.number(42),
+            ID.number(Int.max),
+            ID.number(Int.min),
+            ID.string(""),
+            ID.string("simple-id_123"),
+            ID.string("path/with/slashes"),
+            ID.string("quote\"and\\backslash"),
+            ID.string("line1\nline2\t\r\0end"),
+            ID.string("unicode-café-日本語-🚀"),
+        ])
+    func encodeIDRoundTrips(_ id: ID) throws {
+        let encoded = MCPJSON.encodeID(id)
+        let text = String(decoding: encoded, as: UTF8.self)
+        #expect(!text.contains(#"\/"#))
+        let decoded = try JSONDecoder().decode(ID.self, from: encoded)
+        #expect(decoded == id)
+    }
+
+    @Test("Data.firstByteIndex(of:) matches firstIndex across boundaries and large buffers")
+    func firstByteIndexBoundaries() {
+        #expect(Data().firstByteIndex(of: 0x0A) == nil)
+        #expect(Data([0x0A]).firstByteIndex(of: 0x0A) == 0)
+        #expect(Data([0x0B]).firstByteIndex(of: 0x0A) == nil)
+
+        var large = Data(repeating: UInt8(ascii: "x"), count: 65_536)
+        large[65_535] = 0x0A
+        #expect(large.firstByteIndex(of: 0x0A) == 65_535)
+
+        let slice = large[32_768...]
+        #expect(slice.startIndex == 32_768)
+        #expect(slice.firstByteIndex(of: 0x0A) == 65_535)
+        #expect(slice.firstByteIndex(of: UInt8(ascii: "y")) == nil)
+    }
+
+    // MARK: - TopLevelJSONScanner RFC 8259 Grammar
+
+    @Test(
+        "TopLevelJSONScanner parses strict integer and string IDs across bounds",
+        arguments: [
+            (#"{"jsonrpc":"2.0","id":0,"method":"ping"}"#, ID.number(0)),
+            (#"{"jsonrpc":"2.0","id":-0,"method":"ping"}"#, ID.number(0)),
+            (#"{"jsonrpc":"2.0","id":9223372036854775807,"method":"ping"}"#, ID.number(Int.max)),
+            (#"{"jsonrpc":"2.0","id":-9223372036854775808,"method":"ping"}"#, ID.number(Int.min)),
+            (#"{"jsonrpc":"2.0","id":"","method":"ping"}"#, ID.string("")),
+            (#"{"jsonrpc":"2.0","id":"a\"b\\c\u0041","method":"ping"}"#, ID.string("a\"b\\cA")),
+        ])
+    func strictIDBoundaries(_ json: String, expectedID: ID) throws {
+        let scanned = try #require(TopLevelJSONScanner.scan(Data(json.utf8)))
+        #expect(scanned.hasID)
+        #expect(!scanned.idIsNull)
+        #expect(scanned.id == expectedID)
+        #expect(scanned.idValueRange != nil)
+    }
+
+    @Test(
+        "TopLevelJSONScanner falls back (returns nil) on non-strict or invalid IDs",
+        arguments: [
+            #"{"jsonrpc":"2.0","id":9223372036854775808,"method":"ping"}"#,
+            #"{"jsonrpc":"2.0","id":-9223372036854775809,"method":"ping"}"#,
+            #"{"jsonrpc":"2.0","id":1.0,"method":"ping"}"#,
+            #"{"jsonrpc":"2.0","id":1e2,"method":"ping"}"#,
+            #"{"jsonrpc":"2.0","id":01,"method":"ping"}"#,
+            #"{"jsonrpc":"2.0","id":-01,"method":"ping"}"#,
+            #"{"jsonrpc":"2.0","id":true,"method":"ping"}"#,
+            #"{"jsonrpc":"2.0","id":[],"method":"ping"}"#,
+            #"{"jsonrpc":"2.0","id":{},"method":"ping"}"#,
+        ])
+    func nonStrictIDsFallBack(_ json: String) {
+        #expect(TopLevelJSONScanner.scan(Data(json.utf8)) == nil)
+    }
+
+    @Test("TopLevelJSONScanner handles null id on error responses")
+    func nullIDErrorResponse() throws {
+        let json = Data(#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#.utf8)
+        let scanned = try #require(TopLevelJSONScanner.scan(json))
+        #expect(scanned.jsonrpcIs2_0)
+        #expect(scanned.hasID)
+        #expect(scanned.idIsNull)
+        #expect(scanned.id == nil)
+        #expect(scanned.hasError)
+        #expect(scanned.errorCode == -32700)
+        #expect(scanned.idValueRange != nil)
+    }
+
+    @Test("TopLevelJSONScanner rejects every unescaped control byte 0x00...0x1F at every SWAR lane offset 0...15")
+    func controlBytesAtEverySWAROffset() {
+        for offset in 0..<16 {
+            let prefix = String(repeating: "a", count: offset)
+            for ctrl in UInt8(0x00)...UInt8(0x1F) {
+                var data = Data("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"\(prefix)".utf8)
+                data.append(ctrl)
+                data.append(contentsOf: "tail\"}".utf8)
+                #expect(
+                    TopLevelJSONScanner.scan(data) == nil,
+                    "Expected nil for control byte 0x\(String(ctrl, radix: 16)) at offset \(offset)")
+            }
+        }
+    }
+
+    @Test("TopLevelJSONScanner validates strict RFC 3629 UTF-8 boundaries in keys and values")
+    func strictUTF8Boundaries() {
+        // Valid UTF-8 boundary code points across 2-, 3-, and 4-byte encodings
+        // (including after an 8-byte ASCII prefix so the SWAR handoff is exercised).
+        let validSequences: [[UInt8]] = [
+            [0xC2, 0x80], // U+0080 (min 2-byte)
+            [0xDF, 0xBF], // U+07FF (max 2-byte)
+            [0xE0, 0xA0, 0x80], // U+0800 (min 3-byte)
+            [0xED, 0x9F, 0xBF], // U+D7FF (just before surrogates)
+            [0xEE, 0x80, 0x80], // U+E000 (just after surrogates)
+            [0xEF, 0xBF, 0xBF], // U+FFFF (max 3-byte)
+            [0xF0, 0x90, 0x80, 0x80], // U+10000 (min 4-byte)
+            [0xF4, 0x8F, 0xBF, 0xBF], // U+10FFFF (max Unicode scalar)
+        ]
+        for seq in validSequences {
+            for prefix in ["", "12345678"] {
+                var valData = Data("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"\(prefix)".utf8)
+                valData.append(contentsOf: seq)
+                valData.append(contentsOf: "\"}".utf8)
+                #expect(TopLevelJSONScanner.scan(valData) != nil)
+
+                var keyData = Data("{\"jsonrpc\":\"2.0\",\"id\":1,\"k\(prefix)".utf8)
+                keyData.append(contentsOf: seq)
+                keyData.append(contentsOf: "\":true}".utf8)
+                #expect(TopLevelJSONScanner.scan(keyData) != nil)
+            }
+        }
+
+        // Invalid UTF-8 sequences: lone continuations, overlongs, UTF-8 encoded surrogates, > U+10FFFF, truncated.
+        let invalidSequences: [[UInt8]] = [
+            [0x80],
+            [0xBF],
+            [0xC0, 0xAF], // overlong '/'
+            [0xC1, 0xBF], // overlong 2-byte
+            [0xC2], // truncated 2-byte
+            [0xE0, 0x9F, 0x80], // overlong 3-byte
+            [0xE0, 0xA0], // truncated 3-byte
+            [0xED, 0xA0, 0x80], // UTF-8 encoded U+D800 surrogate
+            [0xED, 0xBF, 0xBF], // UTF-8 encoded U+DFFF surrogate
+            [0xF0, 0x8F, 0x80, 0x80], // overlong 4-byte
+            [0xF0, 0x90, 0x80], // truncated 4-byte
+            [0xF4, 0x90, 0x80, 0x80], // U+110000 (> max Unicode)
+            [0xF5, 0x80, 0x80, 0x80],
+            [0xFE],
+            [0xFF],
+        ]
+        for seq in invalidSequences {
+            for prefix in ["", "12345678"] {
+                var valData = Data("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"\(prefix)".utf8)
+                valData.append(contentsOf: seq)
+                valData.append(contentsOf: "\"}".utf8)
+                #expect(TopLevelJSONScanner.scan(valData) == nil)
+
+                var keyData = Data("{\"jsonrpc\":\"2.0\",\"id\":1,\"k\(prefix)".utf8)
+                keyData.append(contentsOf: seq)
+                keyData.append(contentsOf: "\":true}".utf8)
+                #expect(TopLevelJSONScanner.scan(keyData) == nil)
+            }
+        }
+    }
+
+    @Test(
+        "TopLevelJSONScanner rejects malformed JSON syntax, escapes, numbers, and literals",
+        arguments: [
+            "",
+            "   \t\r\n  ",
+            "null",
+            "true",
+            "123",
+            "\"hello\"",
+            "[1,2,3]",
+            #"{"jsonrpc":"2.0",}"#,
+            #"{"jsonrpc":"2.0" "id":1}"#,
+            #"{"jsonrpc" "2.0"}"#,
+            #"{"jsonrpc":"2.0","id":1"#,
+            #"{"jsonrpc":"2.0","id":1,"result":[1,2,]}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":{"a":1,}}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":"\a"}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":"\x20"}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":"\u12"}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":"\u123G"}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":"\uD800"}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":"\uDBFF"}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":"\uDC00"}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":"\uDFFF"}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":"\uD800\u0041"}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":"unterminated"#,
+            #"{"jsonrpc":"2.0","id":1,"result":"trailing\"#,
+            #"{"jsonrpc":"2.0","id":1,"result":+1}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":.5}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":1.}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":1e}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":1e+}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":-}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":-01}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":NaN}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":Infinity}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":tru}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":fals}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":nul}"#,
+            #"{"jsonrpc":"2.0","id":1,"error":{"code":1,"code":2}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"\u006eame":"x"}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{"\u006b":"v"}}}"#,
+        ])
+    func rejectsMalformedSyntax(_ json: String) {
+        #expect(TopLevelJSONScanner.scan(Data(json.utf8), inspectParams: true) == nil)
+    }
+
+    @Test("TopLevelJSONScanner enforces maxDepth boundary (512 accepted, 513 falls back)")
+    func maxDepthBoundary() {
+        // `result` starts at depth 1: 512 nested empty arrays reach depth 512 (accepted).
+        let atLimitArrays = String(repeating: "[", count: 512) + String(repeating: "]", count: 512)
+        let atLimit = Data(#"{"jsonrpc":"2.0","id":1,"result":"#.utf8) + Data(atLimitArrays.utf8) + Data("}".utf8)
+        #expect(TopLevelJSONScanner.scan(atLimit) != nil)
+
+        // One more nesting level (513 arrays, or 512 arrays containing a leaf) exceeds maxDepth (512) -> nil.
+        let overLimitArrays = String(repeating: "[", count: 513) + String(repeating: "]", count: 513)
+        let overLimit = Data(#"{"jsonrpc":"2.0","id":1,"result":"#.utf8) + Data(overLimitArrays.utf8) + Data("}".utf8)
+        #expect(TopLevelJSONScanner.scan(overLimit) == nil)
+
+        let overLimitLeaf =
+            Data(#"{"jsonrpc":"2.0","id":1,"result":"#.utf8)
+            + Data((String(repeating: "[", count: 512) + "0" + String(repeating: "]", count: 512)).utf8)
+            + Data("}".utf8)
+        #expect(TopLevelJSONScanner.scan(overLimitLeaf) == nil)
+    }
+
+    @Test("TopLevelJSONScanner inspects params.uri, params.taskId, empty protocolVersion, and non-object params")
+    func paramsInspectionEdgeCases() throws {
+        let readRes = Data(
+            #"{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"file:///a/b","_meta":{"io.modelcontextprotocol/protocolVersion":""}}}"#
+                .utf8)
+        let s1 = try #require(TopLevelJSONScanner.scan(readRes, inspectParams: true))
+        #expect(s1.paramsURI == "file:///a/b")
+        #expect(s1.metaProtocolVersion == nil) // empty string treated as nil
+        #expect(s1.paramsMetaRange != nil)
+
+        let taskReq = Data(
+            #"{"jsonrpc":"2.0","id":2,"method":"tasks/get","params":{"taskId":"task-42"}}"#.utf8)
+        let s2 = try #require(TopLevelJSONScanner.scan(taskReq, inspectParams: true))
+        #expect(s2.paramsTaskID == "task-42")
+        #expect(s2.paramsMetaRange == nil)
+
+        // Non-string name / non-object _meta / non-object params / non-object error still scan cleanly.
+        let nonString = Data(
+            #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":123,"_meta":"nope"}}"#.utf8)
+        let s3 = try #require(TopLevelJSONScanner.scan(nonString, inspectParams: true))
+        #expect(s3.paramsName == nil)
+        #expect(s3.paramsMetaRange == nil)
+
+        let arrayParams = Data(#"{"jsonrpc":"2.0","id":4,"method":"ping","params":[1,2,3]}"#.utf8)
+        let s4 = try #require(TopLevelJSONScanner.scan(arrayParams, inspectParams: true))
+        #expect(s4.method == "ping")
+        #expect(s4.paramsMetaRange == nil)
+
+        let nonObjectError = Data(#"{"jsonrpc":"2.0","id":5,"error":"bad"}"#.utf8)
+        let s5 = try #require(TopLevelJSONScanner.scan(nonObjectError))
+        #expect(s5.hasError)
+        #expect(s5.errorCode == nil)
+    }
+
+    // MARK: - Differential Parity Against Foundation (JSONSerialization & JSONDecoder)
+
+    @Test("Differential oracle: every non-nil TopLevelJSONScanner result matches JSONSerialization and JSONRPCMessageKind")
+    func differentialParityAgainstFoundation() throws {
+        let corpus: [String] = [
+            // Clean requests
+            #"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+            #"{"jsonrpc":"2.0","id":"abc","method":"tools/call","params":{"name":"search","arguments":{"q":"a\"b\\c\n\t\r\b\f\/","n":-12.5e+2,"ok":true,"nil":null,"arr":[1,0,-0,1E-5,{},[]]}}}"#,
+            #"{"jsonrpc":"2.0","id":0,"method":"resources/read","params":{"uri":"https://example.com/r","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","progressToken":"p-1"}}}"#,
+            #"{"jsonrpc":"2.0","id":"with/slash","method":"tasks/cancel","params":{"taskId":"t-9","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#,
+            // Clean notifications
+            #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":1,"progress":50,"total":100}}"#,
+            #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"r-1","reason":"done"}}"#,
+            // Clean responses (success & error)
+            #"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+            #"{"jsonrpc":"2.0","id":"r1","result":{"content":[{"type":"text","text":"hello \uD83D\uDE00 world"}]}}"#,
+            #"{"jsonrpc":"2.0","id":42,"error":{"code":-32601,"message":"Method not found","data":{"detail":"x"}}}"#,
+            #"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#,
+            // Quirky but valid JSON (non-2.0 jsonrpc, mixed fields, empty object, whitespace)
+            #"  { "jsonrpc" : "1.0" , "id" : 7 , "method" : "ping" }  "#,
+            #"{"id":1,"result":{"ok":true}}"#,
+            #"{"jsonrpc":2,"id":1,"result":{}}"#,
+            #"{"jsonrpc":"2.0","id":null,"method":"ping","error":{"code":-32600,"message":"bad"}}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":{},"error":{"code":-32603,"message":"both"}}"#,
+            #"{}"#,
+            // Ambiguous / malformed (must return nil or match Foundation if non-nil)
+            #"{"jsonrpc":"2.0","id":1,"method":"ping","method":"pong"}"#,
+            #"{"jsonrpc":"2.0","id":1.5,"method":"ping"}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":"\uD800"}"#,
+            #"{"jsonrpc":"\1,"id":1,"result":{}}"#,
+            #"{"jsonrpc":"2.0","id":1,"params":{"x":20e307}}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":{"n":01}}"#,
+        ]
+
+        let decoder = JSONDecoder()
+
+        for text in corpus {
+            let data = Data(text.utf8)
+            guard let scanned = TopLevelJSONScanner.scan(data, inspectParams: true) else {
+                continue
+            }
+
+            // Invariant 1: Foundation's JSONSerialization MUST accept any payload the scanner accepts.
+            let objAny = try JSONSerialization.jsonObject(with: data)
+            let obj = try #require(objAny as? [String: Any], "Expected JSON object for: \(text)")
+
+            // Invariant 2: jsonrpc version check matches Foundation.
+            let expectedIs20 = (obj["jsonrpc"] as? String) == "2.0"
+            #expect(scanned.jsonrpcIs2_0 == expectedIs20, "jsonrpc mismatch for: \(text)")
+
+            // Invariant 3: id matches Foundation & JSONRPCMessageKind.
+            #expect(scanned.hasID == (obj["id"] != nil), "hasID mismatch for: \(text)")
+            if obj["id"] is NSNull {
+                #expect(scanned.idIsNull && scanned.id == nil)
+            } else if let s = obj["id"] as? String {
+                #expect(scanned.id == .string(s))
+            } else if let n = obj["id"] as? Int {
+                #expect(scanned.id == .number(n))
+            }
+
+            // Invariant 4: method, result, error, errorCode match Foundation.
+            #expect(scanned.hasMethod == (obj["method"] != nil))
+            #expect(scanned.method == (obj["method"] as? String))
+            #expect(scanned.hasResult == (obj["result"] != nil))
+            #expect(scanned.hasError == (obj["error"] != nil))
+            let expectedErrorCode = (obj["error"] as? [String: Any])?["code"] as? Int
+            #expect(scanned.errorCode == expectedErrorCode)
+
+            // Invariant 5: resultValueRange decodes to the exact same Value as the full object's "result".
+            if let resultRange = scanned.resultValueRange {
+                let sliceValue = try decoder.decode(Value.self, from: data[resultRange])
+                let fullValue = try decoder.decode(Value.self, from: data)
+                #expect(sliceValue == fullValue.objectValue?["result"])
+            }
+
+            // Invariant 6: paramsMetaRange decodes to the exact same Metadata as params._meta.
+            if let metaRange = scanned.paramsMetaRange {
+                let sliceMeta = try decoder.decode(Metadata.self, from: data[metaRange])
+                let fullValue = try decoder.decode(Value.self, from: data)
+                let expectedMetaValue = fullValue.objectValue?["params"]?.objectValue?["_meta"]
+                #expect(try Value(encoding: sliceMeta) == expectedMetaValue)
+            }
+
+            // Invariant 7: idValueRange splice rewrites ONLY "id" and preserves all other members.
+            if let idRange = scanned.idValueRange {
+                let replacement = ID.string("rewritten-\(text.count)")
+                let spliced = TopLevelJSONScanner.splice(data, range: idRange, with: MCPJSON.encodeID(replacement))
+                let beforeVal = try decoder.decode(Value.self, from: data)
+                let afterVal = try decoder.decode(Value.self, from: spliced)
+                var expectedDict = try #require(beforeVal.objectValue)
+                expectedDict["id"] = .string("rewritten-\(text.count)")
+                #expect(afterVal == .object(expectedDict))
+            }
+
+            // Invariant 8: JSONRPCMessageKind agrees on valid 2.0 requests, notifications, and responses.
+            if scanned.jsonrpcIs2_0 {
+                let kind = try decoder.decode(JSONRPCMessageKind.self, from: data)
+                if let id = scanned.id, let method = scanned.method, !scanned.hasResult, !scanned.hasError {
+                    if case .request(let kindID, let kindMethod) = kind {
+                        #expect(kindID == id)
+                        #expect(kindMethod == method)
+                    } else {
+                        Issue.record("Expected .request for: \(text)")
+                    }
+                } else if !scanned.hasID, let method = scanned.method, !scanned.hasResult, !scanned.hasError {
+                    if case .notification(let kindMethod) = kind {
+                        #expect(kindMethod == method)
+                    } else {
+                        Issue.record("Expected .notification for: \(text)")
+                    }
+                } else if !scanned.hasMethod, scanned.hasResult != scanned.hasError,
+                    let id = scanned.id
+                {
+                    if case .response(let kindID) = kind {
+                        #expect(kindID == id)
+                    } else {
+                        Issue.record("Expected .response for: \(text)")
+                    }
+                }
+            }
+        }
+    }
+}

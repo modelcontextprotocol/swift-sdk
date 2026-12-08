@@ -876,9 +876,16 @@ public actor Client {
     private var progressTokens: [ID: ProgressToken] = [:]
     /// Progress notifications queued and not yet handled, by token.
     private var queuedProgress: [ProgressToken: Int] = [:]
+    /// Responses that arrived while progress notifications for the same request
+    /// are still queued in `inboundQueue`.
+    private enum IncomingResponse: Sendable {
+        case decoded(Response<AnyMethod>)
+        case rawSuccess(id: ID, resultData: Data)
+    }
+
     /// Responses that wait for the queued progress notifications of their
     /// request, by token.
-    private var parkedResponses: [ProgressToken: [Response<AnyMethod>]] = [:]
+    private var parkedResponses: [ProgressToken: [IncomingResponse]] = [:]
     /// Per-request progress streams backing ``RequestHandle/progress``, keyed by progress token.
     private var progressStreams:
         [ProgressToken: (owner: ID, continuation: AsyncStream<ProgressNotification.Parameters>.Continuation)] = [:]
@@ -913,8 +920,13 @@ public actor Client {
         ProgressNotification.name,
     ]
     // Add reusable JSON encoder/decoder
-    private let encoder = JSONEncoder()
+    private let encoder = MCPJSON.makeEncoder()
     private let decoder = JSONDecoder()
+    /// Pre-encoded `Value` for immutable `info`, reused across stateless requests.
+    private let encodedInfoValue: Value?
+    /// Cached `Value` for `capabilities` (and whether the tasks extension was injected),
+    /// avoiding repeated `Value(encoding:)` round-trips on stateless requests.
+    private var cachedCapabilitiesValue: (capabilities: Capabilities, tasksExtension: Bool, value: Value)?
 
     /// Creates a client with its name, version, capabilities, and configuration.
     ///
@@ -964,6 +976,7 @@ public actor Client {
         configuration: Configuration = .default
     ) {
         self.info = info
+        self.encodedInfoValue = try? Value(encoding: info)
         self.capabilities = capabilities
         self.configuration = configuration
         self.logLevel = configuration.logLevel
@@ -1160,14 +1173,24 @@ public actor Client {
                     for try await data in stream {
                         if Task.isCancelled || connectionGeneration != generation { break }
 
-                        // Attempt to decode data
-                        // Try decoding as a batch response first
-                        if let batchResponse = try? decoder.decode([AnyResponse].self, from: data) {
+                        // Dispatch by first non-whitespace byte: skip batch decoding for single JSON objects,
+                        // and decode clean success responses directly into their typed `M.Result` without
+                        // materializing an intermediate `Value` tree.
+                        let firstByte = MCPJSON.firstNonWhitespaceByte(in: data)
+                        if firstByte == 0x5B, let batchResponse = try? decoder.decode([AnyResponse].self, from: data) {
                             for response in batchResponse {
-                                await deliver(response)
+                                await deliver(.decoded(response))
                             }
+                        } else if firstByte == 0x7B,
+                            let scanned = TopLevelJSONScanner.scan(data),
+                            scanned.jsonrpcIs2_0, !scanned.hasMethod, !scanned.hasError,
+                            let id = scanned.id, let resultRange = scanned.resultValueRange
+                        {
+                            let base = data.startIndex
+                            let resultSlice = data[(base + resultRange.lowerBound)..<(base + resultRange.upperBound)]
+                            await deliver(.rawSuccess(id: id, resultData: resultSlice))
                         } else if let response = try? decoder.decode(AnyResponse.self, from: data) {
-                            await deliver(response)
+                            await deliver(.decoded(response))
                         } else if let request = try? decoder.decode(AnyRequest.self, from: data) {
                             startIncomingRequest(request, on: connection)
                         } else if let message = try? decoder.decode(AnyMessage.self, from: data) {
@@ -1187,8 +1210,9 @@ public actor Client {
                             // names, which would otherwise wait for its timeout.
                             if let id = Self.responseID(of: data), pendingRequests[id] != nil {
                                 await deliver(
-                                    AnyMethod.response(
-                                        id: id, error: .internalError("The server sent an invalid response")))
+                                    .decoded(
+                                        AnyMethod.response(
+                                            id: id, error: .internalError("The server sent an invalid response"))))
                             }
                             // Peer text: only a sanitized prefix is logged.
                             logger?.warning(
@@ -3036,15 +3060,19 @@ public actor Client {
 
     /// Delivers a response at once, unless progress notifications of its
     /// request are still queued: then after them.
-    private func deliver(_ response: Response<AnyMethod>) async {
-        if let id = response.id,
+    private func deliver(_ incoming: IncomingResponse) async {
+        let id: ID? = switch incoming {
+        case .decoded(let response): response.id
+        case .rawSuccess(let id, _): id
+        }
+        if let id,
             !immediateResponses.contains(id), let token = progressTokens[id],
             queuedProgress[token, default: 0] > 0
         {
-            parkedResponses[token, default: []].append(response)
+            parkedResponses[token, default: []].append(incoming)
             return
         }
-        await handleResponse(response)
+        await handleIncomingResponse(incoming)
     }
 
     private func progressHandled(_ token: ProgressToken) async {
@@ -3052,7 +3080,16 @@ public actor Client {
         queuedProgress[token] = remaining > 0 ? remaining : nil
         guard remaining <= 0, let parked = parkedResponses.removeValue(forKey: token) else { return }
         for response in parked {
+            await handleIncomingResponse(response)
+        }
+    }
+
+    private func handleIncomingResponse(_ incoming: IncomingResponse) async {
+        switch incoming {
+        case .decoded(let response):
             await handleResponse(response)
+        case .rawSuccess(let id, let resultData):
+            await handleRawSuccessResponse(id: id, resultData: resultData)
         }
     }
 
@@ -3103,7 +3140,7 @@ public actor Client {
     }
 
     private static func decode<T: Decodable>(_ value: Value, as type: T.Type) -> T? {
-        guard let data = try? JSONEncoder().encode(value) else { return nil }
+        guard let data = try? MCPJSON.makeEncoder().encode(value) else { return nil }
         return try? JSONDecoder().decode(T.self, from: data)
     }
 
@@ -3521,21 +3558,37 @@ public actor Client {
 
     /// The `_meta` envelope of a stateless request; keys already in `existing` win.
     private func requestMeta(version: String, merging existing: Metadata?) -> Metadata {
-        var meta = Metadata()
-        meta.protocolVersion = version
-        var declared = capabilities
-        if configuration.tasks != nil, Version.profile(for: version).usesTasksExtension {
-            var extensions = declared.extensions ?? [:]
-            if extensions[ExtensionID.tasks] == nil { extensions[ExtensionID.tasks] = [:] }
-            declared.extensions = extensions
+        var fields: [String: Value] = [:]
+        fields.reserveCapacity(4 + (existing?.fields.count ?? 0))
+        fields[MetaKey.protocolVersion] = .string(version)
+        let tasksExtension = configuration.tasks != nil && Version.profile(for: version).usesTasksExtension
+        if let cached = cachedCapabilitiesValue,
+            cached.capabilities == capabilities,
+            cached.tasksExtension == tasksExtension
+        {
+            fields[MetaKey.clientCapabilities] = cached.value
+        } else {
+            var declared = capabilities
+            if tasksExtension {
+                var extensions = declared.extensions ?? [:]
+                if extensions[ExtensionID.tasks] == nil { extensions[ExtensionID.tasks] = [:] }
+                declared.extensions = extensions
+            }
+            if let encoded = try? Value(encoding: declared) {
+                cachedCapabilitiesValue = (capabilities, tasksExtension, encoded)
+                fields[MetaKey.clientCapabilities] = encoded
+            }
         }
-        meta.clientCapabilities = declared
-        meta.clientInfo = info
-        meta.logLevel = logLevel
+        if let encodedInfoValue {
+            fields[MetaKey.clientInfo] = encodedInfoValue
+        }
+        if let logLevel {
+            fields[MetaKey.logLevel] = .string(logLevel.rawValue)
+        }
         if let existing {
-            meta.fields.merge(existing.fields) { _, own in own }
+            fields.merge(existing.fields) { _, own in own }
         }
-        return meta
+        return Metadata(fields: fields)
     }
 
     /// Opens a stateless connection with `server/discover` (SEP-2575).
@@ -4318,6 +4371,39 @@ public actor Client {
     }
 
     // MARK: -
+
+    private func handleRawSuccessResponse(id: ID, resultData: Data) async {
+        logger?.trace(
+            "Processing response",
+            metadata: ["id": "\(id)"])
+
+        let isToolCall = pendingToolCalls.remove(id) != nil
+        var abandoned = false
+        if let index = abandonedToolCalls.firstIndex(of: id) {
+            abandonedToolCalls.remove(at: index)
+            abandoned = true
+        }
+
+        if let removedRequest = self.removePendingRequest(id: id) {
+            if !removedRequest.resume(decodingResultData: resultData, using: decoder), isToolCall {
+                abandoned = true
+            }
+        } else {
+            logger?.warning(
+                "Attempted to handle response for already removed request",
+                metadata: ["id": "\(id)"]
+            )
+        }
+
+        // The call was cancelled after the server created a task for it.
+        if abandoned,
+            let value = try? decoder.decode(Value.self, from: resultData),
+            let taskID = value.objectValue?["taskId"]?.stringValue
+                ?? value.objectValue?["task"]?.objectValue?["taskId"]?.stringValue
+        {
+            Task { try? await self.cancelTask(id: taskID) }
+        }
+    }
 
     private func handleResponse(_ response: Response<AnyMethod>) async {
         guard let id = response.id else {

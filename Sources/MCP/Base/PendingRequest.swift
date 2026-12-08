@@ -11,6 +11,21 @@ func decodeResponseResult<T: Decodable>(_ value: Value, as type: T.Type = T.self
     }
 }
 
+/// Decodes a response's `result` JSON slice directly without materializing an intermediate
+/// `Value` tree. Decoding the `result` slice directly keeps `DecodingError.codingPath`
+/// relative to `result`. Only decodes `Value` on failure to populate `ResultDecodingError`.
+func decodeResponseResult<T: Decodable>(
+    fromResultData data: Data, as type: T.Type = T.self, using decoder: JSONDecoder = JSONDecoder()
+) throws -> T {
+    do {
+        return try decoder.decode(T.self, from: data)
+    } catch {
+        let rawResult = (try? decoder.decode(Value.self, from: data)) ?? .null
+        throw ResultDecodingError(
+            expectedTypeName: String(reflecting: type), rawResult: rawResult, underlyingError: error)
+    }
+}
+
 /// A non-wire response had the wrong type.
 struct TypeMismatchError: Swift.Error {}
 
@@ -79,6 +94,7 @@ final class ResponseSlot<T: Sendable>: Sendable {
 /// A type-erased pending request.
 struct AnyPendingRequest: Sendable {
     private let _resume: @Sendable (Result<Any, Swift.Error>) -> Bool
+    private let _resumeRaw: @Sendable (Data, JSONDecoder) -> Bool
     private let _isWaiting: @Sendable () -> Bool
 
     init<T: Sendable & Decodable>(_ request: PendingRequest<T>) {
@@ -107,6 +123,13 @@ struct AnyPendingRequest: Sendable {
         isWaiting: @escaping @Sendable () -> Bool
     ) {
         _isWaiting = isWaiting
+        _resumeRaw = { data, decoder in
+            do {
+                return deliver(.success(try decodeResponseResult(fromResultData: data, as: T.self, using: decoder)))
+            } catch {
+                return deliver(.failure(error))
+            }
+        }
         _resume = { result in
             switch result {
             case .success(let value):
@@ -130,6 +153,14 @@ struct AnyPendingRequest: Sendable {
     /// Whether the request's response task is currently suspended waiting for its outcome.
     var isWaiting: Bool {
         _isWaiting()
+    }
+
+    /// Delivers a result decoded directly from the `result` JSON value slice.
+    /// - Returns: `false` when the sender already has an outcome, such as a
+    ///   cancellation, and this one is dropped.
+    @discardableResult
+    func resume(decodingResultData data: Data, using decoder: JSONDecoder = JSONDecoder()) -> Bool {
+        _resumeRaw(data, decoder)
     }
 
     /// Delivers a result.

@@ -45,6 +45,24 @@ scripts/ci-linux.sh fuzz
   envelope types.
 - `Value.swift` is the dynamic JSON value type used wherever the spec allows arbitrary JSON
   (tool arguments, resource metadata, etc).
+- `MCPJSON.swift` holds shared internal JSON encoding and byte-scanning utilities:
+  - `MCPJSON.makeEncoder()` / `makeSortedEncoder()` configure `.withoutEscapingSlashes` so base64,
+    URIs, and `_meta` keys avoid `\/` wire bloat and stay on `JSONDecoder`'s fast string path. Use
+    these instead of bare `JSONEncoder()` on internal hot paths.
+  - `Data.firstByteIndex(of:)` provides a `memchr`-backed scan safe for non-zero `startIndex` slices.
+  - `TopLevelJSONScanner` is a single-pass RFC 8259 scanner and `"id"` byte-splicer used by
+    `Client`, `Server`, `HTTPClientTransport`, and `StatelessHTTPServerTransport` to avoid redundant
+    full-payload parses and `Value` round-trips. **Invariant:** `scan(_:inspectParams:)` must never
+    accept JSON that `JSONSerialization`/`JSONDecoder` would reject (it enforces strict RFC 3629
+    UTF-8, surrogate pairs, control bytes, number grammar/overflow, and `maxDepth = 512`, returning
+    `nil` on duplicate/escaped keys or any ambiguity so callers fall back to Foundation). When
+    adding new top-level, `params` (`name`/`uri`/`taskId`/`_meta`), or `error` fields inspected by
+    transports or `Server`, update `TopLevelJSONScanner` and `Tests/MCPTests/MCPJSONTests.swift`
+    (which runs differential parity checks against Foundation).
+  - Coupled fast paths to keep in lockstep with their reference implementations:
+    `StatelessDirectEncodable` (`Tools.swift`, `Resources.swift`, `Prompts.swift`) with
+    `StatelessRequests.annotate`; `MetaMergingParameters` with `mergingMeta` (`Messages.swift`);
+    and `ToolRegistry.ToolInfo` (`Server+Tools.swift`) with `MCPRequestHeaders.parameters(in:)`.
 - `Transport.swift` defines the `Transport` protocol — implementations must be `Actor`s and
   expose `connect()`/`disconnect()`/`send(_:options:)`/`receive()` (an `AsyncThrowingStream<Data, Error>`).
 - `Transports/` holds the concrete transports: `StdioTransport`, `HTTPClientTransport`,
@@ -72,9 +90,10 @@ scripts/ci-linux.sh fuzz
   `DPoP` never; with an authorizer a same-origin hop's `Authorization` is the authorizer's or none.
   MCP requests follow only `http`/`https` targets, never remote to loopback, never `https` to
   `http`, and never loopback to non-loopback `http`. On
-  Apple platforms each request gets an `HTTPRedirectTaskDelegate`, which the caller cancels; on
-  Linux `responseBody(for:streaming:)` follows redirects itself, since corelibs drops the body and
-  traps on a late delegate answer.
+  Apple platforms each request gets a `DarwinStreamingTaskDelegate` (`Transports/ResponseBody.swift`),
+  which handles redirects alongside chunked streaming with bounded backpressure and `ResponseBody.Owner`
+  cancellation; on Linux `responseBody(for:streaming:)` follows redirects itself, since corelibs
+  drops the body and traps on a late delegate answer.
   This is opt-in — wired in via an `OAuthAuthorizer` passed to `HTTPClientTransport`.
 - `Utilities/` holds cross-cutting concerns used by both Client and Server: `Cancellation`,
   `Progress`, `Ping`, and `RequestHandle` (the client's handle on a pending request: id, progress,

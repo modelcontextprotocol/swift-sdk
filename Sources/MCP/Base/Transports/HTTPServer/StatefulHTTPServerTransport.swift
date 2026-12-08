@@ -186,8 +186,10 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         var eventID: String { stream.eventID(counter: counter) }
     }
 
-    /// Stored events, oldest first, from `storedEventsHead`.
-    private var storedEvents: [StoredEvent] = []
+    /// Stored events, oldest first, from `storedEventsHead`. Evicted slots below
+    /// `storedEventsHead` are cleared to `nil` immediately so their `Data` payloads
+    /// are released without waiting for array compaction.
+    private var storedEvents: [StoredEvent?] = []
     private var storedEventsHead = 0
     private var storedBytes = 0
     /// Stored events per stream.
@@ -590,7 +592,8 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         // Classify the body to tell validators whether this is initialize,
         // but let them reject the headers before returning a parse error.
         let body = request.body
-        let messageKind = body.flatMap(JSONRPCMessageKind.init(data:))
+        let classified = body.flatMap(JSONRPCMessageKind.classifyWithMetaProtocolVersion)
+        let messageKind = classified?.kind
 
         // Requests at 2026-07-28 and later carry no session; this transport
         // serves handshake revisions only, whether the stateless version is
@@ -599,10 +602,10 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         // get -32022, whose data lets the client fall back to `initialize`.
         // Validators see the handshake revisions, the ones this transport
         // serves, so the context does not change with `Version.supported`.
-        if let body, let messageKind, case .request(let id, _) = messageKind,
+        if let messageKind, case .request(let id, _) = messageKind,
             !messageKind.isInitializeRequest,
             let version = request.statelessProtocolVersion
-                ?? JSONRPCMessageFields.metaProtocolVersion(in: body).flatMap({
+                ?? classified?.metaProtocolVersion.flatMap({
                     Version.handshake.contains($0) ? nil : $0
                 })
         {
@@ -653,8 +656,9 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
 
         // Handle initialization request specially. A second `initialize`
         // validated while the first created the session gets 400 here.
-        if messageKind.isInitializeRequest {
-            return handleInitializationRequest(body, request: request, principal: validated.principal)
+        if messageKind.isInitializeRequest, case .request(let initRequestID, _) = messageKind {
+            return handleInitializationRequest(
+                body, requestID: initRequestID, request: request, principal: validated.principal)
         }
 
         // Handle by message type
@@ -682,7 +686,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
                 sessionID: echoedSessionID(for: request))
 
         case .request(let id, _):
-            return handleJSONRPCRequest(body, requestID: id, request: request)
+            return handleJSONRPCRequest(body, requestID: id, request: request, isInitialize: false)
 
         case .invalid(_, let id, let reason):
             // JSON-RPC 2.0 §5: a request whose `id` cannot be read is
@@ -699,7 +703,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     }
 
     private func handleInitializationRequest(
-        _ body: Data, request: HTTPRequest, principal: String?
+        _ body: Data, requestID: ID, request: HTTPRequest, principal: String?
     ) -> HTTPResponse {
         // Reject re-initialization at the transport level
         if sessionID != nil {
@@ -727,21 +731,14 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         stateGeneration += 1
         logger.info("Session initialized")
 
-        // Extract request ID for routing the response
-        guard case .request(let requestID, _) = JSONRPCMessageKind(data: body) else {
-            return .error(
-                statusCode: 400,
-                .parseError("Invalid initialize request"),
-                sessionID: echoedSessionID(for: request)
-            )
-        }
-
         // For the initialize request, use SSE streaming like any other request
         initializeRequestID = requestID
-        return handleJSONRPCRequest(body, requestID: requestID, request: request)
+        return handleJSONRPCRequest(body, requestID: requestID, request: request, isInitialize: true)
     }
 
-    private func handleJSONRPCRequest(_ body: Data, requestID: ID, request: HTTPRequest) -> HTTPResponse {
+    private func handleJSONRPCRequest(
+        _ body: Data, requestID: ID, request: HTTPRequest, isInitialize: Bool
+    ) -> HTTPResponse {
         // Create SSE stream for this request
         let (sseStream, sseContinuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
         register(sseContinuation, for: .request(requestID))
@@ -749,7 +746,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         openRequestIDs.insert(requestID)
 
         // Extract protocol version for priming event decision
-        let protocolVersion = extractProtocolVersion(from: body, request: request)
+        let protocolVersion = extractProtocolVersion(from: body, request: request, isInitialize: isInitialize)
 
         // Send priming event for resumability
         sendPrimingEvent(
@@ -998,7 +995,13 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
 
     /// The IDs of the events kept for replay, oldest first (for tests).
     var storedEventIDs: [String] {
-        storedEvents[storedEventsHead...].map(\.eventID)
+        storedEvents[storedEventsHead...].compactMap { $0?.eventID }
+    }
+
+    /// Total bytes retained across all slots of `storedEvents`, including any
+    /// prefix below `storedEventsHead` (for eviction regression tests).
+    var retainedStoredEventBytes: Int {
+        storedEvents.reduce(0) { $0 + ($1?.message.count ?? 0) }
     }
 
     /// Stores `message` for replay on `stream` and returns its event ID.
@@ -1022,7 +1025,11 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     }
 
     private func evictOldestEvent() {
-        let event = storedEvents[storedEventsHead]
+        guard let event = storedEvents[storedEventsHead] else {
+            storedEventsHead += 1
+            return
+        }
+        storedEvents[storedEventsHead] = nil
         storedEventsHead += 1
         storedBytes -= event.message.count
         let remaining = (storedEventCounts[event.stream] ?? 1) - 1
@@ -1061,9 +1068,10 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         else { return nil }
         guard isOpenStream(stream) || storedEventCounts[stream] != nil else { return nil }
         if let evicted = evictedThrough[stream], evicted > counter { return nil }
-        let events = storedEvents[storedEventsHead...]
-            .filter { $0.stream == stream && $0.counter > counter }
-            .map { (eventID: $0.eventID, message: $0.message) }
+        let events: [(eventID: String, message: Data)] = storedEvents[storedEventsHead...].compactMap { event in
+            guard let event, event.stream == stream, event.counter > counter else { return nil }
+            return (eventID: event.eventID, message: event.message)
+        }
         return (stream, events)
     }
 
@@ -1081,12 +1089,12 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         continuation.yield(primingEvent.formatted())
     }
 
-    private func extractProtocolVersion(from body: Data, request: HTTPRequest) -> String {
-        // For initialize requests, extract from the request body params
-        if let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-           let method = json["method"] as? String, method == "initialize",
-           let params = json["params"] as? [String: Any],
-           let version = params["protocolVersion"] as? String
+    private func extractProtocolVersion(from body: Data, request: HTTPRequest, isInitialize: Bool) -> String {
+        // Only initialize requests carry protocolVersion in params; skip JSON parsing on all other requests.
+        if isInitialize,
+            let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+            let params = json["params"] as? [String: Any],
+            let version = params["protocolVersion"] as? String
         {
             // The revision the session is negotiated to, but a client asking
             // for an older one than any served keeps its own.
@@ -1215,6 +1223,10 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
 
         // Clear stored events
         storedEvents.removeAll()
+        storedEventsHead = 0
+        storedBytes = 0
+        storedEventCounts.removeAll()
+        evictedThrough.removeAll()
 
         // Close incoming stream
         incomingContinuation.finish()

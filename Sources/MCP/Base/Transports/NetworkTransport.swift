@@ -741,6 +741,8 @@ import Logging
 
         // MARK: - Sending
 
+        private static let newlineData = Data([UInt8(ascii: "\n")])
+
         /// Sends data through the network connection.
         ///
         /// This sends a JSON-RPC message through the NWConnection, adding a newline
@@ -762,12 +764,56 @@ import Logging
                 throw MCPError.notConnected
             }
 
-            var messageWithNewline = message
-            messageWithNewline.append(UInt8(ascii: "\n"))
-
             let connection = self.connection
             let logger = self.logger
             let resumed = ResumeOnce()
+
+            // Avoid copying large messages when appending the newline delimiter by batching
+            // `message` and a static `\n` on real `NWConnection` instances.
+            if message.count >= 1024, let nwConnection = connection as? NWConnection {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Swift.Error>) in
+                    nwConnection.batch {
+                        nwConnection.send(
+                            content: message,
+                            contentContext: .defaultMessage,
+                            isComplete: false,
+                            completion: .contentProcessed { error in
+                                guard let error, resumed.claim() else { return }
+                                logger.error(
+                                    "Send failed",
+                                    metadata: [
+                                        "error": "\(error)",
+                                        "connectionLost": "\(error.isConnectionLost)",
+                                    ])
+                                continuation.resume(throwing: MCPError.internalError("Send error: \(error)"))
+                            })
+                        nwConnection.send(
+                            content: Self.newlineData,
+                            contentContext: .defaultMessage,
+                            isComplete: true,
+                            completion: .contentProcessed { error in
+                                guard resumed.claim() else { return }
+                                if let error {
+                                    logger.error(
+                                        "Send failed",
+                                        metadata: [
+                                            "error": "\(error)",
+                                            "connectionLost": "\(error.isConnectionLost)",
+                                        ])
+                                    continuation.resume(throwing: MCPError.internalError("Send error: \(error)"))
+                                } else {
+                                    continuation.resume()
+                                }
+                            })
+                    }
+                }
+                return
+            }
+
+            var messageWithNewline = Data(capacity: message.count + 1)
+            messageWithNewline.append(message)
+            messageWithNewline.append(UInt8(ascii: "\n"))
+
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Swift.Error>) in
                 connection.send(
                     content: messageWithNewline,
@@ -947,24 +993,43 @@ import Logging
                     }
 
                     let unsearched = buffer[(buffer.startIndex + searched)...]
-                    guard let newlineIndex = unsearched.firstIndex(of: UInt8(ascii: "\n")) else {
+                    guard let newlineIndex = unsearched.firstByteIndex(of: UInt8(ascii: "\n")) else {
                         searchedByteCount &+= unsearched.count
                         searched = buffer.count
                         break
                     }
                     searchedByteCount &+= newlineIndex + 1 - unsearched.startIndex
-                    let messageData = buffer[..<newlineIndex]
-                    buffer = buffer[(newlineIndex + 1)...]
-                    searched = 0
+                    let messageLength = newlineIndex - buffer.startIndex
 
-                    guard messageData.count <= maximumMessageLength else {
+                    guard messageLength <= maximumMessageLength else {
+                        buffer = buffer[(newlineIndex + 1)...]
+                        searched = 0
                         tooLong = true
                         break
                     }
-                    if !messageData.isEmpty {
+
+                    let message: Data
+                    if newlineIndex + 1 == buffer.endIndex {
+                        if buffer.startIndex == 0 {
+                            // Common case: trim trailing '\n' in place and hand off without copying.
+                            buffer.removeLast()
+                            message = buffer
+                        } else {
+                            message = Data(buffer[..<newlineIndex])
+                        }
+                        // Reset to a fresh empty `Data` so `startIndex` returns to 0 and releases
+                        // any backing storage retained by a trailing slice.
+                        buffer = Data()
+                    } else {
+                        message = Data(buffer[..<newlineIndex])
+                        buffer = buffer[(newlineIndex + 1)...]
+                    }
+                    searched = 0
+
+                    if !message.isEmpty {
                         logger.debug(
-                            "Message received", metadata: ["size": "\(messageData.count)"])
-                        messageContinuation.yield(Data(messageData))
+                            "Message received", metadata: ["size": "\(message.count)"])
+                        messageContinuation.yield(message)
                     }
                 }
                 // A message over the limit, or the unterminated start of one, ends the stream

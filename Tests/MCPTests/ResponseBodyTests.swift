@@ -14,7 +14,8 @@ struct ResponseBodyTests {
     /// fails it.
     private final class ChunkScriptURLProtocol: URLProtocol {
         struct Script: Sendable {
-            var chunks: [Int]
+            var chunks: [Int] = []
+            var rawChunks: [Data]? = nil
             var failAtEnd = false
         }
 
@@ -44,10 +45,16 @@ struct ResponseBodyTests {
                 url: url, statusCode: 200, httpVersion: "HTTP/1.1",
                 headerFields: ["Content-Type": "application/json"])!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            var offset = 0
-            for count in script.chunks {
-                client?.urlProtocol(self, didLoad: Self.bytes(offset, count))
-                offset += count
+            if let rawChunks = script.rawChunks {
+                for chunk in rawChunks {
+                    client?.urlProtocol(self, didLoad: chunk)
+                }
+            } else {
+                var offset = 0
+                for count in script.chunks {
+                    client?.urlProtocol(self, didLoad: Self.bytes(offset, count))
+                    offset += count
+                }
             }
             if script.failAtEnd {
                 client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
@@ -105,9 +112,8 @@ struct ResponseBodyTests {
             }
         }
         #if canImport(FoundationNetworking)
-            // `URLSession.AsyncBytes` can throw the task's error before it
-            // hands out bytes that arrived ahead of it, so only here does a
-            // limit reached first return.
+            // Apple's `URLSession` can deliver the task's error ahead of buffered
+            // bytes, so only here does a limit reached first always return.
             for limit in [7, 10] {
                 let data = try await withScriptedBody(.init(chunks: [5, 5], failAtEnd: true)) {
                     try await $0.collect(limit: limit)
@@ -127,27 +133,68 @@ struct ResponseBodyTests {
         #expect(data == ChunkScriptURLProtocol.bytes(0, 8))
     }
 
-    #if canImport(FoundationNetworking)
-        @Test("next() and nextChunk() mixed read every byte once, in order")
-        func mixedReads() async throws {
-            let reads: [Data?] = try await withScriptedBody(.init(chunks: [5, 5, 5])) { body in
-                var iterator = body.makeAsyncIterator()
-                var reads: [Data?] = []
-                reads.append(try await iterator.next().map { Data([$0]) })
-                reads.append(try await iterator.nextChunk().map { Data($0) })
-                reads.append(try await iterator.next().map { Data([$0]) })
-                reads.append(try await iterator.next().map { Data([$0]) })
-                reads.append(try await iterator.nextChunk().map { Data($0) })
-                reads.append(try await iterator.nextChunk().map { Data($0) })
-                reads.append(try await iterator.nextChunk().map { Data($0) })
-                reads.append(try await iterator.next().map { Data([$0]) })
-                return reads
-            }
-            let bytes = { ChunkScriptURLProtocol.bytes($0, $1) }
+    @Test("next() and nextChunk() mixed read every byte once, in order")
+    func mixedReads() async throws {
+        let reads: [Data?] = try await withScriptedBody(.init(chunks: [5, 5, 5])) { body in
+            var iterator = body.makeAsyncIterator()
+            var reads: [Data?] = []
+            reads.append(try await iterator.next().map { Data([$0]) })
+            reads.append(try await iterator.nextChunk().map { Data($0) })
+            reads.append(try await iterator.next().map { Data([$0]) })
+            reads.append(try await iterator.next().map { Data([$0]) })
+            reads.append(try await iterator.nextChunk().map { Data($0) })
+            reads.append(try await iterator.nextChunk().map { Data($0) })
+            reads.append(try await iterator.nextChunk().map { Data($0) })
+            reads.append(try await iterator.next().map { Data([$0]) })
+            return reads
+        }
+        let bytes = { ChunkScriptURLProtocol.bytes($0, $1) }
+        #if canImport(FoundationNetworking)
             let expected: [Data?] = [
                 bytes(0, 1), bytes(1, 4), bytes(5, 1), bytes(6, 1), bytes(7, 3), bytes(10, 5), nil, nil,
             ]
             #expect(reads == expected)
+        #else
+            // Apple's `URLSession` may coalesce contiguous `URLProtocol` `didLoad` chunks;
+            // verify every byte is read once in order and ends with `nil`.
+            let combined = reads.compactMap { $0 }.reduce(into: Data()) { $0.append($1) }
+            #expect(combined == bytes(0, 15))
+            #expect(reads.last == .some(nil))
+        #endif
+    }
+
+    @Test("Streaming >512 KiB with slow reader completes without stalling under backpressure")
+    func backpressureLargeStream() async throws {
+        // 16 chunks of 48 KiB = 768 KiB (> 256 KiB Backpressure.highWaterMark)
+        let chunks = Array(repeating: 48 << 10, count: 16)
+        let totalBytes = chunks.reduce(0, +)
+        let received = try await withScriptedBody(.init(chunks: chunks)) { body in
+            var out = Data()
+            out.reserveCapacity(totalBytes)
+            var iterator = body.makeAsyncIterator()
+            while let chunk = try await iterator.nextChunk() {
+                out.append(chunk)
+                await Task.yield()
+            }
+            return out
         }
-    #endif
+        #expect(received == ChunkScriptURLProtocol.bytes(0, totalBytes))
+    }
+
+    @Test("ChunkedServerSentEvents delivers valid events before throwing a later error in the same chunk")
+    func chunkedSSEPreservesEventsBeforeError() async throws {
+        var combined = Data("id: 1\ndata: {\"ok\":true}\n\n".utf8)
+        combined.append(contentsOf: "data: ".utf8)
+        combined.append(Data(repeating: UInt8(ascii: "a"), count: ServerSentEventParser.maxLineLength + 16))
+        combined.append(UInt8(ascii: "\n"))
+
+        try await withScriptedBody(.init(rawChunks: [combined])) { body in
+            var iterator = body.serverSentEvents.makeAsyncIterator()
+            let first = try await iterator.next()
+            #expect(first == ServerSentEvent(id: "1", data: "{\"ok\":true}"))
+            await #expect(throws: ServerSentEventParser.LineTooLong.self) {
+                _ = try await iterator.next()
+            }
+        }
+    }
 }

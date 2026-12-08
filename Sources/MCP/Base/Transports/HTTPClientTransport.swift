@@ -1059,6 +1059,7 @@ public actor HTTPClientTransport: Transport {
         response: URLResponse, body: ResponseBody, request message: OutgoingMessage, sentSessionID: String?,
         acceptSessionID: Bool
     ) async throws {
+        defer { body.cancel() }
         guard let httpResponse = response as? HTTPURLResponse else {
             throw MCPError.internalError("Invalid HTTP response")
         }
@@ -1597,8 +1598,8 @@ public actor HTTPClientTransport: Transport {
             logger.debug("SSE retry interval updated", metadata: ["retryMs": "\(retry)"])
         }
 
-        if !event.data.isEmpty, let data = event.data.data(using: .utf8) {
-            messageContinuation.yield(data)
+        if !event.dataBytes.isEmpty {
+            messageContinuation.yield(event.dataBytes)
         }
     }
 
@@ -1933,7 +1934,20 @@ public actor HTTPClientTransport: Transport {
     /// whose `jsonrpc` is not `"2.0"`. `Client` fails the request an answer
     /// it cannot read names, so the stream that carried it is done either way.
     static func answeredRequestID(in data: Data) -> ID? {
-        switch JSONRPCMessageKind(data: data) {
+        if let scanned = TopLevelJSONScanner.scan(data) {
+            // Fast path for standard JSON-RPC responses without `method`.
+            if !scanned.hasMethod {
+                if let id = scanned.id, scanned.hasResult || scanned.hasError {
+                    return id
+                }
+                return nil
+            }
+            // A clean request or notification with no `result` or `error` never answers a request.
+            if scanned.method != nil && !scanned.hasResult && !scanned.hasError {
+                return nil
+            }
+        }
+        return switch JSONRPCMessageKind(data: data) {
         case .response(let id?), .invalidResponse(let id): id
         default: nil
         }
@@ -1988,7 +2002,8 @@ public actor HTTPClientTransport: Transport {
                     logger.debug("SSE retry interval updated", metadata: ["retryMs": "\(retry)"])
                 }
 
-                if !event.data.isEmpty, let data = event.data.data(using: .utf8) {
+                if !event.dataBytes.isEmpty {
+                    let data = event.dataBytes
                     hadDataEvent = true
                     onMessage()
                     var delivered: ID?

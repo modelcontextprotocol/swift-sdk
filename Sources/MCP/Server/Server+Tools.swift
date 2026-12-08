@@ -6,14 +6,20 @@ struct ToolRegistry: Sendable {
     struct Entry: Sendable {
         let id: UInt64
         let tool: Tool
+        let toolInfo: Server.ToolInfo
+        let hasHeaderAnnotation: Bool
         let handler: @Sendable (CallTool.Parameters, Server.HandlerContext, Logger?) async throws -> CallTool.Result
     }
 
     private var nextID: UInt64 = 0
     private var order: [ExactString] = []
     private var entries: [ExactString: Entry] = [:]
+    private var toolsWithHeaderAnnotations = 0
 
     var isEmpty: Bool { entries.isEmpty }
+
+    /// Whether any registered tool has `x-mcp-header` parameters or an invalid header annotation.
+    var hasAnyHeaderAnnotations: Bool { toolsWithHeaderAnnotations > 0 }
 
     var tools: [Tool] {
         order.compactMap { entries[$0]?.tool }
@@ -26,10 +32,28 @@ struct ToolRegistry: Sendable {
         nextID &+= 1
         let id = nextID
         let key = ExactString(tool.name)
-        if entries[key] == nil {
+        if let existing = entries[key] {
+            if existing.hasHeaderAnnotation {
+                toolsWithHeaderAnnotations -= 1
+            }
+        } else {
             order.append(key)
         }
-        entries[key] = Entry(id: id, tool: tool, handler: handler)
+        let parameters = try? MCPRequestHeaders.parameters(in: tool.inputSchema)
+        let headers: Server.ToolHeaders = parameters.map(Server.ToolHeaders.valid) ?? .invalid
+        let hasHeaderAnnotation: Bool = switch headers {
+        case .valid(let params): !params.isEmpty
+        case .invalid: true
+        }
+        let toolInfo = Server.ToolInfo(
+            headers: headers,
+            taskSupport: tool.execution?.taskSupport?.known ?? .forbidden)
+        if hasHeaderAnnotation {
+            toolsWithHeaderAnnotations += 1
+        }
+        entries[key] = Entry(
+            id: id, tool: tool, toolInfo: toolInfo,
+            hasHeaderAnnotation: hasHeaderAnnotation, handler: handler)
         return id
     }
 
@@ -37,6 +61,9 @@ struct ToolRegistry: Sendable {
         let key = ExactString(name)
         guard let existing = entries[key] else { return false }
         if let matchingID, existing.id != matchingID { return false }
+        if existing.hasHeaderAnnotation {
+            toolsWithHeaderAnnotations -= 1
+        }
         entries.removeValue(forKey: key)
         order.removeAll { $0 == key }
         return true
@@ -44,6 +71,10 @@ struct ToolRegistry: Sendable {
 
     func entry(named name: String) -> Entry? {
         entries[ExactString(name)]
+    }
+
+    func toolInfo(named name: String) -> Server.ToolInfo? {
+        entries[ExactString(name)]?.toolInfo
     }
 }
 

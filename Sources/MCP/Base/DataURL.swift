@@ -130,8 +130,14 @@ extension DataURL: CustomStringConvertible {
     ///
     /// - Parameter description: The string to parse, such as `data:image/png;base64,iVBORw==`.
     public init?(_ description: String) {
-        guard let match = description.wholeMatch(of: Self.regex) else { return nil }
-        let (_, mediaType, charset, base64Marker, payload) = match.output
+        let utf8 = description.utf8
+        guard utf8.starts(with: "data:".utf8),
+            let comma = utf8.firstIndex(of: UInt8(ascii: ","))
+        else { return nil }
+        let header = description[..<comma]
+        guard let match = header.wholeMatch(of: Self.headerRegex) else { return nil }
+        let (_, mediaType, charset, base64Marker) = match.output
+        let payload = description[utf8.index(after: comma)...]
         // A base64 payload is read with the forgiving-base64 rules (whitespace, missing
         // padding), but, unlike the WHATWG Fetch `data:` URL processor, it is not
         // percent-decoded first: `data:;base64,aGk%3D` is not a `data:` URL here.
@@ -157,18 +163,19 @@ extension DataURL: CustomStringConvertible {
         "data:\(mimeType);base64,\(data.base64EncodedString())"
     }
 
-    /// The grammar of the type's documentation: the media type, the charset, the base64
-    /// marker and the payload.
+    /// The header grammar before the first `,`: `data:`, the media type, the charset, and
+    /// the base64 marker. Matching only the header avoids regex backtracking over multi-MiB
+    /// payloads.
     ///
     /// `Regex` does not conform to `Sendable` because a pattern can capture non-`Sendable`
     /// transform closures. This pattern has no transform closures, and its bytecode is warmed
     /// once inside static initialization before concurrent read-only matching.
-    private nonisolated(unsafe) static let regex: Regex<(Substring, Substring, Substring?, Substring?, Substring)> = {
+    private nonisolated(unsafe) static let headerRegex: Regex<(Substring, Substring, Substring?, Substring?)> = {
         // A `token` character of RFC 2045 §5.1: printable US-ASCII without
         // space and `tspecials`.
         let mediaTypeTokenCharacter = CharacterClass(
             .anyOf("!#$%&'*+-.^_`{|}~"), "a"..."z", "A"..."Z", "0"..."9")
-        let compiled: Regex<(Substring, Substring, Substring?, Substring?, Substring)> = Regex {
+        let compiled: Regex<(Substring, Substring, Substring?, Substring?)> = Regex {
             "data:"
             // RFC 2397 §3: `[ type "/" subtype ]`, so prose such as
             // `data: 3 rows, 2 columns` is not a data URL.
@@ -189,12 +196,8 @@ extension DataURL: CustomStringConvertible {
             Optionally {
                 Capture { #/;[bB][aA][sS][eE]64/# }
             }
-            ","
-            Capture {
-                ZeroOrMore { .any }
-            }
         }.matchingSemantics(.unicodeScalar)
-        _ = "data:,".wholeMatch(of: compiled)
+        _ = "data:".wholeMatch(of: compiled)
         return compiled
     }()
 
@@ -203,19 +206,41 @@ extension DataURL: CustomStringConvertible {
     /// - Parameter string: The percent-encoded string.
     /// - Returns: The decoded bytes, or `nil` if an escape is malformed.
     private static func percentDecoded(_ string: Substring) -> Data? {
-        var bytes = Data(capacity: string.utf8.count)
-        var iterator = string.utf8.makeIterator()
-        while let byte = iterator.next() {
-            guard byte == UInt8(ascii: "%") else {
-                bytes.append(byte)
-                continue
-            }
-            guard let high = iterator.next().flatMap(hexValue),
-                let low = iterator.next().flatMap(hexValue)
-            else { return nil }
-            bytes.append(high << 4 | low)
+        if let decoded = string.utf8.withContiguousStorageIfAvailable(Self.percentDecodeBytes) {
+            return decoded
         }
-        return bytes
+        return Array(string.utf8).withUnsafeBufferPointer(Self.percentDecodeBytes)
+    }
+
+    private static func percentDecodeBytes(_ src: UnsafeBufferPointer<UInt8>) -> Data? {
+        let count = src.count
+        guard count > 0 else { return Data() }
+        var output = Data(count: count)
+        let decodedLength: Int? = output.withUnsafeMutableBytes { rawOut in
+            let dst = rawOut.bindMemory(to: UInt8.self)
+            var i = 0
+            var outLen = 0
+            while i < count {
+                let byte = src[i]
+                if byte == UInt8(ascii: "%") {
+                    guard i + 2 < count,
+                        let high = hexValue(src[i + 1]),
+                        let low = hexValue(src[i + 2])
+                    else { return nil }
+                    dst[outLen] = (high << 4) | low
+                    outLen += 1
+                    i += 3
+                } else {
+                    dst[outLen] = byte
+                    outLen += 1
+                    i += 1
+                }
+            }
+            return outLen
+        }
+        guard let decodedLength else { return nil }
+        output.count = decodedLength
+        return output
     }
 
     private static func hexValue(_ byte: UInt8) -> UInt8? {

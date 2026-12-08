@@ -5,11 +5,11 @@ import Synchronization
     import FoundationNetworking
 #endif
 
-/// The body of an HTTP response, read as it arrives.
+/// The body of an HTTP response, read as it arrives in `Data` chunks.
 ///
-/// On Apple platforms it is `URLSession.AsyncBytes`. swift-corelibs-foundation
-/// has no `URLSession.bytes(for:)`, so there a ``StreamingSessionDelegate``
-/// feeds the chunks of a data task.
+/// On Apple platforms a per-task ``DarwinStreamingTaskDelegate`` delivers `URLSessionDataTask`
+/// chunks directly with bounded backpressure; on swift-corelibs-foundation a session-level
+/// ``StreamingSessionDelegate`` feeds chunks the same way.
 struct ResponseBody: AsyncSequence, Sendable {
     typealias Element = UInt8
 
@@ -17,125 +17,204 @@ struct ResponseBody: AsyncSequence, Sendable {
     /// credentials.
     var redirectChain = HTTPRedirectChain()
 
-    #if canImport(FoundationNetworking)
-        let chunks: AsyncThrowingStream<Data, Swift.Error>
+    let chunks: AsyncThrowingStream<Data, Swift.Error>
+    let cancellation: Cancellation
+    let backpressure: Backpressure?
+    let owner: Owner
+
+    init(
+        chunks: AsyncThrowingStream<Data, Swift.Error>,
+        task: URLSessionDataTask,
+        cancellation: Cancellation,
+        backpressure: Backpressure?
+    ) {
+        self.chunks = chunks
+        self.cancellation = cancellation
+        self.backpressure = backpressure
+        self.owner = Owner(task: task, backpressure: backpressure)
+    }
+
+    /// Cancels the underlying `URLSessionDataTask` when the last copy of
+    /// `ResponseBody` and its `AsyncIterator` are released, matching
+    /// `URLSession.AsyncBytes` lifetime so unconsumed or truncated responses
+    /// cannot strand a suspended task or HTTP connection slot.
+    final class Owner: Sendable {
         let task: URLSessionDataTask
+        let backpressure: Backpressure?
+
+        init(task: URLSessionDataTask, backpressure: Backpressure?) {
+            self.task = task
+            self.backpressure = backpressure
+        }
+
+        func cancel() {
+            if let backpressure {
+                backpressure.cancel()
+            } else {
+                task.cancel()
+            }
+        }
+
+        deinit {
+            cancel()
+        }
+    }
+
+    /// Whether `chunks` ended because its reader's task was cancelled:
+    /// the stream's iterator then returns `nil`, as at the end of the
+    /// body, or throws the error of the data task it cancelled. A body
+    /// that ended before its reader was cancelled is whole.
+    final class Cancellation: Sendable {
+        private let cancelled = Mutex(false)
+
+        var isCancelled: Bool { cancelled.withLock { $0 } }
+
+        func record() { cancelled.withLock { $0 = true } }
+    }
+
+    /// Bounds in-flight buffered bytes between `URLSessionDataDelegate` callbacks and
+    /// `ResponseBody.AsyncIterator` by suspending the task above `highWaterMark` and
+    /// resuming it once drained below `lowWaterMark`.
+    final class Backpressure: Sendable {
+        static let highWaterMark = 256 << 10
+        static let lowWaterMark = 128 << 10
+
+        private struct State {
+            var bufferedBytes = 0
+            var isSuspended = false
+            var completed = false
+        }
+
+        private let state = Mutex(State())
+        private let task: URLSessionDataTask
+
+        init(task: URLSessionDataTask) {
+            self.task = task
+        }
+
+        func didBuffer(_ byteCount: Int) {
+            guard byteCount > 0 else { return }
+            state.withLock { state in
+                guard !state.completed else { return }
+                state.bufferedBytes += byteCount
+                if !state.isSuspended && state.bufferedBytes >= Self.highWaterMark {
+                    state.isSuspended = true
+                    task.suspend()
+                }
+            }
+        }
+
+        func didConsume(_ byteCount: Int) {
+            guard byteCount > 0 else { return }
+            state.withLock { state in
+                state.bufferedBytes = Swift.max(0, state.bufferedBytes - byteCount)
+                guard !state.completed, state.isSuspended, state.bufferedBytes < Self.lowWaterMark else {
+                    return
+                }
+                state.isSuspended = false
+                task.resume()
+            }
+        }
+
+        func markCompleted() {
+            state.withLock { state in
+                state.completed = true
+                state.isSuspended = false
+            }
+        }
+
+        func cancel() {
+            state.withLock { state in
+                state.completed = true
+                state.isSuspended = false
+                task.cancel()
+            }
+        }
+    }
+
+    struct AsyncIterator: AsyncIteratorProtocol {
+        var chunks: AsyncThrowingStream<Data, Swift.Error>.AsyncIterator
         let cancellation: Cancellation
+        let backpressure: Backpressure?
+        let owner: Owner
+        var chunk = Data()
+        var index = 0
 
-        /// Whether `chunks` ended because its reader's task was cancelled:
-        /// the stream's iterator then returns `nil`, as at the end of the
-        /// body, or throws the error of the data task it cancelled. A body
-        /// that ended before its reader was cancelled is whole.
-        final class Cancellation: Sendable {
-            private let cancelled = Mutex(false)
-
-            var isCancelled: Bool { cancelled.withLock { $0 } }
-
-            func record() { cancelled.withLock { $0 = true } }
-        }
-
-        struct AsyncIterator: AsyncIteratorProtocol {
-            var chunks: AsyncThrowingStream<Data, Swift.Error>.AsyncIterator
-            let cancellation: Cancellation
-            var chunk = Data()
-            var index = 0
-
-            mutating func next() async throws -> UInt8? {
-                // `fill()` only once the chunk is used up, so reading a byte
-                // costs one comparison.
-                if index >= chunk.endIndex {
-                    guard try await fill() else { return nil }
-                }
-                defer { index += 1 }
-                return chunk[index]
-            }
-
-            /// The bytes of the current chunk not read yet, or of the next one.
-            mutating func nextChunk() async throws -> Data? {
+        mutating func next() async throws -> UInt8? {
+            // `fill()` only once the chunk is used up, so reading a byte
+            // costs one comparison.
+            if index >= chunk.endIndex {
                 guard try await fill() else { return nil }
-                // Drop the chunk here instead of holding it through the next
-                // `fill()`'s wait: the returned slice keeps the bytes the caller needs.
-                defer {
-                    chunk = Data()
-                    index = 0
-                }
-                return chunk[index...]
             }
+            defer { index += 1 }
+            return chunk[index]
+        }
 
-            /// Makes `chunk` hold a byte not read yet. Returns `false` at the
-            /// end of the body.
-            private mutating func fill() async throws -> Bool {
-                while index >= chunk.endIndex {
-                    let next: Data?
-                    do {
-                        next = try await chunks.next()
-                    } catch _ where cancellation.isCancelled {
-                        // A cancelled stream runs `onTermination` before it
-                        // finishes, and the data task that handler cancels
-                        // can finish the stream first with its own error.
-                        throw CancellationError()
-                    }
-                    guard let next else {
-                        // A cut body must not pass for a whole one; this
-                        // throws where `URLSession.AsyncBytes` would.
-                        if cancellation.isCancelled { throw CancellationError() }
-                        return false
-                    }
-                    chunk = next
-                    index = chunk.startIndex
-                }
-                return true
+        /// The bytes of the current chunk not read yet, or of the next one.
+        mutating func nextChunk() async throws -> Data? {
+            guard try await fill() else { return nil }
+            // Drop the chunk here instead of holding it through the next
+            // `fill()`'s wait: the returned slice keeps the bytes the caller needs.
+            defer {
+                chunk = Data()
+                index = 0
             }
+            return index == chunk.startIndex ? chunk : chunk[index...]
         }
 
-        func makeAsyncIterator() -> AsyncIterator {
-            AsyncIterator(chunks: chunks.makeAsyncIterator(), cancellation: cancellation)
+        /// Makes `chunk` hold a byte not read yet. Returns `false` at the
+        /// end of the body.
+        private mutating func fill() async throws -> Bool {
+            while index >= chunk.endIndex {
+                let next: Data?
+                do {
+                    next = try await chunks.next()
+                } catch _ where cancellation.isCancelled {
+                    // A cancelled stream runs `onTermination` before it
+                    // finishes, and the data task that handler cancels
+                    // can finish the stream first with its own error.
+                    throw CancellationError()
+                }
+                guard let next else {
+                    // A cut body must not pass for a whole one; this
+                    // throws where `URLSession.AsyncBytes` would.
+                    if cancellation.isCancelled { throw CancellationError() }
+                    return false
+                }
+                backpressure?.didConsume(next.count)
+                chunk = next
+                index = chunk.startIndex
+            }
+            return true
         }
+    }
 
-        /// Stops reading: cancels the data task.
-        func cancel() { task.cancel() }
-    #else
-        let bytes: URLSession.AsyncBytes
+    func makeAsyncIterator() -> AsyncIterator {
+        AsyncIterator(
+            chunks: chunks.makeAsyncIterator(),
+            cancellation: cancellation,
+            backpressure: backpressure,
+            owner: owner)
+    }
 
-        func makeAsyncIterator() -> URLSession.AsyncBytes.AsyncIterator {
-            bytes.makeAsyncIterator()
-        }
-
-        /// Stops reading: cancels the data task.
-        func cancel() { bytes.task.cancel() }
-    #endif
+    /// Stops reading: cancels the data task.
+    func cancel() {
+        owner.cancel()
+    }
 
     /// The whole body, up to `limit` bytes.
     func collect(limit: Int = .max) async throws -> Data {
-        // Appending a byte at a time to `Data` costs about 9 ns a byte, so a
-        // 16 MiB body took about 150 ms.
-        #if canImport(FoundationNetworking)
-            // A chunk at a time.
-            var body = Data()
-            var iterator = makeAsyncIterator()
-            while body.count < limit, let chunk = try await iterator.nextChunk() {
+        var body = Data()
+        var iterator = makeAsyncIterator()
+        while body.count < limit, let chunk = try await iterator.nextChunk() {
+            if body.isEmpty && chunk.count <= limit {
+                // Single-chunk fast path: adopt the first chunk without copying.
+                body = chunk
+            } else {
                 body.append(chunk.prefix(limit - body.count))
             }
-            return body
-        #else
-            // `URLSession.AsyncBytes` has no chunks to hand out, so stage the
-            // bytes in a `[UInt8]` and flush it to `Data` every 16 KiB: as fast
-            // as one big `[UInt8]`, without holding the body twice.
-            var body = Data()
-            var staged: [UInt8] = []
-            var iterator = makeAsyncIterator()
-            var remaining = limit
-            while remaining > 0, let byte = try await iterator.next() {
-                staged.append(byte)
-                remaining -= 1
-                if staged.count == 16 << 10 {
-                    body.append(contentsOf: staged)
-                    staged.removeAll(keepingCapacity: true)
-                }
-            }
-            body.append(contentsOf: staged)
-            return body
-        #endif
+        }
+        return body
     }
 }
 
@@ -293,6 +372,163 @@ struct ResponseBody: AsyncSequence, Sendable {
             return configuration
         }
     }
+#else
+    /// Per-task delegate on Apple platforms that streams `URLSessionDataTask` chunks directly
+    /// with bounded backpressure and per-request redirect policy handling.
+    final class DarwinStreamingTaskDelegate: NSObject, URLSessionDataDelegate, Sendable {
+        private struct State {
+            var response: CheckedContinuation<URLResponse, Swift.Error>?
+            var responded = false
+            var completed = false
+            var earlyError: Swift.Error?
+            var chain = HTTPRedirectChain()
+            var redirectDecision: Task<(URLRequest?, HTTPRedirectChain), Never>?
+            var redirectEnded = false
+        }
+
+        private let body: AsyncThrowingStream<Data, Swift.Error>.Continuation
+        private let backpressure: ResponseBody.Backpressure
+        private let policy: (any HTTPRedirectDeciding)?
+        private let state = Mutex(State())
+
+        init(
+            body: AsyncThrowingStream<Data, Swift.Error>.Continuation,
+            backpressure: ResponseBody.Backpressure,
+            policy: (any HTTPRedirectDeciding)?
+        ) {
+            self.body = body
+            self.backpressure = backpressure
+            self.policy = policy
+            super.init()
+        }
+
+        var chain: HTTPRedirectChain {
+            state.withLock { $0.chain }
+        }
+
+        func start(_ task: URLSessionDataTask, resumed: () -> Void) async throws -> URLResponse {
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    let early: (completed: Bool, error: Swift.Error?) = state.withLock { state in
+                        if state.completed {
+                            return (true, state.earlyError)
+                        }
+                        state.response = continuation
+                        return (false, nil)
+                    }
+                    defer { resumed() }
+                    if early.completed {
+                        let err = early.error ?? URLError(.badServerResponse)
+                        continuation.resume(throwing: err)
+                        body.finish(throwing: err)
+                        return
+                    }
+                    task.resume()
+                }
+            } onCancel: {
+                self.cancelRedirect()
+                self.backpressure.markCompleted()
+                task.cancel()
+            }
+        }
+
+        func cancelRedirect() {
+            let decision = state.withLock { state -> Task<(URLRequest?, HTTPRedirectChain), Never>? in
+                state.redirectEnded = true
+                return state.redirectDecision
+            }
+            decision?.cancel()
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping @Sendable (URLRequest?) -> Void
+        ) {
+            guard let policy else {
+                completionHandler(request)
+                return
+            }
+            let original = task.originalRequest
+            let decision = state.withLock { state -> Task<(URLRequest?, HTTPRedirectChain), Never>? in
+                guard !state.redirectEnded else { return nil }
+                let chain = state.chain
+                let decision = Task {
+                    var chain = chain
+                    let next = await policy.request(
+                        redirectedTo: request, by: response, original: original, chain: &chain)
+                    return (next, chain)
+                }
+                state.redirectDecision = decision
+                return decision
+            }
+            guard let decision else {
+                completionHandler(nil)
+                return
+            }
+            Task {
+                let (next, chain) = await decision.value
+                let ended = self.state.withLock { state in
+                    state.chain = chain
+                    state.redirectDecision = nil
+                    return state.redirectEnded
+                }
+                completionHandler((ended || decision.isCancelled) ? nil : next)
+            }
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            dataTask: URLSessionDataTask,
+            didReceive response: URLResponse,
+            completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
+        ) {
+            let (waiter, alreadyResponded) = state.withLock { state -> (CheckedContinuation<URLResponse, Swift.Error>?, Bool) in
+                let waiter = state.response
+                let already = state.responded
+                state.response = nil
+                state.responded = true
+                return (waiter, already)
+            }
+            if alreadyResponded {
+                completionHandler(.cancel)
+                backpressure.markCompleted()
+                body.finish(throwing: URLError(.badServerResponse))
+                return
+            }
+            completionHandler(.allow)
+            waiter?.resume(returning: response)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            guard !data.isEmpty else { return }
+            backpressure.didBuffer(data.count)
+            body.yield(data)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Swift.Error?) {
+            backpressure.markCompleted()
+            let (waiter, decision) = state.withLock { state -> (CheckedContinuation<URLResponse, Swift.Error>?, Task<(URLRequest?, HTTPRedirectChain), Never>?) in
+                state.completed = true
+                state.earlyError = error
+                state.redirectEnded = true
+                let waiter = state.response
+                state.response = nil
+                let decision = state.redirectDecision
+                state.redirectDecision = nil
+                return (waiter, decision)
+            }
+            decision?.cancel()
+            waiter?.resume(throwing: error ?? URLError(.badServerResponse))
+            if let error {
+                body.finish(throwing: error)
+            } else {
+                body.finish()
+            }
+        }
+    }
 #endif
 
 extension URLSession {
@@ -341,28 +577,31 @@ extension URLSession {
         #else
             // The lifetime ends at the transport's disconnect().
             guard streaming.lifetime.begin() else { throw MCPError.connectionClosed }
-            // `bytes(for:)` creates its task after a suspension, so the
-            // session stays valid until it returns.
-            defer { streaming.lifetime.end() }
-            let delegate = streaming.redirects.map(HTTPRedirectTaskDelegate.init(policy:))
-            let (bytes, response): (URLSession.AsyncBytes, URLResponse)
+            let task = self.dataTask(with: request)
+            let (chunks, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
+            let cancellation = ResponseBody.Cancellation()
+            let backpressure = ResponseBody.Backpressure(task: task)
+            let delegate = DarwinStreamingTaskDelegate(
+                body: continuation, backpressure: backpressure, policy: streaming.redirects)
+            task.delegate = delegate
+            continuation.onTermination = { termination in
+                if case .cancelled = termination { cancellation.record() }
+                backpressure.cancel()
+            }
+            let response: URLResponse
             do {
-                (bytes, response) = try await withTaskCancellationHandler {
-                    try await self.bytes(for: request, delegate: delegate)
-                } onCancel: {
-                    delegate?.cancel()
-                }
+                response = try await delegate.start(task, resumed: streaming.lifetime.end)
             } catch {
-                // A redirect decision still runs when the task failed.
-                delegate?.cancel()
+                delegate.cancelRedirect()
                 throw error
             }
-            var body = ResponseBody(bytes: bytes)
+            var body = ResponseBody(
+                chunks: chunks, task: task, cancellation: cancellation, backpressure: backpressure)
             if Task.isCancelled {
                 body.cancel()
                 throw CancellationError()
             }
-            if let delegate { body.redirectChain = delegate.chain }
+            body.redirectChain = delegate.chain
             return (body, response)
         #endif
     }
@@ -385,7 +624,9 @@ extension URLSession {
             }
             let response = try await streaming.delegate.start(
                 task, body: continuation, resumed: streaming.lifetime.end)
-            return (ResponseBody(chunks: chunks, task: task, cancellation: cancellation), response)
+            return (
+                ResponseBody(chunks: chunks, task: task, cancellation: cancellation, backpressure: nil),
+                response)
         }
     #endif
 }
@@ -398,7 +639,7 @@ struct StreamingSession: Sendable {
         let delegate: StreamingSessionDelegate
     #endif
     /// The policy that decides the redirects, if any: on Apple platforms
-    /// through an ``HTTPRedirectTaskDelegate`` for each request.
+    /// through ``DarwinStreamingTaskDelegate`` for each request.
     let redirects: (any HTTPRedirectDeciding)?
     let lifetime = Lifetime()
 

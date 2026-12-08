@@ -3073,6 +3073,27 @@ struct StatefulReplayStoreTests {
         await transport.disconnect()
     }
 
+    @Test("Evicted events release their payloads immediately instead of retaining until compaction")
+    func evictedPayloadsReleasedImmediately() async throws {
+        let cap = 512 << 10
+        let payloadSize = 256 << 10
+        let transport = StatefulHTTPServerTransport(
+            validators: [], eventStoreCapacity: 1000, eventStoreByteCapacity: cap)
+        _ = try await initializeSession(transport: transport)
+        let payload = String(repeating: "a", count: payloadSize)
+        let message = Data(
+            #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"\#(payload)"}}"#.utf8)
+        // 30 events stays well below the 256-slot compaction threshold, so retaining
+        // evicted slots would keep ~7.5 MiB live instead of <= cap.
+        for _ in 0..<30 {
+            try await transport.send(message)
+        }
+        let retained = await transport.retainedStoredEventBytes
+        #expect(retained <= cap, "Evicted buffers must not remain retained (got \(retained) bytes, cap \(cap))")
+        await transport.disconnect()
+        #expect(await transport.retainedStoredEventBytes == 0)
+    }
+
     @Test("A malformed or unknown Last-Event-ID gets 400")
     func unknownEventID() async throws {
         let transport = StatefulHTTPServerTransport(validators: [])
