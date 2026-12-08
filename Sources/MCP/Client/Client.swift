@@ -1175,9 +1175,11 @@ public actor Client {
 
                         // Dispatch by first non-whitespace byte: skip batch decoding for single JSON objects,
                         // and decode clean success responses directly into their typed `M.Result` without
-                        // materializing an intermediate `Value` tree.
+                        // materializing an intermediate `Value` tree. Include 0xEF for UTF-8 BOM-prefixed batches.
                         let firstByte = MCPJSON.firstNonWhitespaceByte(in: data)
-                        if firstByte == 0x5B, let batchResponse = try? decoder.decode([AnyResponse].self, from: data) {
+                        if (firstByte == 0x5B || firstByte == 0xEF),
+                            let batchResponse = try? decoder.decode([AnyResponse].self, from: data)
+                        {
                             for response in batchResponse {
                                 await deliver(.decoded(response))
                             }

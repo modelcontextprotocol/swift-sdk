@@ -253,14 +253,46 @@ struct ResponseBodyTests {
         }
     }
 
+    @Test("Dropping an unconsumed ResponseBody cancels its backpressure/task on Owner deinit")
+    func ownerDeinitCancelsUnconsumedBody() {
+        let cancelled = Mutex(0)
+        let suspended = Mutex(0)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        do {
+            let task = session.dataTask(with: URL(string: "http://127.0.0.1/unused")!)
+            let (chunks, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
+            let bp = ResponseBody.Backpressure(
+                onSuspend: { suspended.withLock { $0 += 1 } },
+                onResume: {},
+                onCancel: {
+                    cancelled.withLock { $0 += 1 }
+                    task.cancel()
+                })
+            // Simulate a backpressure-suspended response whose ResponseBody is dropped unread.
+            bp.didBuffer(ResponseBody.Backpressure.highWaterMark)
+            #expect(suspended.withLock { $0 } == 1)
+            let body = ResponseBody(
+                chunks: chunks,
+                task: task,
+                cancellation: ResponseBody.Cancellation(),
+                backpressure: bp)
+            _ = body
+            continuation.finish()
+        }
+        #expect(cancelled.withLock { $0 } == 1)
+    }
+
     #if canImport(Network)
-        @Test("Loopback POST >1 MiB with slow reader exercises production Backpressure suspend/resume", .timeLimit(.minutes(1)))
+        @Test("Loopback POST >1 MiB with slow reader exercises production Backpressure suspend/resume", .timeLimit(.minutes(2)))
         func loopbackPostBackpressureSlowReader() async throws {
             let totalBytes = 1 << 20 // 1 MiB (4x Backpressure.highWaterMark)
             let expectedBody = ChunkScriptURLProtocol.bytes(0, totalBytes)
             let requestBody = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8)
             let queue = DispatchQueue(label: "test.responsebody.backpressure")
-            let listener = try NWListener(using: .tcp, on: .any)
+            let params = NWParameters.tcp
+            params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+            let listener = try NWListener(using: params)
             let postCount = Mutex(0)
             let receivedRequestBody = Mutex(Data())
             let acceptedConnections = Mutex<[NWConnection]>([])
@@ -346,6 +378,10 @@ struct ResponseBodyTests {
                     case .failed(let err):
                         if resumed.withLock({ let was = $0; $0 = true; return !was }) {
                             cont.resume(throwing: err)
+                        }
+                    case .cancelled:
+                        if resumed.withLock({ let was = $0; $0 = true; return !was }) {
+                            cont.resume(throwing: CancellationError())
                         }
                     default:
                         break

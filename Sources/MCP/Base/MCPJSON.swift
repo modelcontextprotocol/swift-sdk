@@ -514,11 +514,12 @@ enum TopLevelJSONScanner {
         }
 
         private mutating func skipValue(depth: Int) -> Bool {
-            guard depth <= TopLevelJSONScanner.maxDepth, index < count else { return false }
+            guard index < count else { return false }
             switch base[index] {
             case 0x22: // '"'
                 return skipStringReturningEscapeFlag() != nil
             case 0x7B: // '{'
+                guard depth < TopLevelJSONScanner.maxDepth else { return false }
                 index += 1
                 skipWhitespace()
                 if index < count && base[index] == 0x7D {
@@ -546,6 +547,7 @@ enum TopLevelJSONScanner {
                     }
                 }
             case 0x5B: // '['
+                guard depth < TopLevelJSONScanner.maxDepth else { return false }
                 index += 1
                 skipWhitespace()
                 if index < count && base[index] == 0x5D {

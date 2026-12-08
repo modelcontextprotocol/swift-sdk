@@ -146,13 +146,14 @@ public struct HTTPRequest: Sendable {
     /// - Returns: The header value, or `nil` if no header with that name is present.
     public func value(forHeader name: String) -> String? {
         let fastASCII = hasOnlyASCIIHeaderNames && Self.isASCII(name)
+        let lowercasedName = fastASCII ? "" : name.lowercased()
         var firstMatch: (key: String, value: String)?
         var allMatches: [(key: String, value: String)]?
         for (key, value) in headers {
             let matched =
                 fastASCII
                 ? Self.asciiCaseInsensitiveEquals(key, name)
-                : key.lowercased() == name.lowercased()
+                : key.lowercased() == lowercasedName
             guard matched else { continue }
             if let existing = firstMatch {
                 if allMatches == nil {
@@ -182,12 +183,13 @@ public struct HTTPRequest: Sendable {
     /// - Returns: The matching header values in the order received, or an empty array when there are none.
     public func values(forHeader name: String) -> [String] {
         let fastASCII = hasOnlyASCIIHeaderNames && Self.isASCII(name)
+        let lowercasedName = fastASCII ? "" : name.lowercased()
         if let fieldLines {
             return fieldLines.compactMap {
                 let matched =
                     fastASCII
                     ? Self.asciiCaseInsensitiveEquals($0.name, name)
-                    : $0.name.lowercased() == name.lowercased()
+                    : $0.name.lowercased() == lowercasedName
                 return matched ? $0.value : nil
             }
         }
@@ -195,7 +197,7 @@ public struct HTTPRequest: Sendable {
             .filter {
                 fastASCII
                     ? Self.asciiCaseInsensitiveEquals($0.key, name)
-                    : $0.key.lowercased() == name.lowercased()
+                    : $0.key.lowercased() == lowercasedName
             }
             .sorted { $0.key < $1.key }
             .map(\.value)
@@ -548,9 +550,42 @@ struct SSEEvent: Sendable {
             result.append(contentsOf: retryString.utf8)
             result.append(0x0A)
         }
-        result.append(contentsOf: "data: ".utf8)
-        result.append(data)
-        result.append(contentsOf: "\n\n".utf8)
+        if data.firstByteIndex(of: 0x0A) == nil && data.firstByteIndex(of: 0x0D) == nil {
+            result.append(contentsOf: "data: ".utf8)
+            result.append(data)
+            result.append(contentsOf: "\n\n".utf8)
+        } else {
+            // WHATWG SSE §9.2.6: split data on CRLF, LF, or CR into separate `data:` lines.
+            data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                let count = raw.count
+                var lineStart = 0
+                var i = 0
+                while i < count {
+                    let b = base[i]
+                    if b == 0x0A || b == 0x0D {
+                        result.append(contentsOf: "data: ".utf8)
+                        if i > lineStart {
+                            result.append(base.advanced(by: lineStart), count: i - lineStart)
+                        }
+                        result.append(0x0A)
+                        if b == 0x0D && i + 1 < count && base[i + 1] == 0x0A {
+                            i += 2
+                        } else {
+                            i += 1
+                        }
+                        lineStart = i
+                    } else {
+                        i += 1
+                    }
+                }
+                result.append(contentsOf: "data: ".utf8)
+                if count > lineStart {
+                    result.append(base.advanced(by: lineStart), count: count - lineStart)
+                }
+                result.append(contentsOf: "\n\n".utf8)
+            }
+        }
         return result
     }
 

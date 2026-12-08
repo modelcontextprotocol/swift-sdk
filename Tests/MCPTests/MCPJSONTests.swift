@@ -259,23 +259,105 @@ struct MCPJSONTests {
         #expect(TopLevelJSONScanner.scan(Data(json.utf8), inspectParams: true) == nil)
     }
 
-    @Test("TopLevelJSONScanner enforces maxDepth boundary (512 accepted, 513 falls back)")
-    func maxDepthBoundary() {
-        // `result` starts at depth 1: 512 nested empty arrays reach depth 512 (accepted).
-        let atLimitArrays = String(repeating: "[", count: 512) + String(repeating: "]", count: 512)
-        let atLimit = Data(#"{"jsonrpc":"2.0","id":1,"result":"#.utf8) + Data(atLimitArrays.utf8) + Data("}".utf8)
-        #expect(TopLevelJSONScanner.scan(atLimit) != nil)
+    @Test("TopLevelJSONScanner enforces maxDepth boundary matching JSONDecoder (512 total containers)")
+    func maxDepthBoundary() throws {
+        // Decode into a minimal struct rather than recursive `Value` so 512-deep Debug
+        // tests don't overflow the 512 KiB cooperative-pool thread stack while still
+        // exercising JSONDecoder's full-document 512-container nesting limit.
+        struct Envelope: Decodable { let jsonrpc: String }
+        let decoder = JSONDecoder()
 
-        // One more nesting level (513 arrays, or 512 arrays containing a leaf) exceeds maxDepth (512) -> nil.
-        let overLimitArrays = String(repeating: "[", count: 513) + String(repeating: "]", count: 513)
-        let overLimit = Data(#"{"jsonrpc":"2.0","id":1,"result":"#.utf8) + Data(overLimitArrays.utf8) + Data("}".utf8)
-        #expect(TopLevelJSONScanner.scan(overLimit) == nil)
+        // Root `{` is 1 open container: 511 nested arrays reach 512 total containers (both empty and with leaf).
+        let arrays511Empty = String(repeating: "[", count: 511) + String(repeating: "]", count: 511)
+        let atLimitEmpty = Data(#"{"jsonrpc":"2.0","id":1,"result":"#.utf8) + Data(arrays511Empty.utf8) + Data("}".utf8)
+        #expect(TopLevelJSONScanner.scan(atLimitEmpty) != nil)
+        _ = try decoder.decode(Envelope.self, from: atLimitEmpty)
 
-        let overLimitLeaf =
-            Data(#"{"jsonrpc":"2.0","id":1,"result":"#.utf8)
-            + Data((String(repeating: "[", count: 512) + "0" + String(repeating: "]", count: 512)).utf8)
-            + Data("}".utf8)
+        let arrays511Leaf = String(repeating: "[", count: 511) + "0" + String(repeating: "]", count: 511)
+        let atLimitLeaf = Data(#"{"jsonrpc":"2.0","id":1,"result":"#.utf8) + Data(arrays511Leaf.utf8) + Data("}".utf8)
+        #expect(TopLevelJSONScanner.scan(atLimitLeaf) != nil)
+        _ = try decoder.decode(Envelope.self, from: atLimitLeaf)
+
+        // 512 nested arrays inside root `{` = 513 total containers -> rejected by both scanner and JSONDecoder.
+        let arrays512Empty = String(repeating: "[", count: 512) + String(repeating: "]", count: 512)
+        let overLimitEmpty = Data(#"{"jsonrpc":"2.0","id":1,"result":"#.utf8) + Data(arrays512Empty.utf8) + Data("}".utf8)
+        #expect(TopLevelJSONScanner.scan(overLimitEmpty) == nil)
+        #expect((try? decoder.decode(Envelope.self, from: overLimitEmpty)) == nil)
+
+        let arrays512Leaf = String(repeating: "[", count: 512) + "0" + String(repeating: "]", count: 512)
+        let overLimitLeaf = Data(#"{"jsonrpc":"2.0","id":1,"result":"#.utf8) + Data(arrays512Leaf.utf8) + Data("}".utf8)
         #expect(TopLevelJSONScanner.scan(overLimitLeaf) == nil)
+        #expect((try? decoder.decode(Envelope.self, from: overLimitLeaf)) == nil)
+
+        // Depth limits through `params` (2 open), `_meta` (3 open), and `error` (2 open).
+        let arrays510 = String(repeating: "[", count: 510) + "0" + String(repeating: "]", count: 510)
+        let arrays511 = String(repeating: "[", count: 511) + "0" + String(repeating: "]", count: 511)
+        let arrays509 = String(repeating: "[", count: 509) + "0" + String(repeating: "]", count: 509)
+
+        let paramsAt = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":"#.utf8) + Data(arrays510.utf8) + Data("}}".utf8)
+        let paramsOver = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":"#.utf8) + Data(arrays511.utf8) + Data("}}".utf8)
+        #expect(TopLevelJSONScanner.scan(paramsAt, inspectParams: true) != nil)
+        _ = try decoder.decode(Envelope.self, from: paramsAt)
+        #expect(TopLevelJSONScanner.scan(paramsOver, inspectParams: true) == nil)
+
+        let metaAt = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"_meta":{"x":"#.utf8) + Data(arrays509.utf8) + Data("}}}".utf8)
+        let metaOver = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"_meta":{"x":"#.utf8) + Data(arrays510.utf8) + Data("}}}".utf8)
+        #expect(TopLevelJSONScanner.scan(metaAt, inspectParams: true) != nil)
+        _ = try decoder.decode(Envelope.self, from: metaAt)
+        #expect(TopLevelJSONScanner.scan(metaOver, inspectParams: true) == nil)
+
+        let errAt = Data(#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"data":"#.utf8) + Data(arrays510.utf8) + Data("}}".utf8)
+        let errOver = Data(#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"data":"#.utf8) + Data(arrays511.utf8) + Data("}}".utf8)
+        #expect(TopLevelJSONScanner.scan(errAt) != nil)
+        _ = try decoder.decode(Envelope.self, from: errAt)
+        #expect(TopLevelJSONScanner.scan(errOver) == nil)
+    }
+
+    @Test("TopLevelJSONScanner scan and splice work on Data slices with non-zero startIndex and reject duplicate keys")
+    func sliceAndDuplicateKeyCoverage() throws {
+        let prefix = Data("PADDING_BYTES_".utf8)
+        let payload = Data(
+            #"{"jsonrpc":"2.0","id":"req\/1","method":"tools/call","params":{"name":"my\"tool","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#
+                .utf8)
+        let wrapped = prefix + payload + Data("_SUFFIX".utf8)
+        let slice = wrapped[prefix.count..<(prefix.count + payload.count)]
+        #expect(slice.startIndex > 0)
+
+        let scanned = try #require(TopLevelJSONScanner.scan(slice, inspectParams: true))
+        #expect(scanned.id == .string("req/1"))
+        #expect(scanned.method == "tools/call")
+        #expect(scanned.paramsName == #"my"tool"#)
+        #expect(scanned.metaProtocolVersion == "2026-07-28")
+
+        let metaRange = try #require(scanned.paramsMetaRange)
+        let metaSlice = slice[(slice.startIndex + metaRange.lowerBound)..<(slice.startIndex + metaRange.upperBound)]
+        let decodedMeta = try JSONDecoder().decode(Metadata.self, from: metaSlice)
+        #expect(decodedMeta.protocolVersion == "2026-07-28")
+
+        let idRange = try #require(scanned.idValueRange)
+        let spliced = TopLevelJSONScanner.splice(slice, range: idRange, with: MCPJSON.encodeID(.number(99)))
+        let decodedAfter = try JSONDecoder().decode(Value.self, from: spliced)
+        #expect(decodedAfter.objectValue?["id"] == .int(99))
+        #expect(decodedAfter.objectValue?["method"] == .string("tools/call"))
+
+        // Explicit == nil assertions for duplicate keys at every inspected level.
+        let duplicatePayloads = [
+            #"{"jsonrpc":"2.0","jsonrpc":"2.0","id":1,"method":"ping"}"#,
+            #"{"jsonrpc":"2.0","id":1,"id":2,"method":"ping"}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"a","method":"b"}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":{},"result":{}}"#,
+            #"{"jsonrpc":"2.0","id":1,"error":{"code":1,"code":2}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a","name":"b"}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"a","uri":"b"}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"tasks/get","params":{"taskId":"a","taskId":"b"}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"_meta":{"k":1},"_meta":{"k":2}}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"a","io.modelcontextprotocol/protocolVersion":"b"}}}"#,
+        ]
+        for dup in duplicatePayloads {
+            #expect(
+                TopLevelJSONScanner.scan(Data(dup.utf8), inspectParams: true) == nil,
+                "Expected nil for duplicate key payload: \(dup)")
+        }
     }
 
     @Test("TopLevelJSONScanner inspects params.uri, params.taskId, empty protocolVersion, and non-object params")

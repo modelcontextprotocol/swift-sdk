@@ -150,6 +150,12 @@ extension Data {
         }
 
         guard let decodedLength else { return nil }
+        if decodedLength == 0 { return Data() }
+        if maxOutput > 4096 && decodedLength < maxOutput / 2 {
+            return output.withUnsafeBytes { raw in
+                Data(bytes: raw.baseAddress!, count: decodedLength)
+            }
+        }
         output.count = decodedLength
         return output
     }

@@ -270,18 +270,15 @@ struct ServerSentEventParser {
                         data!.append(valuePtr, count: valueLen)
                     }
                 } else {
-                    // Replace ill-formed UTF-8 bytes with U+FFFD to match HTML SSE decoding.
-                    let repaired = String(
-                        decoding: UnsafeBufferPointer(start: valuePtr, count: valueLen),
-                        as: UTF8.self)
-                    guard prefixLen + repaired.utf8.count <= Self.maxEventLength else {
-                        throw EventTooLong()
-                    }
+                    // Replace ill-formed UTF-8 bytes with U+FFFD while enforcing maxEventLength
+                    // incrementally so oversized invalid lines fail without a 3x temporary String.
+                    let repaired = try Self.repairUTF8(
+                        valuePtr, count: valueLen, maxBytes: Self.maxEventLength - prefixLen)
                     if data == nil {
-                        data = Data(repaired.utf8)
+                        data = repaired
                     } else {
                         data!.append(0x0A)
-                        data!.append(contentsOf: repaired.utf8)
+                        data!.append(repaired)
                     }
                 }
             }
@@ -378,6 +375,61 @@ struct ServerSentEventParser {
             }
         }
         return true
+    }
+
+    /// Decodes `ptr[0..<count]` into valid UTF-8, replacing ill-formed byte sequences with
+    /// U+FFFD (`EF BF BD`) and throwing `EventTooLong()` as soon as output exceeds `maxBytes`.
+    ///
+    /// Because UTF-8 is self-synchronizing (`< 0x80` bytes cannot appear inside multi-byte
+    /// sequences), contiguous ASCII runs are bulk-copied directly while non-ASCII runs use
+    /// Swift's `UTF8` decoder for exact maximal-subpart U+FFFD replacement.
+    private static func repairUTF8(
+        _ ptr: UnsafePointer<UInt8>, count: Int, maxBytes: Int
+    ) throws -> Data {
+        var out = Data()
+        out.reserveCapacity(Swift.min(count, maxBytes))
+        var i = 0
+        while i < count {
+            let asciiStart = i
+            while i + 8 <= count {
+                var word: UInt64 = 0
+                withUnsafeMutableBytes(of: &word) { dest in
+                    dest.copyMemory(from: UnsafeRawBufferPointer(start: ptr.advanced(by: i), count: 8))
+                }
+                if (word & 0x8080_8080_8080_8080) != 0 { break }
+                i += 8
+            }
+            while i < count && ptr[i] < 0x80 { i += 1 }
+            if i > asciiStart {
+                let runLen = i - asciiStart
+                guard out.count + runLen <= maxBytes else { throw EventTooLong() }
+                out.append(ptr.advanced(by: asciiStart), count: runLen)
+            }
+            if i >= count { break }
+
+            let nonASCIIStart = i
+            while i < count && ptr[i] >= 0x80 { i += 1 }
+            var codec = UTF8()
+            var iter = UnsafeBufferPointer(
+                start: ptr.advanced(by: nonASCIIStart), count: i - nonASCIIStart
+            ).makeIterator()
+            decodeLoop: while true {
+                switch codec.decode(&iter) {
+                case .scalarValue(let scalar):
+                    let utf8 = scalar.utf8
+                    guard out.count + utf8.count <= maxBytes else { throw EventTooLong() }
+                    for b in utf8 { out.append(b) }
+                case .emptyInput:
+                    break decodeLoop
+                case .error:
+                    guard out.count + 3 <= maxBytes else { throw EventTooLong() }
+                    out.append(0xEF)
+                    out.append(0xBF)
+                    out.append(0xBD)
+                }
+            }
+        }
+        return out
     }
 
     private static func findByte(_ byte: UInt8, in ptr: UnsafePointer<UInt8>, count: Int) -> Int? {

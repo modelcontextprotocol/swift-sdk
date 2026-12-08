@@ -893,8 +893,11 @@ public actor Server {
 
                     do {
                         // Dispatch by first non-whitespace byte: skip batch decoding for single JSON objects.
+                        // Include 0xEF so UTF-8 BOM-prefixed batch arrays still reach JSONDecoder.
                         let firstByte = MCPJSON.firstNonWhitespaceByte(in: data)
-                        if firstByte == 0x5B, let batch = try? decoder.decode(Server.Batch.self, from: data) {
+                        if (firstByte == 0x5B || firstByte == 0xEF),
+                            let batch = try? decoder.decode(Server.Batch.self, from: data)
+                        {
                             // Recorded before the task, as for a single request,
                             // so that a cancellation arriving first is kept.
                             let admitted = admittingRequests(of: batch)

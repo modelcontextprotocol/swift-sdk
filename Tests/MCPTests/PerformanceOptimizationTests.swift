@@ -106,8 +106,8 @@ struct PerformanceOptimizationTests {
         #expect(req.values(forHeader: "x-custom") == ["upper", "lower"])
     }
 
-    @Test("SSEEvent.formatted() builds wire SSE bytes directly")
-    func sseEventFormatting() {
+    @Test("SSEEvent.formatted() builds wire SSE bytes directly and splits multi-line data")
+    func sseEventFormatting() throws {
         let priming = SSEEvent.priming(id: "g_1", retry: 3000).formatted()
         #expect(String(decoding: priming, as: UTF8.self) == "id: g_1\nretry: 3000\ndata: \n\n")
 
@@ -116,6 +116,18 @@ struct PerformanceOptimizationTests {
         #expect(
             String(decoding: msg, as: UTF8.self)
                 == "id: r_2\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\n")
+
+        // Pretty-printed / multi-line JSON (LF, CRLF, CR, and trailing LF) must emit one `data:` per line.
+        let multiline = Data("{\n  \"jsonrpc\": \"2.0\",\r\n  \"id\": 1,\r  \"result\": {}\n}\n".utf8)
+        let formattedMultiline = SSEEvent.message(data: multiline, id: "r_3").formatted()
+        #expect(
+            String(decoding: formattedMultiline, as: UTF8.self)
+                == "id: r_3\nevent: message\ndata: {\ndata:   \"jsonrpc\": \"2.0\",\ndata:   \"id\": 1,\ndata:   \"result\": {}\ndata: }\ndata: \n\n")
+        var parser = ServerSentEventParser()
+        var parsed: [ServerSentEvent] = []
+        try parser.consume(formattedMultiline) { parsed.append($0) }
+        #expect(parsed.count == 1)
+        #expect(parsed.first?.data == "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"result\": {}\n}\n")
     }
 
     // MARK: - Chunked ServerSentEventParser
@@ -533,5 +545,86 @@ struct PerformanceOptimizationTests {
                 initPayload, id: 1, method: Initialize.name, paramsMetaRange: nil, decoder: decoder))
         #expect(initResult.paramsMaterialized)
         #expect(initResult.request.params.objectValue?["protocolVersion"]?.stringValue == "2025-11-25")
+    }
+
+    @Test("Server and Client accept UTF-8 BOM-prefixed JSON-RPC batch requests and responses")
+    func bomPrefixedBatchesWorkEndToEnd() async throws {
+        let bom = Data([0xEF, 0xBB, 0xBF])
+
+        // 1. Server receives a UTF-8 BOM-prefixed batch request and replies with a batch response.
+        let (rawClient, serverTransport) = InMemoryTransport.makePair()
+        let server = Server(info: .init(name: "bom-srv", version: "1.0"))
+        try await server.start(transport: serverTransport)
+        try await rawClient.connect()
+        defer {
+            Task {
+                await rawClient.disconnect()
+                await server.stop()
+            }
+        }
+
+        let batchRequest = bom + Data(#"[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","id":2,"method":"ping"}]"#.utf8)
+        try await rawClient.send(batchRequest)
+        let replyStream = await rawClient.receive()
+        var replyData: Data?
+        for try await incoming in replyStream {
+            replyData = incoming
+            break
+        }
+        let replies = try JSONDecoder().decode([Response<AnyMethod>].self, from: try #require(replyData))
+        #expect(replies.count == 2)
+        #expect(Set(replies.map(\.id)) == [.number(1), .number(2)])
+
+        // 2. Client receives a UTF-8 BOM-prefixed batch response and delivers the pending ping reply.
+        let (clientTransport, rawServer) = InMemoryTransport.makePair()
+        try await rawServer.connect()
+        let client = Client(info: .init(name: "bom-cli", version: "1.0"), configuration: .handshake)
+        let responder = Task {
+            let incoming = await rawServer.receive()
+            var iter = incoming.makeAsyncIterator()
+            // Answer initialize
+            if let initData = try await iter.next(),
+                let initReq = try? JSONDecoder().decode(Request<AnyMethod>.self, from: initData)
+            {
+                let initResp = Initialize.response(
+                    id: initReq.id,
+                    result: .init(
+                        protocolVersion: Version.latestHandshake,
+                        capabilities: .init(),
+                        serverInfo: .init(name: "bom-srv", version: "1.0")))
+                try await rawServer.send(MCPJSON.makeEncoder().encode(initResp))
+            }
+            // Wait for ping (skipping notifications/initialized) and reply with a BOM-prefixed batch response
+            while let msgData = try await iter.next() {
+                if let req = try? JSONDecoder().decode(Request<AnyMethod>.self, from: msgData),
+                    req.method == Ping.name
+                {
+                    let pingResp = try MCPJSON.makeEncoder().encode(Ping.response(id: req.id, result: .init()))
+                    try await rawServer.send(bom + Data("[".utf8) + pingResp + Data("]".utf8))
+                    break
+                }
+            }
+        }
+        defer {
+            responder.cancel()
+            Task {
+                await client.disconnect()
+                await rawServer.disconnect()
+            }
+        }
+
+        _ = try await client.connect(transport: clientTransport)
+        try await client.ping()
+        try await responder.value
+    }
+
+    @Test("Data(lenientBase64Encoded:) compacts whitespace-heavy inputs and returns empty Data for whitespace-only")
+    func lenientBase64CompactsOversizedBackingStorage() {
+        let spaces = String(repeating: " ", count: 32_768)
+        let decoded = Data(lenientBase64Encoded: spaces + "aGk=" + spaces)
+        #expect(decoded == Data("hi".utf8))
+
+        let emptyDecoded = Data(lenientBase64Encoded: spaces)
+        #expect(emptyDecoded == Data())
     }
 }

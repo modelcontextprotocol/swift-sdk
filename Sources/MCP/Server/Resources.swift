@@ -469,9 +469,17 @@ public enum ReadResource: Method {
 }
 
 extension ReadResource.Parameters: MetaMergingParameters {
+    private enum MergedCodingKeys: String, CodingKey {
+        case uri, inputResponses, requestState
+        case meta = "_meta"
+    }
+
     func encode(to encoder: any Encoder, mergingMeta meta: Metadata) throws {
-        try encode(to: encoder)
-        try MetaProbe(meta: meta).encode(to: encoder)
+        var container = encoder.container(keyedBy: MergedCodingKeys.self)
+        try container.encode(uri, forKey: .uri)
+        try container.encodeIfPresent(inputResponses, forKey: .inputResponses)
+        try container.encodeIfPresent(requestState, forKey: .requestState)
+        try container.encode(meta, forKey: .meta)
     }
 }
 

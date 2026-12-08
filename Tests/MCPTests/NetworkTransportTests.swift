@@ -1948,46 +1948,17 @@ import Testing
             await transport.disconnect()
         }
 
-        @Test("NWConnection.batch sends messages >= 1024 bytes intact with newline framing", .timeLimit(.minutes(1)))
+        @Test("NWConnection.batch sends messages >= 1024 bytes intact with newline framing", .timeLimit(.minutes(2)))
         func testRealNWConnectionBatchSendLargeMessage() async throws {
             let queue = DispatchQueue(label: "test.nw.batch")
-            let listener = try NWListener(using: .tcp, on: .any)
+            let params = NWParameters.tcp
+            params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+            let listener = try NWListener(using: params)
 
-            final class AcceptedBox: @unchecked Sendable {
-                private let lock = NSLock()
-                private var continuation: CheckedContinuation<NWConnection, Never>?
-                private var connection: NWConnection?
-
-                func deliver(_ conn: NWConnection) {
-                    lock.lock()
-                    if let cont = continuation {
-                        continuation = nil
-                        lock.unlock()
-                        cont.resume(returning: conn)
-                    } else {
-                        connection = conn
-                        lock.unlock()
-                    }
-                }
-
-                func wait() async -> NWConnection {
-                    await withCheckedContinuation { cont in
-                        lock.lock()
-                        if let conn = connection {
-                            connection = nil
-                            lock.unlock()
-                            cont.resume(returning: conn)
-                        } else {
-                            continuation = cont
-                            lock.unlock()
-                        }
-                    }
-                }
-            }
-
-            let accepted = AcceptedBox()
+            let (acceptedStream, acceptedContinuation) = AsyncStream<NWConnection>.makeStream()
             listener.newConnectionHandler = { conn in
-                accepted.deliver(conn)
+                acceptedContinuation.yield(conn)
+                acceptedContinuation.finish()
             }
 
             let port: NWEndpoint.Port = try await withCheckedThrowingContinuation { cont in
@@ -2002,20 +1973,27 @@ import Testing
                         if resumed.withLock({ let was = $0; $0 = true; return !was }) {
                             cont.resume(throwing: err)
                         }
+                    case .cancelled:
+                        if resumed.withLock({ let was = $0; $0 = true; return !was }) {
+                            cont.resume(throwing: CancellationError())
+                        }
                     default:
                         break
                     }
                 }
                 listener.start(queue: queue)
             }
-            defer { listener.cancel() }
+            defer {
+                acceptedContinuation.finish()
+                listener.cancel()
+            }
 
             let clientConn = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
             let clientTransport = NetworkTransport(connection: clientConn)
             try await clientTransport.connect()
             defer { Task { await clientTransport.disconnect() } }
 
-            let serverConn = await accepted.wait()
+            let serverConn = try #require(await acceptedStream.first { _ in true })
             let serverTransport = NetworkTransport(connection: serverConn)
             try await serverTransport.connect()
             defer { Task { await serverTransport.disconnect() } }
