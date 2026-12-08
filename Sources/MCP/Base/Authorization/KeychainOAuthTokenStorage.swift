@@ -62,9 +62,17 @@ public struct KeychainOAuthTokenStorage: OAuthTokenStorage {
     }
 
     /// A Keychain failure identified by its operating system status.
-    public struct KeychainError: Swift.Error, Hashable, Sendable, CustomStringConvertible {
+    public struct KeychainError: LocalizedError, Hashable, Sendable, CustomStringConvertible {
         /// The status returned by Security.
         public let status: Int32
+
+        /// Creates an error for a Security framework status.
+        public init(status: Int32) {
+            self.status = status
+        }
+
+        /// The message used when another error wraps this failure.
+        public var errorDescription: String? { description }
 
         /// The system message, or just the numeric status for an unknown error.
         public var description: String {
@@ -92,7 +100,7 @@ public struct KeychainOAuthTokenStorage: OAuthTokenStorage {
     /// prefix, e.g. `ABCDE12345.com.example.shared` (`$(AppIdentifierPrefix)com.example.shared`
     /// in Xcode). The group must appear in the app's `keychain-access-groups` entitlement,
     /// or be an entitled App Group used by its registered identifier.
-    /// Initialization does not throw. An empty or whitespace-only group makes every operation
+    /// Initialization does not throw. An empty or whitespace-only service or group makes every operation
     /// throw ``KeychainError`` with `errSecParam` before accessing the Keychain.
     /// The default accessibility permits background refresh.
     public init(
@@ -123,7 +131,9 @@ public struct KeychainOAuthTokenStorage: OAuthTokenStorage {
     }
 
     private func perform<T: Sendable>(_ operation: @escaping @Sendable () throws -> T) async throws -> T {
-        if let accessGroup, accessGroup.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if service.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || accessGroup?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true
+        {
             throw KeychainError(status: errSecParam)
         }
         return try await withCheckedThrowingContinuation { continuation in

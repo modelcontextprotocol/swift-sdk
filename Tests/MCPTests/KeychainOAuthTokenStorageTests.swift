@@ -46,11 +46,11 @@ private func identity(_ resource: URL?, group: String?) -> [String: Any] {
 
 @Suite("Keychain OAuth token storage")
 struct KeychainOAuthTokenStorageTests {
-    @Test("Blank access groups reject every operation before calling the backend", arguments: ["", "  ", "\t\n"])
-    func invalidGroup(group: String) async {
+    @Test("Blank services and access groups reject every operation", arguments: ["", "  ", "\t\n"], [true, false])
+    func invalidConfiguration(blank: String, blankService: Bool) async {
         // Every method on the default fake records an unexpected call.
-        let store = Store(service: "test", accessGroup: group, accessibility: .whenUnlockedThisDeviceOnly,
-                          backend: Backend())
+        let store = Store(service: blankService ? blank : "test", accessGroup: blankService ? nil : blank,
+                          accessibility: .whenUnlockedThisDeviceOnly, backend: Backend())
         let invalid = Store.KeychainError(status: errSecParam)
         await #expect(throws: invalid) { try await store.load(for: resource) }
         await #expect(throws: invalid) { try await store.save(token, for: resource) }
@@ -250,6 +250,29 @@ struct KeychainOAuthTokenStorageTests {
         }
     }
 
+    @Test("Clear and removeAll propagate delete results", arguments: [errSecSuccess, errSecInteractionNotAllowed])
+    func deleteResults(status: OSStatus) async throws {
+        let calls = Mutex<[String?]>([])
+        let backend = Backend(remove: { query in
+            let account = query[kSecAttrAccount as String] as? String
+            calls.withLock { $0.append(account) }
+            let expected = identity(account == nil ? nil : resource, group: "shared")
+            #expect(NSDictionary(dictionary: query).isEqual(to: expected))
+            return status
+        })
+        let store = Store(service: "test", accessGroup: "shared", accessibility: .whenUnlockedThisDeviceOnly,
+                          backend: backend)
+        if status == errSecSuccess {
+            try await store.clear(for: resource)
+            try await store.removeAll()
+        } else {
+            let error = Store.KeychainError(status: status)
+            await #expect(throws: error) { try await store.clear(for: resource) }
+            await #expect(throws: error) { try await store.removeAll() }
+        }
+        #expect(calls.withLock { $0 } == [resource.absoluteString, nil])
+    }
+
     @Test("Failed corrupt-entry cleanup propagates its status without retrying")
     func corruptEntryDeleteFails() async {
         let calls = Mutex<[String]>([])
@@ -268,6 +291,18 @@ struct KeychainOAuthTokenStorageTests {
         #expect(calls.withLock { $0 } == ["copy", "delete"])
     }
 
+    @Test("Transport diagnostics preserve the Security message")
+    func knownErrorDescription() throws {
+        let status = errSecInteractionNotAllowed
+        let error = Store.KeychainError(status: status)
+        let message = try #require(SecCopyErrorMessageString(status, nil) as String?)
+        #expect(error.description == message)
+        #expect(error.localizedDescription == message)
+        #expect(MCPError.transportError(error).localizedDescription.contains(message))
+        let missing = Store.KeychainError(status: errSecMissingEntitlement)
+        #expect(MCPError.transportError(error) != .transportError(missing))
+    }
+
     @Test("Unknown Keychain errors describe only their numeric status")
     func unknownErrorDescription() {
         #expect(Store.KeychainError(status: .max).description == String(Int32.max))
@@ -278,7 +313,13 @@ struct KeychainOAuthTokenStorageTests {
         let items = Mutex<[String: Data]>([:])
         @Sendable func key(_ query: [String: Any]) -> String {
             #expect(query[kSecUseDataProtectionKeychain as String] as? Bool == true)
-            return (query[kSecAttrService as String] as! String) + "|" + (query[kSecAttrAccount as String] as! String)
+            guard let service = query[kSecAttrService as String] as? String,
+                let account = query[kSecAttrAccount as String] as? String
+            else {
+                Issue.record("Expected service and account in query")
+                return ""
+            }
+            return service + "|" + account
         }
         let backend = Backend(copy: { query in
             let data = items.withLock { $0[key(query)] }
@@ -307,15 +348,69 @@ struct KeychainOAuthTokenStorageTests {
         }
     }
 
+    @Test("Stores sharing a resource serialize saves, reads, and deletes", .timeLimit(.minutes(2)))
+    func sharedResourceContention() async throws {
+        let item = Mutex<Data?>(nil)
+        let calls = Mutex<[String]>([])
+        let inFlight = Mutex<Int>(0)
+        @Sendable func record<T>(_ call: String, _ operation: () -> T) -> T {
+            let active = inFlight.withLock { $0 += 1; return $0 }
+            defer { inFlight.withLock { $0 -= 1 } }
+            #expect(active == 1)
+            calls.withLock { $0.append(call) }
+            return operation()
+        }
+        let backend = Backend(copy: { _ in
+            record("load") {
+                item.withLock { ($0 == nil ? errSecItemNotFound : errSecSuccess, $0) }
+            }
+        }, insert: { query in
+            record("add") {
+                item.withLock { $0 = query[kSecValueData as String] as? Data }
+                return errSecSuccess
+            }
+        }, change: { _, values in
+            item.withLock { data in
+                if data == nil { return record("miss") { errSecItemNotFound } }
+                return record("update") {
+                    data = values[kSecValueData as String] as? Data
+                    return errSecSuccess
+                }
+            }
+        }, remove: { _ in
+            record("clear") {
+                item.withLock { $0 = nil }
+                return errSecSuccess
+            }
+        })
+        try await withThrowingTaskGroup(of: Void.self) { tasks in
+            for _ in 0..<32 {
+                let store = Store(service: "shared", accessGroup: nil, accessibility: .whenUnlockedThisDeviceOnly,
+                                  backend: backend)
+                tasks.addTask {
+                    try await store.save(token, for: resource)
+                    if let loaded = try await store.load(for: resource) { #expect(loaded == token) }
+                    try await store.clear(for: resource)
+                }
+            }
+            try await tasks.waitForAll()
+        }
+        let trace = calls.withLock { $0 }
+        #expect(trace.contains("miss"))
+        for index in trace.indices where trace[index] == "miss" {
+            #expect(trace.dropFirst(index + 1).first == "add")
+        }
+    }
+
     // An unsigned macOS swift test runner normally receives errSecMissingEntitlement
     // (-34018) when writing. An empty read can succeed without that entitlement.
-    // Some CI environments lack a Keychain (-25291).
+    // CI may lack a Keychain (-25291) or disallow interaction while locked (-25308).
     private static func realKeychainAvailable() async throws -> Bool {
         let probe = Store(service: UUID().uuidString)
         do {
             try await probe.verifyAccess()
         } catch let error as Store.KeychainError
-            where [errSecMissingEntitlement, errSecNotAvailable].contains(error.status)
+            where [errSecMissingEntitlement, errSecNotAvailable, errSecInteractionNotAllowed].contains(error.status)
         {
             print("Skipping real Keychain integration: OSStatus \(error.status)")
             return false
