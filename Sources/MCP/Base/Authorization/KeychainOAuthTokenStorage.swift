@@ -88,8 +88,13 @@ public struct KeychainOAuthTokenStorage: OAuthTokenStorage {
 
     /// Creates a store for a service. With a nil access group, new items go in the app's default
     /// group. Reads, updates, and deletes match across all groups the app belongs to.
-    /// Pass a group to scope all operations, for example
-    /// to the group shared with an app extension. The default permits background refresh.
+    /// For a shared Keychain group, pass its full entitlement value, including the Team ID
+    /// prefix, e.g. `ABCDE12345.com.example.shared` (`$(AppIdentifierPrefix)com.example.shared`
+    /// in Xcode). The group must appear in the app's `keychain-access-groups` entitlement,
+    /// or be an entitled App Group used by its registered identifier.
+    /// Initialization does not throw. An empty or whitespace-only group makes every operation
+    /// throw ``KeychainError`` with `errSecParam` before accessing the Keychain.
+    /// The default accessibility permits background refresh.
     public init(
         service: String,
         accessGroup: String? = nil,
@@ -105,20 +110,23 @@ public struct KeychainOAuthTokenStorage: OAuthTokenStorage {
         self.backend = backend
     }
 
-    private func query(_ resource: URL?) -> [String: Any] {
+    private func query(account: String?) -> [String: Any] {
         var result: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrSynchronizable as String: false,
         ]
         result[kSecAttrAccessGroup as String] = accessGroup
-        result[kSecAttrAccount as String] = resource?.absoluteString
+        result[kSecAttrAccount as String] = account
         result[kSecUseDataProtectionKeychain as String] = true
         return result
     }
 
     private func perform<T: Sendable>(_ operation: @escaping @Sendable () throws -> T) async throws -> T {
-        try await withCheckedThrowingContinuation { continuation in
+        if let accessGroup, accessGroup.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw KeychainError(status: errSecParam)
+        }
+        return try await withCheckedThrowingContinuation { continuation in
             Self.queue.async { continuation.resume(with: Result(catching: operation)) }
         }
     }
@@ -128,8 +136,24 @@ public struct KeychainOAuthTokenStorage: OAuthTokenStorage {
     }
 
     private func delete(_ resource: URL?) throws {
-        let status = backend.delete(query(resource))
+        let status = backend.delete(query(account: resource?.absoluteString))
         if status != errSecItemNotFound { try check(status) }
+    }
+
+    /// Checks that this app can write to and delete from the configured service and access group.
+    ///
+    /// Call at launch to check the configuration. Adds and deletes an empty item under a
+    /// unique probe account. A missing entitlement throws ``KeychainError`` with
+    /// `errSecMissingEntitlement` (-34018). A failed delete also throws.
+    public func verifyAccess() async throws {
+        try await perform {
+            let identity = query(account: "mcp.keychain-probe.\(UUID().uuidString)")
+            var item = identity
+            item[kSecAttrAccessible as String] = accessibility.value
+            item[kSecValueData as String] = Data()
+            try check(backend.add(item))
+            try check(backend.delete(identity))
+        }
     }
 
     /// Loads one matching token, or returns nil if none exists. If decoding fails, deletes
@@ -139,7 +163,7 @@ public struct KeychainOAuthTokenStorage: OAuthTokenStorage {
     /// in every group the app belongs to. Pass a group to scope the lookup and cleanup.
     public func load(for resource: URL) async throws -> OAuthAccessToken? {
         try await perform {
-            var attributes = query(resource)
+            var attributes = query(account: resource.absoluteString)
             attributes[kSecReturnData as String] = true
             attributes[kSecMatchLimit as String] = kSecMatchLimitOne
             let (status, data) = backend.copyMatching(attributes)
@@ -158,7 +182,7 @@ public struct KeychainOAuthTokenStorage: OAuthTokenStorage {
     /// existing entries in any access group the app belongs to.
     public func save(_ token: OAuthAccessToken, for resource: URL) async throws {
         try await perform {
-            let identity = query(resource)
+            let identity = query(account: resource.absoluteString)
             let values: [String: Any] = [
                 kSecValueData as String: try JSONEncoder().encode(token),
                 kSecAttrAccessible as String: accessibility.value,

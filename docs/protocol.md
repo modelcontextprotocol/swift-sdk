@@ -809,6 +809,15 @@ func keychainAuthorizer(configuration: OAuthConfiguration) -> OAuthAuthorizer {
 }
 ```
 
+To share tokens with an extension, pass the full Keychain access group listed in the app's
+`keychain-access-groups` entitlement, including the Team ID prefix (for example,
+`ABCDE12345.com.example.shared`, or `$(AppIdentifierPrefix)com.example.shared` in Xcode).
+An entitled App Group can also be used by its registered identifier. With a nil group, new
+items go in the default group; reads, updates, and deletes match across the app's groups.
+An empty or whitespace-only group fails with `errSecParam`. Call `try await store.verifyAccess()`
+at launch to check that the app can add and delete a probe item. A missing entitlement
+throws `KeychainOAuthTokenStorage.KeychainError` with status `-34018`.
+
 For a custom store on other platforms:
 
 ```swift

@@ -46,6 +46,99 @@ private func identity(_ resource: URL?, group: String?) -> [String: Any] {
 
 @Suite("Keychain OAuth token storage")
 struct KeychainOAuthTokenStorageTests {
+    @Test("Blank access groups reject every operation before calling the backend", arguments: ["", "  ", "\t\n"])
+    func invalidGroup(group: String) async {
+        // Every method on the default fake records an unexpected call.
+        let store = Store(service: "test", accessGroup: group, accessibility: .whenUnlockedThisDeviceOnly,
+                          backend: Backend())
+        let invalid = Store.KeychainError(status: errSecParam)
+        await #expect(throws: invalid) { try await store.load(for: resource) }
+        await #expect(throws: invalid) { try await store.save(token, for: resource) }
+        await #expect(throws: invalid) { try await store.clear(for: resource) }
+        await #expect(throws: invalid) { try await store.removeAll() }
+        await #expect(throws: invalid) { try await store.verifyAccess() }
+    }
+
+    @Test("Access verification adds an empty probe and deletes only a successfully added account")
+    func verifyAccessQueries() async throws {
+        let group = "TEAM.shared"
+        for (addStatus, deleteStatus) in [
+            (errSecSuccess, errSecSuccess),
+            (errSecMissingEntitlement, errSecSuccess),
+            (errSecSuccess, errSecInteractionNotAllowed),
+            (errSecSuccess, errSecItemNotFound),
+        ] {
+            let calls = Mutex<[String]>([])
+            let account = Mutex<String?>(nil)
+            let backend = Backend(insert: { item in
+                calls.withLock { $0.append("add") }
+                let name = item[kSecAttrAccount as String] as? String
+                let prefix = "mcp.keychain-probe."
+                #expect(name?.hasPrefix(prefix) == true)
+                #expect(name.flatMap { UUID(uuidString: String($0.dropFirst(prefix.count))) } != nil)
+                #expect(name != resource.absoluteString)
+                account.withLock { $0 = name }
+                var expected = identity(nil, group: group)
+                expected[kSecAttrAccount as String] = name
+                expected[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+                expected[kSecValueData as String] = Data()
+                #expect(NSDictionary(dictionary: item).isEqual(to: expected))
+                return addStatus
+            }, remove: { query in
+                calls.withLock { $0.append("delete") }
+                var expected = identity(nil, group: group)
+                expected[kSecAttrAccount as String] = account.withLock { $0 }
+                #expect(NSDictionary(dictionary: query).isEqual(to: expected))
+                return deleteStatus
+            })
+            let store = Store(service: "test", accessGroup: group, accessibility: .whenUnlockedThisDeviceOnly,
+                              backend: backend)
+            let status = addStatus == errSecSuccess ? deleteStatus : addStatus
+            if status == errSecSuccess {
+                try await store.verifyAccess()
+            } else {
+                await #expect(throws: Store.KeychainError(status: status)) { try await store.verifyAccess() }
+            }
+            #expect(calls.withLock { $0 } == (addStatus == errSecSuccess ? ["add", "delete"] : ["add"]))
+        }
+    }
+
+    @Test("Saving to a group without its entitlement propagates the add error")
+    func saveMissingGroupEntitlement() async {
+        let group = "TEAM.shared"
+        let calls = Mutex<[String]>([])
+        @Sendable func checkValues(_ values: [String: Any]) {
+            #expect(Set(values.keys) == [kSecAttrAccessible as String, kSecValueData as String])
+            let accessible = kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String
+            #expect(values[kSecAttrAccessible as String] as? String == accessible)
+            let decoded = (values[kSecValueData as String] as? Data).flatMap {
+                try? JSONDecoder().decode(OAuthAccessToken.self, from: $0)
+            }
+            #expect(decoded == token)
+        }
+        let backend = Backend(insert: { item in
+            calls.withLock { $0.append("add") }
+            var attrs = item
+            let values = [kSecAttrAccessible, kSecValueData].reduce(into: [String: Any]()) {
+                $0[$1 as String] = attrs.removeValue(forKey: $1 as String)
+            }
+            checkValues(values)
+            #expect(NSDictionary(dictionary: attrs).isEqual(to: identity(resource, group: group)))
+            return errSecMissingEntitlement
+        }, change: { query, values in
+            calls.withLock { $0.append("update") }
+            #expect(NSDictionary(dictionary: query).isEqual(to: identity(resource, group: group)))
+            checkValues(values)
+            return errSecItemNotFound
+        })
+        let store = Store(service: "test", accessGroup: group, accessibility: .whenUnlockedThisDeviceOnly,
+                          backend: backend)
+        await #expect(throws: Store.KeychainError(status: errSecMissingEntitlement)) {
+            try await store.save(token, for: resource)
+        }
+        #expect(calls.withLock { $0 } == ["update", "add"])
+    }
+
     @Test("Every accessibility choice writes only device-bound data, even after cancellation")
     func writes() async throws {
         for (choice, expected) in [
@@ -220,14 +313,13 @@ struct KeychainOAuthTokenStorageTests {
     private static func realKeychainAvailable() async throws -> Bool {
         let probe = Store(service: UUID().uuidString)
         do {
-            try await probe.save(token, for: resource)
+            try await probe.verifyAccess()
         } catch let error as Store.KeychainError
             where [errSecMissingEntitlement, errSecNotAvailable].contains(error.status)
         {
             print("Skipping real Keychain integration: OSStatus \(error.status)")
             return false
         }
-        try await probe.clear(for: resource)
         return true
     }
 
@@ -242,6 +334,7 @@ struct KeychainOAuthTokenStorageTests {
             ]
             _ = SecItemDelete(query as CFDictionary)
         }
+        try await store.verifyAccess()
         try await store.save(token, for: resource)
         #expect(try await store.load(for: resource) == token)
         let replacement = OAuthAccessToken(value: "new")
