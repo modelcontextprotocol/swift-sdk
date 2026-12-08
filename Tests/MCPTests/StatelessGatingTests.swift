@@ -590,7 +590,7 @@ struct StatelessGatingTests {
             #expect(reply.objectValue?["error"]?.objectValue?["code"]?.intValue == -32601)
         }
         await server.stop()
-        #expect(log.messages.count == 1)
+        try #require(log.messages.count == 1)
         #expect(log.messages[0].hasPrefix("tools/call has a handler"))
 
         await registration.remove()
