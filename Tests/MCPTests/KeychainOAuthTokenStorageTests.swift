@@ -46,17 +46,52 @@ private func identity(_ resource: URL?, group: String?) -> [String: Any] {
 
 @Suite("Keychain OAuth token storage")
 struct KeychainOAuthTokenStorageTests {
-    @Test("Blank services and access groups reject every operation", arguments: ["", "  ", "\t\n"], [true, false])
-    func invalidConfiguration(blank: String, blankService: Bool) async {
-        // Every method on the default fake records an unexpected call.
-        let store = Store(service: blankService ? blank : "test", accessGroup: blankService ? nil : blank,
-                          accessibility: .whenUnlockedThisDeviceOnly, backend: Backend())
-        let invalid = Store.KeychainError(status: errSecParam)
-        await #expect(throws: invalid) { try await store.load(for: resource) }
-        await #expect(throws: invalid) { try await store.save(token, for: resource) }
-        await #expect(throws: invalid) { try await store.clear(for: resource) }
-        await #expect(throws: invalid) { try await store.removeAll() }
-        await #expect(throws: invalid) { try await store.verifyAccess() }
+    @Test("Blank services and access groups reject every operation", arguments: ["", "  ", "\t\n"])
+    func invalidConfiguration(blank: String) async {
+        for (service, group) in [(blank, nil as String?), (blank, "shared"), ("test", blank)] {
+            // Every method on the default fake records an unexpected call.
+            let store = Store(service: service, accessGroup: group,
+                              accessibility: .whenUnlockedThisDeviceOnly, backend: Backend())
+            let invalid = Store.KeychainError(status: errSecParam)
+            await #expect(throws: invalid) { try await store.load(for: resource) }
+            await #expect(throws: invalid) { try await store.save(token, for: resource) }
+            await #expect(throws: invalid) { try await store.clear(for: resource) }
+            await #expect(throws: invalid) { try await store.removeAll() }
+            await #expect(throws: invalid) { try await store.verifyAccess() }
+        }
+    }
+
+    @Test("Default access verification uses distinct probe accounts")
+    func defaultVerification() async throws {
+        let accounts = Mutex<[String]>([])
+        let calls = Mutex<[String]>([])
+        let backend = Backend(insert: { item in
+            calls.withLock { $0.append("add") }
+            let account = item[kSecAttrAccount as String] as? String
+            #expect(account?.hasPrefix("mcp.keychain-probe.") == true)
+            if let account { accounts.withLock { $0.append(account) } }
+            var expected = identity(nil, group: nil)
+            expected[kSecAttrAccount as String] = account
+            expected[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            expected[kSecValueData as String] = Data()
+            #expect(NSDictionary(dictionary: item).isEqual(to: expected))
+            return errSecSuccess
+        }, remove: { query in
+            calls.withLock { $0.append("delete") }
+            var expected = identity(nil, group: nil)
+            expected[kSecAttrAccount as String] = accounts.withLock { $0.last }
+            #expect(NSDictionary(dictionary: query).isEqual(to: expected))
+            return errSecSuccess
+        })
+        let store = Store(service: "test", accessGroup: nil,
+                          accessibility: .afterFirstUnlockThisDeviceOnly, backend: backend)
+        // The public initializer uses these same defaults with the system backend.
+        try await store.verifyAccess()
+        try await store.verifyAccess()
+        let names = accounts.withLock { $0 }
+        #expect(names.count == 2)
+        #expect(Set(names).count == 2)
+        #expect(calls.withLock { $0 } == ["add", "delete", "add", "delete"])
     }
 
     @Test("Access verification adds an empty probe and deletes only a successfully added account")
@@ -370,13 +405,16 @@ struct KeychainOAuthTokenStorageTests {
                 return errSecSuccess
             }
         }, change: { _, values in
-            item.withLock { data in
-                if data == nil { return record("miss") { errSecItemNotFound } }
-                return record("update") {
-                    data = values[kSecValueData as String] as? Data
-                    return errSecSuccess
-                }
+            let active = inFlight.withLock { $0 += 1; return $0 }
+            defer { inFlight.withLock { $0 -= 1 } }
+            #expect(active == 1)
+            let (call, status) = item.withLock { data -> (String, OSStatus) in
+                if data == nil { return ("miss", errSecItemNotFound) }
+                data = values[kSecValueData as String] as? Data
+                return ("update", errSecSuccess)
             }
+            calls.withLock { $0.append(call) }
+            return status
         }, remove: { _ in
             record("clear") {
                 item.withLock { $0 = nil }

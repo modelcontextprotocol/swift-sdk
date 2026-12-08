@@ -94,7 +94,9 @@ public struct KeychainOAuthTokenStorage: OAuthTokenStorage {
     // duplicate-item retry handles other processes, such as extensions sharing an access group.
     private static let queue = DispatchQueue(label: "mcp.oauth.keychain")
 
-    /// Creates a store for a service. With a nil access group, new items go in the app's default
+    /// Creates a store for a service.
+    ///
+    /// With a nil access group, new items go in the app's default
     /// group. Reads, updates, and deletes match across all groups the app belongs to.
     /// For a shared Keychain group, pass its full entitlement value, including the Team ID
     /// prefix, e.g. `ABCDE12345.com.example.shared` (`$(AppIdentifierPrefix)com.example.shared`
@@ -154,7 +156,9 @@ public struct KeychainOAuthTokenStorage: OAuthTokenStorage {
     ///
     /// Call at launch to check the configuration. Adds and deletes an empty item under a
     /// unique probe account. A missing entitlement throws ``KeychainError`` with
-    /// `errSecMissingEntitlement` (-34018). A failed delete also throws.
+    /// `errSecMissingEntitlement` (-34018). A locked Keychain can throw
+    /// `errSecInteractionNotAllowed`. A failed delete also throws and can leave an empty
+    /// probe item in the Keychain.
     public func verifyAccess() async throws {
         try await perform {
             let identity = query(account: "mcp.keychain-probe.\(UUID().uuidString)")
