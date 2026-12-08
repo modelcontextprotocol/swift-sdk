@@ -91,7 +91,7 @@ does.
 
 | Component | Visibility | Default |
 |---|---|---|
-| `OAuthTokenStorage` | public | `InMemoryOAuthTokenStorage` |
+| `OAuthTokenStorage` | public | `InMemoryOAuthTokenStorage`, `KeychainOAuthTokenStorage` (Apple platforms) |
 | `OAuthScopeSelecting` | public | `DefaultOAuthScopeSelector` |
 | `OAuthMetadataDiscovering` | public | `DefaultOAuthMetadataDiscovery` (well-known URLs, canonical resource URI, resource matching) |
 | `WWWAuthenticateParsing` | internal | `WWWAuthenticateParser` |

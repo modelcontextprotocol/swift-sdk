@@ -51,7 +51,7 @@ each change that breaks source code.
 | `Value.data` and `DataURL` | `Value.data` is removed; `DataURL` replaces `Value.dataValue` and `Data` data-URL helpers | Remove `case .data` branches; parse strings explicitly with `DataURL(_:)` |
 | `HTTPClientTransport` errors | HTTP statuses and OAuth failures are `transportError(HTTPStatusError)` or `transportError(OAuthAuthorizationError)` | Match the typed errors |
 | `HTTPClientAuthorizer` | `: Sendable`; `authorizationHeaders(for:method:) async throws`; `prepare(for:session:)`; `handleChallenge(_:session:)`; `didReceiveResponse(headers:for:)` is `async` and gets the answering URL; `maximumAuthorizationAttempts`; `validateEndpointSecurity(for:)` removed | Update custom authorizers; rename `prepareAuthorization(for:session:)` to `prepare(for:session:)` |
-| `OAuthTokenStorage` | Replaces `TokenStorage` and `InMemoryTokenStorage` (`InMemoryOAuthTokenStorage`); resource-keyed `async throws` | Update custom token stores; set `endpointOverrides.resource` for persistence |
+| `OAuthTokenStorage` | Replaces `TokenStorage` and `InMemoryTokenStorage` (`InMemoryOAuthTokenStorage`); resource-keyed `async throws` | Use `KeychainOAuthTokenStorage` on Apple platforms or update custom stores; set `endpointOverrides.resource` for persistence |
 | `HTTPClientTransport` `requestModifier` | `(URLRequest) -> URLRequest` became `@Sendable (inout URLRequest) async throws -> Void` | Mutate the request in place and drop `return` |
 | `Transport` protocol | `nonisolated logger`; `send(_:options:)`; `async receive()`; seven defaulted hooks; `TransportWrapper`; `HTTPContextProviding` removed | Update custom transports; wrap transports with `TransportWrapper` |
 | Async HTTP request validation | `HTTPRequestValidationPipeline` and `validationPipeline:` removed; `validate` and `BearerTokenValidator.TokenVerifier` are `async` | Pass `validators:` (defaulting to `defaultValidators`) and mark custom validators `async` |
@@ -1327,6 +1327,9 @@ struct KeychainTokenStorage: OAuthTokenStorage {
     func clear(for resource: URL) async throws { ... }
 }
 ```
+
+Signed Apple apps can use `KeychainOAuthTokenStorage` with their own service identifier
+in place of the custom implementation above.
 
 The resource key can change once the authorizer reads the server's protected
 resource metadata (for example, from `https://mcp.example.com/mcp` to
