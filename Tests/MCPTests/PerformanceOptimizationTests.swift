@@ -298,10 +298,10 @@ struct PerformanceOptimizationTests {
         let validPair = Data(#"{"jsonrpc":"2.0","id":1,"result":"\uD83D\uDE00"}"#.utf8)
         #expect(TopLevelJSONScanner.scan(validPair)?.hasResult == true)
 
-        // Multi-digit mantissa + positive exponent IEEE 754 overflow returns nil (safe fallback).
+        // Extreme exponents fall back to Foundation; normal exponents stay on the fast path.
         #expect(TopLevelJSONScanner.scan(Data(#"{"jsonrpc":"2.0","id":1,"params":{"x":20e307}}"#.utf8)) == nil)
         #expect(TopLevelJSONScanner.scan(Data(#"{"jsonrpc":"2.0","id":1,"params":{"x":100e307}}"#.utf8)) == nil)
-        #expect(TopLevelJSONScanner.scan(Data(#"{"jsonrpc":"2.0","id":1,"params":{"x":1e307}}"#.utf8)) != nil)
+        #expect(TopLevelJSONScanner.scan(Data(#"{"jsonrpc":"2.0","id":1,"params":{"x":1e100}}"#.utf8)) != nil)
 
         // Many escapes in a single large string (including escaped backslash right before closing quote).
         let manyEscapes = String(repeating: #"line\nwith\\slash\"and\u0041"#, count: 2_000) + #"\\"#
@@ -498,44 +498,40 @@ struct PerformanceOptimizationTests {
         }
     }
 
-    @Test("Malformed params._meta falls back cleanly to slow path without silently dropping _meta")
-    func testMalformedParamsMetaFallsBackToSlowPath() async throws {
-        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        let server = Server(
-            info: .init(name: "meta-fallback", version: "1.0"),
-            capabilities: .init(tools: .init()),
-            configuration: .init(protocolVersions: Version.stateless))
-        await server.addTool(Tool(name: "ping_tool", description: nil, inputSchema: ["type": "object"])) { _, _ in
-            .init(content: [.text("ok")])
-        }
-        try await server.start(transport: serverTransport)
-        try await clientTransport.connect()
-        defer {
-            Task {
-                await clientTransport.disconnect()
-                await server.stop()
-            }
-        }
+    @Test("Server.decodeFastRequest fails closed on unparseable params._meta and tracks paramsMaterialized")
+    func testDecodeFastRequestFailsClosedOnUnparseableMeta() throws {
+        let decoder = JSONDecoder()
 
-        // `_meta` containing an overflowing number must be rejected as -32600 invalidRequest
-        // (not silently treated as nil `_meta`, which would report -32602 missing protocolVersion).
-        let raw = Data(
-            #"{"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"ping_tool","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"c","version":"1.0"},"io.modelcontextprotocol/clientCapabilities":{},"bad":1e400}}}"#
+        // Unparseable `_meta` slice must return nil (falling back to the slow path) rather
+        // than returning a Request with `meta == nil`.
+        let badMetaPrefix = #"{"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"t","_meta":"#
+        let badMetaSlice = #"{"bad":1e400}"#
+        let badPayload = Data((badMetaPrefix + badMetaSlice + "}}").utf8)
+        let badStart = badMetaPrefix.utf8.count
+        let badRange = badStart..<(badStart + badMetaSlice.utf8.count)
+        let badResult = Server.decodeFastRequest(
+            badPayload, id: 101, method: CallTool.name, paramsMetaRange: badRange, decoder: decoder)
+        #expect(badResult == nil)
+
+        // Valid `_meta` slice decodes metadata and marks paramsMaterialized = false.
+        let goodMetaSlice = #"{"progressToken":"tok-1"}"#
+        let goodPayload = Data((badMetaPrefix + goodMetaSlice + "}}").utf8)
+        let goodRange = badStart..<(badStart + goodMetaSlice.utf8.count)
+        let goodResult = try #require(
+            Server.decodeFastRequest(
+                goodPayload, id: 101, method: CallTool.name, paramsMetaRange: goodRange, decoder: decoder))
+        #expect(!goodResult.paramsMaterialized)
+        #expect(goodResult.request.params == .null)
+        #expect(goodResult.request.meta?.progressToken == .string("tok-1"))
+
+        // `initialize` decodes full params immediately and marks paramsMaterialized = true.
+        let initPayload = Data(
+            #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1.0"}}}"#
                 .utf8)
-        try await clientTransport.send(raw)
-
-        var replyData: Data?
-        let stream = await clientTransport.receive()
-        for try await incoming in stream {
-            replyData = incoming
-            break
-        }
-        let reply = try #require(replyData)
-        let response = try JSONDecoder().decode(Response<AnyMethod>.self, from: reply)
-        if case .failure(let error) = response.result {
-            #expect(error.code == MCPError.Code.invalidRequest)
-        } else {
-            Issue.record("Expected -32600 invalidRequest for malformed _meta number")
-        }
+        let initResult = try #require(
+            Server.decodeFastRequest(
+                initPayload, id: 1, method: Initialize.name, paramsMetaRange: nil, decoder: decoder))
+        #expect(initResult.paramsMaterialized)
+        #expect(initResult.request.params.objectValue?["protocolVersion"]?.stringValue == "2025-11-25")
     }
 }

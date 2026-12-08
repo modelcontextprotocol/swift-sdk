@@ -348,10 +348,13 @@ struct MCPJSONTests {
             #"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":1e-1000}}"#,
             #"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":1e+0001}}"#,
             #"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":1e-0001}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":100000000000000000e-129}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":100000000000000000e128}}"#,
             #"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":1\#(String(repeating: "0", count: 165))}}"#,
             #"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":0.\#(String(repeating: "0", count: 128))1}}"#,
             #"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":0.\#(String(repeating: "0", count: 127))1e-1}}"#,
-            #"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":1\#(String(repeating: "0", count: 164)).\#(String(repeating: "0", count: 126))1}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":9999999999999999999.999999999999999999e100}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":9999999999999999999.999999999999999999e-100}}"#,
             #"{"jsonrpc":"2.0","id":1,"result":{"n":01}}"#,
         ]
 
@@ -451,15 +454,17 @@ struct MCPJSONTests {
         let fallbackNumbers = [
             "1e-324",
             "1e-1000",
-            "1e-308",
+            "1e-101",
+            "1e101",
             "1e+0001",
             "1e-0001",
             "1e400",
             "20e307",
-            "1" + String(repeating: "0", count: 165), // 166 integer digits
-            "0." + String(repeating: "0", count: 128) + "1", // 129 fractional digits
+            "100000000000000000e-129",
+            "100000000000000000e128",
+            "1" + String(repeating: "0", count: 19), // 20 integer digits
+            "0." + String(repeating: "0", count: 18) + "1", // 19 fractional digits
             "0." + String(repeating: "0", count: 127) + "1e-1",
-            "0." + String(repeating: "0", count: 126) + "1e-2",
             "0.1e-307",
         ]
         for num in fallbackNumbers {
@@ -470,10 +475,12 @@ struct MCPJSONTests {
         }
 
         let fastPathNumbers = [
-            "0", "-0.0", "42", "-1234567890", "3.141592653589793",
-            "1e-5", "1e-307", "1e307",
-            "1" + String(repeating: "0", count: 164), // 165 integer digits
-            "0." + String(repeating: "0", count: 126) + "1", // 127 fractional digits
+            "0", "-0.0", "42", "-1234567890", "9223372036854775807",
+            "3.141592653589793", "1e-5", "1e-100", "1e100",
+            "9999999999999999999", // 19 integer digits
+            "0." + String(repeating: "9", count: 18), // 18 fractional digits
+            "9999999999999999999." + String(repeating: "9", count: 18) + "e100",
+            "9999999999999999999." + String(repeating: "9", count: 18) + "e-100",
         ]
         for num in fastPathNumbers {
             let payload = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"n":\#(num)}}"#.utf8)

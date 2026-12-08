@@ -805,44 +805,35 @@ enum TopLevelJSONScanner {
                 while index < count && base[index] >= 0x30 && base[index] <= 0x39 { index += 1 }
             }
             let intDigits = index - intStart
-            // Fall back to Foundation for numbers that may exceed NSDecimal / IEEE 754 Double
-            // bounds (e.g. > 165 integer digits or > 127 fractional digits).
-            if intDigits > 165 { return false }
-            var fracDigits = 0
+            // Stay strictly inside NSDecimal (38-digit mantissa, exponent -128...127) and
+            // IEEE 754 Double bounds on both Darwin and Linux; larger/extreme literals fall
+            // back to Foundation. 19 integer digits covers all Int64/UInt64 values; 18
+            // fractional digits covers full Double precision with 37 total digits max.
+            if intDigits > 19 { return false }
             if index < count && base[index] == 0x2E {
                 index += 1
                 let fracStart = index
                 guard index < count && base[index] >= 0x30 && base[index] <= 0x39 else { return false }
                 while index < count && base[index] >= 0x30 && base[index] <= 0x39 { index += 1 }
-                fracDigits = index - fracStart
-                if fracDigits > 127 { return false }
+                if index - fracStart > 18 { return false }
             }
             if index < count && (base[index] == 0x65 || base[index] == 0x45) {
                 index += 1
-                var expNegative = false
                 if index < count && (base[index] == 0x2B || base[index] == 0x2D) {
-                    expNegative = (base[index] == 0x2D)
                     index += 1
                 }
                 let expStart = index
                 guard index < count && base[index] >= 0x30 && base[index] <= 0x39 else { return false }
                 var expVal = 0
                 while index < count && base[index] >= 0x30 && base[index] <= 0x39 {
-                    if expVal < 1000 {
+                    if expVal <= 100 {
                         expVal = expVal * 10 + Int(base[index] - 0x30)
                     }
                     index += 1
                 }
-                let expDigits = index - expStart
-                // Fall back to Foundation for >= 4-digit exponents (including leading-zero forms
-                // such as `1e+0001`), positive-exponent Double overflow (e.g. `1e400`, `20e307`),
-                // and negative-exponent Double / NSDecimal underflow (e.g. `1e-324`, `1e-1000`,
-                // `0.<127 zeros>1e-1`).
-                if expDigits > 3 { return false }
-                if !expNegative && (intDigits - 1) + expVal >= 308 { return false }
-                if expNegative && (expVal >= 308 || (fracDigits > 0 && fracDigits + expVal > 128)) {
-                    return false
-                }
+                // Reject >= 4-digit exponents (including leading-zero forms like `1e+0001`) and
+                // |exponent| > 100 so effective decimal exponent stays within -118...+118.
+                if index - expStart > 3 || expVal > 100 { return false }
             }
             return true
         }

@@ -2457,7 +2457,7 @@ public actor Server {
 
     /// Decodes a validated clean request without materializing `params` as a `Value` tree,
     /// except for `initialize` (which inspects `params` immediately during dispatch).
-    private static func decodeFastRequest(
+    internal static func decodeFastRequest(
         _ data: Data, id: ID, method: String, paramsMetaRange: Range<Int>?, decoder: JSONDecoder
     ) -> (request: Request<AnyMethod>, paramsMaterialized: Bool)? {
         if method == Initialize.name {
