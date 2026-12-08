@@ -211,6 +211,30 @@ struct ResponseTests {
         }
     }
 
+    @Test(
+        "A null-id response with both result and error throws DecodingError.dataCorrupted",
+        arguments: [
+            #"{"jsonrpc":"2.0","id":null,"result":{},"error":{"code":-32700,"message":"Parse error"}}"#,
+            #"{"jsonrpc":"2.0","id":null,"result":null,"error":{"code":-32700,"message":"Parse error"}}"#,
+            #"{"jsonrpc":"2.0","id":null,"result":1e400,"error":{"code":-32700,"message":"Parse error"}}"#,
+        ])
+    func nullIDResultAndErrorThrows(_ json: String) {
+        let data = json.data(using: .utf8)!
+        for decode in [
+            { _ = try JSONDecoder().decode(Response<ListTools>.self, from: data) },
+            { _ = try JSONDecoder().decode(AnyResponse.self, from: data) },
+        ] {
+            do {
+                try decode()
+                Issue.record("Expected DecodingError.dataCorrupted")
+            } catch DecodingError.dataCorrupted(let context) {
+                #expect(context.codingPath.map(\.stringValue) == ["id"])
+            } catch {
+                Issue.record("Expected DecodingError.dataCorrupted, got \(error)")
+            }
+        }
+    }
+
     @Test("Encoding a success response with a null id throws EncodingError.invalidValue")
     func encodingNullIDSuccessThrows() {
         let response = Response<EmptyMethod>(id: nil, result: .success(Empty()))

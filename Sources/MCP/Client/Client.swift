@@ -1167,6 +1167,18 @@ public actor Client {
                             if batchResponse.invalidCount > 0 {
                                 logInvalidBatchItems(count: batchResponse.invalidCount, in: data)
                             }
+                            if batchResponse.nullIDErrorCount > 0 {
+                                logger?.warning(
+                                    "Received response with null ID",
+                                    metadata: ["count": "\(batchResponse.nullIDErrorCount)"]
+                                )
+                            }
+                            if batchResponse.ignoredResponseCount > 0 {
+                                logger?.warning(
+                                    "Ignored unmatched or duplicate batch response(s)",
+                                    metadata: ["count": "\(batchResponse.ignoredResponseCount)"]
+                                )
+                            }
                             for response in batchResponse.responses {
                                 await deliver(response)
                             }
@@ -3049,20 +3061,25 @@ public actor Client {
         }
     }
 
-    /// Decodes a non-empty JSON-RPC response batch without retaining invalid
-    /// elements in memory.
+    /// Decodes a non-empty JSON-RPC response batch with memory bounded by
+    /// currently tracked requests.
     ///
     /// Isolates invalid elements so a malformed or null-ID result item does not
-    /// drop valid sibling responses, discards unattributed invalid items rather
-    /// than storing them in an array (avoiding memory amplification on large
-    /// untrusted arrays), and keeps only deduplicated invalid answer IDs that
-    /// match a currently pending request.
+    /// drop valid sibling responses, retains at most the first valid response
+    /// per tracked request ID (collapsing null-ID errors, unknown IDs, and
+    /// duplicate valid responses into summary counts), discards unattributed
+    /// invalid items rather than storing them in an array, and keeps only
+    /// deduplicated invalid answer IDs that match a currently pending request
+    /// without a valid response in the same batch.
     private struct BatchResponse: Decodable, Sendable {
         static let pendingIDsKey = CodingUserInfoKey(rawValue: "mcp.client.pendingIDs")!
+        static let trackedIDsKey = CodingUserInfoKey(rawValue: "mcp.client.trackedIDs")!
 
         let responses: [AnyResponse]
         let invalidAnswerIDs: [ID]
         let invalidCount: Int
+        let nullIDErrorCount: Int
+        let ignoredResponseCount: Int
 
         private enum AnyKey: CodingKey {
             init?(stringValue: String) { nil }
@@ -3089,7 +3106,7 @@ public actor Client {
                 if pendingIDs?.isEmpty != true,
                     let probe = try? ResponseIDProbe(from: decoder), probe.isAnswer,
                     let id = probe.id,
-                    pendingIDs == nil || pendingIDs!.contains(id)
+                    pendingIDs?.contains(id) ?? true
                 {
                     self = .invalid(answering: id)
                     return
@@ -3105,15 +3122,31 @@ public actor Client {
                     DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Empty batch"))
             }
 
+            let trackedIDs = decoder.userInfo[BatchResponse.trackedIDsKey] as? Set<ID>
             var responses: [AnyResponse] = []
+            var seenValidIDs: Set<ID> = []
             var invalidAnswerIDs: [ID] = []
             var seenInvalidIDs: Set<ID> = []
             var invalidCount = 0
+            var nullIDErrorCount = 0
+            var ignoredResponseCount = 0
 
             while !container.isAtEnd {
                 switch try container.decode(Element.self) {
                 case .valid(let response):
-                    responses.append(response)
+                    guard let id = response.id else {
+                        nullIDErrorCount += 1
+                        continue
+                    }
+                    if trackedIDs?.contains(id) ?? true {
+                        if seenValidIDs.insert(id).inserted {
+                            responses.append(response)
+                        } else {
+                            ignoredResponseCount += 1
+                        }
+                    } else {
+                        ignoredResponseCount += 1
+                    }
                 case .invalid(let id):
                     invalidCount += 1
                     if let id, seenInvalidIDs.insert(id).inserted {
@@ -3126,10 +3159,11 @@ public actor Client {
             if invalidAnswerIDs.isEmpty {
                 self.invalidAnswerIDs = []
             } else {
-                let validIDs = Set(responses.compactMap(\.id))
-                self.invalidAnswerIDs = invalidAnswerIDs.filter { !validIDs.contains($0) }
+                self.invalidAnswerIDs = invalidAnswerIDs.filter { !seenValidIDs.contains($0) }
             }
             self.invalidCount = invalidCount
+            self.nullIDErrorCount = nullIDErrorCount
+            self.ignoredResponseCount = ignoredResponseCount
         }
     }
 
@@ -3138,8 +3172,14 @@ public actor Client {
         guard body.first(where: { $0 != 0x20 && $0 != 0x09 && $0 != 0x0A && $0 != 0x0D }) == 0x5B else {
             return nil
         }
-        decoder.userInfo[BatchResponse.pendingIDsKey] = Set(pendingRequests.keys)
-        defer { decoder.userInfo.removeValue(forKey: BatchResponse.pendingIDsKey) }
+        let pendingIDs = Set(pendingRequests.keys)
+        decoder.userInfo[BatchResponse.pendingIDsKey] = pendingIDs
+        decoder.userInfo[BatchResponse.trackedIDsKey] =
+            abandonedToolCalls.isEmpty ? pendingIDs : pendingIDs.union(abandonedToolCalls)
+        defer {
+            decoder.userInfo.removeValue(forKey: BatchResponse.pendingIDsKey)
+            decoder.userInfo.removeValue(forKey: BatchResponse.trackedIDsKey)
+        }
         return try? decoder.decode(BatchResponse.self, from: data)
     }
 
