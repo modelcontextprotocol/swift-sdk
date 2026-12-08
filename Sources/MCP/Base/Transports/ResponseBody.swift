@@ -77,9 +77,12 @@ struct ResponseBody: AsyncSequence, Sendable {
     /// resuming it once drained below `lowWaterMark`.
     ///
     /// On Apple platforms, `URLSessionDataTask.suspend()`/`resume()` applies TCP flow
-    /// control mid-body without restarting a POST request, and each `suspend()` is paired
-    /// 1-to-1 with a single `resume()` under `state`. Request timeouts remain enforced via
-    /// Swift task cancellation (`onTermination` -> `cancel()` -> `task.cancel()`).
+    /// control mid-body without restarting a POST request. At most one `suspend()` is
+    /// outstanding at a time under `state`, resumed once drained below `lowWaterMark`
+    /// (or cleared without resuming on `markCompleted()`/`cancel()`). While suspended,
+    /// `URLSession`'s own inactivity timeout is paused; caller-side Swift task
+    /// cancellation (such as `Client`'s `requestTimeout`) still cancels the task via
+    /// `onTermination` -> `cancel()` -> `task.cancel()`.
     final class Backpressure: Sendable {
         static let highWaterMark = 256 << 10
         static let lowWaterMark = 128 << 10

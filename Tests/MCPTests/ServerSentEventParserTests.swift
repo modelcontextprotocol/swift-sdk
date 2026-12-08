@@ -125,6 +125,11 @@ struct ServerSentEventParserTests {
             // Overlong 2-byte encoding of '/' and UTF-16 surrogate ED A0 80
             (Array("data: ".utf8) + [0xC0, 0xAF] + Array("\n\n".utf8), "\u{FFFD}\u{FFFD}"),
             (Array("data: ".utf8) + [0xED, 0xA0, 0x80] + Array("\n\n".utf8), "\u{FFFD}\u{FFFD}\u{FFFD}"),
+            // Invalid byte after >= 16 ASCII bytes (exercises 8-byte SWAR fast-path loop)
+            (
+                Array("data: 0123456789abcdef".utf8) + [0xFF] + Array("tail\n\n".utf8),
+                "0123456789abcdef\u{FFFD}tail"
+            ),
             // Valid multi-byte UTF-8 stays intact
             (Array("data: café 🚀\n\n".utf8), "café 🚀"),
         ]

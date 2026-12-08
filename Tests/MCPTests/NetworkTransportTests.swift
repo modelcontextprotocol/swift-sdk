@@ -1987,7 +1987,6 @@ import Testing
 
             let accepted = AcceptedBox()
             listener.newConnectionHandler = { conn in
-                conn.start(queue: queue)
                 accepted.deliver(conn)
             }
 

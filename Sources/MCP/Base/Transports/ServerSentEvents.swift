@@ -14,10 +14,11 @@ struct ServerSentEvent: Equatable, Sendable {
     var id: String?
     /// The `event` field.
     var event: String?
-    /// The raw UTF-8 bytes of the `data` lines, joined with line feeds.
+    /// The UTF-8 bytes of the `data` lines, joined with line feeds (ill-formed
+    /// input byte sequences are replaced with U+FFFD).
     ///
-    /// Storing raw `Data` lets callers such as `HTTPClientTransport` pass the payload
-    /// directly to JSON decoding without a `Data -> String -> Data` round-trip.
+    /// Storing valid UTF-8 `Data` lets callers such as `HTTPClientTransport` pass the
+    /// payload directly to JSON decoding without a `Data -> String -> Data` round-trip.
     var dataBytes: Data
     /// The `retry` field, when it is ASCII digits only; `Int.max` when the
     /// digits are past `Int`'s range.
@@ -252,8 +253,8 @@ struct ServerSentEventParser {
         case 4 where ptr[0] == 0x64 && ptr[1] == 0x61 && ptr[2] == 0x74 && ptr[3] == 0x61: // "data"
             // Appended in place: each line costs its own length.
             let prefixLen = data.map { $0.count + 1 } ?? 0
+            guard prefixLen + valueLen <= Self.maxEventLength else { throw EventTooLong() }
             if valueLen == 0 {
-                guard prefixLen <= Self.maxEventLength else { throw EventTooLong() }
                 if data == nil {
                     data = Data()
                 } else {
@@ -262,7 +263,6 @@ struct ServerSentEventParser {
             } else {
                 let valuePtr = ptr.advanced(by: valueStart)
                 if Self.isValidUTF8(valuePtr, count: valueLen) {
-                    guard prefixLen + valueLen <= Self.maxEventLength else { throw EventTooLong() }
                     if data == nil {
                         data = Data(bytes: valuePtr, count: valueLen)
                     } else {
@@ -274,7 +274,6 @@ struct ServerSentEventParser {
                     let repaired = String(
                         decoding: UnsafeBufferPointer(start: valuePtr, count: valueLen),
                         as: UTF8.self)
-                    guard prefixLen + repaired.utf8.count <= Self.maxEventLength else { throw EventTooLong() }
                     if data == nil {
                         data = Data(repaired.utf8)
                     } else {

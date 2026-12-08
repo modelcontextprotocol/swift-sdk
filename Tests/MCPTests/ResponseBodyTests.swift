@@ -7,6 +7,9 @@ import Testing
 #if canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
+#if canImport(Network)
+    import Network
+#endif
 
 @Suite("Response body")
 struct ResponseBodyTests {
@@ -249,4 +252,109 @@ struct ResponseBodyTests {
             }
         }
     }
+
+    #if canImport(Network)
+        @Test("Loopback POST >1 MiB with slow reader exercises production Backpressure suspend/resume", .timeLimit(.minutes(1)))
+        func loopbackPostBackpressureSlowReader() async throws {
+            let totalBytes = 1 << 20 // 1 MiB (4x Backpressure.highWaterMark)
+            let expectedBody = ChunkScriptURLProtocol.bytes(0, totalBytes)
+            let queue = DispatchQueue(label: "test.responsebody.backpressure")
+            let listener = try NWListener(using: .tcp, on: .any)
+            let postCount = Mutex(0)
+            let acceptedConnections = Mutex<[NWConnection]>([])
+
+            listener.newConnectionHandler = { conn in
+                acceptedConnections.withLock { $0.append(conn) }
+                conn.start(queue: queue)
+                @Sendable func readRequestHeader(_ accumulated: Data) {
+                    conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, _ in
+                        var buf = accumulated
+                        if let data { buf.append(data) }
+                        if buf.range(of: Data("\r\n\r\n".utf8)) != nil || isComplete {
+                            postCount.withLock { $0 += 1 }
+                            let header = Data(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: \(totalBytes)\r\nConnection: close\r\n\r\n"
+                                    .utf8)
+                            conn.send(content: header, completion: .contentProcessed { _ in
+                                @Sendable func sendNext(offset: Int) {
+                                    guard offset < totalBytes else {
+                                        conn.send(
+                                            content: nil,
+                                            contentContext: .finalMessage,
+                                            isComplete: true,
+                                            completion: .contentProcessed { _ in })
+                                        return
+                                    }
+                                    let end = min(offset + 32768, totalBytes)
+                                    let slice = expectedBody[offset..<end]
+                                    conn.send(content: slice, completion: .contentProcessed { error in
+                                        if error != nil {
+                                            conn.cancel()
+                                            return
+                                        }
+                                        sendNext(offset: end)
+                                    })
+                                }
+                                sendNext(offset: 0)
+                            })
+                        } else {
+                            readRequestHeader(buf)
+                        }
+                    }
+                }
+                readRequestHeader(Data())
+            }
+
+            let port: NWEndpoint.Port = try await withCheckedThrowingContinuation { cont in
+                let resumed = Mutex(false)
+                listener.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        if let p = listener.port, resumed.withLock({ let was = $0; $0 = true; return !was }) {
+                            cont.resume(returning: p)
+                        }
+                    case .failed(let err):
+                        if resumed.withLock({ let was = $0; $0 = true; return !was }) {
+                            cont.resume(throwing: err)
+                        }
+                    default:
+                        break
+                    }
+                }
+                listener.start(queue: queue)
+            }
+            defer {
+                listener.cancel()
+                for conn in acceptedConnections.withLock({ $0 }) { conn.cancel() }
+            }
+
+            let configuration = URLSessionConfiguration.ephemeral
+            let session = URLSession(configuration: configuration)
+            let streaming = StreamingSession(configuration: configuration)
+            defer { streaming.invalidate(along: session) }
+
+            var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/mcp")!)
+            request.httpMethod = "POST"
+            request.httpBody = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8)
+
+            let (body, response) = try await session.responseBody(for: request, streaming: streaming)
+            #expect((response as? HTTPURLResponse)?.statusCode == 200)
+
+            var received = Data()
+            received.reserveCapacity(totalBytes)
+            var iterator = body.makeAsyncIterator()
+            var chunkIndex = 0
+            while let chunk = try await iterator.nextChunk() {
+                received.append(chunk)
+                chunkIndex += 1
+                // Pause periodically so URLSession fills above highWaterMark and triggers suspend/resume.
+                if chunkIndex % 2 == 0 {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+            }
+
+            #expect(postCount.withLock { $0 } == 1)
+            #expect(received == expectedBody)
+        }
+    #endif
 }
