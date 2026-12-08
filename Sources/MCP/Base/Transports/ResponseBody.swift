@@ -75,6 +75,11 @@ struct ResponseBody: AsyncSequence, Sendable {
     /// Bounds in-flight buffered bytes between `URLSessionDataDelegate` callbacks and
     /// `ResponseBody.AsyncIterator` by suspending the task above `highWaterMark` and
     /// resuming it once drained below `lowWaterMark`.
+    ///
+    /// On Apple platforms, `URLSessionDataTask.suspend()`/`resume()` applies TCP flow
+    /// control mid-body without restarting a POST request, and each `suspend()` is paired
+    /// 1-to-1 with a single `resume()` under `state`. Request timeouts remain enforced via
+    /// Swift task cancellation (`onTermination` -> `cancel()` -> `task.cancel()`).
     final class Backpressure: Sendable {
         static let highWaterMark = 256 << 10
         static let lowWaterMark = 128 << 10
@@ -86,10 +91,25 @@ struct ResponseBody: AsyncSequence, Sendable {
         }
 
         private let state = Mutex(State())
-        private let task: URLSessionDataTask
+        private let onSuspend: @Sendable () -> Void
+        private let onResume: @Sendable () -> Void
+        private let onCancel: @Sendable () -> Void
 
-        init(task: URLSessionDataTask) {
-            self.task = task
+        convenience init(task: URLSessionDataTask) {
+            self.init(
+                onSuspend: { task.suspend() },
+                onResume: { task.resume() },
+                onCancel: { task.cancel() })
+        }
+
+        init(
+            onSuspend: @escaping @Sendable () -> Void,
+            onResume: @escaping @Sendable () -> Void,
+            onCancel: @escaping @Sendable () -> Void
+        ) {
+            self.onSuspend = onSuspend
+            self.onResume = onResume
+            self.onCancel = onCancel
         }
 
         func didBuffer(_ byteCount: Int) {
@@ -99,7 +119,7 @@ struct ResponseBody: AsyncSequence, Sendable {
                 state.bufferedBytes += byteCount
                 if !state.isSuspended && state.bufferedBytes >= Self.highWaterMark {
                     state.isSuspended = true
-                    task.suspend()
+                    onSuspend()
                 }
             }
         }
@@ -112,7 +132,7 @@ struct ResponseBody: AsyncSequence, Sendable {
                     return
                 }
                 state.isSuspended = false
-                task.resume()
+                onResume()
             }
         }
 
@@ -127,7 +147,7 @@ struct ResponseBody: AsyncSequence, Sendable {
             state.withLock { state in
                 state.completed = true
                 state.isSuspended = false
-                task.cancel()
+                onCancel()
             }
         }
     }

@@ -4159,13 +4159,7 @@ public actor Server {
 
     // MARK: - Custom headers (SEP-2243)
 
-    /// Checks the `Mcp-Param-*` headers of a `tools/call` against its
-    /// arguments, using the input schemas of the `tools/list` handler.
-    ///
-    /// Fails closed: a call that carries `Mcp-Param-*` headers is refused
-    /// with -32020 when the tool's schema cannot be found, and a call with
-    /// arguments or headers to a tool hidden for an invalid annotation is
-    /// refused. A call with neither has nothing to check and is let through.
+    /// Returns `true` when `string` starts with `prefix` under ASCII case-insensitive comparison.
     private static func hasASCIIPrefix(_ string: String, _ prefix: String) -> Bool {
         let s = string.utf8
         let p = prefix.utf8
@@ -4191,6 +4185,13 @@ public actor Server {
         !hasApplicationHandler(for: ListTools.self) && methodHandlers[ExactString(ListTools.name)] != nil
     }
 
+    /// Checks the `Mcp-Param-*` headers of a `tools/call` against its
+    /// arguments, using the input schemas of the `tools/list` handler.
+    ///
+    /// Fails closed: a call that carries `Mcp-Param-*` headers is refused
+    /// with -32020 when the tool's schema cannot be found, and a call with
+    /// arguments or headers to a tool hidden for an invalid annotation is
+    /// refused. A call with neither has nothing to check and is let through.
     private func parameterHeaderError(
         resolveRequest: () throws -> Request<AnyMethod>,
         http: HTTPRequest,

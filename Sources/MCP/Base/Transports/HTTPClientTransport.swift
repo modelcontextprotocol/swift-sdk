@@ -32,8 +32,8 @@ import Synchronization
 /// alive until it finishes or its task is cancelled.
 ///
 /// It behaves the same on Apple platforms and Linux. Response bodies are read
-/// as they arrive: with `URLSession.bytes(for:)` on Apple platforms, and with a
-/// data delegate on swift-corelibs-foundation, which has no `bytes(for:)`.
+/// in `Data` chunks as they arrive through a `URLSessionDataDelegate` (per-task
+/// on Apple platforms, session-level on swift-corelibs-foundation).
 ///
 /// The transport follows HTTP redirects of its POST and GET requests, the
 /// same way on every platform, to `http` and `https` URLs. It doesn't follow

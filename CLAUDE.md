@@ -368,8 +368,9 @@ summary. Add or change a job there, not in a runner.
 
 Linux and macOS pass the same jobs: baselines and `interop/RESULTS.md` are shared, and every
 job gates on both (`advisory` exists for a known Linux-only failure; none today).
-`HTTPClientTransport` has one code path: `ResponseBody` (`URLSession.bytes(for:)` on Apple
-platforms, a `StreamingSessionDelegate` data task on swift-corelibs-foundation) and the
+`HTTPClientTransport` has one code path: `ResponseBody` (a per-task
+`DarwinStreamingTaskDelegate` with watermark backpressure on Apple platforms, a
+`StreamingSessionDelegate` data task on swift-corelibs-foundation) and the
 internal `ServerSentEventParser`. On Linux, `URLProtocol` mocks see
 `httpAdditionalHeaders` because the SDK copies them into the request
 (`addingAdditionalHeaders(of:)`), and a mock must not call its client after `stopLoading()`

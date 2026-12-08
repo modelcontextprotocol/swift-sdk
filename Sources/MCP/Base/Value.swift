@@ -116,7 +116,7 @@ public enum Value: Hashable, Sendable {
 extension Value: Codable {
     /// Creates a value from a decoder.
     ///
-    /// The decoder tries `null`, `String`, `Bool`, `Int`, `Double`, an object
+    /// The decoder tries `null`, `Bool`, `Int`, `Double`, `String`, an object
     /// and an array, in this order.
     ///
     /// A string is always ``Value/string(_:)``, as written. A number is an
@@ -132,14 +132,14 @@ extension Value: Codable {
 
         if container.decodeNil() {
             self = .null
-        } else if let value = try? container.decode(String.self) {
-            self = .string(value)
         } else if let value = try? container.decode(Bool.self) {
             self = .bool(value)
         } else if let value = try? container.decode(Int.self) {
             self = .int(value)
         } else if let value = try? container.decode(Double.self) {
             self = .double(value)
+        } else if let value = try? container.decode(String.self) {
+            self = .string(value)
         } else if let value = try? container.decode([String: Value].self) {
             self = .object(value)
         } else if let value = try? container.decode([Value].self) {

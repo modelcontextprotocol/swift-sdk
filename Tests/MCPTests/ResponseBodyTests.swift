@@ -181,6 +181,58 @@ struct ResponseBodyTests {
         #expect(received == ChunkScriptURLProtocol.bytes(0, totalBytes))
     }
 
+    @Test("Backpressure suspends at highWaterMark, resumes below lowWaterMark, and stops after completion/cancel")
+    func backpressureWatermarks() {
+        struct Counts {
+            var suspends = 0
+            var resumes = 0
+            var cancels = 0
+        }
+        let counts = Mutex(Counts())
+        let bp = ResponseBody.Backpressure(
+            onSuspend: { counts.withLock { $0.suspends += 1 } },
+            onResume: { counts.withLock { $0.resumes += 1 } },
+            onCancel: { counts.withLock { $0.cancels += 1 } })
+
+        let high = ResponseBody.Backpressure.highWaterMark
+        let low = ResponseBody.Backpressure.lowWaterMark
+
+        // Below highWaterMark: no suspend
+        bp.didBuffer(high - 1)
+        #expect(counts.withLock { ($0.suspends, $0.resumes) } == (0, 0))
+
+        // Reaching highWaterMark: suspends once; additional buffers while suspended do not re-suspend
+        bp.didBuffer(1)
+        bp.didBuffer(64 << 10)
+        #expect(counts.withLock { ($0.suspends, $0.resumes) } == (1, 0))
+
+        // Draining down to exactly lowWaterMark keeps the task suspended
+        let buffered = high + (64 << 10)
+        bp.didConsume(buffered - low)
+        #expect(counts.withLock { ($0.suspends, $0.resumes) } == (1, 0))
+
+        // Dropping strictly below lowWaterMark resumes once; further consumes do not re-resume
+        bp.didConsume(1)
+        bp.didConsume(low)
+        #expect(counts.withLock { ($0.suspends, $0.resumes) } == (1, 1))
+
+        // Second cycle works identically
+        bp.didBuffer(high)
+        #expect(counts.withLock { ($0.suspends, $0.resumes) } == (2, 1))
+
+        // markCompleted suppresses later resumes and suspends
+        bp.markCompleted()
+        bp.didConsume(high)
+        bp.didBuffer(high)
+        #expect(counts.withLock { ($0.suspends, $0.resumes, $0.cancels) } == (2, 1, 0))
+
+        // cancel() invokes onCancel and suppresses later transitions
+        bp.cancel()
+        bp.didBuffer(high)
+        bp.didConsume(high)
+        #expect(counts.withLock { ($0.suspends, $0.resumes, $0.cancels) } == (2, 1, 1))
+    }
+
     @Test("ChunkedServerSentEvents delivers valid events before throwing a later error in the same chunk")
     func chunkedSSEPreservesEventsBeforeError() async throws {
         var combined = Data("id: 1\ndata: {\"ok\":true}\n\n".utf8)

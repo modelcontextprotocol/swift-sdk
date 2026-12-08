@@ -41,11 +41,6 @@ struct ServerSentEvent: Equatable, Sendable {
         self.dataBytes = dataBytes
         self.retry = retry
     }
-
-    static func == (lhs: ServerSentEvent, rhs: ServerSentEvent) -> Bool {
-        lhs.id == rhs.id && lhs.event == rhs.event && lhs.retry == rhs.retry
-            && (lhs.dataBytes == rhs.dataBytes || lhs.data == rhs.data)
-    }
 }
 
 /// Parses a `text/event-stream` body byte by byte or chunk by chunk, as the HTML
@@ -119,8 +114,34 @@ struct ServerSentEventParser {
                     i = 1
                 }
             }
+            #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
+                // Cache the next LF and CR positions across lines so chunks with only LF or
+                // only bare CR scan for the absent terminator at most once (O(N) worst case).
+                var nextLF = -1
+                var nextCR = -1
+            #endif
             while i < count {
-                let lineEnd = Self.findLineTerminator(in: base, from: i, count: count)
+                let lineEnd: Int?
+                #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
+                    if nextLF < i {
+                        if let lfPtr = memchr(base.advanced(by: i), 0x0A, count - i) {
+                            nextLF = base.distance(to: lfPtr.assumingMemoryBound(to: UInt8.self))
+                        } else {
+                            nextLF = count
+                        }
+                    }
+                    if nextCR < i {
+                        if let crPtr = memchr(base.advanced(by: i), 0x0D, count - i) {
+                            nextCR = base.distance(to: crPtr.assumingMemoryBound(to: UInt8.self))
+                        } else {
+                            nextCR = count
+                        }
+                    }
+                    let earliest = Swift.min(nextLF, nextCR)
+                    lineEnd = earliest < count ? earliest : nil
+                #else
+                    lineEnd = Self.findLineTerminatorFallback(in: base, from: i, count: count)
+                #endif
                 if let lineEnd {
                     let segLen = lineEnd - i
                     let isCR = (base[lineEnd] == 0x0D)
@@ -156,25 +177,10 @@ struct ServerSentEventParser {
         }
     }
 
-    /// Finds the index of the first `0x0A` (LF) or `0x0D` (CR) in `base[start..<count]`.
-    private static func findLineTerminator(
-        in base: UnsafePointer<UInt8>, from start: Int, count: Int
-    ) -> Int? {
-        #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
-            let ptr = base.advanced(by: start)
-            let remaining = count - start
-            if let lfPtr = memchr(ptr, 0x0A, remaining) {
-                let lfOffset = ptr.distance(to: lfPtr.assumingMemoryBound(to: UInt8.self))
-                if lfOffset > 0, let crPtr = memchr(ptr, 0x0D, lfOffset) {
-                    return start + ptr.distance(to: crPtr.assumingMemoryBound(to: UInt8.self))
-                }
-                return start + lfOffset
-            }
-            if let crPtr = memchr(ptr, 0x0D, remaining) {
-                return start + ptr.distance(to: crPtr.assumingMemoryBound(to: UInt8.self))
-            }
-            return nil
-        #else
+    #if !(canImport(Darwin) || canImport(Glibc) || canImport(Musl))
+        private static func findLineTerminatorFallback(
+            in base: UnsafePointer<UInt8>, from start: Int, count: Int
+        ) -> Int? {
             var i = start
             while i < count {
                 let b = base[i]
@@ -182,8 +188,8 @@ struct ServerSentEventParser {
                 i += 1
             }
             return nil
-        #endif
-    }
+        }
+    #endif
 
     /// Ends the stream. An event it ended before the event's blank line is
     /// discarded, as the HTML standard requires at the end of the stream, so
@@ -245,14 +251,36 @@ struct ServerSentEventParser {
         switch colonOffset {
         case 4 where ptr[0] == 0x64 && ptr[1] == 0x61 && ptr[2] == 0x74 && ptr[3] == 0x61: // "data"
             // Appended in place: each line costs its own length.
-            let length = (data.map { $0.count + 1 } ?? 0) + valueLen
-            guard length <= Self.maxEventLength else { throw EventTooLong() }
-            if data == nil {
-                data = valueLen > 0 ? Data(bytes: ptr.advanced(by: valueStart), count: valueLen) : Data()
+            let prefixLen = data.map { $0.count + 1 } ?? 0
+            if valueLen == 0 {
+                guard prefixLen <= Self.maxEventLength else { throw EventTooLong() }
+                if data == nil {
+                    data = Data()
+                } else {
+                    data!.append(0x0A)
+                }
             } else {
-                data!.append(0x0A)
-                if valueLen > 0 {
-                    data!.append(ptr.advanced(by: valueStart), count: valueLen)
+                let valuePtr = ptr.advanced(by: valueStart)
+                if Self.isValidUTF8(valuePtr, count: valueLen) {
+                    guard prefixLen + valueLen <= Self.maxEventLength else { throw EventTooLong() }
+                    if data == nil {
+                        data = Data(bytes: valuePtr, count: valueLen)
+                    } else {
+                        data!.append(0x0A)
+                        data!.append(valuePtr, count: valueLen)
+                    }
+                } else {
+                    // Replace ill-formed UTF-8 bytes with U+FFFD to match HTML SSE decoding.
+                    let repaired = String(
+                        decoding: UnsafeBufferPointer(start: valuePtr, count: valueLen),
+                        as: UTF8.self)
+                    guard prefixLen + repaired.utf8.count <= Self.maxEventLength else { throw EventTooLong() }
+                    if data == nil {
+                        data = Data(repaired.utf8)
+                    } else {
+                        data!.append(0x0A)
+                        data!.append(contentsOf: repaired.utf8)
+                    }
                 }
             }
             hasField = true
@@ -302,6 +330,52 @@ struct ServerSentEventParser {
         default:
             return nil
         }
+    }
+
+    /// Returns `true` when `ptr[0..<count]` is valid RFC 3629 UTF-8.
+    ///
+    /// ASCII runs are verified 8 bytes at a time so valid JSON-RPC `data:` lines skip any
+    /// `Data -> String -> Data` round-trip while ill-formed sequences fall back to U+FFFD.
+    private static func isValidUTF8(_ ptr: UnsafePointer<UInt8>, count: Int) -> Bool {
+        var i = 0
+        while i < count {
+            while i + 8 <= count {
+                var word: UInt64 = 0
+                withUnsafeMutableBytes(of: &word) { dest in
+                    dest.copyMemory(from: UnsafeRawBufferPointer(start: ptr.advanced(by: i), count: 8))
+                }
+                if (word & 0x8080_8080_8080_8080) != 0 { break }
+                i += 8
+            }
+            if i >= count { return true }
+            let b = ptr[i]
+            if b < 0x80 {
+                i += 1
+            } else if b >= 0xC2 && b <= 0xDF {
+                guard i + 1 < count, (ptr[i + 1] & 0xC0) == 0x80 else { return false }
+                i += 2
+            } else if b >= 0xE0 && b <= 0xEF {
+                guard i + 2 < count else { return false }
+                let b1 = ptr[i + 1]
+                let b2 = ptr[i + 2]
+                guard (b1 & 0xC0) == 0x80, (b2 & 0xC0) == 0x80 else { return false }
+                if b == 0xE0 && b1 < 0xA0 { return false }  // overlong
+                if b == 0xED && b1 >= 0xA0 { return false } // UTF-16 surrogate
+                i += 3
+            } else if b >= 0xF0 && b <= 0xF4 {
+                guard i + 3 < count else { return false }
+                let b1 = ptr[i + 1]
+                let b2 = ptr[i + 2]
+                let b3 = ptr[i + 3]
+                guard (b1 & 0xC0) == 0x80, (b2 & 0xC0) == 0x80, (b3 & 0xC0) == 0x80 else { return false }
+                if b == 0xF0 && b1 < 0x90 { return false }  // overlong
+                if b == 0xF4 && b1 > 0x8F { return false }  // > U+10FFFF
+                i += 4
+            } else {
+                return false
+            }
+        }
+        return true
     }
 
     private static func findByte(_ byte: UInt8, in ptr: UnsafePointer<UInt8>, count: Int) -> Int? {
