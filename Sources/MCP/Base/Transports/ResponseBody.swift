@@ -91,12 +91,18 @@ struct ResponseBody: AsyncSequence, Sendable {
             var bufferedBytes = 0
             var isSuspended = false
             var completed = false
+            var suspendCount = 0
+            var resumeCount = 0
         }
 
         private let state = Mutex(State())
         private let onSuspend: @Sendable () -> Void
         private let onResume: @Sendable () -> Void
         private let onCancel: @Sendable () -> Void
+
+        var stats: (suspends: Int, resumes: Int) {
+            state.withLock { ($0.suspendCount, $0.resumeCount) }
+        }
 
         convenience init(task: URLSessionDataTask) {
             self.init(
@@ -122,6 +128,7 @@ struct ResponseBody: AsyncSequence, Sendable {
                 state.bufferedBytes += byteCount
                 if !state.isSuspended && state.bufferedBytes >= Self.highWaterMark {
                     state.isSuspended = true
+                    state.suspendCount += 1
                     onSuspend()
                 }
             }
@@ -135,6 +142,7 @@ struct ResponseBody: AsyncSequence, Sendable {
                     return
                 }
                 state.isSuspended = false
+                state.resumeCount += 1
                 onResume()
             }
         }

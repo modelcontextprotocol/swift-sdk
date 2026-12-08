@@ -274,6 +274,9 @@ struct ServerSentEventParser {
                     let repaired = String(
                         decoding: UnsafeBufferPointer(start: valuePtr, count: valueLen),
                         as: UTF8.self)
+                    guard prefixLen + repaired.utf8.count <= Self.maxEventLength else {
+                        throw EventTooLong()
+                    }
                     if data == nil {
                         data = Data(repaired.utf8)
                     } else {

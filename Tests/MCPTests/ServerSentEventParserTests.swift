@@ -183,6 +183,29 @@ struct ServerSentEventParserTests {
         #expect(throws: ServerSentEventParser.EventTooLong.self) {
             try eventParser.consume(half) { _ in }
         }
+
+        // Ill-formed UTF-8 expands 1 byte -> 3 bytes (U+FFFD); post-repair length must still obey maxEventLength.
+        // Line length = 5 + (maxEventLength - 10) + 4 = maxLineLength - 1 (passes line and raw checks),
+        // repaired length = (maxEventLength - 10) + 12 = maxEventLength + 2 (must throw EventTooLong).
+        var expandedOverflowParser = ServerSentEventParser()
+        var overExpandedLine = Data("data:".utf8)
+        overExpandedLine.append(Data(repeating: UInt8(ascii: "a"), count: ServerSentEventParser.maxEventLength - 10))
+        overExpandedLine.append(Data(repeating: 0xFF, count: 4))
+        overExpandedLine.append(0x0A)
+        #expect(throws: ServerSentEventParser.EventTooLong.self) {
+            try expandedOverflowParser.consume(overExpandedLine) { _ in }
+        }
+
+        // Exact post-repair boundary: (maxEventLength - 12) ASCII + 4 invalid bytes -> maxEventLength UTF-8 bytes.
+        var exactExpandedParser = ServerSentEventParser()
+        var exactExpandedEvent = Data("data:".utf8)
+        exactExpandedEvent.append(Data(repeating: UInt8(ascii: "a"), count: ServerSentEventParser.maxEventLength - 12))
+        exactExpandedEvent.append(Data(repeating: 0xFF, count: 4))
+        exactExpandedEvent.append(contentsOf: [0x0A, 0x0A])
+        var emitted: [ServerSentEvent] = []
+        try exactExpandedParser.consume(exactExpandedEvent) { emitted.append($0) }
+        #expect(emitted.count == 1)
+        #expect(emitted.first?.dataBytes.count == ServerSentEventParser.maxEventLength)
     }
 
     @Test("Chunked consume(_:onEvent:) parses many bare-CR lines in linear time")

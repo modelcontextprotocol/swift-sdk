@@ -258,51 +258,81 @@ struct ResponseBodyTests {
         func loopbackPostBackpressureSlowReader() async throws {
             let totalBytes = 1 << 20 // 1 MiB (4x Backpressure.highWaterMark)
             let expectedBody = ChunkScriptURLProtocol.bytes(0, totalBytes)
+            let requestBody = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8)
             let queue = DispatchQueue(label: "test.responsebody.backpressure")
             let listener = try NWListener(using: .tcp, on: .any)
             let postCount = Mutex(0)
+            let receivedRequestBody = Mutex(Data())
             let acceptedConnections = Mutex<[NWConnection]>([])
+            let headerTerminator = Data("\r\n\r\n".utf8)
 
             listener.newConnectionHandler = { conn in
                 acceptedConnections.withLock { $0.append(conn) }
                 conn.start(queue: queue)
-                @Sendable func readRequestHeader(_ accumulated: Data) {
-                    conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, _ in
+                @Sendable func readRequest(_ accumulated: Data) {
+                    conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, error in
+                        if error != nil {
+                            conn.cancel()
+                            return
+                        }
                         var buf = accumulated
                         if let data { buf.append(data) }
-                        if buf.range(of: Data("\r\n\r\n".utf8)) != nil || isComplete {
-                            postCount.withLock { $0 += 1 }
-                            let header = Data(
-                                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: \(totalBytes)\r\nConnection: close\r\n\r\n"
-                                    .utf8)
-                            conn.send(content: header, completion: .contentProcessed { _ in
-                                @Sendable func sendNext(offset: Int) {
-                                    guard offset < totalBytes else {
-                                        conn.send(
-                                            content: nil,
-                                            contentContext: .finalMessage,
-                                            isComplete: true,
-                                            completion: .contentProcessed { _ in })
+                        if let headerEnd = buf.range(of: headerTerminator) {
+                            let headerText = String(decoding: buf[..<headerEnd.lowerBound], as: UTF8.self)
+                            let contentLength = headerText
+                                .split(separator: "\r\n")
+                                .compactMap { line -> Int? in
+                                    guard let colon = line.firstIndex(of: ":") else { return nil }
+                                    let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                                    guard name == "content-length" else { return nil }
+                                    return Int(line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces))
+                                }
+                                .first ?? 0
+                            let bodyStart = headerEnd.upperBound
+                            let expectedTotal = bodyStart + contentLength
+                            if buf.count >= expectedTotal {
+                                receivedRequestBody.withLock { $0 = Data(buf[bodyStart..<expectedTotal]) }
+                                postCount.withLock { $0 += 1 }
+                                let header = Data(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: \(totalBytes)\r\nConnection: close\r\n\r\n"
+                                        .utf8)
+                                conn.send(content: header, completion: .contentProcessed { error in
+                                    if error != nil {
+                                        conn.cancel()
                                         return
                                     }
-                                    let end = min(offset + 32768, totalBytes)
-                                    let slice = expectedBody[offset..<end]
-                                    conn.send(content: slice, completion: .contentProcessed { error in
-                                        if error != nil {
-                                            conn.cancel()
+                                    @Sendable func sendNext(offset: Int) {
+                                        guard offset < totalBytes else {
+                                            conn.send(
+                                                content: nil,
+                                                contentContext: .finalMessage,
+                                                isComplete: true,
+                                                completion: .contentProcessed { _ in })
                                             return
                                         }
-                                        sendNext(offset: end)
-                                    })
-                                }
-                                sendNext(offset: 0)
-                            })
-                        } else {
-                            readRequestHeader(buf)
+                                        let end = min(offset + 32768, totalBytes)
+                                        let slice = expectedBody[offset..<end]
+                                        conn.send(content: slice, completion: .contentProcessed { error in
+                                            if error != nil {
+                                                conn.cancel()
+                                                return
+                                            }
+                                            sendNext(offset: end)
+                                        })
+                                    }
+                                    sendNext(offset: 0)
+                                })
+                                return
+                            }
                         }
+                        if isComplete {
+                            conn.cancel()
+                            return
+                        }
+                        readRequest(buf)
                     }
                 }
-                readRequestHeader(Data())
+                readRequest(Data())
             }
 
             let port: NWEndpoint.Port = try await withCheckedThrowingContinuation { cont in
@@ -335,25 +365,30 @@ struct ResponseBodyTests {
 
             var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/mcp")!)
             request.httpMethod = "POST"
-            request.httpBody = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8)
+            request.httpBody = requestBody
 
             let (body, response) = try await session.responseBody(for: request, streaming: streaming)
             #expect((response as? HTTPURLResponse)?.statusCode == 200)
+            let backpressure = try #require(body.backpressure)
+
+            // Wait until URLSession buffers past highWaterMark and Backpressure suspends the task,
+            // proving didBuffer() actually engaged before the reader starts draining.
+            let suspendDeadline = ContinuousClock.now + .seconds(30)
+            while backpressure.stats.suspends == 0 && ContinuousClock.now < suspendDeadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            #expect(backpressure.stats.suspends >= 1)
 
             var received = Data()
             received.reserveCapacity(totalBytes)
             var iterator = body.makeAsyncIterator()
-            var chunkIndex = 0
             while let chunk = try await iterator.nextChunk() {
                 received.append(chunk)
-                chunkIndex += 1
-                // Pause periodically so URLSession fills above highWaterMark and triggers suspend/resume.
-                if chunkIndex % 2 == 0 {
-                    try await Task.sleep(for: .milliseconds(5))
-                }
             }
 
+            #expect(backpressure.stats.resumes >= 1)
             #expect(postCount.withLock { $0 } == 1)
+            #expect(receivedRequestBody.withLock { $0 } == requestBody)
             #expect(received == expectedBody)
         }
     #endif
