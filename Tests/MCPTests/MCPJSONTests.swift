@@ -344,6 +344,14 @@ struct MCPJSONTests {
             #"{"jsonrpc":"2.0","id":1,"result":"\uD800"}"#,
             #"{"jsonrpc":"\1,"id":1,"result":{}}"#,
             #"{"jsonrpc":"2.0","id":1,"params":{"x":20e307}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":1e-324}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":1e-1000}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":1e+0001}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":1e-0001}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":1\#(String(repeating: "0", count: 165))}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":0.\#(String(repeating: "0", count: 128))1}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":0.\#(String(repeating: "0", count: 127))1e-1}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":1\#(String(repeating: "0", count: 164)).\#(String(repeating: "0", count: 126))1}}"#,
             #"{"jsonrpc":"2.0","id":1,"result":{"n":01}}"#,
         ]
 
@@ -355,9 +363,11 @@ struct MCPJSONTests {
                 continue
             }
 
-            // Invariant 1: Foundation's JSONSerialization MUST accept any payload the scanner accepts.
+            // Invariant 1: Foundation's JSONSerialization AND JSONDecoder (Value) MUST accept
+            // any payload the scanner accepts.
             let objAny = try JSONSerialization.jsonObject(with: data)
             let obj = try #require(objAny as? [String: Any], "Expected JSON object for: \(text)")
+            _ = try decoder.decode(Value.self, from: data)
 
             // Invariant 2: jsonrpc version check matches Foundation.
             let expectedIs20 = (obj["jsonrpc"] as? String) == "2.0"
@@ -433,6 +443,43 @@ struct MCPJSONTests {
                     }
                 }
             }
+        }
+    }
+
+    @Test("Scanner falls back to Foundation for numbers near IEEE 754 / NSDecimal limits")
+    func testRejectsFoundationIncompatibleNumbers() {
+        let fallbackNumbers = [
+            "1e-324",
+            "1e-1000",
+            "1e-308",
+            "1e+0001",
+            "1e-0001",
+            "1e400",
+            "20e307",
+            "1" + String(repeating: "0", count: 165), // 166 integer digits
+            "0." + String(repeating: "0", count: 128) + "1", // 129 fractional digits
+            "0." + String(repeating: "0", count: 127) + "1e-1",
+            "0." + String(repeating: "0", count: 126) + "1e-2",
+            "0.1e-307",
+        ]
+        for num in fallbackNumbers {
+            let payload = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"n":\#(num)}}"#.utf8)
+            #expect(
+                TopLevelJSONScanner.scan(payload, inspectParams: true) == nil,
+                "Expected scanner fallback for number: \(num)")
+        }
+
+        let fastPathNumbers = [
+            "0", "-0.0", "42", "-1234567890", "3.141592653589793",
+            "1e-5", "1e-307", "1e307",
+            "1" + String(repeating: "0", count: 164), // 165 integer digits
+            "0." + String(repeating: "0", count: 126) + "1", // 127 fractional digits
+        ]
+        for num in fastPathNumbers {
+            let payload = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{"n":\#(num)}}"#.utf8)
+            #expect(
+                TopLevelJSONScanner.scan(payload, inspectParams: true) != nil,
+                "Expected scanner fast path for normal number: \(num)")
         }
     }
 }

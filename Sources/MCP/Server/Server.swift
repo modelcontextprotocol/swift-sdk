@@ -923,11 +923,14 @@ public actor Server {
                         {
                             if let method = scanned.method, let id = scanned.id,
                                 !scanned.hasResult, !scanned.hasError,
-                                let request = Self.decodeFastRequest(
+                                let fast = Self.decodeFastRequest(
                                     data, id: id, method: method, paramsMetaRange: scanned.paramsMetaRange,
                                     decoder: decoder)
                             {
-                                await dispatchIncomingRequest(request, rawData: data, generation: generation)
+                                await dispatchIncomingRequest(
+                                    fast.request, rawData: data,
+                                    paramsMaterialized: fast.paramsMaterialized,
+                                    generation: generation)
                             } else if !scanned.hasID, scanned.method != nil,
                                 !scanned.hasResult, !scanned.hasError,
                                 let message = try? decoder.decode(AnyMessage.self, from: data)
@@ -2375,7 +2378,9 @@ public actor Server {
     }
 
     /// Admits and spawns a handler task for an incoming request.
-    private func dispatchIncomingRequest(_ request: AnyRequest, rawData: Data, generation: Int) async {
+    private func dispatchIncomingRequest(
+        _ request: AnyRequest, rawData: Data, paramsMaterialized: Bool, generation: Int
+    ) async {
         guard admit(request.id) else {
             do {
                 try await sendResponse(
@@ -2392,7 +2397,8 @@ public actor Server {
         let isListen = request.method == OpenSubscriptionStream.name
         let handling = Task {
             _ = try? await self.handleRequest(
-                request, rawData: rawData, sendResponse: true, generation: generation)
+                request, rawData: rawData, paramsMaterialized: paramsMaterialized,
+                sendResponse: true, generation: generation)
         }
         // Before the task runs; handleRequest removes it.
         if isListen { listenRequests[request.id] = handling }
@@ -2405,7 +2411,8 @@ public actor Server {
         {
             await handleResponse(response)
         } else if let request = try? decoder.decode(AnyRequest.self, from: data) {
-            await dispatchIncomingRequest(request, rawData: data, generation: generation)
+            await dispatchIncomingRequest(
+                request, rawData: data, paramsMaterialized: true, generation: generation)
         } else if case .invalid(_, let id, let reason) = try? decoder.decode(
             JSONRPCMessageKind.self, from: data)
         {
@@ -2452,19 +2459,23 @@ public actor Server {
     /// except for `initialize` (which inspects `params` immediately during dispatch).
     private static func decodeFastRequest(
         _ data: Data, id: ID, method: String, paramsMetaRange: Range<Int>?, decoder: JSONDecoder
-    ) -> Request<AnyMethod>? {
+    ) -> (request: Request<AnyMethod>, paramsMaterialized: Bool)? {
         if method == Initialize.name {
-            return try? decoder.decode(AnyRequest.self, from: data)
+            guard let decoded = try? decoder.decode(AnyRequest.self, from: data) else { return nil }
+            return (decoded, true)
         }
         let meta: Metadata?
         if let range = paramsMetaRange {
             let sliceStart = data.startIndex + range.lowerBound
             let sliceEnd = data.startIndex + range.upperBound
-            meta = try? decoder.decode(Metadata.self, from: data[sliceStart..<sliceEnd])
+            guard let decoded = try? decoder.decode(Metadata.self, from: data[sliceStart..<sliceEnd]) else {
+                return nil
+            }
+            meta = decoded
         } else {
             meta = nil
         }
-        return Request<AnyMethod>(id: id, method: method, params: .null, meta: meta)
+        return (Request<AnyMethod>(id: id, method: method, params: .null, meta: meta), false)
     }
 
     /// Sends a notification to connected clients without attaching it to a client request.
@@ -3654,6 +3665,7 @@ public actor Server {
     private func handleRequest(
         _ request: Request<AnyMethod>,
         rawData: Data? = nil,
+        paramsMaterialized: Bool = true,
         sendResponse: Bool = true,
         generation: Int
     ) async throws -> Response<AnyMethod>? {
@@ -3925,14 +3937,21 @@ public actor Server {
                 }
 
                 // Lazily decode `AnyRequest` from `rawData` only when a check or built-in handler
-                // needs `request.params` as a `Value` tree.
-                var materializedRequest: Request<AnyMethod>? =
-                    (rawData == nil || request.method == Initialize.name) ? request : nil
-                func resolveRequest() -> Request<AnyMethod> {
+                // needs `request.params` as a `Value` tree. Fail closed if decoding fails so
+                // header and task validation gates can never see a placeholder `.null` params.
+                var materializedRequest: Request<AnyMethod>? = paramsMaterialized ? request : nil
+                func resolveRequest() throws -> Request<AnyMethod> {
                     if let materializedRequest { return materializedRequest }
-                    let decoded = (rawData.flatMap { try? JSONDecoder().decode(AnyRequest.self, from: $0) }) ?? request
-                    materializedRequest = decoded
-                    return decoded
+                    guard let rawData else {
+                        throw MCPError.invalidRequest("Invalid JSON-RPC message")
+                    }
+                    do {
+                        let decoded = try self.decoder.decode(AnyRequest.self, from: rawData)
+                        materializedRequest = decoded
+                        return decoded
+                    } catch {
+                        throw MCPError.invalidRequest("Invalid JSON-RPC message")
+                    }
                 }
 
                 var listing: ToolListing?
@@ -3949,9 +3968,10 @@ public actor Server {
 
                 var context = handlerContext
                 if let manager = taskManager {
+                    let resolvedForTask = try resolveRequest()
                     do {
                         context.taskRuntime = try await self.taskRuntime(
-                            for: resolveRequest(), context: handlerContext, manager: manager,
+                            for: resolvedForTask, context: handlerContext, manager: manager,
                             connectionGeneration: generation, listing: &listing)
                     } catch let error as MCPError {
                         return .any(annotate(AnyMethod.response(id: request.id, error: error)))
@@ -3969,7 +3989,7 @@ public actor Server {
                 }
 
                 // Handle request and get response
-                let resolved = resolveRequest()
+                let resolved = try resolveRequest()
                 var response: Response<AnyMethod>
                 if !resourceSources.isEmpty,
                     let served = try await Self.builtInResources(
@@ -4172,7 +4192,7 @@ public actor Server {
     }
 
     private func parameterHeaderError(
-        resolveRequest: () -> Request<AnyMethod>,
+        resolveRequest: () throws -> Request<AnyMethod>,
         http: HTTPRequest,
         context: HandlerContext,
         listing: inout ToolListing?
@@ -4186,7 +4206,7 @@ public actor Server {
         if usesRegistryForListTools && !hasHeaders && !toolRegistry.hasAnyHeaderAnnotations {
             return nil
         }
-        let request = resolveRequest()
+        let request = try resolveRequest()
         let params = request.params.objectValue
         let arguments = params?["arguments"]
         // Nothing to compare: skip the schema lookup.

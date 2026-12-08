@@ -805,12 +805,17 @@ enum TopLevelJSONScanner {
                 while index < count && base[index] >= 0x30 && base[index] <= 0x39 { index += 1 }
             }
             let intDigits = index - intStart
-            // Fall back to JSONDecoder for numbers that may overflow Double (e.g. > 308 digits).
-            if intDigits > 308 { return false }
+            // Fall back to Foundation for numbers that may exceed NSDecimal / IEEE 754 Double
+            // bounds (e.g. > 165 integer digits or > 127 fractional digits).
+            if intDigits > 165 { return false }
+            var fracDigits = 0
             if index < count && base[index] == 0x2E {
                 index += 1
+                let fracStart = index
                 guard index < count && base[index] >= 0x30 && base[index] <= 0x39 else { return false }
                 while index < count && base[index] >= 0x30 && base[index] <= 0x39 { index += 1 }
+                fracDigits = index - fracStart
+                if fracDigits > 127 { return false }
             }
             if index < count && (base[index] == 0x65 || base[index] == 0x45) {
                 index += 1
@@ -819,6 +824,7 @@ enum TopLevelJSONScanner {
                     expNegative = (base[index] == 0x2D)
                     index += 1
                 }
+                let expStart = index
                 guard index < count && base[index] >= 0x30 && base[index] <= 0x39 else { return false }
                 var expVal = 0
                 while index < count && base[index] >= 0x30 && base[index] <= 0x39 {
@@ -827,8 +833,16 @@ enum TopLevelJSONScanner {
                     }
                     index += 1
                 }
-                // Fall back to JSONDecoder when a positive exponent may overflow IEEE 754 Double (e.g. 1e400, 20e307).
+                let expDigits = index - expStart
+                // Fall back to Foundation for >= 4-digit exponents (including leading-zero forms
+                // such as `1e+0001`), positive-exponent Double overflow (e.g. `1e400`, `20e307`),
+                // and negative-exponent Double / NSDecimal underflow (e.g. `1e-324`, `1e-1000`,
+                // `0.<127 zeros>1e-1`).
+                if expDigits > 3 { return false }
                 if !expNegative && (intDigits - 1) + expVal >= 308 { return false }
+                if expNegative && (expVal >= 308 || (fracDigits > 0 && fracDigits + expVal > 128)) {
+                    return false
+                }
             }
             return true
         }

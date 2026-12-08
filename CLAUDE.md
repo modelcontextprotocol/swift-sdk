@@ -62,7 +62,7 @@ scripts/ci-linux.sh fuzz
   - Coupled fast paths to keep in lockstep with their reference implementations:
     `StatelessDirectEncodable` (`Tools.swift`, `Resources.swift`, `Prompts.swift`) with
     `StatelessRequests.annotate`; `MetaMergingParameters` with `mergingMeta` (`Messages.swift`);
-    and `ToolRegistry.ToolInfo` (`Server+Tools.swift`) with `MCPRequestHeaders.parameters(in:)`.
+    and `ToolRegistry.Entry.toolInfo` / `Server.ToolInfo` (`Server+Tools.swift`, `Server.swift`) with `MCPRequestHeaders.parameters(in:)`.
 - `Transport.swift` defines the `Transport` protocol — implementations must be `Actor`s and
   expose `connect()`/`disconnect()`/`send(_:options:)`/`receive()` (an `AsyncThrowingStream<Data, Error>`).
 - `Transports/` holds the concrete transports: `StdioTransport`, `HTTPClientTransport`,

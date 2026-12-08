@@ -208,7 +208,7 @@ struct PerformanceOptimizationTests {
         let expectedResWire = try sortedEncoder.encode(Response<AnyMethod>(id: 2, result: .success(expectedRes)))
         #expect(encodedResData == expectedResWire)
 
-        // GetPrompt.Result (cacheable + handler-supplied serverInfo precedence)
+        // GetPrompt.Result (non-cacheable + handler-supplied serverInfo precedence)
         let customServerInfo = Value.object(["name": .string("custom"), "version": .string("9.9")])
         let promptResult = GetPrompt.Result(
             messages: [.user(.text("hi"))],
@@ -228,7 +228,7 @@ struct PerformanceOptimizationTests {
             context: (),
             annotation: StatelessResponseAnnotation(
                 serverInfo: serverInfo, serverInfoValue: serverInfoValue,
-                method: GetPrompt.name, cacheHint: cacheHint, isCacheable: true))
+                method: GetPrompt.name, cacheHint: cacheHint, isCacheable: false))
         guard case .encoded(let encodedPromptData) = promptOutcome else {
             Issue.record("Expected direct .encoded response for GetPrompt.Result")
             return
@@ -403,5 +403,139 @@ struct PerformanceOptimizationTests {
         let removed = registry.remove(named: "bad")
         #expect(removed)
         #expect(!registry.hasAnyHeaderAnnotations)
+    }
+
+    @Test("Underflowing numbers cannot bypass Mcp-Param header validation or taskSupport enforcement")
+    func testUnderflowingNumberDoesNotBypassHeaderOrTaskGates() async throws {
+        // 1. Stateless HTTP server with x-mcp-header tool: request missing Mcp-Param-Region
+        //    and carrying an extra ignored field `"ignored": 1e-324` MUST be rejected without
+        //    invoking the tool handler.
+        actor InvocationFlag {
+            var called = false
+            func mark() { called = true }
+        }
+        let headerFlag = InvocationFlag()
+        let headerServer = Server(
+            info: .init(name: "header-gate", version: "1.0"),
+            capabilities: .init(tools: .init()),
+            configuration: .init(protocolVersions: Version.stateless))
+        let routedTool = Tool(
+            name: "route",
+            description: "Routed tool",
+            inputSchema: [
+                "type": "object",
+                "properties": ["region": ["type": "string", "x-mcp-header": "Region"]],
+            ])
+        await headerServer.addTool(routedTool) { _, _ in
+            await headerFlag.mark()
+            return .init(content: [.text("ran")])
+        }
+        let transport = StatelessHTTPServerTransport()
+        try await headerServer.start(transport: transport)
+        defer { Task { await headerServer.stop() } }
+
+        let metaJSON =
+            #""io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"c","version":"1.0"},"io.modelcontextprotocol/clientCapabilities":{}"#
+        for badNumber in ["1e-324", "1e-1000", "1e400"] {
+            let body = Data(
+                #"{"jsonrpc":"2.0","id":"bypass","method":"tools/call","params":{"name":"route","arguments":{"region":"us"},"ignored":\#(badNumber),"_meta":{\#(metaJSON)}}}"#
+                    .utf8)
+            let httpReq = HTTPRequest(
+                method: "POST",
+                headers: [
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "Mcp-Protocol-Version": "2026-07-28",
+                    "Mcp-Method": "tools/call",
+                    "Mcp-Name": "route",
+                ],
+                body: body)
+            let httpResp = await transport.handleRequest(httpReq)
+            #expect(httpResp.statusCode == 400, "Expected HTTP 400 for badNumber=\(badNumber)")
+            #expect(!(await headerFlag.called), "Tool handler must not run for badNumber=\(badNumber)")
+        }
+
+        // 2. Task-required tool over InMemoryTransport: request carrying `"ignored": 1e-324` / `1e400`
+        //    MUST be rejected without invoking the tool handler.
+        let taskFlag = InvocationFlag()
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let taskServer = Server(
+            info: .init(name: "task-gate", version: "1.0"),
+            capabilities: .init(tools: .init()))
+        await taskServer.serveTasks(with: TaskManager())
+        let taskRequiredTool = Tool(
+            name: "long_job",
+            description: "Requires task",
+            inputSchema: ["type": "object"],
+            execution: .init(taskSupport: .required))
+        await taskServer.addTool(taskRequiredTool) { _, _ in
+            await taskFlag.mark()
+            return .init(content: [.text("ran")])
+        }
+        try await taskServer.start(transport: serverTransport)
+        try await clientTransport.connect()
+        defer {
+            Task {
+                await clientTransport.disconnect()
+                await taskServer.stop()
+            }
+        }
+
+        let taskStream = await clientTransport.receive()
+        var taskIterator = taskStream.makeAsyncIterator()
+        for (offset, badNumber) in ["1e-324", "1e400"].enumerated() {
+            let rawCall = Data(
+                #"{"jsonrpc":"2.0","id":\#(99 + offset),"method":"tools/call","params":{"name":"long_job","arguments":{},"ignored":\#(badNumber),"_meta":{\#(metaJSON)}}}"#
+                    .utf8)
+            try await clientTransport.send(rawCall)
+
+            let reply = try #require(try await taskIterator.next())
+            let response = try JSONDecoder().decode(Response<AnyMethod>.self, from: reply)
+            if case .success = response.result {
+                Issue.record("Expected JSON-RPC error response for badNumber=\(badNumber), got success")
+            }
+            #expect(!(await taskFlag.called))
+        }
+    }
+
+    @Test("Malformed params._meta falls back cleanly to slow path without silently dropping _meta")
+    func testMalformedParamsMetaFallsBackToSlowPath() async throws {
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        let server = Server(
+            info: .init(name: "meta-fallback", version: "1.0"),
+            capabilities: .init(tools: .init()),
+            configuration: .init(protocolVersions: Version.stateless))
+        await server.addTool(Tool(name: "ping_tool", description: nil, inputSchema: ["type": "object"])) { _, _ in
+            .init(content: [.text("ok")])
+        }
+        try await server.start(transport: serverTransport)
+        try await clientTransport.connect()
+        defer {
+            Task {
+                await clientTransport.disconnect()
+                await server.stop()
+            }
+        }
+
+        // `_meta` containing an overflowing number must be rejected as -32600 invalidRequest
+        // (not silently treated as nil `_meta`, which would report -32602 missing protocolVersion).
+        let raw = Data(
+            #"{"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"ping_tool","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"c","version":"1.0"},"io.modelcontextprotocol/clientCapabilities":{},"bad":1e400}}}"#
+                .utf8)
+        try await clientTransport.send(raw)
+
+        var replyData: Data?
+        let stream = await clientTransport.receive()
+        for try await incoming in stream {
+            replyData = incoming
+            break
+        }
+        let reply = try #require(replyData)
+        let response = try JSONDecoder().decode(Response<AnyMethod>.self, from: reply)
+        if case .failure(let error) = response.result {
+            #expect(error.code == MCPError.Code.invalidRequest)
+        } else {
+            Issue.record("Expected -32600 invalidRequest for malformed _meta number")
+        }
     }
 }
