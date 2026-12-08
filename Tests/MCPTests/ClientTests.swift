@@ -1250,6 +1250,71 @@ struct ClientUndecodableResponseTests {
         #expect(log.messages.contains { $0.contains("Batch response contained invalid item(s)") })
         await client.disconnect()
     }
+
+    @Test("A batch with both a valid and invalid answer for the same id does not park a duplicate error")
+    func batchWithValidAndInvalidAnswerForSameIDDoesNotParkDuplicateError() async throws {
+        let log = CapturingLogHandler()
+        let transport = MockTransport(logger: Logger(label: "mcp.test.batch-dup-id") { _ in log })
+        let client = try await connect(transport)
+
+        let (progressEntered, enterProgress) = AsyncStream<Void>.makeStream()
+        let (releaseProgress, allowProgress) = AsyncStream<Void>.makeStream()
+        defer { allowProgress.finish() }
+        await client.addNotificationHandler(for: ProgressNotification.self) { _ in
+            enterProgress.yield()
+            for await _ in releaseProgress { break }
+        }
+
+        let context = try await client.send(
+            CallTool.request(.init(name: "work", meta: Metadata(progressToken: .string("tok"))), id: "real"))
+
+        await transport.queue(
+            data: Data(
+                #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"tok","progress":1}}"#
+                    .utf8))
+        for await _ in progressEntered { break }
+
+        await transport.queue(
+            data: Data(
+                #"[{"jsonrpc":"2.0","id":"real","result":{"content":[]}},{"jsonrpc":"2.0","id":"real","error":{"message":"missing code"}}]"#
+                    .utf8))
+
+        let ping = Ping.request()
+        let pingContext = try await client.send(ping)
+        try await transport.queue(response: Ping.response(id: ping.id))
+        _ = try await pingContext.value
+
+        allowProgress.yield()
+        allowProgress.finish()
+
+        let result = try await context.value
+        #expect(result.content.isEmpty)
+        await client.disconnect()
+        #expect(log.messages.contains { $0.contains("Batch response contained invalid item(s)") })
+        #expect(!log.messages.contains { $0.contains("Attempted to handle response for already removed request") })
+    }
+
+    @Test("A UTF-8 BOM-prefixed batch response is decoded and delivered")
+    func bomPrefixedBatchResponseIsDelivered() async throws {
+        let log = CapturingLogHandler()
+        let transport = MockTransport(logger: Logger(label: "mcp.test.batch-bom") { _ in log })
+        let client = try await connect(transport)
+        defer { Task { await client.disconnect() } }
+        let realContext = try await client.send(ServerResult.request(id: "real"))
+
+        var data = Data([0xEF, 0xBB, 0xBF])
+        data.append(contentsOf: #" [{"jsonrpc":"2.0","id":"real","result":{"ok":true}}]"#.utf8)
+        await transport.queue(data: data)
+
+        let ping = Ping.request()
+        let pingContext = try await client.send(ping)
+        try await transport.queue(response: Ping.response(id: ping.id))
+        _ = try await pingContext.value
+
+        try #require(!log.messages.contains { $0.contains("Unexpected message received by client") })
+        #expect(try await realContext.value == ["ok": true])
+        await client.disconnect()
+    }
 }
 
 @Suite("Client handler names", .timeLimit(.minutes(2)))

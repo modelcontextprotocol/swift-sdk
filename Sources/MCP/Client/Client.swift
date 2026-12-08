@@ -3123,13 +3123,19 @@ public actor Client {
             }
 
             self.responses = responses
-            self.invalidAnswerIDs = invalidAnswerIDs
+            if invalidAnswerIDs.isEmpty {
+                self.invalidAnswerIDs = []
+            } else {
+                let validIDs = Set(responses.compactMap(\.id))
+                self.invalidAnswerIDs = invalidAnswerIDs.filter { !validIDs.contains($0) }
+            }
             self.invalidCount = invalidCount
         }
     }
 
     private func decodeBatchResponse(from data: Data) -> BatchResponse? {
-        guard data.first(where: { $0 != 0x20 && $0 != 0x09 && $0 != 0x0A && $0 != 0x0D }) == 0x5B else {
+        let body = data.starts(with: [0xEF, 0xBB, 0xBF]) ? data.dropFirst(3) : data[...]
+        guard body.first(where: { $0 != 0x20 && $0 != 0x09 && $0 != 0x0A && $0 != 0x0D }) == 0x5B else {
             return nil
         }
         decoder.userInfo[BatchResponse.pendingIDsKey] = Set(pendingRequests.keys)
