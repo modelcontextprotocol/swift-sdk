@@ -112,6 +112,8 @@ Other requests have no default timeout; cancel the awaiting task.
 
 See [auth.md](auth.md). In short:
 
+- Apple Keychain token storage is this-device-only: not synced, not migrated by backups.
+  The store never logs tokens.
 - The MCP endpoint, discovery URLs and authorization server endpoints must be HTTPS or loopback
   HTTP. `HTTPClientTransport` checks the MCP endpoint itself, before it calls its authorizer, and
   the final URL of each request after its `requestModifier`, so neither a custom

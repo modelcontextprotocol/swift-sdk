@@ -40,10 +40,9 @@ import Synchronization
 /// token, since the token was issued for that resource (RFC 8707 §2).
 ///
 /// A stored token carries its refresh token. Keep it where your platform keeps
-/// secrets, such as the Keychain (`kSecClassGenericPassword`, with
-/// `resource.absoluteString` as the account and an explicit `kSecAttrAccessible`),
-/// never in `UserDefaults` or a plain file. With DPoP, persist the signing key with
-/// the tokens (see ``OAuthConfiguration/DPoP``).
+/// secrets. Apple apps can use `KeychainOAuthTokenStorage`. Keep tokens on other platforms
+/// in a platform credential store, never in `UserDefaults` or a plain file. With DPoP,
+/// persist the signing key with the tokens (see ``OAuthConfiguration/DPoP``).
 ///
 /// An authorizer calls the storage from several tasks at once, for every request.
 /// It writes one token at a time, but loads concurrently with its writes. Two

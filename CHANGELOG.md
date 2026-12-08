@@ -303,6 +303,8 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 
 ### Features
 
+- Signed Apple apps can persist OAuth access and refresh tokens with `KeychainOAuthTokenStorage`.
+  Call `verifyAccess()` to check write and delete access for the configured group at launch.
 - High-level `Server` registration API: `addTool` (raw `[String: Value]`, typed `Decodable`,
   structured `Decodable`+`Encodable`, and `FoundationModels.Tool` / `Generable` overloads),
   `addPrompt`, `addResource`, `addResourceTemplate` (with ReDoS-free RFC 6570 `{var}`, `{+var}`,
