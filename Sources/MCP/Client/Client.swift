@@ -1161,13 +1161,20 @@ public actor Client {
                         if Task.isCancelled || connectionGeneration != generation { break }
 
                         // Attempt to decode data
-                        // Try decoding as a batch response first
-                        if let batchResponse = try? decoder.decode([AnyResponse].self, from: data) {
-                            for response in batchResponse {
+                        // Any non-empty JSON array takes this branch; valid items are delivered
+                        // and invalid ones fail their named request (if any) and are logged.
+                        if let batchResponse = decodeBatchResponse(from: data) {
+                            if batchResponse.invalidCount > 0 {
+                                logInvalidBatchItems(count: batchResponse.invalidCount, in: data)
+                            }
+                            for response in batchResponse.responses {
                                 await deliver(response)
                             }
-                        } else if let response = try? decoder.decode(AnyResponse.self, from: data) {
-                            await deliver(response)
+                            for id in batchResponse.invalidAnswerIDs {
+                                await failInvalidResponse(for: id)
+                            }
+                        } else if let incoming = try? decoder.decode(IncomingResponse.self, from: data) {
+                            await deliver(incoming.response)
                         } else if let request = try? decoder.decode(AnyRequest.self, from: data) {
                             startIncomingRequest(request, on: connection)
                         } else if let message = try? decoder.decode(AnyMessage.self, from: data) {
@@ -1185,19 +1192,9 @@ public actor Client {
                             // code is missing or a string, neither `result`
                             // nor `error`, no `jsonrpc`) fails the request it
                             // names, which would otherwise wait for its timeout.
-                            if let id = Self.responseID(of: data), pendingRequests[id] != nil {
-                                await deliver(
-                                    AnyMethod.response(
-                                        id: id, error: .internalError("The server sent an invalid response")))
-                            }
-                            // Peer text: only a sanitized prefix is logged.
-                            logger?.warning(
-                                "Unexpected message received by client (not single/batch response or notification)",
-                                metadata: [
-                                    "message": .string(
-                                        MCPRequestHeaders.sanitized(String(decoding: data.prefix(512), as: UTF8.self)))
-                                ]
-                            )
+                            let probe = try? decoder.decode(ResponseIDProbe.self, from: data)
+                            await failInvalidResponse(for: probe?.isAnswer == true ? probe?.id : nil)
+                            logUnexpectedMessage(data)
                         }
                     }
                 }
@@ -3034,6 +3031,142 @@ public actor Client {
 
     // MARK: - Inbound ordering
 
+    /// A JSON-RPC response decoded on the client receive loop (single or batched).
+    ///
+    /// Classifies the message with `JSONRPCMessageKind` before decoding
+    /// `AnyResponse` (matching `Server`), so invalid responses such as null-ID
+    /// results, null-ID messages carrying a `method`, or null-ID messages with
+    /// both `result` and `error` are rejected instead of handled as responses.
+    private struct IncomingResponse: Decodable, Sendable {
+        let response: AnyResponse
+
+        init(from decoder: Decoder) throws {
+            guard case .response = try JSONRPCMessageKind(from: decoder) else {
+                throw DecodingError.dataCorrupted(
+                    DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Not a response"))
+            }
+            response = try AnyResponse(from: decoder)
+        }
+    }
+
+    /// Decodes a non-empty JSON-RPC response batch without retaining invalid
+    /// elements in memory.
+    ///
+    /// Isolates invalid elements so a malformed or null-ID result item does not
+    /// drop valid sibling responses, discards unattributed invalid items rather
+    /// than storing them in an array (avoiding memory amplification on large
+    /// untrusted arrays), and keeps only deduplicated invalid answer IDs that
+    /// match a currently pending request.
+    private struct BatchResponse: Decodable, Sendable {
+        static let pendingIDsKey = CodingUserInfoKey(rawValue: "mcp.client.pendingIDs")!
+
+        let responses: [AnyResponse]
+        let invalidAnswerIDs: [ID]
+        let invalidCount: Int
+
+        private enum AnyKey: CodingKey {
+            init?(stringValue: String) { nil }
+            init?(intValue: Int) { nil }
+            var stringValue: String { "" }
+            var intValue: Int? { nil }
+        }
+
+        private enum Element: Decodable {
+            case valid(AnyResponse)
+            case invalid(answering: ID?)
+
+            init(from decoder: Decoder) throws {
+                // Skip non-object elements before probing JSON-RPC fields.
+                guard (try? decoder.container(keyedBy: AnyKey.self)) != nil else {
+                    self = .invalid(answering: nil)
+                    return
+                }
+                if let incoming = try? IncomingResponse(from: decoder) {
+                    self = .valid(incoming.response)
+                    return
+                }
+                let pendingIDs = decoder.userInfo[BatchResponse.pendingIDsKey] as? Set<ID>
+                if pendingIDs?.isEmpty != true,
+                    let probe = try? ResponseIDProbe(from: decoder), probe.isAnswer,
+                    let id = probe.id,
+                    pendingIDs == nil || pendingIDs!.contains(id)
+                {
+                    self = .invalid(answering: id)
+                    return
+                }
+                self = .invalid(answering: nil)
+            }
+        }
+
+        init(from decoder: Decoder) throws {
+            var container = try decoder.unkeyedContainer()
+            guard !container.isAtEnd else {
+                throw DecodingError.dataCorrupted(
+                    DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Empty batch"))
+            }
+
+            var responses: [AnyResponse] = []
+            var invalidAnswerIDs: [ID] = []
+            var seenInvalidIDs: Set<ID> = []
+            var invalidCount = 0
+
+            while !container.isAtEnd {
+                switch try container.decode(Element.self) {
+                case .valid(let response):
+                    responses.append(response)
+                case .invalid(let id):
+                    invalidCount += 1
+                    if let id, seenInvalidIDs.insert(id).inserted {
+                        invalidAnswerIDs.append(id)
+                    }
+                }
+            }
+
+            self.responses = responses
+            self.invalidAnswerIDs = invalidAnswerIDs
+            self.invalidCount = invalidCount
+        }
+    }
+
+    private func decodeBatchResponse(from data: Data) -> BatchResponse? {
+        guard data.first(where: { $0 != 0x20 && $0 != 0x09 && $0 != 0x0A && $0 != 0x0D }) == 0x5B else {
+            return nil
+        }
+        decoder.userInfo[BatchResponse.pendingIDsKey] = Set(pendingRequests.keys)
+        defer { decoder.userInfo.removeValue(forKey: BatchResponse.pendingIDsKey) }
+        return try? decoder.decode(BatchResponse.self, from: data)
+    }
+
+    private func failInvalidResponse(for id: ID?) async {
+        guard let id, pendingRequests[id] != nil else { return }
+        await deliver(
+            AnyMethod.response(
+                id: id, error: .internalError("The server sent an invalid response")))
+    }
+
+    private func logInvalidBatchItems(count: Int, in data: Data) {
+        // Peer text: only a sanitized prefix is logged.
+        logger?.warning(
+            "Batch response contained invalid item(s)",
+            metadata: [
+                "count": "\(count)",
+                "message": .string(
+                    MCPRequestHeaders.sanitized(String(decoding: data.prefix(512), as: UTF8.self))),
+            ]
+        )
+    }
+
+    private func logUnexpectedMessage(_ data: Data) {
+        // Peer text: only a sanitized prefix is logged.
+        logger?.warning(
+            "Unexpected message received by client (not single/batch response or notification)",
+            metadata: [
+                "message": .string(
+                    MCPRequestHeaders.sanitized(String(decoding: data.prefix(512), as: UTF8.self)))
+            ]
+        )
+    }
+
     /// Delivers a response at once, unless progress notifications of its
     /// request are still queued: then after them.
     private func deliver(_ response: Response<AnyMethod>) async {
@@ -3078,28 +3211,22 @@ public actor Client {
         return (try? JSONDecoder().decode(Probe.self, from: data))?.params?._meta?.progressToken
     }
 
-    /// The `id` of an answer (a response, maybe one that does not decode),
-    /// when it is a string or an integer: a message without a `method`, or
-    /// with a `result` or an `error` and no string `method`, as
-    /// `HTTPClientTransport` reads answers to end their stream.
-    private static func responseID(of data: Data) -> ID? {
-        struct Probe: Decodable {
-            let id: ID?
-            let isAnswer: Bool
-            private enum Keys: String, CodingKey { case id, method, result, error }
-            init(from decoder: Decoder) throws {
-                let container = try decoder.container(keyedBy: Keys.self)
-                // `ID` reads `null` as `""`.
-                let isNull = (try? container.decodeNil(forKey: .id)) == true
-                id = isNull ? nil : try? container.decode(ID.self, forKey: .id)
-                let hasStringMethod = (try? container.decode(String.self, forKey: .method)) != nil
-                isAnswer =
-                    !container.contains(.method)
-                    || (!hasStringMethod && (container.contains(.result) || container.contains(.error)))
-            }
+    /// Probes an undecodable message for the `id` of an answer (a response
+    /// that failed to decode), when it is a string or an integer: a message
+    /// without a `method`, or with a `result` or an `error` and no string
+    /// `method`, as `HTTPClientTransport` reads answers to end their stream.
+    private struct ResponseIDProbe: Decodable {
+        let id: ID?
+        let isAnswer: Bool
+        private enum Keys: String, CodingKey { case id, method, result, error }
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: Keys.self)
+            id = try? container.decode(ID.self, forKey: .id)
+            let hasStringMethod = (try? container.decode(String.self, forKey: .method)) != nil
+            isAnswer =
+                !container.contains(.method)
+                || (!hasStringMethod && (container.contains(.result) || container.contains(.error)))
         }
-        guard let probe = try? JSONDecoder().decode(Probe.self, from: data), probe.isAnswer else { return nil }
-        return probe.id
     }
 
     private static func decode<T: Decodable>(_ value: Value, as type: T.Type) -> T? {

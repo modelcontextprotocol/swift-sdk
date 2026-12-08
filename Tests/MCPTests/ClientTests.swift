@@ -1,4 +1,5 @@
 import Foundation
+import Logging
 import Testing
 
 @testable import MCP
@@ -1046,6 +1047,207 @@ struct ClientUndecodableResponseTests {
             data: Data(#"{"jsonrpc":"1.0","id":"\#(request.id)","method":"ping"}"#.utf8))
         try await transport.queue(response: Ping.response(id: request.id))
         _ = try await context.value
+        await client.disconnect()
+    }
+
+    @Test(
+        "Null-id responses and results do not match a pending empty-string request",
+        arguments: [
+            #"{"jsonrpc":"2.0","id":null,"result":{"spoofed":true}}"#,
+            #"{"jsonrpc":"2.0","id":null,"method":"test/malformed-result","result":{"spoofed":true}}"#,
+            #"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#,
+            #"{"jsonrpc":"2.0","id":null,"method":"test/malformed-result","error":{"code":-32603,"message":"x"}}"#,
+            #"{"jsonrpc":"2.0","id":null,"result":{"spoofed":true},"error":{"code":-32700,"message":"Parse error"}}"#,
+            #"{"jsonrpc":"2.0","id":null,"result":1e400,"error":{"code":-32700,"message":"Parse error"}}"#,
+            #"{"jsonrpc":"2.0","id":null,"error":{"code":"bad","message":"x"}}"#,
+            #"{"id":null,"error":{"code":-32700,"message":"Parse error"}}"#,
+            #"[{"jsonrpc":"2.0","id":null,"result":{"spoofed":true}}]"#,
+            #"[{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}]"#,
+        ])
+    func nullIDDoesNotMatchEmptyStringRequest(_ body: String) async throws {
+        let log = CapturingLogHandler()
+        let transport = MockTransport(logger: Logger(label: "mcp.test.null-id") { _ in log })
+        let client = try await connect(transport)
+        let context = try await client.send(ServerResult.request(id: .string("")))
+
+        await transport.queue(data: Data(body.utf8))
+        await transport.queue(data: Data(#"{"jsonrpc":"2.0","id":"","result":{"real":true}}"#.utf8))
+
+        let value = try await context.value
+        #expect(value == ["real": true])
+        #expect(!log.messages.contains { $0.contains("Attempted to handle response for already removed request") })
+        await client.disconnect()
+    }
+
+    @Test("A batch with an unattributed null-id error still delivers valid responses without touching empty-string id")
+    func batchWithUnattributedErrorDeliversValidResponses() async throws {
+        let log = CapturingLogHandler()
+        let transport = MockTransport(logger: Logger(label: "mcp.test.null-id") { _ in log })
+        let client = try await connect(transport)
+        let emptyContext = try await client.send(ServerResult.request(id: .string("")))
+        let realContext = try await client.send(ServerResult.request(id: "real"))
+
+        await transport.queue(
+            data: Data(
+                #"[{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}},{"jsonrpc":"2.0","id":"real","result":{"ok":true}}]"#
+                    .utf8))
+        #expect(try await realContext.value == ["ok": true])
+
+        await transport.queue(data: Data(#"{"jsonrpc":"2.0","id":"","result":{"empty":true}}"#.utf8))
+        #expect(try await emptyContext.value == ["empty": true])
+        #expect(log.messages.contains { $0.contains("Received response with null ID") })
+        #expect(!log.messages.contains { $0.contains("Batch response contained invalid item(s)") })
+        #expect(!log.messages.contains { $0.contains("Unexpected message received by client") })
+        await client.disconnect()
+    }
+
+    @Test(
+        "Invalid null-id messages are logged as unexpected, not handled as responses",
+        arguments: [
+            #"{"jsonrpc":"2.0","id":null,"result":{}}"#,
+            #"{"jsonrpc":"2.0","id":null,"method":"test/malformed-result","error":{"code":-32603,"message":"x"}}"#,
+            #"{"jsonrpc":"2.0","id":null,"result":1e400,"error":{"code":-32700,"message":"Parse error"}}"#,
+        ])
+    func invalidNullIDMessageLoggedAsUnexpected(_ body: String) async throws {
+        let log = CapturingLogHandler()
+        let transport = MockTransport(logger: Logger(label: "mcp.test.null-id") { _ in log })
+        let client = try await connect(transport)
+
+        await transport.queue(data: Data(body.utf8))
+        let ping = Ping.request()
+        let context = try await client.send(ping)
+        try await transport.queue(response: Ping.response(id: ping.id))
+        _ = try await context.value
+
+        #expect(log.messages.contains { $0.contains("Unexpected message received by client") })
+        #expect(!log.messages.contains { $0.contains("Received response with null ID") })
+        #expect(!log.messages.contains { $0.contains("Attempted to handle response for already removed request") })
+        await client.disconnect()
+    }
+
+    @Test("Real empty-string id errors still fail the pending empty-string request")
+    func emptyStringIDErrorFailsPendingRequest() async throws {
+        let log = CapturingLogHandler()
+        let transport = MockTransport(logger: Logger(label: "mcp.test.empty-id") { _ in log })
+        let client = try await connect(transport)
+
+        let validErrorContext = try await client.send(ServerResult.request(id: .string("")))
+        await transport.queue(
+            data: Data(#"{"jsonrpc":"2.0","id":"","error":{"code":-32602,"message":"bad"}}"#.utf8))
+        await #expect(throws: MCPError.invalidParams("bad")) {
+            try await validErrorContext.value
+        }
+
+        let malformedErrorContext = try await client.send(ServerResult.request(id: .string("")))
+        await transport.queue(data: Data(#"{"jsonrpc":"2.0","id":"","error":{"code":"bad"}}"#.utf8))
+        await #expect(throws: MCPError.internalError("The server sent an invalid response")) {
+            try await malformedErrorContext.value
+        }
+        await client.disconnect()
+    }
+
+    @Test("A batch with an invalid null-id result still delivers valid sibling responses")
+    func batchWithNullIDResultDeliversValidSiblings() async throws {
+        let log = CapturingLogHandler()
+        let transport = MockTransport(logger: Logger(label: "mcp.test.batch-null-result") { _ in log })
+        let client = try await connect(transport)
+        let emptyContext = try await client.send(ServerResult.request(id: .string("")))
+        let realContext = try await client.send(ServerResult.request(id: "real"))
+
+        await transport.queue(
+            data: Data(
+                #"[{"jsonrpc":"2.0","id":null,"result":{"spoofed":true}},{"jsonrpc":"2.0","id":"real","result":{"ok":true}}]"#
+                    .utf8))
+        #expect(try await realContext.value == ["ok": true])
+
+        await transport.queue(data: Data(#"{"jsonrpc":"2.0","id":"","result":{"empty":true}}"#.utf8))
+        #expect(try await emptyContext.value == ["empty": true])
+        #expect(log.messages.contains { $0.contains("Batch response contained invalid item(s)") })
+        await client.disconnect()
+    }
+
+    @Test("A batch with an undecodable answer fails that request and delivers valid siblings")
+    func batchWithUndecodableAnswerFailsNamedRequest() async throws {
+        let log = CapturingLogHandler()
+        let transport = MockTransport(logger: Logger(label: "mcp.test.batch-undecodable") { _ in log })
+        let client = try await connect(transport)
+        let badContext = try await client.send(ServerResult.request(id: "bad"))
+        let realContext = try await client.send(ServerResult.request(id: "real"))
+
+        await transport.queue(
+            data: Data(
+                #"[{"jsonrpc":"2.0","id":"bad","error":{"message":"missing code"}},{"jsonrpc":"2.0","id":"real","result":{"ok":true}}]"#
+                    .utf8))
+        #expect(try await realContext.value == ["ok": true])
+        await #expect(throws: MCPError.internalError("The server sent an invalid response")) {
+            try await badContext.value
+        }
+        let ping = Ping.request()
+        let pingContext = try await client.send(ping)
+        try await transport.queue(response: Ping.response(id: ping.id))
+        _ = try await pingContext.value
+        #expect(log.messages.contains { $0.contains("Batch response contained invalid item(s)") })
+        await client.disconnect()
+    }
+
+    @Test("An empty response batch is logged as unexpected")
+    func emptyBatchLoggedAsUnexpected() async throws {
+        let log = CapturingLogHandler()
+        let transport = MockTransport(logger: Logger(label: "mcp.test.empty-batch") { _ in log })
+        let client = try await connect(transport)
+
+        await transport.queue(data: Data("[]".utf8))
+        let ping = Ping.request()
+        let context = try await client.send(ping)
+        try await transport.queue(response: Ping.response(id: ping.id))
+        _ = try await context.value
+
+        #expect(log.messages.contains { $0.contains("Unexpected message received by client") })
+        await client.disconnect()
+    }
+
+    @Test("A batch with non-object elements still delivers valid sibling responses")
+    func batchWithNonObjectElementDeliversValidSiblings() async throws {
+        let log = CapturingLogHandler()
+        let transport = MockTransport(logger: Logger(label: "mcp.test.batch-non-object") { _ in log })
+        let client = try await connect(transport)
+        let realContext = try await client.send(ServerResult.request(id: "real"))
+
+        await transport.queue(
+            data: Data(#"[1,"text",null,{"jsonrpc":"2.0","id":"real","result":{"ok":true}}]"#.utf8))
+        #expect(try await realContext.value == ["ok": true])
+        #expect(log.messages.contains { $0.contains("Batch response contained invalid item(s)") })
+        await client.disconnect()
+    }
+
+    @Test("A malformed request reusing a pending id inside a batch does not fail the pending request")
+    func batchWithMalformedRequestReusingPendingIDDoesNotFailRequest() async throws {
+        let log = CapturingLogHandler()
+        let transport = MockTransport(logger: Logger(label: "mcp.test.batch-malformed-req") { _ in log })
+        let client = try await connect(transport)
+        let realContext = try await client.send(ServerResult.request(id: "real"))
+
+        await transport.queue(data: Data(#"[{"jsonrpc":"1.0","id":"real","method":"ping"}]"#.utf8))
+        await transport.queue(data: Data(#"{"jsonrpc":"2.0","id":"real","result":{"ok":true}}"#.utf8))
+        #expect(try await realContext.value == ["ok": true])
+        #expect(log.messages.contains { $0.contains("Batch response contained invalid item(s)") })
+        await client.disconnect()
+    }
+
+    @Test("A large primitive array batch is discarded without affecting pending requests")
+    func largePrimitiveArrayBatchIsDiscarded() async throws {
+        let log = CapturingLogHandler()
+        let transport = MockTransport(logger: Logger(label: "mcp.test.batch-large") { _ in log })
+        let client = try await connect(transport)
+
+        let body = "[" + Array(repeating: "1", count: 10_000).joined(separator: ",") + "]"
+        await transport.queue(data: Data(body.utf8))
+
+        let ping = Ping.request()
+        let pingContext = try await client.send(ping)
+        try await transport.queue(response: Ping.response(id: ping.id))
+        _ = try await pingContext.value
+        #expect(log.messages.contains { $0.contains("Batch response contained invalid item(s)") })
         await client.disconnect()
     }
 }
